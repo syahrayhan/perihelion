@@ -18,17 +18,26 @@ mod annotate;
 mod audio;
 mod automation;
 pub(crate) use automation::Picture;
+use profile::StoresGoing;
+pub(crate) use profile::profile_cleared;
 #[cfg(target_os = "macos")]
 pub(crate) mod data_store;
 pub(crate) mod element_context;
+pub(crate) mod empty;
 #[cfg(target_os = "macos")]
 mod find;
 pub(crate) mod keys;
+mod more;
 #[cfg(target_os = "macos")]
 mod native_js;
+#[cfg(target_os = "macos")]
+mod navigation;
 mod profile;
 #[cfg(target_os = "macos")]
 mod record;
+#[cfg(target_os = "macos")]
+pub(crate) mod trust;
+mod unreachable;
 #[cfg(target_os = "macos")]
 pub(crate) use record::finish_recordings_on_quit;
 pub(crate) mod size_fields;
@@ -60,11 +69,11 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     AnyElement, AppContext as _, Context, EventEmitter, FocusHandle, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, SharedString, Styled as _, Subscription, Task, Window,
-    div, prelude::FluentBuilder as _, px,
+    IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Subscription, Task, Window, div, prelude::FluentBuilder as _, px,
 };
 use perihelion_engine::{
-    AppSettings, BrowserAppearance, BrowserViewport, address_or_search, local_endpoint,
+    AppSettings, BrowserAppearance, BrowserViewport, PageFailure, address_or_search, local_endpoint,
 };
 #[cfg(target_os = "macos")]
 use {
@@ -142,6 +151,17 @@ pub enum BrowserEvent {
     },
     #[cfg(target_os = "macos")]
     RecordingStarted(async_channel::Receiver<Result<PathBuf, String>>),
+    /// The user opened `url` themselves; kept for the empty tab.
+    Visited(String),
+    /// The page at `url` is called `title`.
+    Titled { url: String, title: String },
+    /// Ask whether to trust a certificate the system refused.
+    #[cfg(target_os = "macos")]
+    Certificate(Box<trust::CertificateAsk>),
+    /// The page wants another app to open this address; ask the user.
+    External(String),
+    /// Remove `url` from the history.
+    Forget(String),
     /// Go back to the worktree's own app.
     Home,
     /// The user took or released an agent's tab.
@@ -166,9 +186,23 @@ enum Phase {
 /// Something the page reported from a Wry callback.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 enum PageMessage {
-    Started,
+    /// With the address that now fills the page.
+    Started(String),
     Finished(String),
     Error(String),
+    Title(String),
+    /// The page did not load.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    Failed(PageFailure),
+    /// The failed load was for a certificate the user may trust.
+    #[cfg(target_os = "macos")]
+    Certificate(Box<trust::CertificateAsk>),
+    /// The page tried to go to an address another app opens.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    External(String),
+    /// The load ended with nothing to show for it, as one that left for another app.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    Stopped,
     /// The page asked for a new window; it opens in the pane instead.
     OpenHere(String),
     /// A browser shortcut pressed while the page had the keyboard.
@@ -213,6 +247,7 @@ pub struct BrowserView {
     loading: bool,
     /// Errors the current page reported, oldest first.
     errors: Vec<String>,
+    suggestions: empty::Suggestions,
     /// The owner has the pane on screen and nothing covers it.
     shown: bool,
     /// Text for the address bar, applied at the next render (which has the window).
@@ -233,6 +268,16 @@ pub struct BrowserView {
     applied_appearance: Option<BrowserAppearance>,
     /// Why the native page could not be created, if it failed.
     page_error: Option<SharedString>,
+    /// Why the address on show did not load; the native page is hidden meanwhile.
+    failure: Option<PageFailure>,
+    /// How often a page's question (another app, a certificate) was answered no since the
+    /// user last moved.
+    declined: u8,
+    /// "Details" of the failure are open.
+    failure_details: bool,
+    /// Holds the delegate the page reports failures to, which it holds weakly.
+    #[cfg(target_os = "macos")]
+    navigation_guard: Option<objc2::rc::Retained<navigation::NavigationGuard>>,
     #[cfg(target_os = "macos")]
     preview_scope: Option<PreviewScope>,
     #[cfg(target_os = "macos")]
@@ -302,12 +347,12 @@ impl BrowserView {
                 if let InputEvent::PressEnter { .. } = event {
                     let typed = address_or_search(&input.read(cx).value(), &this.search_url);
                     if let Some(typed) = typed {
-                        this.navigate(typed.clone(), cx);
-                        cx.emit(BrowserEvent::Navigated(typed));
+                        this.visit(typed, cx);
                     }
                 }
             },
         );
+        let cleared = cx.observe_global_in::<StoresGoing>(window, Self::stores_changed);
         let (messages, inbox) = async_channel::unbounded();
         let listen = cx.spawn(async move |this, cx| listen(this, inbox, cx).await);
         Self {
@@ -316,6 +361,7 @@ impl BrowserView {
             phase: Phase::Empty,
             loading: false,
             errors: Vec::new(),
+            suggestions: Default::default(),
             shown: false,
             pending_address: None,
             messages,
@@ -328,6 +374,11 @@ impl BrowserView {
             #[cfg(target_os = "macos")]
             applied_appearance: None,
             page_error: None,
+            failure: None,
+            declined: 0,
+            failure_details: false,
+            #[cfg(target_os = "macos")]
+            navigation_guard: None,
             #[cfg(target_os = "macos")]
             preview_scope: None,
             #[cfg(target_os = "macos")]
@@ -371,13 +422,17 @@ impl BrowserView {
             audio: Default::default(),
             _wait: Task::ready(()),
             _listen: listen,
-            _subscriptions: vec![subscription],
+            _subscriptions: vec![subscription, cleared],
         }
     }
 
     /// The page shown or waited for.
     pub fn url(&self) -> Option<&str> {
         self.url.as_deref()
+    }
+
+    pub(crate) fn shows_page(&self) -> bool {
+        self.phase == Phase::Showing
     }
 
     pub(crate) fn is_shown(&self) -> bool {
@@ -387,9 +442,14 @@ impl BrowserView {
     /// Shows `url`. An address on this machine is loaded once a server
     /// listens there; until then the pane says it is waiting.
     pub fn navigate(&mut self, url: String, cx: &mut Context<Self>) {
-        if self.url.as_deref() == Some(url.as_str()) && self.phase != Phase::NotListening {
+        if self.url.as_deref() == Some(url.as_str())
+            && self.phase != Phase::NotListening
+            && self.failure.is_none()
+        {
             return;
         }
+        self.failure = None;
+        self.declined = 0;
         self.reset_element_pick(cx);
         self.pause_visual_review();
         self.pending_address = Some(url.clone());
@@ -402,10 +462,19 @@ impl BrowserView {
     /// Loads the current address again, waiting for its server if needed.
     pub fn reload(&mut self, cx: &mut Context<Self>) {
         let Some(url) = self.url.clone() else { return };
+        self.declined = 0;
         self.reset_element_pick(cx);
         self.pause_visual_review();
         self.errors.clear();
-        if self.phase != Phase::Showing {
+        // A failed load left the page on the address before, so this one is asked for anew.
+        let failed = self.failure.take().is_some();
+        if failed {
+            #[cfg(target_os = "macos")]
+            {
+                self.requested = None;
+            }
+        }
+        if failed || self.phase != Phase::Showing {
             self.wait_or_show(url, cx);
             cx.notify();
             return;
@@ -524,8 +593,10 @@ impl BrowserView {
         }
         #[cfg(target_os = "macos")]
         if let Some(page) = &self.page {
-            let visible =
-                self.shown && self.phase == Phase::Showing && !self.visual_review.comparing;
+            let visible = self.shown
+                && self.phase == Phase::Showing
+                && self.failure.is_none()
+                && !self.visual_review.comparing;
             if page.read(cx).visible() != visible {
                 page.update(cx, |page, _| {
                     if let Err(error) = page.set_visible(visible) {
@@ -538,15 +609,82 @@ impl BrowserView {
         let _ = cx;
     }
 
+    #[cfg(target_os = "macos")]
+    fn address_on_show(&self, cx: &gpui_kit::App) -> Option<String> {
+        navigation::address_on_show(self.page.as_ref()?.read(cx).raw())
+    }
+
+    /// The page is somewhere else now, wherever that came from: at `url`, unless WebKit says
+    /// better.
+    fn came_to(&mut self, url: String, cx: &mut Context<Self>) {
+        #[cfg(target_os = "macos")]
+        let url = self.address_on_show(cx).unwrap_or(url);
+        // The hidden page behind an address that is waited for moves by itself.
+        if self.phase != Phase::Showing {
+            return;
+        }
+        if url.is_empty()
+            || url == "about:blank"
+            || (self.url.as_deref())
+                .is_some_and(|current| perihelion_engine::same_page(current, &url))
+        {
+            return;
+        }
+        #[cfg(target_os = "macos")]
+        {
+            self.requested = Some(url.clone());
+        }
+        self.url = Some(url.clone());
+        self.pending_address = Some(url.clone());
+        cx.emit(BrowserEvent::Navigated(url));
+    }
+
     fn on_message(&mut self, message: PageMessage, cx: &mut Context<Self>) {
         match message {
-            PageMessage::Started => {
+            PageMessage::Started(url) => {
+                // At once, not when it has loaded: a page that never finishes must
+                // not stand under the address of one that failed.
+                self.came_to(url, cx);
                 self.reset_element_pick(cx);
                 self.pause_visual_review();
                 #[cfg(target_os = "macos")]
                 self.recording_page_left();
                 self.loading = true;
+                self.failure = None;
                 self.errors.clear();
+                self.sync_native(cx);
+            }
+            PageMessage::Failed(mut failure) => {
+                self.loading = false;
+                // WebKit did not say which address: the one asked for.
+                if failure.url.is_empty() {
+                    failure.url = self.url.clone().unwrap_or_default();
+                }
+                // A trailing slash apart is the same address: saying it moved would make the
+                // owner load its own spelling again, and again.
+                let moved = !self
+                    .url
+                    .as_deref()
+                    .is_some_and(|url| perihelion_engine::same_page(url, &failure.url))
+                    && !failure.url.is_empty();
+                if moved {
+                    self.url = Some(failure.url.clone());
+                    self.pending_address = Some(failure.url.clone());
+                    cx.emit(BrowserEvent::Navigated(failure.url.clone()));
+                }
+                #[cfg(target_os = "macos")]
+                {
+                    self.requested = self.url.clone();
+                }
+                self.failure = Some(failure);
+                self.sync_native(cx);
+            }
+            PageMessage::Stopped => self.loading = false,
+            #[cfg(target_os = "macos")]
+            PageMessage::Certificate(ask) => {
+                if self.declined < 2 && self.waits_for(&ask) {
+                    cx.emit(BrowserEvent::Certificate(ask));
+                }
             }
             PageMessage::Finished(url) => {
                 self.loading = false;
@@ -554,20 +692,16 @@ impl BrowserView {
                 self.find_in_page("start", cx);
                 #[cfg(target_os = "macos")]
                 self.recording_page_loaded(cx);
-                if !url.is_empty()
-                    && url != "about:blank"
-                    && !self
-                        .url
-                        .as_deref()
-                        .is_some_and(|current| perihelion_engine::same_page(current, &url))
-                {
-                    #[cfg(target_os = "macos")]
-                    {
-                        self.requested = Some(url.clone());
-                    }
-                    self.url = Some(url.clone());
-                    self.pending_address = Some(url.clone());
-                    cx.emit(BrowserEvent::Navigated(url));
+                self.came_to(url, cx);
+            }
+            PageMessage::Title(title) => {
+                // The page's own address: a title can come before the load is reported.
+                #[cfg(target_os = "macos")]
+                let url = self.address_on_show(cx).or_else(|| self.url.clone());
+                #[cfg(not(target_os = "macos"))]
+                let url = self.url.clone();
+                if let Some(url) = url {
+                    cx.emit(BrowserEvent::Titled { url, title });
                 }
             }
             PageMessage::Error(text) => {
@@ -592,22 +726,45 @@ impl BrowserView {
             }
             #[cfg(target_os = "macos")]
             PageMessage::Found { request, result } => self.found(request, result),
-            PageMessage::OpenHere(url) if self.agent.is_some() => {
-                if perihelion_engine::page_url_allowed(&url) {
-                    self.url = Some(url.clone());
-                    self.pending_address = Some(url);
-                    self.phase = Phase::Showing;
-                    #[cfg(target_os = "macos")]
-                    self.sync_page(cx);
-                }
+            PageMessage::OpenHere(url)
+                if self.agent.is_some() && !perihelion_engine::page_url_allowed(&url) => {}
+            PageMessage::OpenHere(url) if perihelion_engine::external_scheme(&url).is_some() => {
+                self.ask_to_leave(url, cx);
             }
+            // The page that asks is hidden: the pane waits for another address.
+            PageMessage::OpenHere(_) if self.phase != Phase::Showing => {}
             PageMessage::OpenHere(url) => {
+                // The address shows once its page is there: one that never answers must
+                // not stand over what the page that asked still shows.
+                #[cfg(target_os = "macos")]
+                if let Some(page) = &self.page {
+                    page.update(cx, |page, _| page.load_url(&url));
+                    self.loading = true;
+                    return cx.notify();
+                }
+                // The page asked, not the user: a "no" still stands.
+                let declined = self.declined;
                 self.navigate(url.clone(), cx);
+                self.declined = declined;
                 cx.emit(BrowserEvent::Navigated(url));
             }
+            PageMessage::External(url) => self.ask_to_leave(url, cx),
             PageMessage::Human => self.human_input(),
         }
         cx.notify();
+    }
+
+    /// Passes on a page's wish to open another app. An agent's tab never may, and after two
+    /// "no"s nothing is asked until the user moves, so a page cannot ask in a loop: loading
+    /// itself again does not count.
+    fn ask_to_leave(&mut self, url: String, cx: &mut Context<Self>) {
+        if self.agent.is_none() && self.declined < 2 {
+            cx.emit(BrowserEvent::External(url));
+        }
+    }
+
+    pub(crate) fn told_no(&mut self) {
+        self.declined = self.declined.saturating_add(1);
     }
 
     /// The page's errors as a message for the agent.
@@ -630,6 +787,9 @@ impl BrowserView {
         if self.page.is_some() || self.page_error.is_some() || self.phase != Phase::Showing {
             return;
         }
+        if self.store_going(cx) {
+            return;
+        }
         let messages = self.messages.clone();
         let loads = messages.clone();
         let windows = messages.clone();
@@ -646,7 +806,7 @@ impl BrowserView {
             })
             .with_on_page_load_handler(move |event, url| {
                 let message = match event {
-                    wry::PageLoadEvent::Started => PageMessage::Started,
+                    wry::PageLoadEvent::Started => PageMessage::Started(url),
                     wry::PageLoadEvent::Finished => PageMessage::Finished(url),
                 };
                 let _ = loads.try_send(message);
@@ -664,6 +824,19 @@ impl BrowserView {
                 .with_download_started_handler(|_, _| false)
                 .with_focused(false)
         } else {
+            let titles = self.messages.clone();
+            let builder = builder.with_document_title_changed_handler(move |title| {
+                let _ = titles.try_send(PageMessage::Title(title));
+            });
+            // Another app's address opens only after the user is asked.
+            let leaves = self.messages.clone();
+            let builder = builder.with_navigation_handler(move |url| {
+                let stays = perihelion_engine::external_scheme(&url).is_none();
+                if !stays {
+                    let _ = leaves.try_send(PageMessage::External(url));
+                }
+                stays
+            });
             // Without a handler wry grants the microphone and camera to any
             // page; this makes WebKit ask.
             builder.with_permission_handler(|_| wry::PermissionResponse::Default)
@@ -679,6 +852,15 @@ impl BrowserView {
                         return;
                     }
                 }
+                // An agent's tab never asks and answers no challenge itself. It shares the
+                // profile's store, though, so WebKit reuses there what the user trusted, as in
+                // T3 Code.
+                let profile = self
+                    .agent
+                    .is_none()
+                    .then(|| self.profiles.current().to_owned());
+                self.navigation_guard =
+                    navigation::guard(page.raw(), self.messages.clone(), profile);
                 let page = cx.new(|_| page);
                 self.page = Some(page);
                 self.requested = None;
@@ -832,6 +1014,7 @@ impl BrowserView {
                 .children(self.annotate_button(cx))
             })
             .children(self.toolbar_record_button(cx))
+            .when(embedded, |this| this.child(self.more_button(cx)))
             .child(
                 Button::new("browser-home")
                     .ghost()
@@ -871,8 +1054,13 @@ impl BrowserView {
     }
 
     fn history(&mut self, forward: bool, cx: &mut Context<Self>) {
+        self.declined = 0;
         self.reset_element_pick(cx);
         self.pause_visual_review();
+        // A failed load is not in the page's history: "back" is the page still behind it.
+        if !forward && self.leave_failure(cx) {
+            return;
+        }
         #[cfg(target_os = "macos")]
         if let Some(page) = &self.page {
             let raw = page.read(cx).raw();
@@ -948,13 +1136,20 @@ impl BrowserView {
 
     /// What fills the pane when no page is on screen.
     fn render_placeholder(&self, cx: &mut Context<Self>) -> AnyElement {
+        if let Some(failure) = &self.failure
+            && self.phase == Phase::Showing
+        {
+            return self.render_unreachable(failure, cx);
+        }
         let muted = cx.theme().muted_foreground;
         let url = self.url.clone().unwrap_or_default();
         let (spinner, title, detail): (bool, String, String) = match &self.phase {
             Phase::Empty => (
                 false,
-                "No page yet".into(),
-                "Press Run to start this worktree's app, or type an address above.".into(),
+                "No preview yet".into(),
+                "Type a URL above, or run a dev script. Local servers this thread starts will \
+                 show up here automatically."
+                    .into(),
             ),
             Phase::Waiting => (
                 true,
@@ -983,7 +1178,12 @@ impl BrowserView {
             },
         };
         let open_external = self.phase == Phase::Showing && self.url.is_some();
+        let suggestions = (self.phase != Phase::Showing)
+            .then(|| self.render_suggestions(cx))
+            .flatten();
         v_flex()
+            .id("browser-placeholder")
+            .overflow_y_scroll()
             .size_full()
             .items_center()
             .justify_center()
@@ -1007,6 +1207,7 @@ impl BrowserView {
                     .text_color(muted)
                     .child(detail),
             )
+            .children(suggestions)
             .when(open_external, |this| {
                 this.child(
                     Button::new("browser-open-default")
@@ -1069,7 +1270,7 @@ impl Render for BrowserView {
             self.render_element_picker(cx)
         };
         let device_toolbar = self.render_device_toolbar(window, cx).filter(|_| full);
-        let body = match page {
+        let body = match page.filter(|_| self.failure.is_none()) {
             Some(page) => self.frame_page(page, cx),
             None => self.render_placeholder(cx),
         };

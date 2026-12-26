@@ -1031,6 +1031,7 @@ pub(crate) mod tests {
                 Ok(Some(AppRelease {
                     version: "9.0.0".parse().map_err(|_| Unreachable)?,
                     url: "https://github.com/o/r/releases/tag/v9.0.0".into(),
+                    notes: String::new(),
                 }))
             }
         });
