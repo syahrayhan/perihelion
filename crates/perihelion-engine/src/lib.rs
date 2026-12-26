@@ -363,8 +363,8 @@ pub use host_pressure::{
 };
 pub use html_render::{
     HTML_PREVIEW_TOOL, HTML_RENDER_MAX_HEIGHT, HTML_RENDER_MIN_HEIGHT, HTML_RENDER_TOOL,
-    HtmlPreview, HtmlRender, PageEvent, browser_document, content_rules, html_render_of,
-    page_event, preview_document, public_proxy_port, visual_document,
+    HtmlPreview, HtmlRender, MAX_SELECTION, PageEvent, browser_document, content_rules,
+    html_render_of, page_event, preview_document, public_proxy_port, visual_document,
 };
 pub use idle_compaction::{
     COMPACT_COMMAND, IDLE_COMPACTION_DETAIL_KEY, IDLE_COMPACTION_MIN_TOKENS, IdleCheck,
