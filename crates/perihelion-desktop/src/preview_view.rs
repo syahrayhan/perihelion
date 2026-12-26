@@ -135,8 +135,10 @@ fn converted_label(path: &Path) -> Option<&'static str> {
     }
 }
 
+/// Whether it is a HEIC picture this computer can convert. Elsewhere one is attached as the file
+/// it is.
 pub(crate) fn is_heic(path: &Path) -> bool {
-    converted_label(path) == Some("HEIC")
+    cfg!(target_os = "macos") && converted_label(path) == Some("HEIC")
 }
 
 /// Capped text lines of a file.
