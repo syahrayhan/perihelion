@@ -2,7 +2,7 @@
 //! picture copied into Perihelion's data folder.
 
 use std::io::{BufReader, Cursor};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use gpui_kit::component::WindowExt as _;
 use image::{ImageFormat, ImageReader, Limits};
@@ -10,6 +10,9 @@ use perihelion_engine::ProjectIcon;
 
 use super::*;
 use crate::attachment_preview::image_format;
+
+mod files;
+use files::ImageFiles;
 
 const MAX_SOURCE_BYTES: u64 = 5 * 1024 * 1024;
 const MAX_SOURCE_SIDE: u32 = 4_096;
@@ -64,6 +67,7 @@ struct IconEditor {
     tab: Tab,
     emoji: Entity<InputState>,
     letters: Entity<InputState>,
+    files: ImageFiles,
     color: Option<u8>,
     chosen: bool,
     error: Option<SharedString>,
@@ -113,6 +117,14 @@ impl IconEditor {
             let Some(path) = paths.into_iter().next() else {
                 return;
             };
+            let _ = this.update_in(cx, |this, window, cx| this.use_image(path, window, cx));
+        })
+        .detach();
+    }
+
+    /// Makes the picture at `path` the icon, reading it off the UI thread.
+    fn use_image(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        cx.spawn_in(window, async move |this, cx| {
             let png = cx.background_spawn(async move { icon_png(&path) }).await;
             let _ = this.update_in(cx, |this, window, cx| {
                 let project = this.project.clone();
@@ -240,6 +252,7 @@ impl Render for IconEditor {
             Tab::Image => v_flex()
                 .gap_1()
                 .items_start()
+                .child(self.files.render(cx))
                 .child(
                     Button::new("icon-image")
                         .outline()
@@ -300,7 +313,14 @@ impl Workspace {
         let emoji = input(emoji, "Emoji", cx);
         let letters = input(letters, "Letters", cx);
         let owner = cx.entity().downgrade();
-        let editor = cx.new(|_| IconEditor {
+        let root = self
+            .projects
+            .iter()
+            .find(|entry| entry.project.id == *project)
+            .map(|entry| entry.project.root_path.clone())
+            .unwrap_or_default();
+        let editor = cx.new(|cx| IconEditor {
+            files: ImageFiles::new(root.into(), window, cx),
             owner,
             project: project.clone(),
             tab,
