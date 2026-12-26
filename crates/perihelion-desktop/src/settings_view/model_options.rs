@@ -378,5 +378,28 @@ mod tests {
             assert_eq!(notice.as_deref(), Some("Option 2 needs an id."));
         })
         .unwrap();
+
+        // An account saves "none" over what its provider declares.
+        engine
+            .set_instance("codex", |i| {
+                i.model_names.insert("own".into(), "Mine".into());
+            })
+            .unwrap();
+        let work = engine.add_provider_account("codex", "Work").unwrap().id;
+        let work = perihelion_core::provider_scope("codex", Some(&work));
+        cx.update_window(window, |_, window, app| {
+            view.update(app, |this, cx| {
+                this.adopt_instances(cx);
+                this.instance.provider = Some(work.clone());
+                this.start_editing_model("own", "", window, cx);
+                this.instance.options.clear();
+                this.save_model_edit(window, cx);
+            });
+        })
+        .unwrap();
+        let settings = engine.settings().unwrap();
+        assert!(settings.model_options_of(&work, "own").is_empty());
+        assert_eq!(settings.model_name_of(&work, "own"), Some("own"));
+        assert_eq!(settings.model_options_of("codex", "own").len(), 1);
     }
 }

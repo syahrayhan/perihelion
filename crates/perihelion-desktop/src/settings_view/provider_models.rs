@@ -192,15 +192,21 @@ impl SettingsView {
             cx.notify();
             return;
         }
+        // An account falls back to the provider's entry, so "none" is saved over one.
+        let provider = perihelion_engine::scope_provider(&scope);
+        let own = provider != scope;
+        let had_options = own && !self.settings.model_options_of(provider, &id).is_empty();
+        let had_name = own && self.settings.model_name_of(provider, &id).is_some();
         self.change_models(
             &scope,
             |i| {
-                if options.is_empty() {
+                if options.is_empty() && !had_options {
                     i.model_options.remove(&id);
                 } else {
                     i.model_options.insert(id.clone(), options);
                 }
-                if name.is_empty() || name == id {
+                let name = if name.is_empty() { id.clone() } else { name };
+                if name == id && !had_name {
                     i.model_names.remove(&id);
                 } else {
                     i.model_names.insert(id, name);
