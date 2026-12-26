@@ -211,7 +211,7 @@ impl Workspace {
         resize: bool,
         cx: &mut Context<Self>,
     ) {
-        let on_screen = self.open.as_ref().is_some_and(|o| &o.thread.id == thread);
+        let on_screen = self.composer_holds(thread);
         let (files, origins, mut text) = if on_screen {
             (&mut self.attached_files, &mut self.attachment_origins, None)
         } else if self

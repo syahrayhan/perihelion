@@ -40,6 +40,8 @@ mod force_stop_tests;
 #[cfg(test)]
 mod option_tests;
 #[cfg(test)]
+mod popout_tests;
+#[cfg(test)]
 mod prompt_tests;
 #[cfg(test)]
 mod question_tests;
@@ -264,7 +266,16 @@ impl Workspace {
         let this = cx.entity();
         cx.defer(move |cx| {
             let _ = handle.update(cx, |_, window, cx| {
-                this.update(cx, |this, cx| this.dispatch_queued(window, cx))
+                this.update(cx, |this, cx| {
+                    this.dispatch_queued(window, cx);
+                    // A popped-out chat is on screen too.
+                    let popped: Vec<ThreadId> = this.popouts.keys().cloned().collect();
+                    for id in popped {
+                        if !this.open.as_ref().is_some_and(|o| o.thread.id == id) {
+                            this.dispatch_popped(&id, window, cx);
+                        }
+                    }
+                })
             });
         });
     }
@@ -817,6 +828,10 @@ impl Workspace {
             log::warn!("turn planning: {warning}");
         }
 
+        for pane in self.panes_of(&plan.thread_id) {
+            upsert(&mut pane.items, plan.user_item.clone());
+            pane.scroll_to_bottom();
+        }
         // A new chat takes its title from the first prompt, on screen or not.
         let stored = self.engine.store().get_thread(&plan.thread_id);
         if let Ok(Some(thread)) = stored
@@ -1770,9 +1785,24 @@ impl Workspace {
 
     pub(super) fn answer_permission(&mut self, option_id: Option<String>, cx: &mut Context<Self>) {
         let Some(open) = &mut self.open else { return };
-        let (Some(key), Some(permission)) = (&open.running, open.permission.take()) else {
+        let (Some(key), Some(permission)) = (open.running.clone(), open.permission.take()) else {
             return;
         };
+        self.send_permission(&key, permission, option_id);
+        // Another subagent may be waiting behind the one just answered.
+        if let Some(open) = &mut self.open {
+            open.permission = self.live.get(&key).and_then(Live::permission);
+        }
+        cx.notify();
+    }
+
+    /// Gives the agent under `key` the user's answer to `permission`.
+    pub(super) fn send_permission(
+        &mut self,
+        key: &str,
+        permission: Permission,
+        option_id: Option<String>,
+    ) {
         if let Some(live) = self.live.get_mut(key) {
             let offered = live.mcp.offers.remove(&permission.request_id);
             let option_id = match (option_id, offered) {
@@ -1814,10 +1844,7 @@ impl Workspace {
             {
                 self.notice = Some(format!("Couldn't send your answer: {error}").into());
             }
-            // Another subagent may be waiting behind the one just answered.
-            open.permission = live.permission();
         }
-        cx.notify();
     }
 
     /// The running agent for the open thread and the picked provider, if any.
@@ -2238,6 +2265,11 @@ impl Workspace {
         {
             self.fail("Couldn't save the chat's mode", error);
         }
+        if let Some(open) = self.open.as_ref().filter(|_| !holding)
+            && let Some(popout) = self.popouts.get_mut(&open.thread.id)
+        {
+            popout.interaction = mode;
+        }
         if mode != InteractionMode::Plan
             && !holding
             && let Some(key) = self.open.as_ref().and_then(|o| o.running.clone())
@@ -2542,8 +2574,19 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let Some(open) = &self.open else { return };
-        let workdir = open.workdir.clone();
-        let origin = open.thread.id.clone();
+        let (origin, workdir) = (open.thread.id.clone(), open.workdir.clone());
+        self.attach_picked(origin, workdir, folders, window, cx);
+    }
+
+    /// Asks for files or folders and adds them to the draft of `origin`.
+    pub(super) fn attach_picked(
+        &mut self,
+        origin: ThreadId,
+        workdir: PathBuf,
+        folders: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let paths = cx.prompt_for_paths(PathPromptOptions {
             files: !folders,
             directories: folders,

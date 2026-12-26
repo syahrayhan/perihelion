@@ -1,0 +1,386 @@
+//! Working in a chat's own window while the main window shows another chat.
+
+use super::prompt_tests::{AGENT, Fake};
+use super::question_tests;
+use super::*;
+use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::{AnyWindowHandle, TestAppContext};
+
+/// An agent that asks for permission on each prompt and ends the turn once answered.
+const ASKS: &str = r#"while IFS= read -r line; do
+printf '%s\n' "$line" >> "$0"
+id=${line#*\"id\":}; id=${id%%[!0-9]*}
+reply() { printf '{"jsonrpc":"2.0","id":%s,%s}\n' "$id" "$1"; }
+case "$line" in
+*'"method":"initialize"'*) reply '"result":{"protocolVersion":1,"agentCapabilities":{}}' ;;
+*'"method":"session/new"'*) reply '"result":{"sessionId":"s1"}' ;;
+*'"method":"session/prompt"'*) turn=$id
+  printf '%s\n' '{"jsonrpc":"2.0","id":99,"method":"session/request_permission","params":{"sessionId":"s1","toolCall":{"toolCallId":"t1","title":"Run it","kind":"execute"},"options":[{"optionId":"allow","name":"Allow","kind":"allow_once"},{"optionId":"reject","name":"Reject","kind":"reject_once"}]}}' ;;
+*'"id":99,'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}\n' "$turn" ;;
+*'"method":"session/cancel"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"cancelled"}}\n' "$turn" ;;
+esac
+done"#;
+
+/// The window of the fake's chat, popped out while the main window goes on to
+/// another chat.
+fn popped(cx: &mut TestAppContext, script: &str) -> (Fake, AnyWindowHandle, ThreadId) {
+    let fake = Fake::with_agent(cx, script);
+    cx.update(crate::workspace::init);
+    fake.act(cx, |ws, _, cx| {
+        ws.settings.thread_popout_windows = true;
+        ws.settings.queue_follow_ups = true;
+        ws.agent_ix = (ws.agents.iter())
+            .position(|a| a.provider == fake.choice.provider)
+            .unwrap();
+        ws.pop_out(&fake.thread, cx);
+    });
+    let other = fake.workspace.read_with(cx, |ws, _| {
+        let project = &ws.open.as_ref().unwrap().project.id;
+        ws.engine
+            .create_thread(project, "Other", Isolation::ProjectRoot)
+            .unwrap()
+            .id
+    });
+    fake.act(cx, |ws, w, cx| {
+        ws.reload_projects();
+        ws.open_thread(&other, w, cx);
+    });
+    let window = cx
+        .windows()
+        .into_iter()
+        .find(|window| *window != fake.frame)
+        .unwrap();
+    (fake, window, other)
+}
+
+/// Types `text` in the popped window's box and presses `keys`.
+fn write(cx: &mut TestAppContext, window: AnyWindowHandle, text: &str, keys: &str) {
+    cx.update_window(window, |_, window, app| {
+        window.render_frame(app);
+        window.input(text, app);
+        window.render_frame(app);
+        if !keys.is_empty() {
+            window.press(keys, app);
+        }
+    })
+    .unwrap();
+    cx.run_until_parked();
+}
+
+fn click(cx: &mut TestAppContext, window: AnyWindowHandle, id: impl Into<gpui_kit::ElementId>) {
+    let id = id.into();
+    cx.update_window(window, |_, window, app| {
+        window.render_frame(app);
+        window.click(id, app);
+    })
+    .unwrap();
+    cx.run_until_parked();
+}
+
+fn draft(fake: &Fake, cx: &mut TestAppContext) -> String {
+    fake.workspace.read_with(cx, |ws, _| {
+        (ws.drafts.get(&fake.thread)).map_or_else(String::new, |draft| draft.text.clone())
+    })
+}
+
+/// Once a slow agent has read the cancellation, lets it answer the next prompt.
+fn answer_next(fake: &Fake, cx: &mut TestAppContext) {
+    fake.wait(cx, |_| fake.requests("session/cancel").len() == 1);
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    fake.how("say");
+}
+
+#[gpui_kit::test]
+fn what_is_typed_moves_with_the_chat_and_back(cx: &mut TestAppContext) {
+    let fake = Fake::new(cx);
+    cx.update(crate::workspace::init);
+    fake.act(cx, |ws, w, cx| {
+        ws.settings.thread_popout_windows = true;
+        ws.settings.recover_composer_drafts = true;
+        ws.engine
+            .update_settings(|settings| settings.recover_composer_drafts = true)
+            .unwrap();
+        ws.composer
+            .update(cx, |state, cx| state.set_value("half a thought", w, cx));
+        ws.pop_out(&fake.thread, cx);
+    });
+    let window = cx
+        .windows()
+        .into_iter()
+        .find(|window| *window != fake.frame)
+        .unwrap();
+    fake.act(cx, |ws, _, cx| {
+        assert_eq!(ws.composer.read(cx).value().as_ref(), "");
+    });
+    assert_eq!(draft(&fake, cx), "half a thought");
+    // Saving the main window's empty box does not wipe it.
+    fake.act(cx, |ws, _, cx| ws.flush_composer_draft(cx));
+    let saved = |fake: &Fake, cx: &mut TestAppContext| {
+        fake.workspace.read_with(cx, |ws, _| {
+            ws.restore_composer_draft(&fake.thread, &[]).text
+        })
+    };
+    assert_eq!(saved(&fake, cx), "half a thought");
+    write(cx, window, ", finished", "");
+    assert_eq!(draft(&fake, cx), "half a thought, finished");
+    fake.act(cx, |ws, _, cx| ws.return_popout(&fake.thread, cx));
+    fake.act(cx, |ws, _, cx| {
+        assert_eq!(
+            ws.composer.read(cx).value().as_ref(),
+            "half a thought, finished"
+        );
+        assert!(!ws.drafts.contains_key(&fake.thread));
+    });
+    assert_eq!(cx.windows().len(), 1);
+    // Closing the window gives it back too.
+    fake.act(cx, |ws, _, cx| ws.pop_out(&fake.thread, cx));
+    let window = cx
+        .windows()
+        .into_iter()
+        .find(|window| *window != fake.frame)
+        .unwrap();
+    write(cx, window, " again", "");
+    cx.update_window(window, |_, window, _| window.remove_window())
+        .unwrap();
+    cx.run_until_parked();
+    fake.act(cx, |ws, _, cx| {
+        assert_eq!(
+            ws.composer.read(cx).value().as_ref(),
+            "half a thought, finished again"
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn a_message_goes_to_the_chat_of_its_window_once(cx: &mut TestAppContext) {
+    let (fake, window, other) = popped(cx, AGENT);
+    write(cx, window, "for the popped chat", "enter");
+    cx.update_window(window, |_, window, app| window.press("enter", app))
+        .unwrap();
+    fake.wait(cx, |ws| fake.idle(ws) && !fake.prompts().is_empty());
+    assert_eq!(fake.prompts().len(), 1);
+    assert!(fake.prompts()[0].contains("for the popped chat"));
+    assert_eq!(draft(&fake, cx), "");
+    fake.act(cx, |ws, _, cx| {
+        assert_eq!(ws.open.as_ref().unwrap().thread.id, other);
+        assert!(ws.open.as_ref().unwrap().items.is_empty());
+        assert_eq!(ws.composer.read(cx).value().as_ref(), "");
+        let said = ws.engine.thread_view(&fake.thread).unwrap().items;
+        assert!(said.iter().any(|item| item.text == "for the popped chat"));
+    });
+    // What is left typed comes back with the chat.
+    write(cx, window, "not sent yet", "");
+    fake.act(cx, |ws, _, cx| ws.return_popout(&fake.thread, cx));
+    fake.act(cx, |ws, _, cx| {
+        assert_eq!(ws.open.as_ref().unwrap().thread.id, fake.thread);
+        assert_eq!(ws.composer.read(cx).value().as_ref(), "not sent yet");
+    });
+}
+
+#[gpui_kit::test]
+fn escape_stops_and_app_keys_act_in_the_main_window(cx: &mut TestAppContext) {
+    let (fake, window, _) = popped(cx, AGENT);
+    fake.how("hang");
+    write(cx, window, "first", "enter");
+    fake.wait(cx, |_| fake.prompts().len() == 1);
+    write(cx, window, "", "escape");
+    fake.wait(cx, |_| fake.requests("session/cancel").len() == 1);
+    let main = if cfg!(target_os = "macos") {
+        "cmd"
+    } else {
+        "ctrl"
+    };
+    write(cx, window, "", &format!("{main}-k"));
+    fake.wait(cx, |ws| ws.palette.is_some());
+}
+
+#[gpui_kit::test]
+fn a_chats_agent_is_never_swapped_for_another(cx: &mut TestAppContext) {
+    let (fake, window, _) = popped(cx, AGENT);
+    let gone = ChatModelChoice {
+        agent_id: "removed-agent".into(),
+        model: None,
+        options: Default::default(),
+    };
+    fake.act(cx, |ws, _, cx| {
+        ws.keep_chat_pick(fake.thread.clone(), gone);
+        cx.notify();
+    });
+    write(cx, window, "for that agent only", "enter");
+    assert!(fake.prompts().is_empty());
+    assert_eq!(draft(&fake, cx), "for that agent only");
+}
+
+/// What the main window puts in a message goes to the popped chat it shows.
+#[gpui_kit::test]
+fn text_added_in_the_main_window_reaches_the_popped_chat(cx: &mut TestAppContext) {
+    let (fake, window, _) = popped(cx, AGENT);
+    fake.act(cx, |ws, w, cx| ws.open_thread(&fake.thread, w, cx));
+    write(cx, window, "see this", "");
+    fake.act(cx, |ws, w, cx| ws.add_to_composer("$ make", w, cx));
+    assert_eq!(draft(&fake, cx), "see this\n\n$ make");
+    fake.act(cx, |ws, _, cx| {
+        assert_eq!(ws.composer.read(cx).value().as_ref(), "");
+    });
+}
+
+#[gpui_kit::test]
+fn a_running_turn_queues_what_is_sent_and_stops_from_its_window(cx: &mut TestAppContext) {
+    let (fake, window, _) = popped(cx, AGENT);
+    fake.how("hang");
+    write(cx, window, "first", "enter");
+    fake.wait(cx, |_| fake.prompts().len() == 1);
+    write(cx, window, "second", "enter");
+    fake.wait(cx, |ws| ws.queue.has(&fake.thread));
+    assert_eq!(fake.prompts().len(), 1);
+    click(cx, window, "popout-stop");
+    fake.wait(cx, |_| fake.requests("session/cancel").len() == 1);
+    fake.workspace.read_with(cx, |ws, _| {
+        assert!(ws.queue.is_paused(&fake.thread), "Stop holds what waits");
+    });
+}
+
+#[gpui_kit::test]
+fn a_queued_message_of_a_popped_chat_goes_when_its_turn_ends(cx: &mut TestAppContext) {
+    let (fake, window, _) = popped(cx, AGENT);
+    fake.how("slow");
+    write(cx, window, "first", "enter");
+    fake.wait(cx, |_| fake.prompts().len() == 1);
+    write(cx, window, "second", "enter");
+    fake.act(cx, |ws, _, cx| ws.cancel_chat_turn(&fake.thread, cx));
+    answer_next(&fake, cx);
+    fake.wait(cx, |ws| fake.prompts().len() == 2 && fake.idle(ws));
+    assert!(fake.prompts()[1].contains("second"));
+}
+
+#[gpui_kit::test]
+fn where_follow_ups_steer_a_message_stops_the_turn_and_goes(cx: &mut TestAppContext) {
+    let (fake, window, _) = popped(cx, AGENT);
+    fake.act(cx, |ws, _, _| ws.settings.queue_follow_ups = false);
+    fake.how("slow");
+    write(cx, window, "first", "enter");
+    fake.wait(cx, |_| fake.prompts().len() == 1);
+    write(cx, window, "second", "enter");
+    answer_next(&fake, cx);
+    fake.wait(cx, |ws| fake.prompts().len() == 2 && fake.idle(ws));
+    assert_eq!(fake.requests("session/cancel").len(), 1);
+    assert!(fake.prompts()[1].contains("second"));
+}
+
+#[gpui_kit::test]
+fn a_permission_is_answered_in_the_window_once(cx: &mut TestAppContext) {
+    let (fake, window, _) = popped(cx, ASKS);
+    write(cx, window, "go", "enter");
+    fake.wait(cx, |ws| ws.live.values().any(|l| l.permission().is_some()));
+    let request = fake.workspace.read_with(cx, |ws, _| {
+        let mut asked = ws.live.values().filter_map(Live::permission);
+        asked.next().unwrap().request_id
+    });
+    click(cx, window, "permission-allow");
+    // A second press that raced the first one finds nothing to answer.
+    fake.act(cx, |ws, _, cx| {
+        ws.answer_popped(&fake.thread, &request, Some("allow".into()), cx)
+    });
+    fake.wait(cx, |ws| fake.idle(ws));
+    assert_eq!(fake.answers().len(), 1);
+    assert!(fake.answers()[0].contains("allow"));
+}
+
+#[gpui_kit::test]
+fn the_main_window_says_where_a_popped_chat_is(cx: &mut TestAppContext) {
+    let (fake, window, _) = popped(cx, AGENT);
+    fake.act(cx, |ws, w, cx| ws.open_thread(&fake.thread, w, cx));
+    cx.update_window(fake.frame, |_, window, app| {
+        window.render_frame(app);
+        assert!(window.try_find("popped-bring-back").is_some());
+        assert!(window.try_find("composer").is_none(), "one box only");
+    })
+    .unwrap();
+    click(cx, fake.frame, "popped-bring-back");
+    cx.update_window(fake.frame, |_, window, app| {
+        window.render_frame(app);
+        assert!(window.try_find("composer").is_some());
+    })
+    .unwrap();
+    assert!(!cx.windows().contains(&window));
+}
+
+#[gpui_kit::test]
+fn a_question_is_answered_in_the_window(cx: &mut TestAppContext) {
+    let (fake, window, _) = popped(cx, question_tests::ASKS);
+    write(cx, window, "go", "enter");
+    fake.wait(cx, |ws| !ws.cards.is_empty());
+    click(cx, window, "question-option-0");
+    // One choice goes on by itself to the second question.
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(250));
+    cx.run_until_parked();
+    click(cx, window, "question-submit");
+    fake.wait(cx, |ws| ws.cards.is_empty() && fake.idle(ws));
+    let sent = fake.answers();
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert!(sent[0].contains("\"store\":\"r\""), "{sent:?}");
+}
+
+#[gpui_kit::test]
+fn what_is_picked_in_the_window_is_for_its_chat_alone(cx: &mut TestAppContext) {
+    let (fake, _, other) = popped(cx, AGENT);
+    let before = fake.workspace.read_with(cx, |ws, _| {
+        (ws.agent_ix, ws.engine.chat_runtime_mode(&other))
+    });
+    fake.act(cx, |ws, _, cx| {
+        ws.popped_model(&fake.thread, "m2".into(), cx);
+        ws.popped_permissions(&fake.thread, RuntimeMode::FullAccess, cx);
+        ws.popped_plan_mode(&fake.thread, InteractionMode::Plan, cx);
+    });
+    fake.workspace.read_with(cx, |ws, _| {
+        let pick = ws.saved_chat_pick(&fake.thread).unwrap();
+        assert_eq!(pick.model.as_deref(), Some("m2"));
+        assert_eq!(
+            ws.engine.chat_runtime_mode(&fake.thread),
+            RuntimeMode::FullAccess
+        );
+        assert_eq!(ws.interaction_for(&fake.thread), InteractionMode::Plan);
+        assert_eq!(ws.interaction_for(&other), InteractionMode::Default);
+        assert!(ws.saved_chat_pick(&other).is_none());
+        assert_eq!((ws.agent_ix, ws.engine.chat_runtime_mode(&other)), before);
+    });
+}
+
+#[gpui_kit::test]
+fn building_a_plan_sends_it_with_the_notes_typed(cx: &mut TestAppContext) {
+    let (fake, window, _) = popped(cx, AGENT);
+    fake.act(cx, |ws, _, cx| {
+        ws.popped_plan_mode(&fake.thread, InteractionMode::Plan, cx)
+    });
+    write(cx, window, "skip the docs", "");
+    fake.act(cx, |ws, w, cx| ws.build_popped_plan(&fake.thread, w, cx));
+    fake.wait(cx, |ws| fake.idle(ws) && !fake.prompts().is_empty());
+    assert!(fake.prompts()[0].contains("implement the plan"));
+    assert!(fake.prompts()[0].contains("skip the docs"));
+    fake.workspace.read_with(cx, |ws, _| {
+        assert_eq!(ws.interaction_for(&fake.thread), InteractionMode::Default);
+    });
+}
+
+#[gpui_kit::test]
+fn a_paste_goes_to_the_chat_of_its_window_and_keys_are_refused(cx: &mut TestAppContext) {
+    let (fake, _, other) = popped(cx, AGENT);
+    let key = format!("ghp_{}", "aZQ7".repeat(9));
+    fake.act(cx, |ws, _, cx| {
+        let key = gpui_kit::ClipboardItem::new_string(key);
+        assert!(ws.paste_popped(&fake.thread, &key, cx));
+        assert!(ws.popouts[&fake.thread].error.is_some());
+        let image = gpui_kit::Image::from_bytes(gpui_kit::ImageFormat::Png, b"not really".to_vec());
+        let image = gpui_kit::ClipboardItem::new_image(&image);
+        assert!(ws.paste_popped(&fake.thread, &image, cx));
+    });
+    fake.wait(cx, |ws| {
+        (ws.drafts.get(&fake.thread)).is_some_and(|draft| draft.files.len() == 1)
+    });
+    assert_eq!(draft(&fake, cx), "", "the key is in no draft");
+    fake.workspace.read_with(cx, |ws, cx| {
+        assert!(!ws.drafts.contains_key(&other));
+        assert_eq!(ws.composer.read(cx).value().as_ref(), "");
+    });
+}

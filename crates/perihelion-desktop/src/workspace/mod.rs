@@ -914,6 +914,7 @@ mod import;
 mod incoming;
 mod outside_calls;
 mod popout;
+mod popout_chat;
 pub(crate) use incoming::incoming_window;
 pub use incoming::{Incoming, opening_failed, opening_window, receive, take_incoming};
 mod inline_media;
@@ -1721,6 +1722,7 @@ impl Workspace {
     fn open_thread(&mut self, thread_id: &ThreadId, window: &mut Window, cx: &mut Context<Self>) {
         self.open_thread_inner(thread_id, true, window, cx);
         self.settle_model_fallback(cx);
+        self.raise_popout(thread_id, cx);
     }
 
     /// Inspecting an activity should not start queued work. Ordinary chat navigation retains its previous behavior.
@@ -1890,10 +1892,15 @@ impl Workspace {
         if self.blocked_named_scope.is_some() {
             self.agent_ix = usize::MAX;
         }
-        let draft = self
-            .drafts
-            .remove(&view.thread.id)
-            .unwrap_or_else(|| self.restore_composer_draft(&view.thread.id, &view.items));
+        let popped = self.popped(&view.thread.id);
+        let draft = if popped {
+            // Its window has the draft.
+            ComposerDraft::default()
+        } else {
+            self.drafts
+                .remove(&view.thread.id)
+                .unwrap_or_else(|| self.restore_composer_draft(&view.thread.id, &view.items))
+        };
         self.load_spare_drafts(&view.thread.id, &view.items);
         self.revision += 1;
         let previous = self.open.as_ref().map(|open| &open.thread.id);
@@ -1987,7 +1994,13 @@ impl Workspace {
         self.sample_servers(cx);
         self.right.note(thread_id);
         self.sync_browser(cx);
-        self.apply_composer_draft(draft, true, window, cx);
+        self.apply_composer_draft(draft, !popped, window, cx);
+        if popped {
+            self.focus_handle.focus(window, cx);
+        } else {
+            // A secret asked for while the chat had its own window.
+            self.move_secret_cards(thread_id, window, cx);
+        }
         self.refresh_side_data(cx);
         self.start_auto_fetch(false, cx);
         self.scroll_anim = None;

@@ -18,6 +18,10 @@ impl Workspace {
     /// The plan mode a turn of `id` runs in: the composer's for the open chat,
     /// else what the chat last ran with, else the saved default.
     pub(super) fn interaction_for(&self, id: &ThreadId) -> InteractionMode {
+        // A popped-out chat's window has its mode.
+        if let Some(popout) = self.popouts.get(id) {
+            return popout.interaction;
+        }
         // During a hold the composer is the next draft's, not this chat's.
         if !self.holding_send() && self.open.as_ref().is_some_and(|open| open.thread.id == *id) {
             return self.interaction_mode;

@@ -15,7 +15,7 @@ pub(super) enum SendKey {
 
 /// What a press of Enter in the composer asks for: `Some(false)` sends,
 /// `Some(true)` is the other send chord, `None` is neither.
-fn enter_press(setting: SendShortcut, secondary: bool, shift: bool) -> Option<bool> {
+pub(super) fn enter_press(setting: SendShortcut, secondary: bool, shift: bool) -> Option<bool> {
     match setting {
         SendShortcut::Enter => (!shift).then_some(secondary),
         SendShortcut::CmdEnter => secondary.then_some(shift),

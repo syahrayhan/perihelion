@@ -110,6 +110,7 @@ impl Workspace {
         self.write_draft_text(text, window, cx);
         self.composer
             .update(cx, |state, cx| state.focus(window, cx));
+        self.stow_composer(window, cx);
     }
 
     /// Toggles the page with the pull requests of every project.

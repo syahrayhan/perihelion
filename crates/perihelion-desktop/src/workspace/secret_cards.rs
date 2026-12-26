@@ -5,6 +5,7 @@
 use std::time::{Duration, Instant};
 
 use super::*;
+use gpui_kit::WindowId;
 use gpui_kit::base::TestSupportExt as _;
 use perihelion_engine::{BridgeCall, SecretAsk, SecretUnsaved};
 
@@ -24,6 +25,8 @@ struct Card {
     agent: SharedString,
     ask: SecretAsk,
     inputs: Vec<Entity<InputState>>,
+    /// The window the fields were made in: a field works only there.
+    window: WindowId,
     /// Who waits; taken when the card is answered.
     call: Option<BridgeCall>,
     saving: bool,
@@ -44,28 +47,8 @@ impl Workspace {
         };
         self.secret_cards.next += 1;
         let id = self.secret_cards.next;
-        let mut subscriptions = Vec::new();
-        let inputs = ask
-            .fields
-            .iter()
-            .map(|field| {
-                let input = cx.new(|cx| {
-                    InputState::new(window, cx)
-                        .placeholder(field.placeholder.clone())
-                        .masked(field.secret)
-                });
-                subscriptions.push(cx.subscribe_in(
-                    &input,
-                    window,
-                    move |this, _, event: &InputEvent, window, cx| {
-                        if let InputEvent::PressEnter { .. } = event {
-                            this.save_secret(id, window, cx);
-                        }
-                    },
-                ));
-                input
-            })
-            .collect();
+        let blank = vec![String::new(); ask.fields.len()];
+        let (inputs, subscriptions) = Self::secret_inputs(id, &ask, blank, window, cx);
         let chat = call.chat.clone();
         let (deadline, stopped) = (
             call.deadline.min(Instant::now() + ask.wait),
@@ -78,6 +61,7 @@ impl Workspace {
             chat: chat.clone(),
             ask,
             inputs,
+            window: window.window_handle().window_id(),
             call: Some(call),
             saving: false,
             error: None,
@@ -113,6 +97,66 @@ impl Workspace {
         .detach();
         self.notify_thread(&chat, NoticeKind::Approval, "asks for a secret", cx);
         cx.notify();
+    }
+
+    /// The fields of a card, holding `values`, for `window`.
+    fn secret_inputs(
+        id: u64,
+        ask: &SecretAsk,
+        values: Vec<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (Vec<Entity<InputState>>, Vec<Subscription>) {
+        let mut subscriptions = Vec::new();
+        let inputs = ask
+            .fields
+            .iter()
+            .zip(values)
+            .map(|(field, value)| {
+                let input = cx.new(|cx| {
+                    InputState::new(window, cx)
+                        .placeholder(field.placeholder.clone())
+                        .masked(field.secret)
+                        .default_value(value)
+                });
+                subscriptions.push(cx.subscribe_in(
+                    &input,
+                    window,
+                    move |this, _, event: &InputEvent, window, cx| {
+                        if let InputEvent::PressEnter { .. } = event {
+                            this.save_secret(id, window, cx);
+                        }
+                    },
+                ));
+                input
+            })
+            .collect();
+        (inputs, subscriptions)
+    }
+
+    /// Moves the fields of `chat`'s cards to the window that now shows them.
+    pub(super) fn move_secret_cards(
+        &mut self,
+        chat: &ThreadId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let here = window.window_handle().window_id();
+        for card in &mut self.secret_cards.cards {
+            if card.chat != *chat || card.window == here {
+                continue;
+            }
+            let values = card
+                .inputs
+                .iter()
+                .map(|input| input.read(cx).value().to_string())
+                .collect();
+            let (inputs, subscriptions) =
+                Self::secret_inputs(card.id, &card.ask, values, window, cx);
+            card.inputs = inputs;
+            card._subscriptions = subscriptions;
+            card.window = here;
+        }
     }
 
     fn secret_card(&mut self, id: u64) -> Option<&mut Card> {
@@ -243,13 +287,13 @@ impl Workspace {
     /// The cards of the open chat.
     pub(super) fn render_secret_cards(
         &self,
-        open: &OpenThread,
+        chat: &ThreadId,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         self.secret_cards
             .cards
             .iter()
-            .filter(|card| card.chat == open.thread.id)
+            .filter(|card| card.chat == *chat)
             .map(|card| self.render_secret_card(card, cx))
             .collect()
     }
@@ -543,5 +587,35 @@ mod tests {
         engine.stop_browser_requests(&chat);
         cx.executor().advance_clock(WATCH);
         assert_eq!(finish(cx, asked)["status"], "cancelled");
+
+        // Popped out: the fields, and what is typed in them, go along.
+        let asked = over_the_bridge(&env, &chat);
+        wait_for_card(cx);
+        cx.update_window(window, |_, window, cx| {
+            owner.update(cx, |this, cx| {
+                let input = this.secret_cards.cards[0].inputs[0].clone();
+                input.update(cx, |input, cx| input.set_value(SECRET, window, cx));
+                this.settings.thread_popout_windows = true;
+                this.pop_out(&chat, cx);
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let popped = cx
+            .windows()
+            .into_iter()
+            .find(|other| *other != window)
+            .unwrap();
+        cx.update_window(popped, |_, window, cx| {
+            window.render_frame(cx);
+            let id = owner.read(cx).secret_cards.cards[0].id;
+            window.find(("secret-card", id));
+            owner.update(cx, |this, cx| this.save_secret(id, window, cx));
+        })
+        .unwrap();
+        let answer = finish(cx, asked);
+        assert_eq!(answer["status"], "saved");
+        let file = answer["file"].as_str().unwrap();
+        assert_eq!(std::fs::read_to_string(file).unwrap(), SECRET);
     }
 }

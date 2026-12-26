@@ -21,17 +21,17 @@ impl Workspace {
 
     /// Stop, while the open chat's worktree is being made. `false` when none is.
     pub(super) fn stop_making(&mut self) -> bool {
-        if let Some(open) = &self.open
-            && let Some(wait) = self.actions.waiting.get(&open.thread.id)
-        {
+        let id = self.open.as_ref().map(|open| open.thread.id.clone());
+        id.is_some_and(|id| self.stop_making_of(&id))
+    }
+
+    /// [`Self::stop_making`] for any chat.
+    pub(super) fn stop_making_of(&mut self, id: &ThreadId) -> bool {
+        if let Some(wait) = self.actions.waiting.get(id) {
             wait.stop.store(true, Ordering::Relaxed);
             return true;
         }
-        let Some((stop, _)) = self
-            .open
-            .as_ref()
-            .and_then(|open| self.strip.making.get(&open.thread.id))
-        else {
+        let Some((stop, _)) = self.strip.making.get(id) else {
             return false;
         };
         stop.store(true, Ordering::Relaxed);

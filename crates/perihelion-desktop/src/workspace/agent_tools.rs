@@ -266,7 +266,7 @@ impl Workspace {
     }
 
     /// Cancels the turn of `chat` alone: what waits in its queue still follows.
-    fn cancel_chat_turn(&mut self, chat: &ThreadId, cx: &mut Context<Self>) {
+    pub(super) fn cancel_chat_turn(&mut self, chat: &ThreadId, cx: &mut Context<Self>) {
         if self
             .open
             .as_ref()
