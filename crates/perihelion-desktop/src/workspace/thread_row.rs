@@ -1,6 +1,7 @@
 //! What a chat's row in the sidebar looks like, from the layout chosen in
 //! Settings. The sidebar fills it from its chats, Settings from samples.
 
+use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{Div, Stateful};
 use perihelion_engine::{ProjectIcon, RowForm, RowItem, RowLayout, RowLine, RowToken};
@@ -31,7 +32,7 @@ pub(crate) struct RowStatus {
     pub(crate) color: gpui_kit::Hsla,
 }
 
-type OpenTerminal = Rc<dyn Fn(&mut Window, &mut App)>;
+type RowAction = Rc<dyn Fn(&mut Window, &mut App)>;
 
 /// What a row can show of a chat.
 #[derive(Clone, Default)]
@@ -61,7 +62,8 @@ pub(crate) struct ChatRow {
     /// Why its agent weighs on a strained computer.
     pub(crate) strain: Option<SharedString>,
     /// Shows its running terminal.
-    pub(crate) open_terminal: Option<OpenTerminal>,
+    pub(crate) open_terminal: Option<RowAction>,
+    pub(crate) unpin: Option<RowAction>,
 }
 
 impl ChatRow {
@@ -153,7 +155,7 @@ impl ChatRow {
                             .overflow_x_hidden()
                             .children(self.draft_mark(id, cx))
                             .children(items(before_pin))
-                            .children(self.pin_mark(cx))
+                            .children(self.pin_mark(id, cx))
                             .children(items(after_pin)),
                     )
                     .children(corner),
@@ -243,7 +245,7 @@ impl ChatRow {
             } else {
                 theme::palette(cx).sidebar_secondary
             }))
-            .children(self.pin_mark(cx))
+            .children(self.pin_mark(id, cx))
             .when(shows(RowItem::Terminals), |this| {
                 this.child(self.terminals_mark(id, cx))
             })
@@ -289,7 +291,7 @@ impl ChatRow {
                     .children(self.draft_mark(id, cx))
                     .child(self.title(false, true, cx))
                     .children(items(&beside))
-                    .children(self.pin_mark(cx))
+                    .children(self.pin_mark(id, cx))
                     .child(corner.unwrap_or_else(|| self.time_or_status(cx))),
             )
             .children(under.map(|tokens| {
@@ -464,8 +466,44 @@ impl ChatRow {
         })
     }
 
-    fn pin_mark(&self, cx: &App) -> Option<Icon> {
-        self.pinned.then(|| mark(IconName::Pin, cx))
+    /// The pin of a pinned chat, which unpins it under the pointer.
+    fn pin_mark(&self, id: &SharedString, cx: &App) -> Option<AnyElement> {
+        if !self.pinned {
+            return None;
+        }
+        let Some(unpin) = self.unpin.clone() else {
+            return Some(mark(IconName::Pin, cx).into_any_element());
+        };
+        let group = SharedString::from(format!("unpin-group-{id}"));
+        // Both icons are always laid out: `display` on hover would break gpui.
+        let button = div()
+            .flex_none()
+            .relative()
+            .size(px(12.))
+            .child(
+                div()
+                    .group_hover(group.clone(), |this| this.opacity(0.))
+                    .child(mark(IconName::Pin, cx)),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .opacity(0.)
+                    .group_hover(group.clone(), |this| this.opacity(1.))
+                    .child(mark(IconName::PinOff, cx)),
+            );
+        let button = hint(id, "unpin", "Unpin thread".into(), button)
+            .group(group)
+            .test_support()
+            .role(gpui_kit::Role::Button)
+            .cursor_pointer()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(move |_, window, cx| {
+                cx.stop_propagation();
+                unpin(window, cx);
+            });
+        Some(button.into_any_element())
     }
 
     fn time_or_status(&self, cx: &App) -> AnyElement {

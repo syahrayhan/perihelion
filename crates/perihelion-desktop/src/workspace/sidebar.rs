@@ -1196,6 +1196,7 @@ impl Workspace {
                     _ => !unseen && !self.resumes.contains_key(&thread.id),
                 },
             open_terminal: None,
+            unpin: None,
         }
     }
 
@@ -1241,6 +1242,12 @@ impl Workspace {
                         this.toggle_terminal(window, cx);
                     }
                 });
+            }));
+        }
+        if row.pinned {
+            let (owner, id) = (cx.entity().downgrade(), thread.id.clone());
+            row.unpin = Some(Rc::new(move |window, cx| {
+                let _ = owner.update(cx, |this, cx| this.request_toggle_pin(&id, window, cx));
             }));
         }
         let jump = jump.and_then(|number| self.jump_label(number, cx));
@@ -2212,5 +2219,28 @@ mod tests {
                 Some("Thread title cannot be empty")
             );
         });
+    }
+
+    #[gpui_kit::test]
+    fn the_pin_of_a_pinned_row_unpins_it(cx: &mut gpui_kit::TestAppContext) {
+        use super::super::shortcuts::tests::window_with_chats;
+        use gpui_kit::test::TestWindowExt as _;
+        let (owner, window, ids, _dirs) = window_with_chats(cx, &["One", "Two"]);
+        cx.update_window(window, |_, window, app| {
+            owner.update(app, |view, cx| {
+                view.settings.confirm_unpin = false;
+                view.toggle_pin(&ids[0], cx);
+                view.open_thread(&ids[1], window, cx);
+            });
+            window.render_frame(app);
+            let key = thread_key("pinned", &ids[0]);
+            window.click(format!("unpin-{key}"), app);
+            window.render_frame(app);
+            let view = owner.read(app);
+            assert!(view.settings.pinned_threads.is_empty());
+            // The row's own click, which opens the chat, did not happen.
+            assert_eq!(view.open.as_ref().unwrap().thread.id, ids[1]);
+        })
+        .unwrap();
     }
 }
