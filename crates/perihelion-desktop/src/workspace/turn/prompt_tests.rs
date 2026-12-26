@@ -412,6 +412,16 @@ fn a_steered_message_goes_whatever_the_stopped_agent_still_says(cx: &mut gpui_ki
         fake.wait(cx, |ws| fake.prompts().len() == 1 && fake.idle(ws));
         assert!(fake.prompts()[0].contains("do this instead"));
         fake.act(cx, |ws, _, _| assert!(!ws.queue.has(&fake.thread)));
+        // The chat says which one steered and which one never left.
+        fake.act(cx, |ws, _, _| {
+            use perihelion_engine::{Steer, Unsent, delivery_of};
+            let items = &ws.open.as_ref().unwrap().items;
+            let sent = items.iter().filter(|i| i.kind == ItemKind::UserMessage);
+            assert_eq!(
+                sent.map(delivery_of).collect::<Vec<_>>(),
+                [(None, Some(Unsent::Cancelled)), (Some(Steer::Queued), None)]
+            );
+        });
     }
 }
 
