@@ -71,7 +71,11 @@ fn status_line(task: &ScheduledTask, now: TimestampMs) -> String {
         Some(at) => format!("Next run {}", relative_due(at, now)),
         None => "Not scheduled".to_owned(),
     };
-    format!("{} · {next}", task.schedule.label())
+    let gate = match task.gate_script {
+        Some(_) => " · Gate script",
+        None => "",
+    };
+    format!("{} · {next}{gate}", task.schedule.label())
 }
 
 /// The run the row speaks for. A skip noted while a run is open must not
@@ -1204,6 +1208,11 @@ mod tests {
         assert_eq!(badge(&task), "Never run");
         task.enabled = false;
         assert_eq!(status_line(&task, 0), "Weekdays at 09:00 · Paused");
+        task.gate_script = Some("true".into());
+        assert_eq!(
+            status_line(&task, 0),
+            "Weekdays at 09:00 · Paused · Gate script"
+        );
     }
 
     #[gpui_kit::test]
