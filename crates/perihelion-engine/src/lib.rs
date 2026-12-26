@@ -169,6 +169,7 @@ mod stash;
 mod static_svg;
 mod subagents;
 mod task_clock;
+mod task_gate;
 mod task_results;
 mod text_generation;
 mod thread_groups;

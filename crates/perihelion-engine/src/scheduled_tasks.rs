@@ -134,6 +134,8 @@ pub struct ScheduledTask {
     /// The permission mode of its runs. Set when the user saves the task.
     pub runtime_mode: RuntimeMode,
     pub schedule: Schedule,
+    /// A command that has to exit 0 before a run by the clock goes.
+    pub gate_script: Option<String>,
     pub destination: TaskDestination,
     /// The one chat of the other destinations; the first run makes it.
     pub thread_id: Option<ThreadId>,
@@ -166,6 +168,7 @@ impl Default for ScheduledTask {
                 minute: 0,
                 weekdays: vec![1, 2, 3, 4, 5],
             },
+            gate_script: None,
             destination: TaskDestination::default(),
             thread_id: None,
             delivery: TaskDelivery::default(),
@@ -277,6 +280,10 @@ impl Engine {
         let invalid = |message: &str| Err(Error::Invalid(message.to_owned()));
         task.name = task.name.trim().to_owned();
         task.prompt = task.prompt.trim().to_owned();
+        task.gate_script = task
+            .gate_script
+            .map(|script| script.trim().to_owned())
+            .filter(|script| !script.is_empty());
         if task.name.is_empty() || task.prompt.is_empty() {
             return invalid("Add a name and a prompt.");
         }
@@ -356,6 +363,7 @@ impl Engine {
                     t.runtime_mode,
                     t.destination,
                     t.thread_id.clone(),
+                    t.gate_script.clone(),
                 )
             };
             let changed = goes(stored) != goes(&edited);

@@ -1449,3 +1449,71 @@ fn a_preview_is_checked_as_a_published_page_and_stored_nowhere() {
             .is_err()
     );
 }
+
+#[test]
+fn only_a_chat_in_full_access_gives_a_scheduled_task_a_gate_script() {
+    let setup = Setup::new();
+    let engine = &setup.fx.engine;
+    let mode = |mode| {
+        engine
+            .set_chat_runtime_mode(&setup.parent.id, mode)
+            .unwrap()
+    };
+    let ask = json!({
+        "prompt": "check the build",
+        "schedule": {"type": "interval", "everyMs": 3_600_000},
+        "gateScript": "true",
+    });
+    mode(RuntimeMode::Auto);
+    let error = setup.tool("schedule_task", ask.clone()).unwrap_err();
+    assert!(error.contains("Full access"), "{error}");
+    assert!(engine.scheduled_tasks().unwrap().is_empty());
+
+    mode(RuntimeMode::FullAccess);
+    let made = setup.tool("schedule_task", ask).unwrap();
+    assert_eq!(made["gateScript"], "true");
+    let id = made["scheduledTaskId"].clone();
+    // The chat and, by the user's hand, the task go narrower; the gate stays.
+    mode(RuntimeMode::ApprovalRequired);
+    let mut task = engine.scheduled_tasks().unwrap().remove(0);
+    task.runtime_mode = RuntimeMode::ApprovalRequired;
+    engine
+        .save_scheduled_task(task, &perihelion_engine::local_now())
+        .unwrap();
+    for change in [
+        json!({"scheduledTaskId": id, "title": "Other"}),
+        json!({"scheduledTaskId": id, "gateScript": ""}),
+        json!({"scheduledTaskId": id, "enabled": false, "prompt": "something else"}),
+    ] {
+        let error = setup.tool("schedule_task", change).unwrap_err();
+        assert!(error.contains("Full access"), "{error}");
+    }
+    let paused = setup
+        .tool(
+            "schedule_task",
+            json!({"scheduledTaskId": id, "enabled": false}),
+        )
+        .unwrap();
+    assert_eq!(paused["gateScript"], "true");
+    let error = setup
+        .tool(
+            "schedule_task",
+            json!({"scheduledTaskId": id, "enabled": true}),
+        )
+        .unwrap_err();
+    assert!(error.contains("Full access"), "{error}");
+
+    mode(RuntimeMode::FullAccess);
+    let mut task = engine.scheduled_tasks().unwrap().remove(0);
+    task.runtime_mode = RuntimeMode::FullAccess;
+    engine
+        .save_scheduled_task(task, &perihelion_engine::local_now())
+        .unwrap();
+    let cleared = setup
+        .tool(
+            "schedule_task",
+            json!({"scheduledTaskId": id, "gateScript": ""}),
+        )
+        .unwrap();
+    assert!(cleared["gateScript"].is_null());
+}

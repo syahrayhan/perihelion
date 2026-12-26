@@ -253,9 +253,13 @@ impl Workspace {
         cx.spawn_in(window, async move |this, cx| {
             let (dispatch, prepared) = cx
                 .background_spawn(async move {
-                    let prepared = engine.prepare_task_run(&dispatch).and_then(|run| {
+                    let prepared = engine.pass_task_gate(&dispatch).and_then(|passed| {
+                        if !passed {
+                            return Ok(None);
+                        }
+                        let run = engine.prepare_task_run(&dispatch)?;
                         let workdir = engine.workdir(&run.thread)?;
-                        Ok((run, workdir))
+                        Ok(Some((run, workdir)))
                     });
                     (dispatch, prepared)
                 })
@@ -263,7 +267,10 @@ impl Workspace {
             let _ = this.update_in(cx, |this, window, cx| {
                 this.reload_projects();
                 match prepared {
-                    Ok(prepared) => this.launch_task_run(dispatch, pick, prepared, window, cx),
+                    Ok(Some(prepared)) => {
+                        this.launch_task_run(dispatch, pick, prepared, window, cx)
+                    }
+                    Ok(None) => this.redraw_task_page(cx),
                     Err(error) => this.task_run_failed(&dispatch, &error.to_string(), cx),
                 }
                 cx.notify();
