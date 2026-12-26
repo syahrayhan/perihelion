@@ -15,7 +15,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     Anchor, AnyElement, App, Context, ImageSource, InteractiveElement as _, IntoElement as _,
-    ParentElement as _, StatefulInteractiveElement as _, Styled as _, div,
+    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
     prelude::FluentBuilder as _, px,
 };
 use perihelion_acp::app_release::AppRelease;
@@ -35,11 +35,12 @@ enum Click {
 }
 
 struct Pill {
-    label: &'static str,
+    label: SharedString,
     /// One line for each thing that is behind.
     lines: Vec<String>,
     click: Click,
     failed: bool,
+    busy: bool,
     /// The newer Perihelion, when it is behind.
     release: Option<AppRelease>,
 }
@@ -57,7 +58,7 @@ fn pill(updates: &Updates, settings: &AppSettings, accounts: &[ProviderAccount])
         .as_ref()
         .filter(|_| settings.check_app_updates);
     if agents.is_empty() && app.is_none() {
-        return None;
+        return succeeded_pill(updates);
     }
     let mut lines: Vec<String> = agents
         .iter()
@@ -96,13 +97,93 @@ fn pill(updates: &Updates, settings: &AppSettings, accounts: &[ProviderAccount])
     } else {
         Click::Show
     };
+    let failed = |a: &updates::Agent| matches!(a.run, Run::Failed(_));
+    let unchanged: Vec<_> = agents
+        .iter()
+        .filter(|(_, a)| matches!(&a.run, Run::Failed(f) if f.message == updates::STILL_OUTDATED))
+        .map(|(vendor, _)| *vendor)
+        .collect();
+    // An update that ran and changed nothing is told apart from one that failed.
+    let only_unchanged = !busy
+        && !unchanged.is_empty()
+        && agents.iter().filter(|(_, a)| failed(a)).count() == unchanged.len();
+    let (label, click) = match &unchanged[..] {
+        _ if busy => ("Updating…".into(), click),
+        [one] if only_unchanged => (
+            format!("{} still needs an update", provider_name(*one)).into(),
+            Click::Show,
+        ),
+        [_, _, ..] if only_unchanged => (
+            format!("{} providers still need updates", unchanged.len()).into(),
+            Click::Show,
+        ),
+        _ => ("Update".into(), click),
+    };
     Some(Pill {
-        label: if busy { "Updating…" } else { "Update" },
+        label,
         lines,
         click,
-        failed: agents.iter().any(|(_, a)| matches!(a.run, Run::Failed(_))),
+        failed: agents.iter().any(|(_, a)| failed(a)),
+        busy,
         release: app.cloned(),
     })
+}
+
+/// "Codex updated: v2.0.0", for the short while after it was.
+fn succeeded_pill(updates: &Updates) -> Option<Pill> {
+    let label: SharedString = match &updates.succeeded[..] {
+        [] => return None,
+        [(vendor, Some(version))] => {
+            format!("{} updated: v{version}", provider_name(*vendor)).into()
+        }
+        [(vendor, None)] => format!("{} updated", provider_name(*vendor)).into(),
+        many => format!("{} providers updated", many.len()).into(),
+    };
+    Some(Pill {
+        label,
+        lines: vec!["New chats use the new version.".into()],
+        click: Click::Show,
+        failed: false,
+        busy: false,
+        release: None,
+    })
+}
+
+/// What "Update" is about to do, and what it leaves alone and why.
+fn update_question(
+    updates: &Updates,
+    settings: &AppSettings,
+    accounts: &[ProviderAccount],
+) -> (String, Vec<String>, Vec<String>) {
+    let (mut updating, mut skipped) = (Vec::new(), Vec::new());
+    for vendor in updates::VENDORS {
+        let Some(agent) = updates.agent(vendor).filter(|agent| agent.behind()) else {
+            continue;
+        };
+        let name = provider_name(vendor);
+        if updates::overridden(settings, vendor) {
+            skipped.push(format!("{name}: uses a program you chose"));
+        } else if updates::unused(settings, vendor, accounts) {
+            skipped.push(format!("{name}: turned off"));
+        } else if agent.updatable() {
+            updating.push(name.to_owned());
+        } else {
+            skipped.push(format!("{name}: update it yourself"));
+        }
+    }
+    if let Some(release) = &updates.app.release
+        && settings.check_app_updates
+    {
+        skipped.push(format!(
+            "Perihelion {}: download it from GitHub",
+            release.version
+        ));
+    }
+    let count = match updating.len() {
+        1 => "1 provider update".to_owned(),
+        count => format!("{count} provider updates"),
+    };
+    (count, updating, skipped)
 }
 
 /// What is behind, and what the newer Perihelion says it changes.
@@ -168,6 +249,38 @@ impl Workspace {
         });
     }
 
+    /// Asks before every agent that is behind is updated, as T3 Code does.
+    fn ask_update_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let updates = updates::shared(&self.engine, cx);
+        let accounts: Vec<_> = self
+            .agents
+            .iter()
+            .filter_map(|agent| agent.account.clone())
+            .collect();
+        let (count, updating, skipped) =
+            update_question(updates.read(cx), &self.settings, &accounts);
+        let mut said = format!("{count}: {}.", updating.join(", "));
+        if !skipped.is_empty() {
+            said = format!(
+                "{said}\n\n{} skipped\n{}",
+                skipped.len(),
+                skipped.join("\n")
+            );
+        }
+        crate::dialogs::alert(window, cx, move |alert, _, _| {
+            let updates = updates.clone();
+            alert
+                .title("Update 1 machine?")
+                .description(said.clone())
+                .ok_text("Update")
+                .confirm()
+                .on_ok(move |_, _, cx| {
+                    updates.update(cx, |updates, cx| updates.update_all(cx));
+                    true
+                })
+        });
+    }
+
     pub(super) fn update_button(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let updates = updates::shared(&self.engine, cx);
         let accounts: Vec<_> = self
@@ -183,7 +296,7 @@ impl Workspace {
         let notes = release.filter(|release| !release.notes.is_empty());
         let button = Button::new("sidebar-update")
             .small()
-            .label(pill.label)
+            .label(pill.label.clone())
             .accessibility_label(format!("{} {}", pill.label, pill.lines.join(", ")))
             .when(notes.is_none(), |button| button.tooltip(summary));
         let button = if pill.failed {
@@ -192,9 +305,7 @@ impl Workspace {
             button.primary()
         };
         let button = button.on_click(cx.listener(move |this, _, window, cx| match click {
-            Click::UpdateAll => {
-                updates::shared(&this.engine, cx).update(cx, |updates, cx| updates.update_all(cx))
-            }
+            Click::UpdateAll => this.ask_update_all(window, cx),
             Click::Download => {
                 if let Some(page) = &page {
                     cx.open_url(page);
@@ -218,7 +329,7 @@ impl Workspace {
                 .ml_auto()
                 .gap_1()
                 .items_center()
-                .children((pill.label != "Update").then(|| Spinner::new().xsmall()))
+                .children(pill.busy.then(|| Spinner::new().xsmall()))
                 .child(button)
                 .into_any_element(),
         )
@@ -251,6 +362,12 @@ mod tests {
             let shown = pill(this, &AppSettings::default(), &[]).expect("behind");
             assert_eq!(shown.click, Click::UpdateAll);
             assert_eq!(shown.lines, ["Codex 1.0.0 → 2.0.0"]);
+            let (count, updating, skipped) = update_question(this, &AppSettings::default(), &[]);
+            assert_eq!(
+                (count.as_str(), updating),
+                ("1 provider update", vec!["Codex".into()])
+            );
+            assert!(skipped.is_empty());
             this.update_all(cx);
             assert_eq!(
                 pill(this, &AppSettings::default(), &[])
@@ -269,6 +386,14 @@ mod tests {
             works.store(true, std::sync::atomic::Ordering::SeqCst);
             this.update_all(cx);
         });
+        cx.run_until_parked();
+        updates.update(cx, |this, _| {
+            let shown = pill(this, &AppSettings::default(), &[]).expect("done");
+            assert_eq!(shown.label, "Codex updated: v2.0.0");
+        });
+        // It goes away by itself.
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(4));
         cx.run_until_parked();
         updates.read_with(cx, |this, _| {
             assert!(pill(this, &AppSettings::default(), &[]).is_none())
@@ -409,5 +534,27 @@ mod tests {
         updates.update(cx, |this, cx| this.update_by_itself(day, cx));
         cx.run_until_parked();
         assert_eq!(ran.lock().expect("ran").len(), 1);
+    }
+
+    #[gpui_kit::test]
+    fn an_update_that_changed_nothing_says_so(cx: &mut TestAppContext) {
+        let data = tempfile::tempdir().expect("tempdir");
+        let engine = perihelion_engine::Engine::open(data.path()).expect("engine");
+        let updates = cx.update(|cx| updates::shared(&engine, cx));
+        let mut tools = fake(Arc::new(AtomicBool::new(true)), Arc::default());
+        // It reports success and leaves the version where it was.
+        tools.install = Arc::new(|_, _, _, _| Ok(()));
+        updates.update(cx, |this, cx| {
+            this.tools = tools;
+            this.check(Vendor::Codex, true, cx);
+        });
+        cx.run_until_parked();
+        updates.update(cx, |this, cx| this.update_all(cx));
+        cx.run_until_parked();
+        updates.read_with(cx, |this, _| {
+            let shown = pill(this, &AppSettings::default(), &[]).expect("behind");
+            assert_eq!(shown.label, "Codex still needs an update");
+            assert_eq!(shown.click, Click::Show);
+        });
     }
 }
