@@ -2,6 +2,7 @@
 //! native Mermaid diagrams, extracted document text (macOS), bounded tables,
 //! and static notebooks. The owner handles the preview’s events.
 
+mod database;
 mod font;
 pub(crate) mod offline_html;
 mod package;
@@ -27,7 +28,7 @@ use crate::menus::{self, Entry};
 use crate::{mermaid, motion::Button};
 use std::collections::HashSet;
 use std::fs::File;
-use std::io::Read as _;
+use std::io::{Read as _, Seek as _};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
@@ -76,6 +77,7 @@ pub enum PreviewKind {
     Table,
     Spreadsheet,
     Presentation,
+    Sqlite,
     Notebook,
     Svg,
     Archive,
@@ -100,6 +102,7 @@ pub fn detect_preview_kind(path: &Path) -> PreviewKind {
         "csv" | "tsv" => PreviewKind::Table,
         "xlsx" | "ods" => PreviewKind::Spreadsheet,
         "pptx" | "odp" => PreviewKind::Presentation,
+        "sqlite" | "sqlite3" | "db" => PreviewKind::Sqlite,
         "ipynb" => PreviewKind::Notebook,
         "svg" => PreviewKind::Svg,
         "zip" => PreviewKind::Archive,
@@ -170,6 +173,7 @@ enum Content {
     Table(rich_data::Table),
     Sheets(spreadsheet::Book),
     Slides(slides::Deck),
+    Database(database::Database),
     Notebook(rich_data::Notebook),
     Archive(zip_directory::Archive),
     Font(font::Font),
@@ -683,6 +687,7 @@ impl PreviewView {
             | Content::Table(_)
             | Content::Sheets(_)
             | Content::Slides(_)
+            | Content::Database(_)
             | Content::Notebook(_)
             | Content::Archive(_)
             | Content::Font(_)
@@ -698,6 +703,7 @@ impl PreviewView {
                 | Content::Table(_)
                 | Content::Sheets(_)
                 | Content::Slides(_)
+                | Content::Database(_)
                 | Content::Notebook(_)
                 | Content::Archive(_)
                 | Content::Code(_)
@@ -758,6 +764,9 @@ impl PreviewView {
             }
             Content::Sheets(book) => parts.push(format!("{} sheets", book.sheets.len())),
             Content::Slides(deck) => parts.push(format!("{} slides", deck.slides.len())),
+            Content::Database(database) => {
+                parts.push(format!("{} tables", database.tables.len()));
+            }
             Content::Notebook(notebook) => parts.push(format!("{} cells", notebook.total_cells)),
             Content::Archive(archive) => parts.push(format!("{} entries", archive.total)),
             Content::Html(_)
@@ -894,6 +903,7 @@ impl PreviewView {
             Content::Table(table) => rich_data::render_table(table, palette, mono, cx),
             Content::Sheets(book) => self.render_sheets(book, palette, mono, cx),
             Content::Slides(deck) => slides::render(deck, palette, cx),
+            Content::Database(database) => self.render_database(database, palette, mono, cx),
             Content::Notebook(notebook) => rich_data::render_notebook(notebook, palette, mono, cx),
             Content::Font(font) => font::render(font, palette),
             Content::Locked { wrong, .. } => self.render_locked(*wrong, palette, cx),
@@ -1437,6 +1447,7 @@ fn load_bound(
         PreviewKind::Presentation => {
             slides::load(file, extension(name) == "odp").map(Content::Slides)
         }
+        PreviewKind::Sqlite => load_database(file),
         PreviewKind::Notebook => rich_data::load_notebook_from(file).map(Content::Notebook),
         PreviewKind::Svg => static_svg::load(file).map(|(image, dims)| Content::Image {
             image,
@@ -1449,6 +1460,21 @@ fn load_bound(
             read_text(file).map(|(text, cut)| Content::Code(text_body(&text, cut)))
         }
         _ => Err("This file type needs a separate viewer.".into()),
+    }
+}
+
+/// A `.db` file that is no SQLite database is shown as any other file.
+fn load_database(mut file: File) -> Result<Content, String> {
+    let mut head = Vec::new();
+    (&file)
+        .take(database::MAGIC.len() as u64)
+        .read_to_end(&mut head)
+        .and_then(|_| file.rewind())
+        .map_err(|error| error.to_string())?;
+    if head == database::MAGIC {
+        database::load(file).map(Content::Database)
+    } else {
+        read_text(file).map(|(text, cut)| Content::Code(text_body(&text, cut)))
     }
 }
 
@@ -2481,6 +2507,9 @@ mod tests {
         assert_eq!(kind("a.ods"), PreviewKind::Spreadsheet);
         assert_eq!(kind("a.pptx"), PreviewKind::Presentation);
         assert_eq!(kind("a.ODP"), PreviewKind::Presentation);
+        for name in ["a.sqlite", "a.sqlite3", "a.DB"] {
+            assert_eq!(kind(name), PreviewKind::Sqlite, "{name}");
+        }
         assert_eq!(kind("image.SVG"), PreviewKind::Svg);
         assert_eq!(kind("a.zip"), PreviewKind::Archive);
         for name in ["main.rs", "Makefile", ".gitignore", "a.tar.gz"] {

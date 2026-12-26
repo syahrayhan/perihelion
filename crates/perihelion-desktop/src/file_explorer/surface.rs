@@ -82,6 +82,10 @@ impl FileExplorerView {
         let prefs = &self.chrome.prefs;
         match detect_preview_kind(Path::new(rel)) {
             PreviewKind::Code => Look::Source,
+            // A `.db` of plain text is a source file like any other.
+            PreviewKind::Sqlite if matches!(self.preview, Some(Preview::Text { .. })) => {
+                Look::Source
+            }
             PreviewKind::Markdown => Look::Either {
                 drawn: prefs.render_markdown,
             },
