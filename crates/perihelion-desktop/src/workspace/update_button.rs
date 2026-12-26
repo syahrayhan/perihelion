@@ -3,8 +3,13 @@
 
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
-    ActiveTheme as _, IconName, Sizable as _, StyledExt as _, button::ButtonVariants as _, h_flex,
-    hover_card::HoverCard, spinner::Spinner, text::TextView, v_flex,
+    ActiveTheme as _, IconName, Sizable as _, StyledExt as _,
+    button::ButtonVariants as _,
+    h_flex,
+    hover_card::HoverCard,
+    spinner::Spinner,
+    text::{MarkdownExtensions, TextView},
+    v_flex,
 };
 use gpui_kit::{
     Anchor, AnyElement, App, Context, InteractiveElement as _, IntoElement as _,
@@ -123,6 +128,8 @@ fn release_card(lines: &[String], release: &AppRelease, cx: &App) -> AnyElement 
                 .text_xs()
                 .child(
                     TextView::markdown("sidebar-update-markdown", release.notes.clone())
+                        // What a release says is not ours: its HTML is text, and loads nothing.
+                        .markdown_extensions(MarkdownExtensions::default().raw_html(false))
                         .on_link_click(|url, _, _, cx| {
                             if let Err(reason) = crate::links::open_url(url, cx) {
                                 log::warn!("release notes link: {reason}");

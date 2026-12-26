@@ -4,6 +4,10 @@
 //! updates, so the user downloads from the release page. Install in place once
 //! releases are signed and can be verified here.
 
+use std::panic::{AssertUnwindSafe, catch_unwind};
+
+use markdown::ParseOptions;
+use markdown::mdast::Node;
 use semver::Version;
 
 use crate::provider_release::fetch_https;
@@ -21,33 +25,83 @@ pub struct AppRelease {
 /// Characters kept of one release's notes.
 const NOTES_LIMIT: usize = 6_000;
 
-/// A release's text made safe to draw: no pictures, no HTML, and not without end.
+/// A release's text for drawing: not without end, and with no Markdown picture, which would
+/// be fetched. Raw HTML stays as written: the view shows it as text and loads nothing from it.
+/// Code and addresses are not touched.
 fn plain_notes(body: &str) -> String {
-    let mut text = String::with_capacity(body.len().min(NOTES_LIMIT));
-    let mut rest = body;
-    while let Some(at) = rest.find('<') {
-        text.push_str(&rest[..at]);
-        let after = &rest[at + 1..];
-        let tag = after.starts_with(|c: char| c.is_ascii_alphabetic() || c == '/' || c == '!');
-        rest = match after.find('>').filter(|_| tag) {
-            Some(end) => &after[end + 1..],
-            // Not a tag to drop; kept as the character it is.
-            None => {
-                text.push_str("&lt;");
-                after
+    // Before anything is looked for: dropping `\r` later could join `!` and `[`.
+    let body = body.replace('\r', "");
+    let body = body.trim();
+    let mut text = match body.char_indices().nth(NOTES_LIMIT) {
+        Some((end, _)) => format!("{}…", &body[..end]),
+        None => body.to_owned(),
+    };
+    // Comments are not for the reader.
+    let Some(mut comments) = spans(
+        &text,
+        ParseOptions::gfm(),
+        |node| matches!(node, Node::Html(html) if html.value.starts_with("<!--") && html.value.ends_with("-->")),
+    ) else {
+        return String::new();
+    };
+    while let Some((start, end)) = comments.pop() {
+        text.replace_range(start..end, "");
+    }
+    // A picture becomes its link. Taking one `!` can uncover another, so until none is left.
+    loop {
+        let mut marks = Vec::new();
+        // The view reads math, and may read as Markdown again what it took for math.
+        for math in [false, true] {
+            let mut options = ParseOptions::gfm();
+            options.constructs.html_flow = false;
+            options.constructs.html_text = false;
+            options.constructs.math_flow = math;
+            options.constructs.math_text = math;
+            let Some(found) = spans(&text, options, |node| {
+                matches!(node, Node::Image(_) | Node::ImageReference(_))
+            }) else {
+                return String::new();
+            };
+            marks.extend(found.into_iter().map(|(start, _)| start));
+        }
+        marks.sort_unstable();
+        marks.dedup();
+        if marks.is_empty() {
+            return text.trim().to_owned();
+        }
+        for &at in marks.iter().rev() {
+            // The whole run of `!`, so a long one takes one pass.
+            let from = text[..at].trim_end_matches('!').len();
+            if !text[at..].starts_with('!') {
+                return String::new();
             }
-        };
+            text.replace_range(from..=at, "");
+        }
     }
-    text.push_str(rest);
-    // `![alt](address)` becomes a link, which loads nothing by itself.
-    while text.contains("![") {
-        text = text.replace("![", "[");
+}
+
+/// Where in `text` the parts that are `wanted` stand, in order. `None` when it cannot be read.
+fn spans(
+    text: &str,
+    options: ParseOptions,
+    wanted: fn(&Node) -> bool,
+) -> Option<Vec<(usize, usize)>> {
+    // The parser has panicked on odd input before; such notes are not shown.
+    let tree = catch_unwind(AssertUnwindSafe(|| markdown::to_mdast(text, &options).ok()))
+        .ok()
+        .flatten()?;
+    let mut found = Vec::new();
+    let mut left = vec![&tree];
+    while let Some(node) = left.pop() {
+        if wanted(node)
+            && let Some(position) = node.position()
+        {
+            found.push((position.start.offset, position.end.offset));
+        }
+        left.extend(node.children().into_iter().flatten());
     }
-    let text = text.replace('\r', "");
-    match text.trim().char_indices().nth(NOTES_LIMIT) {
-        Some((end, _)) => format!("{}…", &text.trim()[..end]),
-        None => text.trim().to_owned(),
-    }
+    found.sort_unstable();
+    Some(found)
 }
 
 /// Room for a hundred releases with their files.
@@ -149,15 +203,45 @@ pub fn check_app(
 mod tests {
     use super::*;
 
+    /// Whether the view, with raw HTML off, would fetch a picture.
+    fn has_picture(text: &str) -> bool {
+        [false, true].into_iter().any(|math| {
+            let mut options = ParseOptions::gfm();
+            options.constructs.html_flow = false;
+            options.constructs.html_text = false;
+            options.constructs.math_flow = math;
+            options.constructs.math_text = math;
+            !spans(text, options, |node| {
+                matches!(node, Node::Image(_) | Node::ImageReference(_))
+            })
+            .unwrap()
+            .is_empty()
+        })
+    }
+
     #[test]
     fn release_notes_load_nothing_and_stay_short() {
-        let notes = plain_notes(
-            "## New\r\n<img src=\"https://a.example/p.png\">![shot](https://a.example/s.png)\n\
-             !![x](y) <<b>img src=z> a < b <!-- c --> <details><summary>More</summary></details>",
-        );
-        assert!(!notes.contains("![") && !notes.contains('<'), "{notes}");
-        assert!(notes.starts_with("## New\n[shot](https://a.example/s.png)"));
-        assert!(notes.contains("a &lt; b") && notes.contains("More"));
+        for body in [
+            "![shot](https://a.example/s.png)",
+            "!\r[x](https://t.example/p.png)",
+            "!!![x](y) and ![![a](b)](c)",
+            "![a][r]\n\n[r]: https://a.example/s.png",
+            "$![a](b)$",
+            "<!-- c -->![a](b)",
+            "!<!-- c -->[a](b)",
+            "`![a](b)` ![c](d)",
+            "<b> ![a](b) </b>",
+        ] {
+            let notes = plain_notes(body);
+            assert!(
+                !notes.is_empty() && !has_picture(&notes),
+                "{body:?} {notes:?}"
+            );
+        }
+        let kept = "## New\nSee <https://a.example/x> and `Vec<String>`, `vec![1]`.\n\n\
+                    ```\n![not](a.picture) <img>\n```\n\n<details>More</details>";
+        assert_eq!(plain_notes(kept), kept);
+        assert_eq!(plain_notes("<!-- made by a tool -->\r\nFixes"), "Fixes");
         assert_eq!(
             plain_notes(&"é".repeat(9_000)).chars().count(),
             NOTES_LIMIT + 1
