@@ -106,6 +106,7 @@ mod mcp_tools;
 mod memory;
 mod mentionable;
 mod merged;
+mod model_options;
 mod multitask;
 mod open_vsx;
 mod opencode_rules;
@@ -172,6 +173,7 @@ mod stash;
 mod static_svg;
 mod subagents;
 mod task_clock;
+mod task_gate;
 mod task_results;
 mod text_generation;
 mod thread_groups;
@@ -306,7 +308,9 @@ pub use browser_profiles::{
     MAX_BROWSER_PROFILES, profile_store_id,
 };
 pub use chat_tools::MergedFork;
-pub use check::{CHECK_TIMEOUT, CheckOutcome, CheckProblem, Severity, run_check_script};
+pub use check::{
+    CHECK_TIMEOUT, CheckOutcome, CheckProblem, Severity, end_scripts, run_check_script,
+};
 pub use ci_fix::{CiFix, CiWatch, MAX_CI_FIX_ATTEMPTS, ci_fix_prompt, issue_prompt};
 pub use cleanup::{
     CleanupCandidate, CleanupEntry, CleanupOutcome, CleanupPlan, CleanupReport, CleanupRules,
@@ -386,6 +390,7 @@ pub use mcp_server::{MCP_SERVER_ARG, MCP_SERVER_NAME, serve_mcp, serve_mcp_as};
 pub use memory::{ContextPreamble, UsedMemory};
 pub use mentionable::{rank_chats, rank_models, rank_projects, rank_pulls};
 pub use merged::MergedCleanup;
+pub use model_options::{ModelChoice, ModelOption, model_options_problem, takes_model_options};
 pub use multitask::{
     MAX_SUBTASKS, MIN_SUBTASKS, SUBTASKS_FENCE, Subtask, multitask_goal, multitask_prompt,
     parse_subtasks, subtask_prompt,

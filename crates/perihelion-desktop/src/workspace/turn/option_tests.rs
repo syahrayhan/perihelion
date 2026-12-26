@@ -178,6 +178,47 @@ fn a_saved_mode_option_is_never_sent(cx: &mut gpui_kit::TestAppContext) {
     assert_eq!(set, ["model=m2", "fast=on"]);
 }
 
+/// The options the user declared for a model stand in for the agent's, and a
+/// value it doesn't list is still sent.
+#[gpui_kit::test]
+fn a_declared_option_of_a_custom_model_is_offered_and_sent(cx: &mut gpui_kit::TestAppContext) {
+    use perihelion_engine::{ModelChoice, ModelOption};
+    let fake = Fake::with_agent(cx, AGENT);
+    fake.how("m1");
+    let choice = |value: &str| ModelChoice {
+        value: value.into(),
+        label: value.into(),
+    };
+    let option = ModelOption {
+        id: "effort".into(),
+        label: "Depth".into(),
+        choices: vec![choice("low"), choice("ultra")],
+        default: Some("ultra".into()),
+    };
+    let scope = fake.choice.provider_scope();
+    fake.act(cx, |ws, _, _| {
+        let saved = ws.engine.set_instance(&scope, |i| {
+            i.model_options.insert("m2".into(), vec![option]);
+        });
+        ws.settings = saved.unwrap();
+        ws.agent_ix = ws
+            .agents
+            .iter()
+            .position(|a| a.provider == fake.choice.provider)
+            .unwrap();
+        ws.selected_model = Some("m2".into());
+        let shown = ws.option_specs();
+        assert_eq!(shown.len(), 1);
+        assert_eq!(
+            (shown[0].label.as_str(), shown[0].current.as_str()),
+            ("Depth", "ultra")
+        );
+    });
+    launch(&fake, cx, InteractionMode::Default, "m2", &[], "go");
+    fake.wait(cx, |ws| fake.prompts().len() == 1 && fake.idle(ws));
+    assert_eq!(picked(&fake), ["model=m2", "effort=ultra"]);
+}
+
 #[gpui_kit::test]
 fn the_backend_goes_first_and_decides_the_rest(cx: &mut gpui_kit::TestAppContext) {
     let (fake, set) = sent(cx, "m1", "b1", &[("fast", "on"), ("provider", "b")]);

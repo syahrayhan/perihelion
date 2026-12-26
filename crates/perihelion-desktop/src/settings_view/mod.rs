@@ -28,6 +28,7 @@ mod palette;
 pub use palette::SettingKey;
 pub(crate) use palette::setting_entries;
 mod contrast;
+mod model_options;
 mod panel_animations;
 mod portable;
 mod portable_interface;

@@ -292,6 +292,7 @@ fn all() -> Vec<Value> {
                 "bindToCurrentThread": {"type": "boolean", "description": "Post here, else new chat per run. Unset: true in own project; updates keep it."},
                 "freshSession": {"type": "boolean", "description": "Runs share one chat, each in a fresh session."},
                 "sendMode": {"type": "string", "enum": ["queue", "auto"]},
+                "gateScript": {"type": "string", "description": "Full access only. Shell command before each timed run; it starts only on exit 0. Empty removes it."},
                 "clientRequestId": request_id(),
             }),
             &[],

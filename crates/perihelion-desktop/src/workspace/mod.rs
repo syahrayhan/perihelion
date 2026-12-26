@@ -76,7 +76,7 @@ pub(crate) use shortcuts::{
     NextThread, OpenBranchMenu, OpenUsage, OpenWorkspaceMenu, PopOutThread, PreviousThread,
     PreviousWorktree, ReopenClosedPanel, StopTurn, UndoThreadAction,
 };
-pub(crate) use turn::kept_models;
+pub(crate) use turn::{kept_models, kept_tuning_options};
 pub(crate) use util::{age, favorite_key, local_clock, short_path};
 
 gpui_kit::actions!(
@@ -230,6 +230,8 @@ struct Live {
     model: Option<String>,
     /// Option values to apply as soon as the session starts.
     options: Vec<(String, String)>,
+    /// The values the user declared for the model, sent although not listed.
+    declared: Vec<(String, String)>,
     /// What the prompt waits for before the picks are in, see `turn/picks.rs`.
     picking: Option<turn::Picking>,
 }
