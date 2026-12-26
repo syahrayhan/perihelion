@@ -4,6 +4,7 @@
 //! typed (see [`perihelion_engine::palette_search`]), then full-text matches from
 //! chats and memories via [`Engine::search`].
 
+mod browse;
 mod catalog;
 mod files;
 mod view;
@@ -23,11 +24,19 @@ use perihelion_engine::palette_search::{
     Query, SearchMatch, rank_groups, score_terms, score_thread,
 };
 
+use browse::Browse;
 use catalog::{Catalog, Item, List, Row, Run};
 use files::FileSearch;
 pub use files::SearchMode;
 
 use crate::settings_view::SettingKey;
+
+/// Adds the typed folder over a highlighted one.
+const ADD_FOLDER_KEYS: &str = if cfg!(target_os = "macos") {
+    "cmd-enter"
+} else {
+    "ctrl-enter"
+};
 
 const PALETTE_CONTEXT: &str = "PerihelionCommandPalette";
 /// The card's size at most, as T3 Code's.
@@ -44,9 +53,17 @@ pub(crate) fn init(cx: &mut App) {
     // Mask the normal Input actions in this scope so the raw handlers can see
     // key repeats and key releases. Editing shortcuts keep their usual bindings.
     cx.bind_keys(
-        ["up", "down", "enter", "escape", "tab", "shift-tab"]
-            .into_iter()
-            .map(|key| KeyBinding::new(key, NoAction, Some("PerihelionCommandPalette > Input"))),
+        [
+            "up",
+            "down",
+            "enter",
+            ADD_FOLDER_KEYS,
+            "escape",
+            "tab",
+            "shift-tab",
+        ]
+        .into_iter()
+        .map(|key| KeyBinding::new(key, NoAction, Some("PerihelionCommandPalette > Input"))),
     );
 }
 
@@ -99,6 +116,12 @@ pub enum PaletteEvent {
     NewChat,
     NewChatIn(ProjectId),
     AddProjectFrom(AddSource),
+    /// A typed path to add as a project, made when it is not there.
+    AddFolder(PathBuf),
+    /// Asks for a pull request or issue to link to the chat.
+    LinkItem(ThreadId),
+    /// The chat's linked pull requests and issues.
+    ShowLinked(ThreadId),
     PublishRepository,
     NewScratchChat,
     /// A chat in which an agent looks into a problem with the app.
@@ -227,6 +250,8 @@ pub struct CommandPaletteView {
     former: String,
     /// "Go to file" or the content search, when one of them is open.
     search: Option<FileSearch>,
+    /// The folder a typed path lists.
+    browse: Option<Browse>,
     /// What is on screen; Enter acts on exactly these.
     groups: Vec<Group>,
     search_state: SearchState,
@@ -295,6 +320,7 @@ impl CommandPaletteView {
             list: None,
             former: String::new(),
             search: None,
+            browse: None,
             groups: Vec::new(),
             search_state: SearchState::default(),
             selected: 0,
@@ -350,7 +376,9 @@ impl CommandPaletteView {
             shown.extend(late);
             self.groups = shown;
         }
-        self.selected = self.selected.min(self.row_count().saturating_sub(1));
+        if self.selected != browse::NONE {
+            self.selected = self.selected.min(self.row_count().saturating_sub(1));
+        }
         cx.notify();
     }
 
@@ -429,6 +457,10 @@ impl CommandPaletteView {
         if self.search.is_some() {
             return self.rebuild_search(&typed, cx);
         }
+        if let Some(path) = self.folder_path(cx) {
+            return self.rebuild_browse(&path, cx);
+        }
+        self.browse = None;
         let actions_only = self.actions_only(cx);
         let typed = if actions_only {
             &typed.trim_start()[1..]
@@ -577,6 +609,13 @@ impl CommandPaletteView {
             cx.notify();
             return;
         }
+        if self.folder_path(cx).is_some() {
+            self.selected = browse::NONE;
+            self.search_state = SearchState::Ready;
+            self._search_task = Task::ready(());
+            cx.notify();
+            return;
+        }
         let revision = self.search_revision;
         let text = self.query.read(cx).value().trim().to_string();
         if self.list.is_some() || text.starts_with('>') || text.chars().take(2).count() < 2 {
@@ -694,7 +733,10 @@ impl CommandPaletteView {
         if count == 0 {
             return;
         }
-        self.selected = if down {
+        // With no row highlighted, the first key takes the end it points from.
+        self.selected = if self.selected >= count {
+            if down { 0 } else { count - 1 }
+        } else if down {
             (self.selected + 1) % count
         } else {
             self.selected.checked_sub(1).unwrap_or(count - 1)
@@ -730,6 +772,7 @@ impl CommandPaletteView {
             Run::Emit(event @ PaletteEvent::PinProject(..)) => return cx.emit(event),
             Run::Open(list) => return self.open_list(list, window, cx),
             Run::Search(mode) => return self.show_search(mode, window, cx),
+            Run::Browse(path) => return self.browse_to(path, window, cx),
             Run::Emit(event) => event,
             Run::Link(url) => {
                 cx.open_url(&url);
@@ -975,6 +1018,155 @@ mod tests {
         // The chats are read in the background.
         cx.run_until_parked();
         (view.unwrap(), handle.into(), events, [data, folder])
+    }
+
+    #[gpui_kit::test]
+    fn a_typed_path_lists_folders_tabs_into_one_and_adds_it(cx: &mut TestAppContext) {
+        let tree = tempfile::tempdir().unwrap();
+        std::fs::create_dir(tree.path().join("apps")).unwrap();
+        std::fs::create_dir(tree.path().join("docs")).unwrap();
+        let (palette, window, events, _keep) = opened(cx);
+        let root = tree.path().to_str().unwrap().to_owned();
+        typed(cx, window, &format!("{root}/"));
+        cx.run_until_parked();
+        palette.read_with(cx, |palette, _| {
+            assert_eq!(headings(palette)[0].0, "Directories");
+            let labels = labels(palette);
+            assert_eq!(labels[..3], ["..", "apps", "docs"].map(str::to_string));
+        });
+        typed(cx, window, "ap");
+        cx.run_until_parked();
+        pressed(cx, window, "tab");
+        cx.run_until_parked();
+        palette.read_with(cx, |palette, cx| {
+            assert_eq!(palette.typed(cx), format!("{root}/apps/"));
+        });
+        typed(cx, window, "new");
+        cx.run_until_parked();
+        palette.read_with(cx, |palette, cx| {
+            assert_eq!(
+                palette.browse_status(cx).as_deref(),
+                Some("Press Enter to create this folder and add it as a project.")
+            );
+        });
+        enter(cx, window, true);
+        enter(cx, window, false);
+        cx.run_until_parked();
+        let folder = tree.path().join("apps/new");
+        assert!(matches!(
+            events.borrow().as_slice(),
+            [PaletteEvent::AddFolder(added)] if *added == folder
+        ));
+    }
+
+    #[gpui_kit::test]
+    fn a_folder_typed_in_another_case_is_said_to_be_made_only_when_it_is_not_there(
+        cx: &mut TestAppContext,
+    ) {
+        let tree = tempfile::tempdir().unwrap();
+        std::fs::create_dir(tree.path().join("Code")).unwrap();
+        let (palette, window, _events, _keep) = opened(cx);
+        typed(cx, window, &format!("{}/code", tree.path().display()));
+        cx.run_until_parked();
+        // A disk that ignores case has it already.
+        let there = tree.path().join("code").exists();
+        palette.read_with(cx, |palette, cx| {
+            let typed = palette.typed(cx);
+            assert_eq!(palette.makes_folder(&typed), !there);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn enter_waits_for_the_folders_before_it_adds_one(cx: &mut TestAppContext) {
+        let tree = tempfile::tempdir().unwrap();
+        let (_palette, window, events, _keep) = opened(cx);
+        let path = format!("{}/new", tree.path().display());
+        // Nothing in the background has run yet.
+        cx.update_window(window, |_, window, app| {
+            window.render_frame(app);
+            window.input(&path, app);
+        })
+        .unwrap();
+        enter(cx, window, true);
+        enter(cx, window, false);
+        cx.update_window(window, |_, window, app| {
+            window.render_frame(app);
+            window.press(super::ADD_FOLDER_KEYS, app);
+        })
+        .unwrap();
+        assert!(events.borrow().is_empty());
+        cx.run_until_parked();
+        enter(cx, window, true);
+        enter(cx, window, false);
+        cx.run_until_parked();
+        assert!(matches!(
+            events.borrow().as_slice(),
+            [PaletteEvent::AddFolder(_)]
+        ));
+    }
+
+    #[gpui_kit::test]
+    fn the_secondary_enter_adds_the_typed_folder_over_a_highlighted_one(cx: &mut TestAppContext) {
+        let tree = tempfile::tempdir().unwrap();
+        std::fs::create_dir(tree.path().join("apps")).unwrap();
+        let (palette, window, events, _keep) = opened(cx);
+        typed(cx, window, &format!("{}/", tree.path().display()));
+        cx.run_until_parked();
+        pressed(cx, window, "down");
+        pressed(cx, window, "down");
+        palette.read_with(cx, |palette, _| {
+            assert_eq!(
+                palette.row(palette.selected).map(Row::label).as_deref(),
+                Some("apps")
+            );
+        });
+        pressed(cx, window, super::ADD_FOLDER_KEYS);
+        cx.run_until_parked();
+        assert!(matches!(
+            events.borrow().as_slice(),
+            [PaletteEvent::AddFolder(added)] if *added == tree.path()
+        ));
+    }
+
+    #[gpui_kit::test]
+    fn the_open_chat_s_links_and_outside_apps_are_offered(cx: &mut TestAppContext) {
+        let (_keep, window, _, dirs) = opened(cx);
+        for args in [
+            &["init", "-q"][..],
+            &["remote", "add", "origin", "git@github.com:o/r.git"],
+        ] {
+            let done = std::process::Command::new("git")
+                .args(args)
+                .current_dir(dirs[1].path())
+                .status()
+                .unwrap();
+            assert!(done.success());
+        }
+        cx.run_until_parked();
+        let engine = Engine::open(dirs[0].path()).unwrap();
+        let project = engine.projects().unwrap()[0].id.clone();
+        let thread = engine.threads(&project).unwrap()[0].id.clone();
+        let offered = |cx: &mut TestAppContext| {
+            let context = PaletteContext {
+                project: Some(project.clone()),
+                thread: Some(thread.clone()),
+                ..Default::default()
+            };
+            cx.update_window(window, |_, _, app| {
+                Catalog::load(&engine, &context, Default::default(), app)
+                    .actions
+                    .iter()
+                    .map(|item| item.row.title.to_string())
+                    .collect::<Vec<_>>()
+            })
+            .unwrap()
+        };
+        let before = offered(cx);
+        assert!(before.contains(&"Link pull request or issue to thread".to_string()));
+        assert!(before.contains(&"Use Perihelion in another app (MCP)".to_string()));
+        assert!(!before.contains(&"Show linked items".to_string()));
+        engine.link_item(&thread, "12", "").unwrap();
+        assert!(offered(cx).contains(&"Show linked items".to_string()));
     }
 
     #[gpui_kit::test]

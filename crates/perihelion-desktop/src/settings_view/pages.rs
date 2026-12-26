@@ -319,6 +319,7 @@ impl SettingsView {
                 ("Oldest", ProjectOrder::Oldest),
                 ("Name", ProjectOrder::Name),
                 ("Recent", ProjectOrder::Recent),
+                ("Manual", ProjectOrder::Manual),
             ],
             s.project_order,
             |this, v, _, cx| this.set(cx, |s| s.project_order = v),

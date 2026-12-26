@@ -88,6 +88,7 @@ mod keybindings;
 mod layout;
 pub use kept_files::remove_recording;
 mod find;
+mod folder_browse;
 mod licenses;
 mod limit_sources;
 mod limits;
@@ -350,6 +351,10 @@ pub use error::{Error, Result};
 pub use fallback_model::used_up_window;
 pub use file_copy::copy_file_over;
 pub use file_link::{FileLink, is_web_link, mail_address, parse_file_link};
+pub use folder_browse::{
+    FolderListing, complete_folder_name, is_folder_path, list_folders, matching_folders,
+    parent_folder_path, path_is_taken, resolve_folder_path, split_folder_path,
+};
 pub use fork::MergeBack;
 pub use fresh_session::is_new_session;
 pub use history_import::{
@@ -385,7 +390,7 @@ pub use limit_sources::{
     reorders_text,
 };
 pub use limits::{LimitHit, limit_hit, resume_at};
-pub use linked::LinkedItem;
+pub use linked::{LinkedItem, RowLinks};
 pub use linked_lines::{LinkedLine, LinkedList, LinkedSort, PullSeen};
 pub use mcp_server::{MCP_SERVER_ARG, MCP_SERVER_NAME, serve_mcp, serve_mcp_as};
 pub use memory::{ContextPreamble, UsedMemory};

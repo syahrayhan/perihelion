@@ -8,14 +8,19 @@ use gpui_kit::{DragMoveEvent, KeyDownEvent, base::TestSupportExt as _};
 
 use perihelion_engine::{RowLayout, SidebarList};
 
+use super::folder_drop;
 use super::folders::{Folder, folder_key, more_key};
 use super::header::icon_button;
+use super::row_badges;
+use super::row_card;
 use super::run_actions::Actions;
 use super::settle_sweep::{SweepAction, SweepFrom};
 use super::thread_groups::{GroupHead, GroupList};
-use super::thread_row::{ChatRow, RowKind, RowStatus};
+use super::thread_row::{ChatRow, RowAction, RowKind, RowStatus};
 use super::*;
 use crate::menus;
+use gpui_kit::ExternalPaths;
+use gpui_kit::component::tooltip::Tooltip;
 
 /// Settled chats listed before "Show more".
 pub(super) const SETTLED_PAGE: usize = 10;
@@ -369,6 +374,11 @@ impl Workspace {
             .size_full()
             .min_w_0()
             .min_h_0()
+            .relative()
+            .group(folder_drop::DROP_GROUP)
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
+                this.add_dropped_folders(paths.paths().to_vec(), window, cx)
+            }))
             .text_color(cx.theme().sidebar_foreground)
             .track_focus(&self.areas.sidebar)
             .on_key_down(cx.listener(Self::browse_key))
@@ -394,6 +404,7 @@ impl Workspace {
                     .children(rows),
             )
             .child(self.render_sidebar_footer(cx))
+            .child(self.folder_drop_hint(cx))
             .into_any_element()
     }
 
@@ -1153,7 +1164,11 @@ impl Workspace {
                     && child.status == ThreadStatus::Running
             })
             .count();
+        let links = self.engine.row_links(&thread.id);
+        let links = links.as_deref();
         ChatRow {
+            pull: links.and_then(|links| row_badges::pull_badge(&links.pulls, cx)),
+            issues: links.and_then(|links| row_badges::issue_badge(&links.issues, cx)),
             strain: self.strain_note(&thread.id),
             title: thread.title.clone().into(),
             project: project.name.clone().into(),
@@ -1196,6 +1211,9 @@ impl Workspace {
                     _ => !unseen && !self.resumes.contains_key(&thread.id),
                 },
             open_terminal: None,
+            unpin: None,
+            open_pull: None,
+            open_issues: None,
         }
     }
 
@@ -1229,6 +1247,10 @@ impl Workspace {
             row.draft = true;
             row.recedes = false;
         }
+        // The heading says when the group wakes, so its rows need not.
+        if section == "snoozed" && self.group_wake(&self.snoozed_with(&thread.id)).is_some() {
+            row.status = self.row_status(thread, now_ms(), cx);
+        }
         row.hovered = self.hovered_row.as_ref() == Some(&hover_key)
             || snoozing
             || self.areas.keyboard_row.as_ref() == Some(&key);
@@ -1241,6 +1263,22 @@ impl Workspace {
                         this.toggle_terminal(window, cx);
                     }
                 });
+            }));
+        }
+        if row.pull.is_some() || row.issues.is_some() {
+            // One pull request opens itself, several their list.
+            let links = self.engine.row_links(&thread.id);
+            let only = links.as_deref().and_then(|links| match &links.pulls[..] {
+                [(item, _)] => Some(item.url.clone()),
+                _ => None,
+            });
+            row.open_pull = Some(self.open_links_of(&thread.id, only, cx));
+            row.open_issues = Some(self.open_links_of(&thread.id, None, cx));
+        }
+        if row.pinned {
+            let (owner, id) = (cx.entity().downgrade(), thread.id.clone());
+            row.unpin = Some(Rc::new(move |window, cx| {
+                let _ = owner.update(cx, |this, cx| this.request_toggle_pin(&id, window, cx));
             }));
         }
         let jump = jump.and_then(|number| self.jump_label(number, cx));
@@ -1290,6 +1328,9 @@ impl Workspace {
         let focus = self.areas.row(&key, at, cx);
         let ring = cx.theme().ring;
         let swept_id = thread.id.clone();
+        // No card over the open snooze menu, and a draft has none.
+        let carded = !snoozing && kind != RowKind::Draft;
+        let (card_owner, card_id) = (cx.weak_entity(), thread.id.clone());
         // The border that shows the focus is part of the padding.
         let row = div()
             .id(row_id("drag"))
@@ -1329,7 +1370,15 @@ impl Workspace {
                     .when(steps_back, |this| this.opacity(0.7))
                     .on_click(
                         cx.listener(move |this, event: &gpui_kit::ClickEvent, window, cx| {
-                            this.click_row(&thread_id, kind, event.modifiers(), window, cx)
+                            let modifiers = event.modifiers();
+                            this.click_row(&thread_id, kind, modifiers, window, cx);
+                            // A draft is called by what it says.
+                            if event.click_count() == 2
+                                && !modifiers.modified()
+                                && kind != RowKind::Draft
+                            {
+                                this.start_rename(thread_id.clone(), false, window, cx);
+                            }
                         }),
                     )
                     // Hover is tracked in state, not toggled with `group_hover` on
@@ -1347,6 +1396,16 @@ impl Workspace {
                         cx.notify();
                     }))
                     .child(body)
+                    .when(carded, |this| {
+                        this.tooltip(move |window, cx| {
+                            let card = card_owner
+                                .upgrade()
+                                .and_then(|owner| owner.read(cx).row_card(&card_id, cx));
+                            let (title, facts) = card.unwrap_or_default();
+                            Tooltip::element(move |_, cx| row_card::card(&title, &facts, cx))
+                                .build(window, cx)
+                        })
+                    })
                     .context_menu(move |menu, window, cx| match kind {
                         RowKind::Draft => Self::draft_menu(
                             menu,
@@ -1380,6 +1439,15 @@ impl Workspace {
                 .px_1()
                 .gap_1()
                 .items_center()
+                // A click on nothing that takes the focus saves too.
+                .on_mouse_down_out(cx.listener(|this, _, _, cx| this.commit_rename(cx)))
+                // Escape closes the field and goes no further.
+                .capture_action(cx.listener(
+                    |this, _: &gpui_kit::component::input::Escape, _, cx| {
+                        this.cancel_rename(cx);
+                        cx.stop_propagation();
+                    },
+                ))
                 .child(
                     div().flex_1().min_w_0().child(
                         Input::new(&self.rename_input)
@@ -1396,13 +1464,30 @@ impl Workspace {
                         .icon(IconName::X)
                         .accessibility_label("Cancel rename")
                         .tooltip("Cancel rename")
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.renaming_thread = None;
-                            cx.notify();
-                        })),
+                        .on_click(cx.listener(|this, _, _, cx| this.cancel_rename(cx))),
                 )
                 .into_any_element(),
         )
+    }
+
+    /// What a click on a row's mark does: opens the chat, and in it `url`, or
+    /// else its linked items.
+    fn open_links_of(
+        &self,
+        thread_id: &ThreadId,
+        url: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> RowAction {
+        let (owner, id) = (cx.entity().downgrade(), thread_id.clone());
+        Rc::new(move |window, cx| {
+            let _ = owner.update(cx, |this, cx| {
+                this.open_thread(&id, window, cx);
+                match &url {
+                    Some(url) => this.open_link(url, false, window, cx),
+                    None => this.open_surface(Surface::Linked, window, cx),
+                }
+            });
+        })
     }
 
     /// Snooze and settle, in place of a hovered row's status.
@@ -2152,6 +2237,215 @@ mod tests {
                 }
                 this.reload_row_details();
                 assert_eq!(this.thread_providers[&ids[0]], "codex@work");
+            })
+        });
+    }
+
+    #[gpui_kit::test]
+    fn renaming_a_chat_deleted_meanwhile_just_closes_the_field(cx: &mut gpui_kit::TestAppContext) {
+        use super::super::shortcuts::tests::window_with_chats;
+        let (owner, window, ids, _dirs) = window_with_chats(cx, &["One", "Two"]);
+        cx.update_window(window, |_, window, app| {
+            owner.update(app, |view, cx| {
+                view.start_rename(ids[0].clone(), false, window, cx);
+                view.rename_input
+                    .update(cx, |input, cx| input.set_value("Renamed", window, cx));
+                view.engine.delete_thread(&ids[0], false).unwrap();
+                view.commit_rename(cx);
+                assert_eq!(view.renaming_thread, None);
+                assert_eq!(view.notice, None);
+            })
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn a_rename_that_changed_nothing_keeps_a_title_that_came_meanwhile(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use super::super::shortcuts::tests::window_with_chats;
+        let (owner, window, ids, _dirs) = window_with_chats(cx, &["One", "Two"]);
+        cx.update_window(window, |_, window, app| {
+            owner.update(app, |view, cx| {
+                view.start_rename(ids[0].clone(), false, window, cx);
+                view.engine
+                    .rename_thread(&ids[0], "Named by itself")
+                    .unwrap();
+                view.reload_projects();
+                view.commit_rename(cx);
+                let thread = view.engine.store().get_thread(&ids[0]).unwrap().unwrap();
+                assert_eq!(thread.title, "Named by itself");
+            })
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn escape_leaves_the_title_as_it_was(cx: &mut gpui_kit::TestAppContext) {
+        use super::super::shortcuts::tests::window_with_chats;
+        use gpui_kit::test::TestWindowExt as _;
+        let (owner, window, ids, _dirs) = window_with_chats(cx, &["One", "Two"]);
+        for in_header in [false, true] {
+            let mut on = |act: &dyn Fn(&mut Window, &mut App)| {
+                cx.update_window(window, |_, window, app| {
+                    // A focused field saves when it loses the focus.
+                    window.activate_window();
+                    window.render_frame(app);
+                    act(window, app);
+                    window.render_frame(app);
+                })
+                .unwrap();
+                cx.run_until_parked();
+            };
+            // The header renames the open chat.
+            on(&|window, app| window.click(thread_key("thread", &ids[0]).to_string(), app));
+            on(&|window, app| {
+                owner.update(app, |view, cx| {
+                    view.start_rename(ids[0].clone(), in_header, window, cx)
+                })
+            });
+            on(&|window, app| {
+                owner.update(app, |view, cx| {
+                    view.rename_input
+                        .update(cx, |input, cx| input.set_value("Renamed", window, cx))
+                })
+            });
+            on(&|window, app| window.press("escape", app));
+            on(&|window, app| window.click(thread_key("thread", &ids[1]).to_string(), app));
+            owner.read_with(cx, |view, _| {
+                assert_eq!(view.renaming_thread, None);
+                let mut threads = view.projects.iter().flat_map(|entry| &entry.threads);
+                let title = &threads.find(|thread| thread.id == ids[0]).unwrap().title;
+                assert_eq!(title, "One", "in the header: {in_header}");
+            });
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_row_is_renamed_by_two_clicks_and_clicking_away_saves(cx: &mut gpui_kit::TestAppContext) {
+        use super::super::shortcuts::tests::window_with_chats;
+        use gpui_kit::test::TestWindowExt as _;
+        let (owner, window, ids, _dirs) = window_with_chats(cx, &["One", "Two"]);
+        let key = thread_key("thread", &ids[0]).to_string();
+        let mut on = |act: &dyn Fn(&mut Window, &mut App)| {
+            cx.update_window(window, |_, window, app| {
+                window.render_frame(app);
+                act(window, app);
+                window.render_frame(app);
+            })
+            .unwrap();
+            cx.run_until_parked();
+        };
+        let title = |app: &App| {
+            let view = owner.read(app);
+            let threads = view.projects.iter().flat_map(|entry| &entry.threads);
+            let mut titles = threads.filter(|thread| thread.id == ids[0]);
+            titles.next().unwrap().title.clone()
+        };
+        let type_title = |window: &mut Window, app: &mut App, value: &str| {
+            owner.update(app, |view, cx| {
+                view.rename_input
+                    .update(cx, |input, cx| input.set_value(value, window, cx))
+            })
+        };
+        on(&|window, app| window.double_click(key.clone(), app));
+        on(&|_, app| assert_eq!(owner.read(app).renaming_thread.as_ref(), Some(&ids[0])));
+        on(&|window, app| type_title(window, app, "Renamed"));
+        // Clicking another row saves.
+        on(&|window, app| window.click(thread_key("thread", &ids[1]).to_string(), app));
+        on(&|_, app| {
+            assert_eq!(owner.read(app).renaming_thread, None);
+            assert_eq!(title(app), "Renamed");
+        });
+        on(&|window, app| window.double_click(key.clone(), app));
+        on(&|window, app| type_title(window, app, "  "));
+        on(&|window, app| window.press("enter", app));
+        on(&|_, app| {
+            assert_eq!(title(app), "Renamed");
+            assert_eq!(
+                owner.read(app).notice.as_deref(),
+                Some("Thread title cannot be empty")
+            );
+        });
+    }
+
+    #[gpui_kit::test]
+    fn the_pin_of_a_pinned_row_unpins_it(cx: &mut gpui_kit::TestAppContext) {
+        use super::super::shortcuts::tests::window_with_chats;
+        use gpui_kit::test::TestWindowExt as _;
+        let (owner, window, ids, _dirs) = window_with_chats(cx, &["One", "Two"]);
+        cx.update_window(window, |_, window, app| {
+            owner.update(app, |view, cx| {
+                view.settings.confirm_unpin = false;
+                view.toggle_pin(&ids[0], cx);
+                view.open_thread(&ids[1], window, cx);
+            });
+            window.render_frame(app);
+            let key = thread_key("pinned", &ids[0]);
+            window.click(format!("unpin-{key}"), app);
+            window.render_frame(app);
+            let view = owner.read(app);
+            assert!(view.settings.pinned_threads.is_empty());
+            // The row's own click, which opens the chat, did not happen.
+            assert_eq!(view.open.as_ref().unwrap().thread.id, ids[1]);
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn the_card_of_a_row_says_where_the_chat_works(cx: &mut gpui_kit::TestAppContext) {
+        use super::super::row_card::Fact;
+        use super::super::shortcuts::tests::window_with_chats;
+        let (owner, _window, ids, _dirs) = window_with_chats(cx, &["One"]);
+        cx.update(|app| {
+            owner.update(app, |this, cx| {
+                for thread in this
+                    .projects
+                    .iter_mut()
+                    .flat_map(|entry| &mut entry.threads)
+                {
+                    thread.branch = Some("topic".into());
+                    thread.status = ThreadStatus::Failed;
+                }
+                let (title, facts) = this.row_card(&ids[0], cx).unwrap();
+                assert_eq!(title, "One");
+                assert!(matches!(facts.first(), Some(Fact::Project(_))));
+                assert!(facts.contains(&Fact::Branch("topic".into())));
+                assert_eq!(facts.last(), Some(&Fact::Error));
+            })
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_rows_pull_request_and_issue_marks_show_what_is_linked(cx: &mut gpui_kit::TestAppContext) {
+        use super::super::shortcuts::tests::window_with_chats;
+        let (owner, _window, ids, dirs) = window_with_chats(cx, &["One", "Two"]);
+        for args in [
+            vec!["init", "-q"],
+            vec!["remote", "add", "origin", "git@github.com:o/r.git"],
+        ] {
+            let done = std::process::Command::new("git")
+                .args(args)
+                .current_dir(dirs[1].path())
+                .status()
+                .unwrap();
+            assert!(done.success());
+        }
+        cx.update(|app| {
+            owner.update(app, |this, cx| {
+                for input in ["#7", "https://github.com/o/r/issues/3"] {
+                    this.engine.link_item(&ids[0], input, "").unwrap();
+                }
+                let row = |this: &Workspace, id: &ThreadId, cx: &App| {
+                    let entry = &this.projects[0];
+                    let thread = entry.threads.iter().find(|thread| thread.id == *id);
+                    let thread = thread.unwrap();
+                    this.chat_row((thread, &entry.project), this.thread_flags(thread), cx)
+                };
+                let shown = row(this, &ids[0], cx);
+                assert_eq!(shown.pull.unwrap().text, "7");
+                assert_eq!(shown.issues.unwrap().text, "3");
+                assert!(row(this, &ids[1], cx).pull.is_none());
             })
         });
     }

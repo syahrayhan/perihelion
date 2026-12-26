@@ -2,9 +2,9 @@
 //! by the issue a chat started from. They are of the host the chat's `origin` is on, and may
 //! be of other repositories there.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use perihelion_acp::McpServerSpec;
 use perihelion_core::ThreadId;
@@ -61,6 +61,36 @@ impl PullLink {
     /// cannot tell, so it does not count.
     pub fn opened_here(&self) -> bool {
         !self.from_branch && self.linked_at > 0
+    }
+}
+
+/// What a chat's row shows of its links: the pull requests, with what was last
+/// read of each, and the issues.
+#[derive(Debug, Default)]
+pub struct RowLinks {
+    pub pulls: Vec<(LinkedItem, PullSeen)>,
+    pub issues: Vec<LinkedItem>,
+}
+
+/// The links of every chat that has any, and the store version they were read at.
+pub(crate) type RowLinkCache = Option<(i64, HashMap<String, Arc<RowLinks>>)>;
+
+impl LinkRecord {
+    fn row_links(mut self) -> RowLinks {
+        let (issues, pulls): (Vec<_>, Vec<_>) = self.items.into_iter().partition(|item| item.issue);
+        let pulls = pulls.into_iter().map(|item| {
+            let link = self.pulls.remove(&item.url).unwrap_or_default();
+            let mut seen = link.seen;
+            // The short read for settling may be newer than a full one never made.
+            if seen.state.is_empty() {
+                seen.state = link.state;
+            }
+            (item, seen)
+        });
+        RowLinks {
+            pulls: pulls.collect(),
+            issues,
+        }
     }
 }
 
@@ -177,17 +207,17 @@ impl Engine {
         Ok(())
     }
 
-    fn pull_chats(&self) -> MutexGuard<'_, Option<(i64, HashSet<String>)>> {
+    fn pull_chats(&self) -> MutexGuard<'_, RowLinkCache> {
         self.inner
             .pull_chats
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Whether a pull request is linked to `thread_id`. The sidebar asks for
-    /// every chat on each draw, so all are read at once and kept until this process
+    /// What `thread_id`'s row shows of its links. The sidebar asks for every
+    /// chat on each draw, so all are read at once and kept until this process
     /// saves a link or another one, such as an agent's tools, writes anything.
-    pub fn has_pull_request(&self, thread_id: &ThreadId) -> bool {
+    pub fn row_links(&self, thread_id: &ThreadId) -> Option<Arc<RowLinks>> {
         let version = self.inner.store.changes_elsewhere().unwrap_or_default();
         let mut chats = self.pull_chats();
         if chats
@@ -198,19 +228,23 @@ impl Engine {
                 Ok(rows) => rows,
                 Err(error) => {
                     log::warn!("couldn't read the linked pull requests: {error}");
-                    return false;
+                    return None;
                 }
             };
-            let with_pull = rows.into_iter().filter_map(|(key, json)| {
+            let linked = rows.into_iter().filter_map(|(key, json)| {
                 let record: LinkRecord = serde_json::from_str(&json).ok()?;
-                let pull = record.items.iter().any(|item| !item.issue);
-                pull.then(|| key[LINK_PREFIX.len()..].to_owned())
+                let id = key[LINK_PREFIX.len()..].to_owned();
+                (!record.items.is_empty()).then(|| (id, Arc::new(record.row_links())))
             });
-            *chats = Some((version, with_pull.collect()));
+            *chats = Some((version, linked.collect()));
         }
-        chats
-            .as_ref()
-            .is_some_and(|(_, chats)| chats.contains(thread_id.as_str()))
+        chats.as_ref()?.1.get(thread_id.as_str()).cloned()
+    }
+
+    /// Whether a pull request is linked to `thread_id`.
+    pub fn has_pull_request(&self, thread_id: &ThreadId) -> bool {
+        self.row_links(thread_id)
+            .is_some_and(|links| !links.pulls.is_empty())
     }
 
     /// The pull requests and issues linked to `thread_id`, oldest link first.
