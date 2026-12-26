@@ -505,6 +505,7 @@ pub struct Workspace {
     agent_browsers: agent_browser::AgentBrowsers,
     secret_cards: secret_cards::SecretCards,
     key_chips: secret_keys::KeyChips,
+    skill_card: Option<skill_card::SkillCard>,
     visuals: visuals::Visuals,
     /// The browser pane beside the chat, created when first opened.
     browser: Option<(Entity<BrowserView>, Subscription)>,
@@ -981,6 +982,7 @@ mod secret_keys;
 mod selection;
 mod selection_menu;
 mod send_keys;
+mod skill_card;
 use send_keys::SendKey;
 #[cfg(test)]
 mod settings_tests;
@@ -1356,6 +1358,7 @@ impl Workspace {
             agent_browsers: Default::default(),
             secret_cards: Default::default(),
             key_chips: Default::default(),
+            skill_card: None,
             visuals: Default::default(),
             browser: None,
             right: right_panel::RightPanel::new(cx),

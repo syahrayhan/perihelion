@@ -117,7 +117,7 @@ impl Workspace {
         composer: impl IntoElement,
         cx: &mut Context<Self>,
     ) -> gpui_kit::Div {
-        self.with_format_keys(div(), cx)
+        self.with_skill_card(self.with_format_keys(div(), cx), cx)
             .w_full()
             .capture_action(
                 cx.listener(|this, enter: &Enter, window, cx| this.rich_enter(enter, window, cx)),
