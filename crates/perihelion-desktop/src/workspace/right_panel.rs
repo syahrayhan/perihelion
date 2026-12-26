@@ -1101,12 +1101,15 @@ impl Workspace {
             .min_h_0()
             .overflow_hidden()
             .bg(cx.theme().background)
-            .child(header::column_header(
-                "right-panel-header",
-                maximized && !self.sidebar_open,
-                true,
-                header,
-                window,
+            .child(header::toolbar(
+                header::column_header(
+                    "right-panel-header",
+                    maximized && !self.sidebar_open,
+                    true,
+                    header,
+                    window,
+                ),
+                cx,
             ))
             .child(
                 div()

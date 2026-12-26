@@ -168,6 +168,8 @@ pub(super) struct ProviderInstancePanel {
     pub(super) adding: bool,
     /// The custom model whose name is being edited.
     pub(super) editing: Option<String>,
+    /// Its composer options, as being edited.
+    pub(super) options: Vec<super::model_options::OptionDraft>,
     /// `(id, name)` of the models the agent has of itself.
     pub(super) catalog: Vec<(String, String)>,
     compact: Entity<InputState>,
@@ -253,6 +255,7 @@ impl ProviderInstancePanel {
             filter,
             adding: false,
             editing: None,
+            options: Vec::new(),
             catalog: Vec::new(),
             compact,
             loaded: Loaded::default(),

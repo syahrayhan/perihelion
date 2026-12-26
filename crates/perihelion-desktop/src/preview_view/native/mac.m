@@ -145,6 +145,154 @@ int perihelion_pdf_page(const unsigned char *bytes, size_t length, size_t page,
 }
 void perihelion_preview_free(void *ptr) { free(ptr); }
 
+// A TIFF or HEIF picture as a JPEG, or a PNG when it has transparency, upright
+// and no longer than `maxEdge` on a side. Its size is read before any pixels:
+// 2 says it is past `maxPixels` of 8-bit colour with alpha (deeper ones count
+// for more) or `maxSide`.
+int perihelion_picture_convert(const unsigned char *bytes, size_t length, size_t maxPixels,
+                               size_t maxSide, size_t maxEdge, void **output,
+                               size_t *outputLength, size_t *width, size_t *height, int *jpeg) {
+    @autoreleasepool {
+        CGImageSourceRef source = CGImageSourceCreateWithData(
+            (__bridge CFDataRef)[NSData dataWithBytes:bytes length:length], NULL);
+        if (!source) return 1;
+        // Only what the name promised: ImageIO reads many more kinds.
+        NSString *type = (__bridge NSString *)CGImageSourceGetType(source);
+        if (![@[ @"public.tiff", @"public.heic", @"public.heif" ] containsObject:type ?: @""]) {
+            CFRelease(source);
+            return 1;
+        }
+        size_t index = CGImageSourceGetPrimaryImageIndex(source);
+        NSDictionary *properties =
+            CFBridgingRelease(CGImageSourceCopyPropertiesAtIndex(source, index, NULL));
+        size_t w = [properties[(id)kCGImagePropertyPixelWidth] unsignedLongValue];
+        size_t h = [properties[(id)kCGImagePropertyPixelHeight] unsignedLongValue];
+        if (!w || !h) {
+            CFRelease(source);
+            return 1;
+        }
+        // The memory of decoding goes with the bits: four channels unless it is gray.
+        size_t depth = MAX([properties[(id)kCGImagePropertyDepth] unsignedLongValue], 8);
+        BOOL gray = [properties[(id)kCGImagePropertyColorModel]
+            isEqual:(id)kCGImagePropertyColorModelGray];
+        size_t bits = depth * (gray ? 2 : 4);
+        if (w > maxSide || h > maxSide || w > maxPixels / h || w * h > maxPixels * 32 / bits) {
+            CFRelease(source);
+            return 2;
+        }
+        CGImageRef image = CGImageSourceCreateThumbnailAtIndex(
+            source, index, (__bridge CFDictionaryRef)@{
+                (id)kCGImageSourceCreateThumbnailFromImageAlways : @YES,
+                (id)kCGImageSourceCreateThumbnailWithTransform : @YES,
+                (id)kCGImageSourceThumbnailMaxPixelSize : @(MIN(MAX(w, h), maxEdge)),
+            });
+        CFRelease(source);
+        if (!image) return 1;
+        BOOL opaque = ![properties[(id)kCGImagePropertyHasAlpha] boolValue];
+        NSMutableData *encoded = [NSMutableData data];
+        CGImageDestinationRef destination = CGImageDestinationCreateWithData(
+            (__bridge CFMutableDataRef)encoded,
+            opaque ? CFSTR("public.jpeg") : CFSTR("public.png"), 1, NULL);
+        BOOL written = NO;
+        if (destination) {
+            CGImageDestinationAddImage(
+                destination, image,
+                (__bridge CFDictionaryRef)@{
+                    (id)kCGImageDestinationLossyCompressionQuality : @0.92
+                });
+            written = CGImageDestinationFinalize(destination);
+            CFRelease(destination);
+        }
+        *width = CGImageGetWidth(image);
+        *height = CGImageGetHeight(image);
+        CGImageRelease(image);
+        void *copy = written ? malloc(encoded.length) : NULL;
+        if (!copy) return 1;
+        memcpy(copy, encoded.bytes, encoded.length);
+        *output = copy;
+        *outputLength = encoded.length;
+        *jpeg = opaque;
+        return 0;
+    }
+}
+
+static void putBytes(NSMutableData *data, uint32_t value, int count) {
+    for (int shift = (count - 1) * 8; shift >= 0; shift -= 8) {
+        uint8_t byte = (uint8_t)(value >> shift);
+        [data appendBytes:&byte length:1];
+    }
+}
+
+static int byTag(const void *a, const void *b) {
+    uint32_t x = *(const uint32_t *)a, y = *(const uint32_t *)b;
+    return x < y ? -1 : x > y;
+}
+
+// The tables of a font CoreGraphics reads, WOFF and WOFF2 among them, as a plain
+// TrueType or OpenType file of at most `cap` bytes, which the text system takes.
+int perihelion_font_sfnt(const unsigned char *bytes, size_t length, size_t cap,
+                         void **output, size_t *outputLength) {
+    @autoreleasepool {
+        CGDataProviderRef provider = CGDataProviderCreateWithCFData(
+            (__bridge CFDataRef)[NSData dataWithBytes:bytes length:length]);
+        CGFontRef font = provider ? CGFontCreateWithDataProvider(provider) : NULL;
+        CGDataProviderRelease(provider);
+        if (!font) return 1;
+        CFArrayRef held = CGFontCopyTableTags(font);
+        CFIndex count = held ? CFArrayGetCount(held) : 0;
+        uint32_t tags[128];
+        if (count < 1 || count > 128) {
+            if (held) CFRelease(held);
+            CGFontRelease(font);
+            return 1;
+        }
+        for (CFIndex i = 0; i < count; i++)
+            tags[i] = (uint32_t)(uintptr_t)CFArrayGetValueAtIndex(held, i);
+        CFRelease(held);
+        qsort(tags, (size_t)count, sizeof *tags, byTag);
+
+        BOOL postScript = NO;
+        NSMutableData *directory = [NSMutableData data], *body = [NSMutableData data];
+        size_t start = 12 + 16 * (size_t)count;
+        for (CFIndex i = 0; i < count; i++) {
+            postScript |= tags[i] == 'CFF ' || tags[i] == 'CFF2';
+            NSData *table = CFBridgingRelease(CGFontCopyTableForTag(font, tags[i]));
+            if (!table || table.length > cap || body.length > cap - table.length) {
+                CGFontRelease(font);
+                return 1;
+            }
+            uint32_t sum = 0;
+            const uint8_t *p = table.bytes;
+            for (size_t at = 0; at < table.length; at++)
+                sum += (uint32_t)p[at] << (24 - 8 * (at % 4));
+            putBytes(directory, tags[i], 4);
+            putBytes(directory, sum, 4);
+            putBytes(directory, (uint32_t)(start + body.length), 4);
+            putBytes(directory, (uint32_t)table.length, 4);
+            [body appendData:table];
+            [body increaseLengthBy:(4 - body.length % 4) % 4];
+        }
+        CGFontRelease(font);
+
+        int selector = 0;
+        while ((2 << selector) <= count) selector++;
+        NSMutableData *sfnt = [NSMutableData data];
+        putBytes(sfnt, postScript ? 'OTTO' : 0x00010000, 4);
+        putBytes(sfnt, (uint32_t)count, 2);
+        putBytes(sfnt, (uint32_t)16 << selector, 2);
+        putBytes(sfnt, (uint32_t)selector, 2);
+        putBytes(sfnt, (uint32_t)(16 * count - (16 << selector)), 2);
+        [sfnt appendData:directory];
+        [sfnt appendData:body];
+        void *copy = malloc(sfnt.length);
+        if (!copy) return 1;
+        memcpy(copy, sfnt.bytes, sfnt.length);
+        *output = copy;
+        *outputLength = sfnt.length;
+        return 0;
+    }
+}
+
 static AVURLAsset *localAsset(const char *path) {
     NSString *p = [[NSFileManager defaultManager] stringWithFileSystemRepresentation:path length:strlen(path)];
     if (!p.isAbsolutePath) return nil;

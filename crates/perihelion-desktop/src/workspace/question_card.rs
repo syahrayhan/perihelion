@@ -384,9 +384,13 @@ impl QuestionCard {
                         paths.into_iter().partition(|path| path.is_file());
                     let files: Vec<_> = files
                         .into_iter()
-                        .map(|path| match image_format(&path) {
-                            Some(_) => fitted(path, resize),
-                            None => path,
+                        .map(|path| {
+                            if image_format(&path).is_some() || crate::preview_view::is_heic(&path)
+                            {
+                                fitted(path, resize)
+                            } else {
+                                path
+                            }
                         })
                         .collect();
                     (files, !others.is_empty())

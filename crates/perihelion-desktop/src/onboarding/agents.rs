@@ -23,6 +23,7 @@ const FIRST: [&str; 3] = ["claude-code", "codex", "antigravity"];
 pub(super) struct Setup {
     /// The one agent whose steps are open.
     pub(super) open: Option<String>,
+    pub(super) terminal: Option<super::shell::SetupTerminal>,
     queue: VecDeque<String>,
     running: Option<(String, Arc<Cancel>)>,
     /// The last line the running installer printed.
@@ -33,7 +34,7 @@ pub(super) struct Setup {
     pub(super) begun: HashSet<String>,
     show_command: bool,
     other_ways: bool,
-    show_more: bool,
+    pub(super) show_more: bool,
     confirm_all: bool,
     /// Walking through "Set up all".
     all: bool,
@@ -91,7 +92,7 @@ pub(super) fn to_set_up(main: &[WelcomeAgent]) -> Vec<&WelcomeAgent> {
 impl OnboardingView {
     /// Whether installs, "Set up all", a sign-in or an import are still on the page, or
     /// an install failed: leaving it then keeps it for the next opening.
-    pub(crate) fn has_work(&self) -> bool {
+    pub(crate) fn has_work(&self, cx: &App) -> bool {
         let setup = &self.setup;
         setup.running.is_some()
             || !setup.queue.is_empty()
@@ -101,6 +102,7 @@ impl OnboardingView {
                 .open
                 .as_ref()
                 .is_some_and(|id| setup.begun.contains(id))
+            || self.busy_terminal(cx).is_some()
             || self.importing()
     }
 
@@ -124,7 +126,7 @@ impl OnboardingView {
             .map_or_else(Vec::new, |(panel, _)| panel.read(cx).welcome_agents())
     }
 
-    fn with_panel(
+    pub(super) fn with_panel(
         &mut self,
         cx: &mut Context<Self>,
         act: impl FnOnce(&mut SettingsView, &mut Context<SettingsView>),
@@ -136,6 +138,9 @@ impl OnboardingView {
 
     pub(super) fn open_row(&mut self, id: &str, cx: &mut Context<Self>) {
         self.setup.open = Some(id.to_owned());
+        if self.busy_terminal(cx).is_none() {
+            self.setup.terminal = None;
+        }
         self.setup.begun.remove(id);
         self.setup.show_command = false;
         self.setup.other_ways = false;
@@ -144,6 +149,7 @@ impl OnboardingView {
 
     fn close_row(&mut self, id: &str, cx: &mut Context<Self>) {
         self.setup.open = None;
+        self.setup.terminal.take_if(|terminal| terminal.id == id);
         self.setup.all = false;
         self.cancel_install(id);
         let id = id.to_owned();
@@ -171,10 +177,11 @@ impl OnboardingView {
 
     /// The page is no longer on screen, so no sign-in follows by itself:
     /// nobody would see it, or be there to cancel it. One under way goes on.
-    pub(crate) fn left(&mut self) {
+    pub(crate) fn left(&mut self, cx: &App) {
         self.setup.all = false;
         if let Some(open) = &self.setup.open
             && !self.setup.begun.contains(open)
+            && self.busy_terminal(cx) != Some(open)
         {
             self.setup.open = None;
         }
@@ -195,6 +202,7 @@ impl OnboardingView {
         if !main
             .iter()
             .any(|a| a.id == open && a.state == WelcomeState::Ready)
+            || self.busy_terminal(cx) == Some(&open)
         {
             return;
         }
@@ -572,11 +580,7 @@ impl OnboardingView {
         let install = match vendor {
             _ if installed => muted(look, "1. Installed").into_any_element(),
             Some(vendor) => self.install_step(&id, &name, vendor, look, cx),
-            None => muted(
-                look,
-                format!("Perihelion cannot install {name}. Follow its own instructions, then press Check again."),
-            )
-            .into_any_element(),
+            None => self.terminal_step(&id, &name, look, cx),
         };
         let sign_in = installed.then(|| self.sign_in_step(agent, look, cx));
         let other_ways = self.setup.other_ways;
@@ -593,6 +597,7 @@ impl OnboardingView {
             .gap_3()
             .child(header)
             .child(install)
+            .children(self.terminal_box(&id, cx))
             .children(sign_in)
             .child(
                 h_flex().child(

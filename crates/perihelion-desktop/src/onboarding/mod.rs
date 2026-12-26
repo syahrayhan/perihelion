@@ -6,6 +6,7 @@ mod access;
 mod agents;
 mod art;
 mod projects;
+mod shell;
 #[cfg(test)]
 mod tests;
 

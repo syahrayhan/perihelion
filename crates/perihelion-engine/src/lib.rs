@@ -106,6 +106,7 @@ mod mcp_tools;
 mod memory;
 mod mentionable;
 mod merged;
+mod model_options;
 mod multitask;
 mod open_vsx;
 mod opencode_rules;
@@ -172,6 +173,7 @@ mod stash;
 mod static_svg;
 mod subagents;
 mod task_clock;
+mod task_gate;
 mod task_results;
 mod text_generation;
 mod thread_groups;
@@ -252,7 +254,9 @@ pub use provider_instance::{
     EnvMerge, account_denied, literal_args, merge_env_rows, scope_provider,
 };
 pub use references::{ChatExcerpt, ChatReferencePreview, REFERENCE_DIVIDER};
-pub use secret_keys::{PastedKey, key_name_problem, pasted_key_reference, pasted_keys};
+pub use secret_keys::{
+    PastedKey, key_name_problem, pasted_key_reference, pasted_keys, saved_key_references,
+};
 pub use secret_provider::{SecretProvider, is_secret_reference};
 pub use secret_requests::{REQUEST_SECRET_TOOL, SecretAsk, SecretField, Unsaved as SecretUnsaved};
 pub use secrets::EnvVar;
@@ -304,7 +308,9 @@ pub use browser_profiles::{
     MAX_BROWSER_PROFILES, profile_store_id,
 };
 pub use chat_tools::MergedFork;
-pub use check::{CHECK_TIMEOUT, CheckOutcome, CheckProblem, Severity, run_check_script};
+pub use check::{
+    CHECK_TIMEOUT, CheckOutcome, CheckProblem, Severity, end_scripts, run_check_script,
+};
 pub use ci_fix::{CiFix, CiWatch, MAX_CI_FIX_ATTEMPTS, ci_fix_prompt, issue_prompt};
 pub use cleanup::{
     CleanupCandidate, CleanupEntry, CleanupOutcome, CleanupPlan, CleanupReport, CleanupRules,
@@ -318,8 +324,9 @@ pub use compare::{
     MIN_COMPARE_AGENTS,
 };
 pub use composer_text::{
-    ComposerEdit, Style as ComposerStyle, enter_stays_in_code, indent as indent_composer,
-    new_line as composer_new_line, styles as composer_styles,
+    ComposerEdit, FormatMark, Style as ComposerStyle, enter_stays_in_code,
+    indent as indent_composer, new_line as composer_new_line, styles as composer_styles,
+    surround as composer_surround, toggle_format,
 };
 pub use conflicts::{BaseUpdate, conflict_prompt};
 pub use delegation::{
@@ -383,6 +390,7 @@ pub use mcp_server::{MCP_SERVER_ARG, MCP_SERVER_NAME, serve_mcp, serve_mcp_as};
 pub use memory::{ContextPreamble, UsedMemory};
 pub use mentionable::{rank_chats, rank_models, rank_projects, rank_pulls};
 pub use merged::MergedCleanup;
+pub use model_options::{ModelChoice, ModelOption, model_options_problem, takes_model_options};
 pub use multitask::{
     MAX_SUBTASKS, MIN_SUBTASKS, SUBTASKS_FENCE, Subtask, multitask_goal, multitask_prompt,
     parse_subtasks, subtask_prompt,

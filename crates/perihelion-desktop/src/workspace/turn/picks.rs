@@ -69,10 +69,13 @@ pub(in crate::workspace) enum Picking {
 /// (OpenCode has no `agent` or `variant`) is refused, and so is a saved mode.
 fn offered(live: &Live) -> impl Iterator<Item = &(String, String)> {
     let config = live.session_config.as_ref();
-    live.options.iter().filter(move |(id, value)| {
+    live.options.iter().filter(move |pick| {
+        let (id, value) = pick;
         config.is_some_and(|config| {
             config.config_options.iter().any(|o| {
-                o.id == *id && offers(o, value) && is_tuning_option(&o.id, o.category.as_deref())
+                o.id == *id
+                    && (offers(o, value) || live.declared.contains(pick))
+                    && is_tuning_option(&o.id, o.category.as_deref())
             })
         })
     })

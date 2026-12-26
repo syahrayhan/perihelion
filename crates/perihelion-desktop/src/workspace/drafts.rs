@@ -906,6 +906,8 @@ mod tests {
         cx.update_window(frame.into(), |_, window, app| {
             ws.update(app, |this, cx| this.open_thread(&a, window, cx));
             window.click("attach", app);
+            window.render_frame(app);
+            crate::settings_view::choose_menu_item(window, "Files…", app);
             ws.update(app, |this, cx| this.open_thread(&b, window, cx));
             window.input("Only in B", app);
         })
