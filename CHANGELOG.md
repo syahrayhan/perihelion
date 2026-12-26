@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- A chat in its own window (Labs) can be worked in: write, attach, pick model, effort and permissions, send, queue, steer and stop, and answer approvals, questions, secrets and plans.
 - Double-click a chat's row to rename it; clicking elsewhere saves.
 - Pointing at a chat's row shows a card with its project, branch, worktree, agent, terminals and problems.
 - A chat's row can show its pull request and issue (Settings → Appearance).
@@ -380,6 +381,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `/side`, "Ask in side chat" for text selected in a reply, "Add to chat" on a side chat answer, and "Fork from this response".
 
 ### Changed
+- The main window says when a chat is in its own window, with Bring back here and Show window.
 - Pointing at a pinned chat's pin turns it into Unpin.
 - Closing a browser tab returns to the tab that opened it, and opening it again keeps its address and profile.
 - In a new installation, replies appear by paragraph, chats do not go on by themselves after a usage limit, and projects are sorted by last use. Installations that already have settings keep theirs.

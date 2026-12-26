@@ -8,7 +8,8 @@ use super::*;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::input::{Textarea, TextareaState};
 use gpui_kit::{
-    AnyWindowHandle, FocusHandle, TaskExt as _, TitlebarOptions, WindowBounds, WindowOptions, size,
+    AnyWindowHandle, FocusHandle, KeyDownEvent, TaskExt as _, TitlebarOptions, WindowBounds,
+    WindowOptions, size,
 };
 
 /// A chat with a window of its own.
@@ -867,6 +868,16 @@ impl PopoutView {
         }
     }
 
+    /// Quits as the main window does, which comes forward for its hint or question.
+    fn quit(&self, press: Option<bool>, cx: &mut Context<Self>) {
+        let _ = self.owner.update(cx, |owner, cx| {
+            owner.in_main(cx, move |this, window, cx| {
+                window.activate_window();
+                this.quit_asked(press, window, cx);
+            });
+        });
+    }
+
     /// Runs an app-wide command in the main window, as T3 does.
     fn forward(&self, action: &dyn gpui_kit::Action, cx: &mut Context<Self>) {
         let action = action.boxed_clone();
@@ -921,6 +932,13 @@ impl Render for PopoutView {
                     .owner
                     .update(cx, |owner, cx| owner.stop_popped(&chat, cx));
             }))
+            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                if quit::is_quit_key(&event.keystroke, cx) {
+                    cx.stop_propagation();
+                    this.quit(Some(event.is_held), cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &QuitApp, _, cx| this.quit(quit::key_press(), cx)))
             .on_action(|_: &CloseTab, window, _| window.remove_window())
             .on_action(|_: &MinimizeWindow, window, _| window.minimize_window());
         forwards!(

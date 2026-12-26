@@ -192,6 +192,8 @@ fn escape_stops_and_app_keys_act_in_the_main_window(cx: &mut TestAppContext) {
     };
     write(cx, window, "", &format!("{main}-k"));
     fake.wait(cx, |ws| ws.palette.is_some());
+    write(cx, window, "", crate::keybindings::quit_key());
+    fake.wait(cx, |ws| ws.quit_keys.hint.is_some());
 }
 
 #[gpui_kit::test]
