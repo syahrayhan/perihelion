@@ -23,7 +23,10 @@ const DECK_LINES: usize = 5_000;
 const LINE_CHARS: usize = 512;
 /// Different pictures of the whole deck, how often a slide and the deck name one, and the longest
 /// edge one is kept at.
-const PICTURES: usize = 60;
+/// Distinct pictures of a deck, and the memory they take once decoded (T3 Code's
+/// limit on a file's media).
+const PICTURES: usize = 500;
+const DECODED: usize = 128 * 1024 * 1024;
 const SLIDE_REFERENCES: usize = 60;
 const DECK_REFERENCES: usize = 1_000;
 const PICTURE_EDGE: u32 = 800;
@@ -124,25 +127,32 @@ pub(super) fn load(mut file: impl Source, odp: bool) -> Result<Deck, String> {
     if slides.is_empty() {
         return Err(NO_SLIDES.into());
     }
-    pictures(&mut package, &mut slides);
+    pictures(&mut package, &mut slides, DECODED);
     Ok(Deck { slides })
 }
 
 /// Reads each slide's pictures, one decode for a picture many slides share. One
 /// that cannot be read is left out.
-fn pictures(package: &mut Package, slides: &mut [Slide]) {
+fn pictures(package: &mut Package, slides: &mut [Slide], mut decoded: usize) {
     let mut read: HashMap<Arc<str>, Option<Arc<RenderImage>>> = HashMap::new();
     for slide in slides {
         for part in std::mem::take(&mut slide.parts) {
             let picture = match read.get(&part) {
                 Some(picture) => picture.clone(),
-                None if read.len() == PICTURES => None,
+                None if read.len() == PICTURES || decoded == 0 => None,
                 None => {
                     let picture = package.part(&part).ok().flatten().and_then(|bytes| {
                         let format = image::guess_format(&bytes).ok()?;
                         crate::attachment_preview::picture_of(bytes, format, PICTURE_EDGE)
                             .ok()
                             .map(|picture| picture.frame)
+                    });
+                    // One that does not fit what is left is not kept.
+                    let picture = picture.filter(|frame| {
+                        let size = frame.as_bytes(0).map_or(0, <[u8]>::len);
+                        let fits = size <= decoded;
+                        decoded = if fits { decoded - size } else { 0 };
+                        fits
                     });
                     read.insert(part, picture.clone());
                     picture
@@ -511,6 +521,61 @@ mod tests {
         let shown: usize = many.slides.iter().map(|slide| slide.pictures.len()).sum();
         assert_eq!(shown, DECK_REFERENCES);
         assert!(!many.slides[0].cut && many.slides[39].cut);
+    }
+
+    #[test]
+    fn a_deck_keeps_every_picture_that_fits_its_memory() {
+        let picture = png();
+        let relations: String = (0..80)
+            .map(|n| format!(r#"<Relationship Id="i{n}" Target="../media/{n}.png"/>"#))
+            .collect();
+        let relations = format!("<R>{relations}</R>");
+        // Each picture is 4 by 2, so 32 bytes decoded.
+        let names: Vec<String> = (0..80).map(|n| format!("ppt/media/{n}.png")).collect();
+        let slide = |at: usize| {
+            format!(r#"<p:sld xmlns:a="a" xmlns:r="r"><a:blip r:embed="i{at}"/></p:sld>"#)
+        };
+        let slides: Vec<String> = (0..80).map(slide).collect();
+        let slide_names: Vec<String> = (0..80).map(|n| format!("ppt/slides/{n}.xml")).collect();
+        let slide_relations: Vec<String> = (0..80)
+            .map(|n| format!("ppt/slides/_rels/{n}.xml.rels"))
+            .collect();
+        let ids: String = (0..80)
+            .map(|n| format!(r#"<p:sldId r:id="s{n}"/>"#))
+            .collect();
+        let deck = format!(r#"<p:presentation xmlns:p="p" xmlns:r="r">{ids}</p:presentation>"#);
+        let deck_relations: String = (0..80)
+            .map(|n| format!(r#"<Relationship Id="s{n}" Target="slides/{n}.xml"/>"#))
+            .collect();
+        let deck_relations = format!("<R>{deck_relations}</R>");
+        let mut parts = vec![
+            ("ppt/presentation.xml", deck.as_bytes()),
+            ("ppt/_rels/presentation.xml.rels", deck_relations.as_bytes()),
+        ];
+        for n in 0..80 {
+            parts.push((&slide_names[n], slides[n].as_bytes()));
+            parts.push((&slide_relations[n], relations.as_bytes()));
+            parts.push((&names[n], &picture));
+        }
+        let file = zipped(&parts);
+        let deck = load(Cursor::new(&file), false).unwrap();
+        assert!(
+            deck.slides
+                .iter()
+                .all(|slide| slide.pictures.len() == 1 && !slide.cut)
+        );
+        // Room for three: the rest are cut.
+        let mut input = Cursor::new(&file);
+        let mut package = Package::open(&mut input).unwrap();
+        let mut slides = deck.slides.clone();
+        for (at, slide) in slides.iter_mut().enumerate() {
+            slide.pictures.clear();
+            slide.parts.push(format!("ppt/media/{at}.png").into());
+        }
+        pictures(&mut package, &mut slides, 3 * 32);
+        let shown: usize = slides.iter().map(|slide| slide.pictures.len()).sum();
+        assert_eq!(shown, 3);
+        assert!(!slides[2].cut && slides[3].cut);
     }
 
     #[test]
