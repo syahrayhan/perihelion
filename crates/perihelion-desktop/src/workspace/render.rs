@@ -562,6 +562,10 @@ impl Workspace {
             out.push(fresh);
         }
 
+        if let Some(stop) = self.render_run_stop(open, cx) {
+            out.push(stop);
+        }
+
         if let Some(queue) = self.render_queue(open, cx) {
             out.push(queue);
         }

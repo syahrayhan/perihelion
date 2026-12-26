@@ -214,6 +214,7 @@ struct Live {
     recorder: Option<TurnRecorder>,
     /// A cancellation was sent, but the agent has not reported its outcome yet.
     stop_requested: bool,
+    stop_asked: Option<force_stop::StopAsked>,
     /// The prompt to send as soon as the native session exists.
     pending_prompt: Option<String>,
     /// The pending prompt is a command that waits for plan mode to be confirmed.
@@ -885,6 +886,7 @@ mod file_links;
 mod file_tabs;
 mod focus;
 mod folders;
+mod force_stop;
 mod fresh_session;
 mod git;
 mod header;
