@@ -1239,6 +1239,10 @@ impl Workspace {
             row.draft = true;
             row.recedes = false;
         }
+        // The heading says when the group wakes, so its rows need not.
+        if section == "snoozed" && self.group_wake(&self.snoozed_with(&thread.id)).is_some() {
+            row.status = self.row_status(thread, now_ms(), cx);
+        }
         row.hovered = self.hovered_row.as_ref() == Some(&hover_key)
             || snoozing
             || self.areas.keyboard_row.as_ref() == Some(&key);
