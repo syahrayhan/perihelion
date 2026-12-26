@@ -843,6 +843,7 @@ mod archive;
 mod asking;
 mod at_mentions;
 mod auto_pull;
+mod automation_message;
 mod background;
 mod background_activity;
 pub(crate) use background_activity::background_work;

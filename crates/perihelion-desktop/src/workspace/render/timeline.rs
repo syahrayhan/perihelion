@@ -223,7 +223,10 @@ impl Workspace {
             })
             .when(!prompt.is_empty(), |this| {
                 let body = self.found_text(item, prompt, 0, &mut 0, cx);
-                this.child(self.folding(item, prompt, body, cx))
+                this.child(match perihelion_engine::automation_of(item) {
+                    Some(task) => self.automation_message(item, &task, body, cx),
+                    None => self.folding(item, prompt, body, cx),
+                })
             })
             .children(review_comments::sent_comments(&item.id, comments, cx))
             .children(self.render_sent_attachments(item, open, cx))

@@ -27,6 +27,21 @@ const STEER_DETAIL_KEY: &str = "steer";
 /// Key of a user message's detail that says it never reached the agent.
 pub(crate) const DELIVERY_DETAIL_KEY: &str = "delivery";
 
+/// Key of a user message's detail that names the scheduled task that sent it.
+const AUTOMATION_DETAIL_KEY: &str = "automation";
+
+/// The scheduled task a message came from, as it was called then.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Automation {
+    pub id: String,
+    pub title: String,
+}
+
+/// The scheduled task that sent `item`, when one did.
+pub fn automation_of(item: &Item) -> Option<Automation> {
+    serde_json::from_value(item.detail.as_ref()?.get(AUTOMATION_DETAIL_KEY)?.clone()).ok()
+}
+
 /// How a message came to steer the running turn.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -72,6 +87,7 @@ pub struct UserMessageContext {
     carries_on: bool,
     idle_compaction: Option<crate::IdleCompaction>,
     steer: Option<Steer>,
+    automation: Option<Automation>,
 }
 
 impl UserMessageContext {
@@ -83,6 +99,15 @@ impl UserMessageContext {
     /// The message was sent with Steer, which stopped the running turn for it.
     pub fn steering(mut self, how: Steer) -> Self {
         self.steer = Some(how);
+        self
+    }
+
+    /// The message is the prompt of a scheduled task.
+    pub(crate) fn from_automation(mut self, id: &str, title: &str) -> Self {
+        self.automation = Some(Automation {
+            id: id.to_owned(),
+            title: title.to_owned(),
+        });
         self
     }
 
@@ -171,6 +196,9 @@ impl UserMessageContext {
         }
         if let Some(how) = self.steer {
             detail.insert(STEER_DETAIL_KEY.into(), json!(how));
+        }
+        if let Some(task) = self.automation {
+            detail.insert(AUTOMATION_DETAIL_KEY.into(), json!(task));
         }
         (!detail.is_empty()).then_some(serde_json::Value::Object(detail))
     }
