@@ -1,6 +1,6 @@
 //! Which items a chat's row in the sidebar shows, and on which line.
 //! Ported from T3 Code's `sidebarRowLayout` and `threadRowLayout`, without the
-//! items Perihelion has no data for (environment, pull request, issues).
+//! item Perihelion has no data for (environment).
 
 use std::collections::{BTreeMap, HashSet};
 
@@ -19,6 +19,8 @@ pub enum RowItem {
     ProjectName,
     Branch,
     Terminals,
+    PullRequest,
+    Issues,
     Subagents,
     Provider,
     Time,
@@ -27,12 +29,14 @@ pub enum RowItem {
 }
 
 impl RowItem {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 11] = [
         Self::Title,
         Self::ProjectIcon,
         Self::ProjectName,
         Self::Branch,
         Self::Terminals,
+        Self::PullRequest,
+        Self::Issues,
         Self::Subagents,
         Self::Provider,
         Self::Time,
@@ -46,6 +50,8 @@ impl RowItem {
             Self::ProjectName => "projectName",
             Self::Branch => "branch",
             Self::Terminals => "terminals",
+            Self::PullRequest => "pullRequest",
+            Self::Issues => "issues",
             Self::Subagents => "subagents",
             Self::Provider => "agents",
             Self::Time => "time",
@@ -60,6 +66,8 @@ impl RowItem {
             Self::ProjectName => "Project name",
             Self::Branch => "Branch and worktree",
             Self::Terminals => "Running terminals",
+            Self::PullRequest => "Pull request",
+            Self::Issues => "Linked issues",
             Self::Subagents => "Running subagents",
             Self::Provider => "Provider",
             Self::Time => "Time and status",
@@ -140,7 +148,14 @@ impl RowLine {
         match self {
             Self::Top => &["projectIcon", "projectName", "spacer", "time"],
             Self::Middle => &["title"],
-            Self::Bottom => &["spacer", "terminals", "subagents", "agents"],
+            Self::Bottom => &[
+                "spacer",
+                "terminals",
+                "subagents",
+                "pullRequest",
+                "issues",
+                "agents",
+            ],
             Self::Hidden => &["branch"],
         }
     }
@@ -509,10 +524,29 @@ mod tests {
         );
         assert_eq!(
             ids(layout.line(RowLine::Bottom)),
-            ["terminals", "subagents", "agents"]
+            ["terminals", "subagents", "pullRequest", "issues", "agents"]
         );
         assert_eq!(ids(layout.line(RowLine::Hidden)), ["projectIcon"]);
         assert_eq!(RowLayout::resolve(&layout.stored()), layout);
+    }
+
+    #[test]
+    fn a_layout_saved_before_the_badges_keeps_its_items_and_gains_them_at_the_foot() {
+        let layout = RowLayout::resolve(&stored(&[
+            ("top", &["title:wrap", "time"]),
+            ("bottom", &["agents", "spacer", "terminals"]),
+        ]));
+        assert_eq!(
+            ids(layout.line(RowLine::Bottom)),
+            [
+                "agents",
+                "spacer",
+                "terminals",
+                "subagents",
+                "pullRequest",
+                "issues"
+            ]
+        );
     }
 
     #[test]
@@ -529,7 +563,7 @@ mod tests {
         );
         assert_eq!(
             layout.move_item((RowLine::Hidden, 0), (RowLine::Bottom, 99)),
-            Some((RowLine::Bottom, 4))
+            Some((RowLine::Bottom, 6))
         );
         assert_eq!(
             layout.move_item((RowLine::Middle, 0), (RowLine::Hidden, 0)),
@@ -557,22 +591,26 @@ mod tests {
     #[test]
     fn a_line_without_content_folds_and_its_provider_joins_the_title() {
         let mut layout = RowLayout::default();
-        let [top, middle, bottom] =
-            layout.shown(|token| !matches!(token.item, RowItem::Terminals | RowItem::Subagents));
+        let [top, middle, bottom] = layout.shown(|token| {
+            !matches!(
+                token.item,
+                RowItem::Terminals | RowItem::PullRequest | RowItem::Issues | RowItem::Subagents
+            )
+        });
         assert_eq!(top.unwrap().len(), 4);
         assert_eq!(ids(&middle.unwrap()), ["title:truncate", "agents"]);
         assert_eq!(bottom, None);
 
         let [_, middle, bottom] = layout.shown(everything);
         assert_eq!(ids(&middle.unwrap()), ["title:truncate"]);
-        assert_eq!(bottom.unwrap().len(), 4);
+        assert_eq!(bottom.unwrap().len(), 6);
 
         layout.same_height = true;
         let [_, middle, bottom] = layout.shown(|_| false);
         assert_eq!(ids(&middle.unwrap()), ["title:truncate"]);
         assert!(bottom.is_some());
         // A line the layout leaves empty adds no blank line to every row.
-        for _ in 0..4 {
+        for _ in 0..6 {
             layout.move_item((RowLine::Bottom, 0), (RowLine::Top, 0));
         }
         assert_eq!(layout.shown(|_| false)[2], None);
@@ -581,8 +619,12 @@ mod tests {
     #[test]
     fn a_folder_row_leaves_out_what_the_folder_says() {
         let mut layout = RowLayout::default();
-        let quiet =
-            |token: RowToken| !matches!(token.item, RowItem::Terminals | RowItem::Subagents);
+        let quiet = |token: RowToken| {
+            !matches!(
+                token.item,
+                RowItem::Terminals | RowItem::PullRequest | RowItem::Issues | RowItem::Subagents
+            )
+        };
         let (beside, under) = layout.shown_in_folder(quiet);
         assert_eq!((ids(&beside), under), (vec!["agents".to_owned()], None));
 
@@ -591,7 +633,15 @@ mod tests {
         assert!(beside.is_empty());
         assert_eq!(
             ids(&under.unwrap()),
-            ["branch:wide", "spacer", "terminals", "subagents", "agents"]
+            [
+                "branch:wide",
+                "spacer",
+                "terminals",
+                "subagents",
+                "pullRequest",
+                "issues",
+                "agents"
+            ]
         );
     }
 }
