@@ -3,6 +3,9 @@
 
 use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc;
+use std::time::Duration;
 
 use perihelion_core::Project;
 
@@ -12,6 +15,60 @@ use crate::projects::expand_home;
 
 /// Entries read from one folder at most.
 const MOST_ENTRIES: usize = 10_000;
+/// A link into a share that no longer answers must not hide the folders beside
+/// it: how long its target may take, as in T3 Code.
+const LINK_WAIT: Duration = Duration::from_secs(1);
+/// A lookup that timed out can't be stopped and keeps its thread, so only so
+/// many may wait; further links are left out meanwhile.
+const MOST_PENDING_LINKS: usize = 2;
+/// How long a whole folder may take to be listed.
+const LISTING_WAIT: Duration = Duration::from_secs(5);
+
+/// What listing a folder found.
+#[derive(Debug, PartialEq, Eq)]
+pub enum FolderListing {
+    /// The names of its folders.
+    Folders(Vec<String>),
+    /// It is not there.
+    Missing,
+    /// It did not answer in time, as a share that is gone.
+    NoAnswer,
+}
+
+/// How a listing asks the disk, and how long it waits.
+#[derive(Clone, Copy)]
+struct Lookup {
+    /// Whether a link ends at a folder.
+    is_folder: fn(&Path) -> bool,
+    pending: &'static AtomicUsize,
+    link_wait: Duration,
+    listing_wait: Duration,
+}
+
+/// One of the lookups that may wait, free again when dropped.
+struct Pending(&'static AtomicUsize);
+
+impl Drop for Pending {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// What `work` answers on a thread of its own; `None` when it takes longer than
+/// `wait`. The thread is left to end by itself.
+fn within<T: Send + 'static>(
+    wait: Duration,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Option<T> {
+    let (answer, answered) = mpsc::sync_channel(1);
+    std::thread::Builder::new()
+        .name("folder-lookup".into())
+        .spawn(move || {
+            let _ = answer.send(work());
+        })
+        .ok()?;
+    answered.recv_timeout(wait).ok()
+}
 
 /// Whether what is typed is a path.
 pub fn is_folder_path(typed: &str) -> bool {
@@ -61,29 +118,61 @@ pub fn resolve_folder_path(typed: &str, base: Option<&Path>) -> Result<PathBuf> 
     Ok(folder)
 }
 
-/// The names of the folders in `folder`, links to folders too; `None` when it
-/// is not there. One that may not be read lists nothing.
-pub fn list_folders(folder: &Path) -> Option<Vec<String>> {
+/// The folders in `folder`, links to folders too. One that may not be read
+/// lists nothing. Blocks, for [`LISTING_WAIT`] at most.
+pub fn list_folders(folder: &Path) -> FolderListing {
+    static PENDING: AtomicUsize = AtomicUsize::new(0);
+    let lookup = Lookup {
+        is_folder: Path::is_dir,
+        pending: &PENDING,
+        link_wait: LINK_WAIT,
+        listing_wait: LISTING_WAIT,
+    };
+    list_with(folder.to_path_buf(), lookup)
+}
+
+fn list_with(folder: PathBuf, lookup: Lookup) -> FolderListing {
+    within(lookup.listing_wait, move || read_folders(&folder, lookup))
+        .unwrap_or(FolderListing::NoAnswer)
+}
+
+fn read_folders(folder: &Path, lookup: Lookup) -> FolderListing {
     let entries = match std::fs::read_dir(folder) {
         Ok(entries) => entries,
         Err(error) if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
-            return None;
+            return FolderListing::Missing;
         }
-        Err(_) => return Some(Vec::new()),
+        Err(_) => return FolderListing::Folders(Vec::new()),
     };
     let mut names: Vec<String> = entries
         .take(MOST_ENTRIES)
         .filter_map(|entry| entry.ok())
         .filter(|entry| {
-            entry
-                .file_type()
-                .is_ok_and(|kind| kind.is_dir() || (kind.is_symlink() && entry.path().is_dir()))
+            entry.file_type().is_ok_and(|kind| {
+                kind.is_dir() || (kind.is_symlink() && links_to_folder(entry.path(), lookup))
+            })
         })
         .filter_map(|entry| entry.file_name().into_string().ok())
         .filter(|name| name.trim_end() == name)
         .collect();
     names.sort_by_key(|name| name.to_lowercase());
-    Some(names)
+    FolderListing::Folders(names)
+}
+
+fn links_to_folder(path: PathBuf, lookup: Lookup) -> bool {
+    let waiting = lookup.pending.fetch_add(1, Ordering::SeqCst);
+    let pending = Pending(lookup.pending);
+    if waiting >= MOST_PENDING_LINKS {
+        return false;
+    }
+    let is_folder = lookup.is_folder;
+    within(lookup.link_wait, move || {
+        let found = is_folder(&path);
+        // Free before the answer is read, so the next link finds room.
+        drop(pending);
+        found
+    })
+    .unwrap_or(false)
 }
 
 /// The folders shown for the name typed so far: hidden ones only when it
@@ -165,6 +254,51 @@ mod tests {
         }
     }
 
+    /// A share that is gone: asking about it never comes back in time.
+    #[cfg(unix)]
+    fn gone_share(path: &Path) -> bool {
+        if path
+            .file_name()
+            .is_some_and(|name| name.to_string_lossy().starts_with("dead"))
+        {
+            std::thread::sleep(Duration::from_secs(60));
+        }
+        true
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn links_that_never_answer_are_left_out_and_bounded() {
+        static PENDING: AtomicUsize = AtomicUsize::new(0);
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("real")).unwrap();
+        std::os::unix::fs::symlink("real", dir.path().join("live")).unwrap();
+        std::os::unix::fs::symlink("real", dir.path().join("dead1")).unwrap();
+        let lookup = Lookup {
+            is_folder: gone_share,
+            pending: &PENDING,
+            link_wait: Duration::from_millis(200),
+            listing_wait: Duration::from_secs(20),
+        };
+        let listed = list_with(dir.path().to_path_buf(), lookup);
+        assert_eq!(listed, FolderListing::Folders(names(&["live", "real"])));
+        for name in ["dead2", "dead3", "dead4"] {
+            std::os::unix::fs::symlink("real", dir.path().join(name)).unwrap();
+        }
+        list_with(dir.path().to_path_buf(), lookup);
+        assert_eq!(PENDING.load(Ordering::SeqCst), MOST_PENDING_LINKS);
+        // The whole listing has its own limit.
+        static OTHERS: AtomicUsize = AtomicUsize::new(0);
+        let slow = Lookup {
+            pending: &OTHERS,
+            link_wait: Duration::from_secs(20),
+            listing_wait: Duration::from_millis(200),
+            ..lookup
+        };
+        let listed = list_with(dir.path().to_path_buf(), slow);
+        assert_eq!(listed, FolderListing::NoAnswer);
+    }
+
     #[test]
     fn folders_are_listed_matched_and_completed() {
         let dir = tempfile::tempdir().unwrap();
@@ -172,9 +306,15 @@ mod tests {
             std::fs::create_dir(dir.path().join(folder)).unwrap();
         }
         std::fs::write(dir.path().join("file"), "").unwrap();
-        let listed = list_folders(dir.path()).unwrap();
-        assert_eq!(listed, names(&[".hidden", "alpha", "Beta"]));
-        assert_eq!(list_folders(&dir.path().join("none")), None);
+        assert_eq!(
+            list_folders(dir.path()),
+            FolderListing::Folders(names(&[".hidden", "alpha", "Beta"]))
+        );
+        assert_eq!(
+            list_folders(&dir.path().join("none")),
+            FolderListing::Missing
+        );
+        let listed = names(&[".hidden", "alpha", "Beta"]);
         assert_eq!(matching_folders(&listed, ""), ["alpha", "Beta"]);
         assert_eq!(matching_folders(&listed, ".h"), [".hidden"]);
         assert_eq!(matching_folders(&listed, "a"), ["alpha", "Beta"]);

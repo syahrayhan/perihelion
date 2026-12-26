@@ -351,8 +351,8 @@ pub use fallback_model::used_up_window;
 pub use file_copy::copy_file_over;
 pub use file_link::{FileLink, is_web_link, mail_address, parse_file_link};
 pub use folder_browse::{
-    complete_folder_name, is_folder_path, list_folders, matching_folders, parent_folder_path,
-    resolve_folder_path, split_folder_path,
+    FolderListing, complete_folder_name, is_folder_path, list_folders, matching_folders,
+    parent_folder_path, resolve_folder_path, split_folder_path,
 };
 pub use fork::MergeBack;
 pub use fresh_session::is_new_session;

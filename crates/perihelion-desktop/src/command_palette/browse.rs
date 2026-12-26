@@ -6,8 +6,8 @@ use std::path::PathBuf;
 use gpui_kit::assets::IconName;
 use gpui_kit::{AppContext as _, Context, SharedString, Task, Window};
 use perihelion_engine::{
-    complete_folder_name, is_folder_path, list_folders, matching_folders, parent_folder_path,
-    resolve_folder_path, split_folder_path,
+    FolderListing, complete_folder_name, is_folder_path, list_folders, matching_folders,
+    parent_folder_path, resolve_folder_path, split_folder_path,
 };
 
 use super::catalog::{List, Row, Run};
@@ -17,6 +17,7 @@ use super::{AddSource, CommandPaletteView, Group, PaletteEvent};
 pub(super) const NONE: usize = usize::MAX;
 /// Folders listed at once; typing more of the name finds the others.
 const MOST_ROWS: usize = 100;
+const NOT_ANSWERING: &str = "This folder is not answering.";
 
 const CHOOSE: &str = if cfg!(target_os = "macos") {
     "Choose in Finder"
@@ -74,7 +75,11 @@ impl CommandPaletteView {
                     .await;
                 let _ = this.update(cx, |this, cx| {
                     if let Some(browse) = &mut this.browse {
-                        browse.names = names;
+                        match names {
+                            FolderListing::Folders(names) => browse.names = Some(names),
+                            FolderListing::Missing => {}
+                            FolderListing::NoAnswer => browse.refused = Some(NOT_ANSWERING.into()),
+                        }
                         browse.loading = false;
                     }
                     this.rebuild(cx);
@@ -105,21 +110,19 @@ impl CommandPaletteView {
             return;
         };
         let mut rows = Vec::new();
-        if browse.refused.is_none() {
-            if let Some(parent) = parent_folder_path(directory) {
-                rows.push(Row::new("..", IconName::CornerLeftUp, Run::Browse(parent)));
-            }
-            let names = browse.names.as_deref().unwrap_or_default();
-            rows.extend(
-                matching_folders(names, name)
-                    .into_iter()
-                    .take(MOST_ROWS)
-                    .map(|folder| {
-                        let into = Run::Browse(format!("{directory}{folder}/"));
-                        Row::new(folder.to_string(), IconName::Folder, into)
-                    }),
-            );
+        if let Some(parent) = parent_folder_path(directory) {
+            rows.push(Row::new("..", IconName::CornerLeftUp, Run::Browse(parent)));
         }
+        let names = browse.names.as_deref().unwrap_or_default();
+        rows.extend(
+            matching_folders(names, name)
+                .into_iter()
+                .take(MOST_ROWS)
+                .map(|folder| {
+                    let into = Run::Browse(format!("{directory}{folder}/"));
+                    Row::new(folder.to_string(), IconName::Folder, into)
+                }),
+        );
         let choose = Run::Emit(PaletteEvent::AddProjectFrom(AddSource::Folder));
         rows.push(Row::new(CHOOSE, IconName::FolderOpen, choose));
         self.groups = vec![Group {
@@ -188,6 +191,9 @@ impl CommandPaletteView {
             return;
         };
         // A path that is refused already says why.
+        if self.browse.as_ref().is_some_and(|b| b.refused.is_some()) {
+            return;
+        }
         if let Ok(folder) = resolve_folder_path(&typed, self.browse_base().as_deref()) {
             self.finish(PaletteEvent::AddFolder(folder), cx);
         }
