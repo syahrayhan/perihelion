@@ -933,6 +933,7 @@ mod opened_pages;
 mod palette_extras;
 mod panels;
 mod plan;
+mod plan_actions;
 mod proactive;
 mod question_card;
 pub(crate) use app_menu::{

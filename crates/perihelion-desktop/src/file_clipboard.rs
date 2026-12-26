@@ -85,6 +85,26 @@ fn write_rich(board: &objc2_app_kit::NSPasteboard, text: &str, html: &str) {
     }
 }
 
+/// Writes `contents` where the user says, starting in Downloads or else in `fallback`,
+/// under `name`; the error is a sentence to show.
+pub(crate) fn save_text(
+    name: String,
+    contents: String,
+    fallback: &Path,
+    cx: &mut App,
+) -> Task<Result<(), String>> {
+    let folder = downloads().unwrap_or_else(|| fallback.to_owned());
+    let chosen = cx.prompt_for_new_path(&folder, Some(&name));
+    cx.spawn(async move |cx| {
+        let Ok(Ok(Some(target))) = chosen.await else {
+            return Ok(());
+        };
+        cx.background_spawn(async move { std::fs::write(target, contents) })
+            .await
+            .map_err(|error| format!("Can't save the file: {error}"))
+    })
+}
+
 fn downloads() -> Option<PathBuf> {
     let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })?;
     let downloads = Path::new(&home).join("Downloads");
