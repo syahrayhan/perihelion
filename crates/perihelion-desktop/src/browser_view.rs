@@ -610,7 +610,14 @@ impl BrowserView {
             }
             PageMessage::Failed(failure) => {
                 self.loading = false;
-                if self.url.as_deref() != Some(failure.url.as_str()) {
+                // A trailing slash apart is the same address: saying it moved would make the
+                // owner load its own spelling again, and again.
+                let moved = !failure.url.is_empty()
+                    && !self
+                        .url
+                        .as_deref()
+                        .is_some_and(|url| perihelion_engine::same_page(url, &failure.url));
+                if moved {
                     self.url = Some(failure.url.clone());
                     self.pending_address = Some(failure.url.clone());
                     cx.emit(BrowserEvent::Navigated(failure.url.clone()));
@@ -651,7 +658,16 @@ impl BrowserView {
                 }
             }
             PageMessage::Title(title) => {
-                if let Some(url) = self.url.clone() {
+                // The page's own address: a title can come before the load is reported.
+                #[cfg(target_os = "macos")]
+                let url = self
+                    .page
+                    .as_ref()
+                    .and_then(|page| page.read(cx).raw().url().ok())
+                    .or_else(|| self.url.clone());
+                #[cfg(not(target_os = "macos"))]
+                let url = self.url.clone();
+                if let Some(url) = url {
                     cx.emit(BrowserEvent::Titled { url, title });
                 }
             }

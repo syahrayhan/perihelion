@@ -188,7 +188,7 @@ mod tests {
         let view = owner.unwrap();
         cx.update_window(frame.into(), |_, window, app| {
             view.update(app, |view, cx| {
-                view.navigate("https://nothing.invalid/".into(), cx);
+                view.navigate("https://nothing.invalid".into(), cx);
                 let failure = perihelion_engine::page_failure(
                     "https://nothing.invalid/",
                     "NSURLErrorDomain",
@@ -198,6 +198,8 @@ mod tests {
                 .unwrap();
                 view.on_message(PageMessage::Failed(failure), cx);
                 assert!(view.failure().unwrap().contains("ERR_NAME_NOT_RESOLVED"));
+                // WebKit's slash does not move the pane off the address asked for.
+                assert_eq!(view.url(), Some("https://nothing.invalid"));
             });
             window.render_frame(app);
             window.click("browser-failure-details", app);
