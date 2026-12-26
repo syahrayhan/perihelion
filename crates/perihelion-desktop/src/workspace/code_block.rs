@@ -37,11 +37,25 @@ pub(super) fn with_bar(view: TextView, run: Option<(SharedString, RunCommand)>) 
             let command = command_of(&block.lang()?, &block.code(), text)?;
             Some((command, run.clone()))
         });
-        bar(block, run, cx)
+        bar(block, run, None, cx)
     })
 }
 
-fn bar(block: &CodeBlock, run: Option<(String, RunCommand)>, cx: &App) -> gpui_kit::Div {
+/// The bar with one more button of the caller's, as a Markdown block has to
+/// show it rendered.
+pub(super) fn with_button(
+    view: TextView,
+    button: impl Fn() -> Button + Send + Sync + 'static,
+) -> TextView {
+    view.code_block_actions(move |block, _, cx| bar(block, None, Some(button()), cx))
+}
+
+fn bar(
+    block: &CodeBlock,
+    run: Option<(String, RunCommand)>,
+    button: Option<Button>,
+    cx: &App,
+) -> gpui_kit::Div {
     let title = (block.meta().and_then(|meta| file_name(&meta)))
         .map(SharedString::from)
         .or_else(|| block.lang().filter(|lang| !lang.is_empty()))
@@ -71,12 +85,17 @@ fn bar(block: &CodeBlock, run: Option<(String, RunCommand)>, cx: &App) -> gpui_k
                 .child(title),
         )
         .child(
-            h_flex().gap_0p5().opacity(0.7).children(run).child(
-                Clipboard::new("copy")
-                    .value(block.code())
-                    .tooltip("Copy code")
-                    .accessibility_label("Copy code"),
-            ),
+            h_flex()
+                .gap_0p5()
+                .opacity(0.7)
+                .children(run)
+                .children(button)
+                .child(
+                    Clipboard::new("copy")
+                        .value(block.code())
+                        .tooltip("Copy code")
+                        .accessibility_label("Copy code"),
+                ),
         );
     div()
         .relative()

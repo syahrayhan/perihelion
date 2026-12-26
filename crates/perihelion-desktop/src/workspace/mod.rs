@@ -878,6 +878,7 @@ mod drafts;
 mod drag;
 mod edit_from_here;
 mod effort_bars;
+mod fence_preview;
 mod file_dialog;
 mod file_links;
 mod file_tabs;

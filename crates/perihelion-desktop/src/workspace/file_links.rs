@@ -41,7 +41,8 @@ impl Workspace {
     /// What chat Markdown calls on a click of a link.
     pub(super) fn link_click(
         cx: &mut Context<Self>,
-    ) -> impl Fn(&SharedString, &ClickEvent, &mut Window, &mut App) + Send + Sync + 'static {
+    ) -> impl Fn(&SharedString, &ClickEvent, &mut Window, &mut App) + Send + Sync + 'static + use<>
+    {
         let this = cx.weak_entity();
         crate::links::on_click(
             Self::chat_link_opener(cx),

@@ -1,6 +1,6 @@
 //! Opt-in, native Mermaid blocks in assistant Markdown. Only the fenced source
 //! is read; neither diagrams nor image syntax grant file or URL access.
-use super::{callout, code_block, table_copy};
+use super::{callout, code_block, fence_preview, table_copy};
 use crate::{math, mermaid, theme};
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::ActiveTheme as _;
@@ -27,8 +27,8 @@ pub(crate) fn assistant_markdown(state: &Entity<TextViewState>, cx: &App) -> Tex
 pub(super) fn reply_style(view: TextView, cx: &App) -> TextView {
     static EXTENSIONS: OnceLock<MarkdownExtensions> = OnceLock::new();
     let extensions = EXTENSIONS.get_or_init(|| {
-        callout::extend(math::extend(MarkdownExtensions::default()))
-            .parser_revision(4)
+        fence_preview::extend(callout::extend(math::extend(MarkdownExtensions::default())))
+            .parser_revision(5)
             .plugin(InertImage)
             .block_parser(parse_diagram)
             .block_renderer(DIAGRAM, |node, _, cx| {
@@ -82,6 +82,15 @@ pub(super) fn reply_style(view: TextView, cx: &App) -> TextView {
         })
 }
 
+/// The look of a code block that stands alone, as a Markdown block's source.
+pub(super) fn fence_style(cx: &App) -> TextViewStyle {
+    TextViewStyle {
+        code_block: code_block::block_style(cx),
+        is_dark: cx.theme().is_dark(),
+        ..Default::default()
+    }
+}
+
 fn parse_diagram(node: &Node, cx: &MarkdownParseContext<'_>) -> Option<MarkdownNode> {
     let Node::Code(code) = node else { return None };
     if code.lang.as_deref() != Some("mermaid")
@@ -108,6 +117,11 @@ fn parse_diagram(node: &Node, cx: &MarkdownParseContext<'_>) -> Option<MarkdownN
 }
 
 fn closed_mermaid_fence(source: &str) -> bool {
+    closed_fence(source, |info| info == "mermaid")
+}
+
+/// Whether `source` is a fenced block of a wanted language that has its end.
+pub(super) fn closed_fence(source: &str, wanted: fn(&str) -> bool) -> bool {
     let Some((first, rest)) = source.split_once('\n') else {
         return false;
     };
@@ -121,7 +135,7 @@ fn closed_mermaid_fence(source: &str) -> bool {
     };
     let last = last.trim();
     width >= 3
-        && first[width..].trim() == "mermaid"
+        && wanted(first[width..].trim())
         && last.len() >= width
         && last.bytes().all(|byte| byte == marker)
 }
