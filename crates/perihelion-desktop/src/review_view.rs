@@ -1219,10 +1219,11 @@ impl ReviewView {
         let worktree = self.worktree.clone();
         cx.spawn_in(window, async move |this, cx| {
             let dir = worktree.clone();
-            let question = cx
+            let (branch, question) = cx
                 .background_spawn(async move {
+                    let branch = perihelion_git::head_branch(&dir).ok().flatten();
                     let changed = perihelion_git::status(&dir).is_ok_and(|files| !files.is_empty());
-                    default_branch::question(&dir, step, changed)
+                    (branch, default_branch::question(&dir, step, changed))
                 })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
@@ -1231,7 +1232,7 @@ impl ReviewView {
                     return;
                 }
                 let Some(question) = question else {
-                    this.run_git(action, window, cx);
+                    this.run_git_on(action, false, branch, window, cx);
                     return;
                 };
                 let owner = cx.entity().downgrade();

@@ -63,8 +63,9 @@ pub fn pull(dir: &Path) -> Result<Pulled> {
     };
     let before = head_sha(&dir)?;
     let run = |args: &[&str]| {
-        // With `merge.autoStash` a pull "succeeds" over changes it could not put back.
-        Git::new(&dir, ["pull", "--ff-only", "--no-autostash"])
+        // With `merge.autoStash` a pull "succeeds" over changes it could not put back, and
+        // with `pull.rebase` it refuses any change without it.
+        Git::new(&dir, ["pull", "--ff-only", "--no-autostash", "--no-rebase"])
             .args(args)
             .timeout(PULL_TIMEOUT)
             .run()
@@ -392,6 +393,16 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(clone.join("a.txt")).unwrap(),
             "mine"
+        );
+        // A change elsewhere stays, also for who rebases by habit.
+        git(&clone, &["checkout", "-q", "--", "a.txt"]);
+        git(&clone, &["config", "pull.rebase", "true"]);
+        std::fs::write(clone.join("ours.txt"), "ours").unwrap();
+        git(&clone, &["add", "ours.txt"]);
+        assert!(pull(&clone).unwrap().moved);
+        assert_eq!(
+            std::fs::read_to_string(clone.join("ours.txt")).unwrap(),
+            "ours"
         );
     }
 
