@@ -314,6 +314,13 @@ impl Workspace {
                 .min_w_0()
                 .gap_1()
                 .on_mouse_down_out(cx.listener(|this, _, _, cx| this.commit_rename(cx)))
+                // Escape closes the field and goes no further.
+                .capture_action(cx.listener(
+                    |this, _: &gpui_kit::component::input::Escape, _, cx| {
+                        this.cancel_rename(cx);
+                        cx.stop_propagation();
+                    },
+                ))
                 .child(
                     div()
                         .flex_1()
@@ -324,10 +331,7 @@ impl Workspace {
                     icon_button("header-rename-cancel", IconName::X)
                         .accessibility_label("Cancel rename")
                         .tooltip("Cancel")
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.renaming_thread = None;
-                            cx.notify();
-                        })),
+                        .on_click(cx.listener(|this, _, _, cx| this.cancel_rename(cx))),
                 )
                 .into_any_element();
         }

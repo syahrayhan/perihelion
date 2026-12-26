@@ -1441,6 +1441,13 @@ impl Workspace {
                 .items_center()
                 // A click on nothing that takes the focus saves too.
                 .on_mouse_down_out(cx.listener(|this, _, _, cx| this.commit_rename(cx)))
+                // Escape closes the field and goes no further.
+                .capture_action(cx.listener(
+                    |this, _: &gpui_kit::component::input::Escape, _, cx| {
+                        this.cancel_rename(cx);
+                        cx.stop_propagation();
+                    },
+                ))
                 .child(
                     div().flex_1().min_w_0().child(
                         Input::new(&self.rename_input)
@@ -1457,10 +1464,7 @@ impl Workspace {
                         .icon(IconName::X)
                         .accessibility_label("Cancel rename")
                         .tooltip("Cancel rename")
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.renaming_thread = None;
-                            cx.notify();
-                        })),
+                        .on_click(cx.listener(|this, _, _, cx| this.cancel_rename(cx))),
                 )
                 .into_any_element(),
         )
@@ -2235,6 +2239,47 @@ mod tests {
                 assert_eq!(this.thread_providers[&ids[0]], "codex@work");
             })
         });
+    }
+
+    #[gpui_kit::test]
+    fn escape_leaves_the_title_as_it_was(cx: &mut gpui_kit::TestAppContext) {
+        use super::super::shortcuts::tests::window_with_chats;
+        use gpui_kit::test::TestWindowExt as _;
+        let (owner, window, ids, _dirs) = window_with_chats(cx, &["One", "Two"]);
+        for in_header in [false, true] {
+            let mut on = |act: &dyn Fn(&mut Window, &mut App)| {
+                cx.update_window(window, |_, window, app| {
+                    // A focused field saves when it loses the focus.
+                    window.activate_window();
+                    window.render_frame(app);
+                    act(window, app);
+                    window.render_frame(app);
+                })
+                .unwrap();
+                cx.run_until_parked();
+            };
+            // The header renames the open chat.
+            on(&|window, app| window.click(thread_key("thread", &ids[0]).to_string(), app));
+            on(&|window, app| {
+                owner.update(app, |view, cx| {
+                    view.start_rename(ids[0].clone(), in_header, window, cx)
+                })
+            });
+            on(&|window, app| {
+                owner.update(app, |view, cx| {
+                    view.rename_input
+                        .update(cx, |input, cx| input.set_value("Renamed", window, cx))
+                })
+            });
+            on(&|window, app| window.press("escape", app));
+            on(&|window, app| window.click(thread_key("thread", &ids[1]).to_string(), app));
+            owner.read_with(cx, |view, _| {
+                assert_eq!(view.renaming_thread, None);
+                let mut threads = view.projects.iter().flat_map(|entry| &entry.threads);
+                let title = &threads.find(|thread| thread.id == ids[0]).unwrap().title;
+                assert_eq!(title, "One", "in the header: {in_header}");
+            });
+        }
     }
 
     #[gpui_kit::test]

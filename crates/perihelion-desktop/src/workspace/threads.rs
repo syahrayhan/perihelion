@@ -671,6 +671,12 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Closes the rename field and keeps the title.
+    pub(super) fn cancel_rename(&mut self, cx: &mut Context<Self>) {
+        self.renaming_thread = None;
+        cx.notify();
+    }
+
     pub(super) fn commit_rename(&mut self, cx: &mut Context<Self>) {
         let Some(thread_id) = self.renaming_thread.take() else {
             return;
