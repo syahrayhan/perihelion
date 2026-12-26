@@ -18,26 +18,43 @@ const TIME: Duration = Duration::from_secs(5);
 /// A header's long name, and a metadata record.
 const NAME_BYTES: usize = 1024;
 const METADATA_BYTES: u64 = 64 * 1024;
+const TOO_SLOW: &str = "This file took too long to preview.";
 const LABEL: &str = "TAR directory · contents aren’t opened or extracted";
 
 const HEADER: &str = "The TAR header is damaged.";
 const ENTRY: &str = "An archive entry is too large or damaged.";
 const METADATA: &str = "The TAR metadata is damaged.";
 
-pub(super) fn load(mut file: impl Read + Seek) -> Result<Archive, String> {
+pub(super) fn load(file: impl Read + Seek) -> Result<Archive, String> {
+    load_until(file, Instant::now() + TIME)
+}
+
+fn load_until(mut file: impl Read + Seek, until: Instant) -> Result<Archive, String> {
     let mut magic = Vec::new();
     (&mut file)
         .take(2)
         .read_to_end(&mut magic)
         .and_then(|_| file.rewind())
         .map_err(|error| error.to_string())?;
-    let until = Instant::now() + TIME;
     if magic == [0x1f, 0x8b] {
-        list(MultiGzDecoder::new(file), EXPANDED, until)
+        list(MultiGzDecoder::new(Timed(file, until)), EXPANDED, until)
     } else {
         list(file, EXPANDED, until)
     }
     .map_err(str::to_owned)
+}
+
+/// The compressed file, which is not read past the deadline: one read of the
+/// decoder goes through any number of members that hold nothing.
+struct Timed<R>(R, Instant);
+
+impl<R: Read> Read for Timed<R> {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        if Instant::now() > self.1 {
+            return Err(std::io::Error::other(TOO_SLOW));
+        }
+        self.0.read(buffer)
+    }
 }
 
 struct Tar<R> {
@@ -53,7 +70,7 @@ impl<R: Read> Tar<R> {
             return Err("This archive expands to more than the preview reads.");
         }
         if Instant::now() > self.until {
-            return Err("This file took too long to preview.");
+            return Err(TOO_SLOW);
         }
         self.left -= buffer.len() as u64;
         let mut read = 0;
@@ -63,6 +80,7 @@ impl<R: Read> Tar<R> {
                 Ok(0) => return Err(ENTRY),
                 Ok(count) => read += count,
                 Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(_) if Instant::now() > self.until => return Err(TOO_SLOW),
                 Err(_) => return Err("Could not decompress this archive."),
             }
         }
@@ -356,5 +374,17 @@ mod tests {
                 .contains("too long")
         );
         assert_eq!(number(b"\x80\0\0\x01\0\0").unwrap(), 65_536);
+    }
+
+    #[test]
+    fn members_that_hold_nothing_end_at_the_deadline() {
+        let empty = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default())
+            .finish()
+            .unwrap();
+        let mut file = Cursor::new(empty.repeat(1_000_000));
+        let until = Instant::now() + Duration::from_millis(20);
+        assert_eq!(load_until(&mut file, until).unwrap_err(), TOO_SLOW);
+        // Not only once the decoder gave something back.
+        assert!(file.position() < file.get_ref().len() as u64);
     }
 }
