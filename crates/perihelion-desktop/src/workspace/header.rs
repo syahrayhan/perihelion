@@ -294,6 +294,7 @@ impl Workspace {
                 .flex_1()
                 .min_w_0()
                 .gap_1()
+                .on_mouse_down_out(cx.listener(|this, _, _, cx| this.commit_rename(cx)))
                 .child(
                     div()
                         .flex_1()

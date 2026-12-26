@@ -676,7 +676,15 @@ impl Workspace {
             return;
         };
         let title = self.rename_input.read(cx).value().trim().to_string();
-        if !title.is_empty() {
+        let current = self
+            .projects
+            .iter()
+            .flat_map(|entry| entry.threads.iter())
+            .find(|thread| thread.id == thread_id)
+            .map(|thread| thread.title.as_str());
+        if title.is_empty() {
+            self.warn_line("Thread title cannot be empty");
+        } else if current != Some(title.as_str()) {
             match self.engine.rename_thread(&thread_id, &title) {
                 Ok(()) => {
                     if let Some(open) = &mut self.open

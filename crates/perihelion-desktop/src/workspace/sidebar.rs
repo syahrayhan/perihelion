@@ -1329,7 +1329,15 @@ impl Workspace {
                     .when(steps_back, |this| this.opacity(0.7))
                     .on_click(
                         cx.listener(move |this, event: &gpui_kit::ClickEvent, window, cx| {
-                            this.click_row(&thread_id, kind, event.modifiers(), window, cx)
+                            let modifiers = event.modifiers();
+                            this.click_row(&thread_id, kind, modifiers, window, cx);
+                            // A draft is called by what it says.
+                            if event.click_count() == 2
+                                && !modifiers.modified()
+                                && kind != RowKind::Draft
+                            {
+                                this.start_rename(thread_id.clone(), false, window, cx);
+                            }
                         }),
                     )
                     // Hover is tracked in state, not toggled with `group_hover` on
@@ -1380,6 +1388,8 @@ impl Workspace {
                 .px_1()
                 .gap_1()
                 .items_center()
+                // A click on nothing that takes the focus saves too.
+                .on_mouse_down_out(cx.listener(|this, _, _, cx| this.commit_rename(cx)))
                 .child(
                     div().flex_1().min_w_0().child(
                         Input::new(&self.rename_input)
@@ -2153,6 +2163,54 @@ mod tests {
                 this.reload_row_details();
                 assert_eq!(this.thread_providers[&ids[0]], "codex@work");
             })
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_row_is_renamed_by_two_clicks_and_clicking_away_saves(cx: &mut gpui_kit::TestAppContext) {
+        use super::super::shortcuts::tests::window_with_chats;
+        use gpui_kit::test::TestWindowExt as _;
+        let (owner, window, ids, _dirs) = window_with_chats(cx, &["One", "Two"]);
+        let key = thread_key("thread", &ids[0]).to_string();
+        let mut on = |act: &dyn Fn(&mut Window, &mut App)| {
+            cx.update_window(window, |_, window, app| {
+                window.render_frame(app);
+                act(window, app);
+                window.render_frame(app);
+            })
+            .unwrap();
+            cx.run_until_parked();
+        };
+        let title = |app: &App| {
+            let view = owner.read(app);
+            let threads = view.projects.iter().flat_map(|entry| &entry.threads);
+            let mut titles = threads.filter(|thread| thread.id == ids[0]);
+            titles.next().unwrap().title.clone()
+        };
+        let type_title = |window: &mut Window, app: &mut App, value: &str| {
+            owner.update(app, |view, cx| {
+                view.rename_input
+                    .update(cx, |input, cx| input.set_value(value, window, cx))
+            })
+        };
+        on(&|window, app| window.double_click(key.clone(), app));
+        on(&|_, app| assert_eq!(owner.read(app).renaming_thread.as_ref(), Some(&ids[0])));
+        on(&|window, app| type_title(window, app, "Renamed"));
+        // Clicking another row saves.
+        on(&|window, app| window.click(thread_key("thread", &ids[1]).to_string(), app));
+        on(&|_, app| {
+            assert_eq!(owner.read(app).renaming_thread, None);
+            assert_eq!(title(app), "Renamed");
+        });
+        on(&|window, app| window.double_click(key.clone(), app));
+        on(&|window, app| type_title(window, app, "  "));
+        on(&|window, app| window.press("enter", app));
+        on(&|_, app| {
+            assert_eq!(title(app), "Renamed");
+            assert_eq!(
+                owner.read(app).notice.as_deref(),
+                Some("Thread title cannot be empty")
+            );
         });
     }
 }

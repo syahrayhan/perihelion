@@ -1206,7 +1206,7 @@ impl Workspace {
                 &rename_input,
                 window,
                 |this, _, event: &InputEvent, _, cx| {
-                    if matches!(event, InputEvent::PressEnter { .. }) {
+                    if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
                         this.commit_rename(cx);
                     }
                 },
@@ -1941,7 +1941,7 @@ impl Workspace {
         }
         self.memories.clear();
         self.editing_memory = None;
-        self.renaming_thread = None;
+        self.commit_rename(cx);
         self.hovered_marker = None;
         self.marker_wheel = markers::MarkerWheel::default();
         self.branch_bar_open = false;
