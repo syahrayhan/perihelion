@@ -252,7 +252,9 @@ pub use provider_instance::{
     EnvMerge, account_denied, literal_args, merge_env_rows, scope_provider,
 };
 pub use references::{ChatExcerpt, ChatReferencePreview, REFERENCE_DIVIDER};
-pub use secret_keys::{PastedKey, key_name_problem, pasted_key_reference, pasted_keys};
+pub use secret_keys::{
+    PastedKey, key_name_problem, pasted_key_reference, pasted_keys, saved_key_references,
+};
 pub use secret_provider::{SecretProvider, is_secret_reference};
 pub use secret_requests::{REQUEST_SECRET_TOOL, SecretAsk, SecretField, Unsaved as SecretUnsaved};
 pub use secrets::EnvVar;
@@ -318,8 +320,9 @@ pub use compare::{
     MIN_COMPARE_AGENTS,
 };
 pub use composer_text::{
-    ComposerEdit, Style as ComposerStyle, enter_stays_in_code, indent as indent_composer,
-    new_line as composer_new_line, styles as composer_styles,
+    ComposerEdit, FormatMark, Style as ComposerStyle, enter_stays_in_code,
+    indent as indent_composer, new_line as composer_new_line, styles as composer_styles,
+    surround as composer_surround, toggle_format,
 };
 pub use conflicts::{BaseUpdate, conflict_prompt};
 pub use delegation::{
