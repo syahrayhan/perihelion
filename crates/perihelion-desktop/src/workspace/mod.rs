@@ -797,6 +797,7 @@ pub struct Workspace {
     /// Threads in goal mode.
     goals: HashMap<ThreadId, checks::Goal>,
     rename_input: Entity<InputState>,
+    branch_notice: branch_notice::BranchNotice,
     /// The new-branch bar above the composer is open.
     branch_bar_open: bool,
     branch_input: Entity<InputState>,
@@ -850,6 +851,7 @@ mod background;
 mod background_activity;
 pub(crate) use background_activity::background_work;
 mod board;
+mod branch_notice;
 mod browser;
 #[cfg(target_os = "macos")]
 mod browser_cleanup;
@@ -1515,6 +1517,7 @@ impl Workspace {
             checks: HashMap::new(),
             goals: HashMap::new(),
             rename_input,
+            branch_notice: Default::default(),
             branch_bar_open: false,
             branch_input,
             delegate_bar_open: false,

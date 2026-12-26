@@ -492,6 +492,8 @@ impl Workspace {
             out.push(fresh);
         }
 
+        out.extend(self.render_branch_notice(open, cx));
+
         if let Some(queue) = self.render_queue(open, cx) {
             out.push(queue);
         }

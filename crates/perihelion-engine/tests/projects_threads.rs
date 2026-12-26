@@ -329,3 +329,18 @@ fn search_memories_finds_saved_memory() {
             .is_empty()
     );
 }
+
+#[test]
+fn a_chat_in_the_checkout_takes_the_branch_a_turn_starts_on() {
+    let fixture = Fixture::new();
+    let local = fixture.thread("local", Isolation::ProjectRoot);
+    assert_eq!(local.branch, None, "nothing ran yet");
+    git(&fixture.project_dir, &["checkout", "-qb", "elsewhere"]);
+    let stored = |id| fixture.engine.thread_view(id).expect("view").thread.branch;
+    let choice = fixture.a.clone();
+    fixture
+        .engine
+        .begin_turn(&local.id, &choice, "hello", false)
+        .expect("begin_turn");
+    assert_eq!(stored(&local.id), Some("elsewhere".into()));
+}
