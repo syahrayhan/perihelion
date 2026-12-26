@@ -17,6 +17,11 @@ pub struct PathLink {
     pub column: Option<u32>,
 }
 
+/// A word longer than this is no link.
+const LONGEST: usize = 4096;
+/// How many `=` and `]` of one word start a reading of their own.
+const MOST_PARTS: usize = 8;
+
 /// The readings of what stands at character `at` of `line`, the longest first.
 pub fn path_links_at(line: &str, at: usize) -> Vec<PathLink> {
     let chars: Vec<char> = line.chars().collect();
@@ -48,45 +53,55 @@ pub fn path_links_at(line: &str, at: usize) -> Vec<PathLink> {
             .map_or(chars.len(), |i| at + i);
         found.extend(read(&chars, start, end, false));
         // `--out=dir/file` and `[ERROR]src/a.ts`.
-        for i in start..at {
-            if matches!(chars[i], '=' | ']') {
-                found.extend(read(&chars, i + 1, end, false));
-            }
+        let parts = (start..at).filter(|&i| matches!(chars[i], '=' | ']'));
+        for i in parts.take(MOST_PARTS) {
+            found.extend(read(&chars, i + 1, end, false));
         }
     }
     found.retain(|link| (link.start..link.end).contains(&at));
     found
 }
 
+// Runs on the UI thread, so it stays linear in a word of `LONGEST` at most.
 fn read(chars: &[char], mut start: usize, mut end: usize, quoted: bool) -> Option<PathLink> {
+    if end - start > LONGEST {
+        return None;
+    }
     // Brackets around it go; route folders such as `(home)/` stay.
+    let routes = [')', ']', '}'].map(|close| {
+        let pairs = chars[start..end].windows(2);
+        let last = pairs.enumerate().rfind(|(_, pair)| *pair == [close, '/']);
+        last.map(|(i, _)| start + i)
+    });
     while start < end {
-        let close = match chars[start] {
-            '(' => ')',
-            '[' => ']',
-            '{' => '}',
+        let kind = match chars[start] {
+            '(' => 0,
+            '[' => 1,
+            '{' => 2,
             _ => break,
         };
-        if chars[start..end]
-            .windows(2)
-            .any(|pair| pair == [close, '/'])
-        {
+        if routes[kind].is_some_and(|at| at >= start) {
             break;
         }
         start += 1;
     }
+    // Closers over openers, counted once and kept up as they drop.
+    let mut unopened = [('(', ')'), ('[', ']'), ('{', '}')].map(|(open, close)| {
+        let each = chars[start..end].iter();
+        each.map(|&c| i32::from(c == close) - i32::from(c == open))
+            .sum::<i32>()
+    });
     while start < end {
-        let last = chars[end - 1];
-        let unopened = |open: char| {
-            let count = |c| chars[start..end].iter().filter(|&&it| it == c).count();
-            count(last) > count(open)
-        };
-        let drop = match last {
+        let drop = match chars[end - 1] {
             '.' | ',' | ':' | ';' | '!' | '?' => true,
-            ')' => unopened('('),
-            ']' => unopened('['),
-            '}' => unopened('{'),
-            _ => false,
+            last => [')', ']', '}']
+                .iter()
+                .position(|&close| close == last)
+                .is_some_and(|kind| {
+                    let extra = unopened[kind] > 0;
+                    unopened[kind] -= i32::from(extra);
+                    extra
+                }),
         };
         if !drop {
             break;
@@ -186,6 +201,21 @@ mod tests {
             .into_iter()
             .next()
             .map(|link| (link.path, link.line, link.column))
+    }
+
+    #[test]
+    fn a_long_run_of_brackets_costs_little() {
+        let started = std::time::Instant::now();
+        for mark in [")", "]", "=", "[", "(", "}"] {
+            let line = mark.repeat(100_000);
+            assert!(path_links_at(&line, 50_000).is_empty(), "{mark}");
+            // As long as a link may be.
+            assert!(path_links_at(&line[..LONGEST], LONGEST - 1).is_empty());
+        }
+        let parts = "=".repeat(2000) + &"a/".repeat(1000);
+        assert!(path_links_at(&parts, 3000).len() <= MOST_PARTS + 1);
+        // Counted once per bracket this took seconds for one line.
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
     }
 
     #[test]
