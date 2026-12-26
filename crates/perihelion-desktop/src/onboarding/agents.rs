@@ -23,6 +23,7 @@ const FIRST: [&str; 3] = ["claude-code", "codex", "antigravity"];
 pub(super) struct Setup {
     /// The one agent whose steps are open.
     pub(super) open: Option<String>,
+    pub(super) terminal: Option<super::shell::SetupTerminal>,
     queue: VecDeque<String>,
     running: Option<(String, Arc<Cancel>)>,
     /// The last line the running installer printed.
@@ -33,7 +34,7 @@ pub(super) struct Setup {
     pub(super) begun: HashSet<String>,
     show_command: bool,
     other_ways: bool,
-    show_more: bool,
+    pub(super) show_more: bool,
     confirm_all: bool,
     /// Walking through "Set up all".
     all: bool,
@@ -124,7 +125,7 @@ impl OnboardingView {
             .map_or_else(Vec::new, |(panel, _)| panel.read(cx).welcome_agents())
     }
 
-    fn with_panel(
+    pub(super) fn with_panel(
         &mut self,
         cx: &mut Context<Self>,
         act: impl FnOnce(&mut SettingsView, &mut Context<SettingsView>),
@@ -136,6 +137,7 @@ impl OnboardingView {
 
     pub(super) fn open_row(&mut self, id: &str, cx: &mut Context<Self>) {
         self.setup.open = Some(id.to_owned());
+        self.setup.terminal = None;
         self.setup.begun.remove(id);
         self.setup.show_command = false;
         self.setup.other_ways = false;
@@ -144,6 +146,7 @@ impl OnboardingView {
 
     fn close_row(&mut self, id: &str, cx: &mut Context<Self>) {
         self.setup.open = None;
+        self.setup.terminal = None;
         self.setup.all = false;
         self.cancel_install(id);
         let id = id.to_owned();
@@ -572,11 +575,7 @@ impl OnboardingView {
         let install = match vendor {
             _ if installed => muted(look, "1. Installed").into_any_element(),
             Some(vendor) => self.install_step(&id, &name, vendor, look, cx),
-            None => muted(
-                look,
-                format!("Perihelion cannot install {name}. Follow its own instructions, then press Check again."),
-            )
-            .into_any_element(),
+            None => self.terminal_step(&id, &name, look, cx),
         };
         let sign_in = installed.then(|| self.sign_in_step(agent, look, cx));
         let other_ways = self.setup.other_ways;

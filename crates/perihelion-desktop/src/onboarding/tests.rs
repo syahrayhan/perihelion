@@ -268,6 +268,36 @@ fn an_agent_installs_only_after_a_press_and_can_retry(cx: &mut TestAppContext) {
     on_frame(cx, window, |_, _| assert_eq!(ran.lock().unwrap().len(), 2));
 }
 
+#[cfg(unix)]
+#[gpui_kit::test]
+fn an_agent_perihelion_cannot_install_gets_a_terminal(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let data = tempfile::tempdir().unwrap();
+    let engine = Engine::in_memory(data.path()).unwrap();
+    cx.update(gpui_kit::init);
+    let (window, view, _) = open_setup(cx, &engine);
+    let _ran = fake_agents(cx, &view, vec![agent("muse", WelcomeState::NotInstalled)]);
+    cx.update(|app| {
+        view.update(app, |view, cx| {
+            view.settings.terminal_shell = "/bin/sh".into();
+            view.open_row("muse", cx);
+            view.setup.show_more = true;
+        })
+    });
+    on_frame(cx, window, |w, app| {
+        assert!(view.read(app).setup.terminal.is_none());
+        w.click("welcome-terminal-muse", app);
+    });
+    on_frame(cx, window, |w, app| {
+        let terminal = view.read(app).setup.terminal.as_ref().unwrap();
+        assert!(terminal.view.read(app).is_alive());
+        w.click("welcome-terminal-close-muse", app);
+    });
+    on_frame(cx, window, |_, app| {
+        assert!(view.read(app).setup.terminal.is_none())
+    });
+}
+
 #[gpui_kit::test]
 fn an_installed_agent_goes_on_to_its_sign_in_once(cx: &mut TestAppContext) {
     let data = tempfile::tempdir().unwrap();
