@@ -35,6 +35,7 @@ mod writing;
 
 pub(crate) use page::{IssueKey, PanelState, link_entries};
 pub use page::{ListPage, PageEvent, PageKind};
+pub(crate) use summary::avatar;
 
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};

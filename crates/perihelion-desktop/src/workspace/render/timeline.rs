@@ -385,6 +385,7 @@ impl Workspace {
                 self.mark_found(item, &state, cx);
                 let view = inline_media::assistant_markdown(&state, cx)
                     .on_link_click(Workspace::link_click(cx));
+                let view = link_card::with_cards(view, &self.engine, &open.thread.id);
                 let run = (!streaming)
                     .then(|| (text.clone(), Workspace::command_runner(&open.thread.id, cx)));
                 this.child(self.read_on_click(item, code_block::with_bar(view, run), cx))

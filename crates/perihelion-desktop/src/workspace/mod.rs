@@ -908,6 +908,7 @@ pub(crate) use inline_media::assistant_markdown;
 mod interrupted;
 mod keep_awake;
 mod last_run;
+mod link_card;
 mod linked;
 mod linked_panel;
 mod list_pages;
