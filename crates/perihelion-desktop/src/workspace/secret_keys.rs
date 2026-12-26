@@ -89,6 +89,14 @@ impl Workspace {
         chips.push(Chip { id, key });
     }
 
+    /// The keys beside the message of the chat `from` go with it to `to`.
+    pub(super) fn move_keys(&mut self, from: &ThreadId, to: &ThreadId) {
+        if let Some(chips) = self.key_chips.chats.remove(from) {
+            let there = self.key_chips.chats.entry(to.clone()).or_default();
+            there.extend(chips);
+        }
+    }
+
     pub(super) fn pending_key_names(&self) -> impl Iterator<Item = String> + '_ {
         self.chips().iter().map(|chip| chip.key.name.clone())
     }
@@ -253,6 +261,12 @@ impl Workspace {
             let _ = window_handle.update(cx, |_, window, cx| {
                 this.update(cx, |this, cx| {
                     this.key_chips.saving = false;
+                    // The message may have moved to another chat meanwhile, its keys with it.
+                    let ids: Vec<u64> = (saved.iter().flatten()).map(|(id, _)| *id).collect();
+                    let moved = this.key_chips.chats.iter().find_map(|(chat, chips)| {
+                        (chips.iter().any(|chip| ids.contains(&chip.id))).then(|| chat.clone())
+                    });
+                    let thread = moved.unwrap_or(thread);
                     let mut references = Vec::new();
                     for one in saved {
                         match one {
@@ -596,6 +610,49 @@ mod tests {
         let file = text.split('`').nth(1).unwrap();
         assert_eq!(std::fs::read_to_string(file).unwrap(), value);
         drop(dirs);
+    }
+
+    #[gpui_kit::test]
+    fn keys_go_with_a_message_that_moves_to_another_chat(cx: &mut TestAppContext) {
+        let (owner, window, ids, _dirs) = window_with_chats(cx, &["One", "Two"]);
+        cx.executor().allow_parking();
+        cx.update_window(window, |_, window, cx| {
+            owner.update(cx, |this, cx| {
+                this.open_thread(&ids[0], window, cx);
+                let composer = this.composer.clone();
+                composer.update(cx, |state, cx| state.set_value("deploy it", window, cx));
+                assert!(this.paste_secret_keys(&key(), window, cx));
+                this.open_thread(&ids[1], window, cx);
+                this.hand_draft_on(&ids[0], &ids[1], window, cx);
+                assert_eq!(this.composer.read(cx).value(), "deploy it");
+                assert!(this.held_by_keys(cx));
+                // The stash would lose the key.
+                this.stash_key(window, cx);
+                assert_eq!(this.composer.read(cx).value(), "deploy it");
+                // It moves back while its key is being written.
+                this.secure_keys(None, window, cx);
+                this.open_thread(&ids[0], window, cx);
+                this.hand_draft_on(&ids[1], &ids[0], window, cx);
+                assert!(this.held_by_keys(cx));
+            });
+        })
+        .unwrap();
+        for _ in 0..600 {
+            cx.run_until_parked();
+            if cx.update(|cx| owner.read(cx).chips().is_empty()) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        cx.update(|cx| {
+            let this = owner.read(cx);
+            let text = this.composer.read(cx).value();
+            assert!(
+                text.starts_with("deploy it GITHUB_TOKEN (saved in `"),
+                "{text}"
+            );
+            assert!(!this.drafts.contains_key(&ids[1]));
+        });
     }
 
     #[gpui_kit::test]

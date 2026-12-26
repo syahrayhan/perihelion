@@ -20,7 +20,9 @@ pub(super) struct Hovered {
 /// `path` from `cwd` without `.` and `..`, unless it leads to a network folder.
 /// By its text alone: asking the disk is what mounts one.
 fn on_this_computer(cwd: &Path, path: &str) -> Option<PathBuf> {
-    if path.starts_with("//") || path.starts_with("\\\\") {
+    let path = path.trim();
+    let slash = |at| matches!(path.as_bytes().get(at), Some(b'/' | b'\\'));
+    if slash(0) && slash(1) {
         return None;
     }
     let path = tidy(&cwd.join(perihelion_engine::expand_home(path)));
@@ -236,6 +238,8 @@ mod tests {
             "../../../../net/h/a",
             "/NET/h/a",
             "//host/share/a",
+            " \\\\host\\share\\a",
+            "\\/host/share/a",
         ] {
             assert_eq!(on_this_computer(cwd, path), None, "{path}");
         }
