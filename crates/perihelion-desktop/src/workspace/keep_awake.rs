@@ -1,5 +1,5 @@
-//! Keeps the computer awake while a turn runs, or while Perihelion waits for a
-//! pull request's checks to carry on a chat. See [`perihelion_engine::KeepAwake`].
+//! Keeps the computer awake while a turn or a background agent runs, or while
+//! Perihelion waits for a pull request's checks to carry on a chat. See [`perihelion_engine::KeepAwake`].
 
 use super::*;
 
@@ -41,7 +41,16 @@ impl Workspace {
     }
 
     fn has_active_work(&self) -> bool {
-        self.chats_at_work() || !self.ship_waiting.is_empty() || !self.ci_waiting.is_empty()
+        self.chats_at_work()
+            || self.background_agents_at_work()
+            || !self.ship_waiting.is_empty()
+            || !self.ci_waiting.is_empty()
+    }
+
+    /// An agent's own subagents can outlive its turn. Its process must be there:
+    /// without one, a row still saying "running" is a leftover.
+    fn background_agents_at_work(&self) -> bool {
+        (self.live.values()).any(|live| self.native_subagents.contains_key(&live.thread_id))
     }
 }
 

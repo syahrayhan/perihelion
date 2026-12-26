@@ -817,3 +817,30 @@ fn what_is_answered_without_the_user(cx: &mut gpui_kit::TestAppContext) {
     })
     .unwrap();
 }
+
+#[cfg(unix)]
+#[gpui_kit::test]
+fn a_background_agent_holds_the_computer_awake_while_its_process_is_there(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    let (owner, _window, ids, dirs) =
+        super::super::shortcuts::tests::window_with_chats(cx, &["One"]);
+    let dir = tempfile::tempdir().unwrap();
+    cx.update(|app| {
+        owner.update(app, |ws, _| {
+            ws.native_subagents = [(ids[0].clone(), 1)].into();
+            ws.sync_keep_awake();
+            // A leftover row alone holds nothing.
+            assert!(!ws.awake.holding());
+            let live = listening("fixture", &ids[0], dir.path(), Default::default());
+            ws.live.insert("fixture".into(), live);
+            ws.sync_keep_awake();
+            assert!(ws.awake.holding());
+            ws.native_subagents.clear();
+            ws.sync_keep_awake();
+            assert!(!ws.awake.holding());
+            ws.live.clear();
+        })
+    });
+    drop(dirs);
+}
