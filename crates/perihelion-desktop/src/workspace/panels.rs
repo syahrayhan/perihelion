@@ -71,6 +71,7 @@ impl Workspace {
                         cx,
                     ),
                     ReviewEvent::ChangesReverted => this.refresh_side_data(cx),
+                    ReviewEvent::BranchCreated(branch) => this.note_new_branch(branch, cx),
                     ReviewEvent::ShowCandidate(thread_id) => {
                         this.show_candidate(&thread_id.clone(), window, cx);
                     }

@@ -87,6 +87,14 @@ impl Repo {
     /// # Errors
     /// [`Error::NoDefaultBranch`] when none of those apply (detached HEAD, no candidates).
     pub fn default_branch(&self) -> Result<String> {
+        match self.known_default_branch()? {
+            Some(branch) => Ok(branch),
+            None => self.current_branch()?.ok_or(Error::NoDefaultBranch),
+        }
+    }
+
+    /// [`Self::default_branch`] without its last guess, the current branch.
+    pub fn known_default_branch(&self) -> Result<Option<String>> {
         let origin = Git::new(
             &self.root,
             [
@@ -100,14 +108,16 @@ impl Repo {
         .run()?;
         if origin.code == 0 {
             let name = origin.text();
-            return Ok(name.strip_prefix("origin/").unwrap_or(&name).to_string());
+            return Ok(Some(
+                name.strip_prefix("origin/").unwrap_or(&name).to_string(),
+            ));
         }
         for candidate in ["main", "master"] {
             if branch_exists(&self.root, candidate)? {
-                return Ok(candidate.to_string());
+                return Ok(Some(candidate.to_string()));
             }
         }
-        self.current_branch()?.ok_or(Error::NoDefaultBranch)
+        Ok(None)
     }
 
     /// Lists all work trees of the repository (main first), parsed from

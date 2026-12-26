@@ -251,6 +251,18 @@ impl Workspace {
         open_pr: bool,
         cx: &mut Context<Self>,
     ) {
+        self.publish_step(branch, commit, open_pr, false, cx);
+    }
+
+    /// [`Self::publish`], with `new_branch` on a feature branch made for the commit.
+    pub(super) fn publish_step(
+        &mut self,
+        branch: String,
+        commit: bool,
+        open_pr: bool,
+        new_branch: bool,
+        cx: &mut Context<Self>,
+    ) {
         let Some(open) = &self.open else { return };
         if self.git_step_blocked(open, cx) {
             return;
@@ -281,7 +293,11 @@ impl Workspace {
                 Ok(()) => {
                     cx.background_spawn(async move {
                         let named = |wanted: bool| wanted.then_some(title.as_str());
-                        engine.publish(&id, &branch, named(commit), named(open_pr))
+                        if new_branch {
+                            engine.publish_on_new_branch(&id, &title, open_pr)
+                        } else {
+                            engine.publish(&id, &branch, named(commit), named(open_pr))
+                        }
                     })
                     .await
                 }

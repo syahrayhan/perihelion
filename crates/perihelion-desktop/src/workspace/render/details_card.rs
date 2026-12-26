@@ -580,8 +580,8 @@ impl Workspace {
             .filter(|_| dirty || behind || !open.items.is_empty());
         // Diverged: neither a pull nor a push goes through.
         let diverged = step == Some("Sync ref");
-        // A protected branch takes a pull only.
-        let refused = protected && step != Some("Pull");
+        // A protected branch takes a pull, and a commit by way of a new branch.
+        let refused = protected && !dirty && step != Some("Pull");
         let hint = match step {
             Some("Sync ref") => "Branch has diverged from upstream. Rebase/merge first.",
             Some("Pull") => "Behind upstream. Pull the latest changes.",
@@ -621,7 +621,7 @@ impl Workspace {
                         move |this, _, window, cx| match step {
                             Some("Pull") => this.pull_branch(cx),
                             Some("Commit") => this.open_review(window, cx),
-                            _ => this.publish(branch.clone(), true, !has_pr, cx),
+                            _ => this.publish_asking(branch.clone(), true, !has_pr, window, cx),
                         },
                     )),
                 )
@@ -639,12 +639,16 @@ impl Workspace {
                             .item(act(
                                 "Push branch",
                                 !protected && !behind,
-                                |this, branch, _, cx| this.publish(branch, false, false, cx),
+                                |this, branch, window, cx| {
+                                    this.publish_asking(branch, false, false, window, cx)
+                                },
                             ))
                             .item(act(
                                 "Create pull request",
                                 !protected && !has_pr && !behind,
-                                |this, branch, _, cx| this.publish(branch, false, true, cx),
+                                |this, branch, window, cx| {
+                                    this.publish_asking(branch, false, true, window, cx)
+                                },
                             ))
                             .separator()
                             .item(act("Ship it…", worktree, |this, _, window, cx| {

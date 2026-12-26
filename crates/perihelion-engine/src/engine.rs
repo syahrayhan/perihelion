@@ -1039,7 +1039,7 @@ impl Engine {
     }
 
     /// Notes the branch checked out from `thread_id` on the chat whose folder it is.
-    fn keep_branch(&self, thread_id: &perihelion_core::ThreadId, branch: &str) -> Result<()> {
+    pub fn keep_branch(&self, thread_id: &perihelion_core::ThreadId, branch: &str) -> Result<()> {
         let thread = self.thread_of(thread_id)?;
         let owner = self.folder_owner(&thread)?;
         self.inner.store.modify_thread(&owner.id, |thread| {
@@ -1067,6 +1067,45 @@ impl Engine {
         let _use = self.use_thread_folder(thread_id)?;
         let dir = self.workdir_of(thread_id)?;
         Ok(perihelion_git::pull(&dir)?)
+    }
+
+    /// Commits what is in the thread's folder to a new branch, then pushes it
+    /// and opens a pull request as [`Self::publish`] does. The message is
+    /// written first, since the branch is named from it.
+    pub fn publish_on_new_branch(
+        &self,
+        thread_id: &perihelion_core::ThreadId,
+        title: &str,
+        pr: bool,
+    ) -> Result<Option<String>> {
+        let branch = {
+            let _use = self.use_thread_folder(thread_id)?;
+            let dir = self.workdir_of(thread_id)?;
+            let before = perihelion_git::head_branch(&dir)?;
+            if perihelion_git::status(&dir)?.is_empty() {
+                return Err(Error::Invalid(
+                    "Cannot create a feature branch because there are no changes to commit."
+                        .to_owned(),
+                ));
+            }
+            let message = self.commit_message_or(thread_id, &dir, title);
+            let written = self.write_branch_name(thread_id, &message);
+            // Writing them can take a minute.
+            if perihelion_git::head_branch(&dir)? != before {
+                return Err(Error::Invalid(format!(
+                    "`{}` is no longer checked out. Nothing was changed.",
+                    before.as_deref().unwrap_or("The starting commit")
+                )));
+            }
+            let subject = message.lines().next().unwrap_or_default();
+            let branch =
+                perihelion_git::create_feature_branch(&dir, written.as_deref().unwrap_or(subject))?;
+            self.keep_branch(thread_id, &branch)?;
+            perihelion_git::commit_all(&dir, &message)?;
+            branch
+        };
+        let title = pr.then_some(title);
+        self.publish(thread_id, &branch, None, title)
     }
 
     /// Stages and commits all working-tree changes with `message`.

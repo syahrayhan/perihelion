@@ -1,8 +1,46 @@
-//! Git steps of the details card that look at the branch first.
+//! Git steps of the details card that look at the branch first: Pull, and the
+//! question before a step on the default branch.
 
 use super::*;
+use crate::default_branch::{self, Step};
 
 impl Workspace {
+    /// Keeps the branch the review made on the chat it belongs to.
+    pub(super) fn note_new_branch(&mut self, branch: &str, cx: &mut Context<Self>) {
+        let Some(open) = &self.open else { return };
+        let engine = self.engine.clone();
+        let id = open.thread.id.clone();
+        let workdir = open.workdir.clone();
+        let branch = branch.to_owned();
+        cx.spawn(async move |this, cx| {
+            let kept = cx
+                .background_spawn(async move {
+                    // The review can show another repository of the project.
+                    let here = perihelion_git::head_branch(&workdir).ok().flatten();
+                    if here.as_deref() == Some(branch.as_str()) {
+                        engine.keep_branch(&id, &branch)
+                    } else {
+                        Ok(())
+                    }
+                    .map(|()| id)
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                match kept {
+                    Ok(id) => {
+                        if this.open.as_ref().is_some_and(|open| open.thread.id == id) {
+                            this.reload_open_thread();
+                        }
+                        this.reload_projects();
+                    }
+                    Err(error) => this.fail("Couldn't note the new branch", error),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     /// Fast-forwards the open chat's branch to its upstream.
     pub(super) fn pull_branch(&mut self, cx: &mut Context<Self>) {
         let Some(open) = &self.open else { return };
@@ -38,6 +76,57 @@ impl Workspace {
                     this.refresh_side_data(cx);
                 }
                 cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// [`Self::publish`], after asking when `branch` is the default one.
+    pub(super) fn publish_asking(
+        &mut self,
+        branch: String,
+        commit: bool,
+        open_pr: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(open) = &self.open else { return };
+        let step = Step {
+            commits: commit && !open.changes.is_empty(),
+            pushes: true,
+            pr: open_pr,
+        };
+        let has_changes = !open.changes.is_empty();
+        let workdir = open.workdir.clone();
+        let revision = self.revision;
+        cx.spawn_in(window, async move |this, cx| {
+            let question = cx
+                .background_spawn(
+                    async move { default_branch::question(&workdir, step, has_changes) },
+                )
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if this.revision != revision {
+                    return;
+                }
+                let Some(question) = question else {
+                    this.publish(branch, commit, open_pr, cx);
+                    return;
+                };
+                let owner = cx.entity().downgrade();
+                default_branch::ask(window, cx, question, move |feature, _, cx| {
+                    let branch = branch.clone();
+                    let _ = owner.update(cx, |this, cx| {
+                        if this.revision != revision {
+                            return;
+                        }
+                        if feature {
+                            this.publish_step(branch, commit, open_pr, true, cx);
+                        } else {
+                            this.publish(branch, commit, open_pr, cx);
+                        }
+                    });
+                });
             });
         })
         .detach();
