@@ -206,6 +206,19 @@ impl CleanupCandidate {
     }
 }
 
+/// The names of `folders`, each once, as "a, b and c".
+fn folder_names(folders: &[PathBuf]) -> String {
+    let mut names: Vec<String> = (folders.iter())
+        .filter_map(|dir| Some(dir.file_name()?.to_string_lossy().into_owned()))
+        .collect();
+    names.sort();
+    names.dedup();
+    match names.split_last() {
+        Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
+        _ => names.concat(),
+    }
+}
+
 /// What a cleanup asked for by hand showed, and so all that it may delete.
 #[derive(Clone, Debug, Default)]
 pub struct CleanupShown {
@@ -1001,28 +1014,29 @@ impl Engine {
             return report.add(kept(&group, facts, reason));
         }
         let bytes = candidate.bytes();
-        let mut names: Vec<String> = (candidate.frees.iter())
-            .filter_map(|dir| Some(dir.file_name()?.to_string_lossy().into_owned()))
-            .collect();
-        names.sort();
-        names.dedup();
-        let names = match names.split_last() {
-            Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
-            _ => names.concat(),
-        };
+        let done = rebuildable::remove(&candidate.dirs, &candidate.frees);
         let mut entry = kept(&group, facts, reason);
-        match rebuildable::remove(&candidate.dirs, &candidate.frees) {
-            Ok(()) => {
+        match done.failed {
+            None => {
+                let names = folder_names(&candidate.frees);
                 entry.reason = format!("{} Deleted {names} to free disk space.", entry.reason);
                 entry.bytes = bytes;
                 self.note_freed(&group, facts, &names, now);
             }
-            Err(error) => {
+            Some(error) => {
                 entry.outcome = CleanupOutcome::Failed;
                 entry.reason = format!(
-                    "{} Could not delete installed packages and build output: {error}",
+                    "{} Could not delete all installed packages and build output: {error}. \
+                     Make that folder writable, or delete it by hand.",
                     entry.reason
                 );
+                let left: u64 = (candidate.frees.iter())
+                    .map(|dir| rebuildable::freed(dir))
+                    .sum();
+                entry.bytes = bytes.saturating_sub(left);
+                if !done.emptied.is_empty() {
+                    self.note_freed(&group, facts, &folder_names(&done.emptied), now);
+                }
             }
         }
         report.add(entry);
@@ -1681,5 +1695,95 @@ mod tests {
             .unwrap();
         assert!(!dir.join("node_modules").exists());
         assert!(dir.join("target/big").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_that_cannot_be_emptied_does_not_keep_the_others_and_the_chat_hears() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let tmp = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(&tmp.path().join("data")).unwrap();
+        let project = engine
+            .create_demo_project(&tmp.path().join("demo"))
+            .unwrap();
+        let thread = engine
+            .create_thread(&project.id, "Fix it", Isolation::Worktree)
+            .unwrap();
+        let dir = PathBuf::from(thread.worktree_path.clone().unwrap());
+        let said = Item {
+            id: ItemId::generate(),
+            thread_id: thread.id.clone(),
+            run_id: None,
+            run_ordinal: 0,
+            session_id: None,
+            kind: ItemKind::UserMessage,
+            text: "hello".to_owned(),
+            detail: None,
+            status: ItemStatus::Completed,
+            run_status: None,
+            created_at: 0,
+        };
+        engine.inner.store.insert_item(&said).unwrap();
+        let mut settings = engine.settings().unwrap();
+        settings.cleanup.worktree_after_days = Some(1);
+        engine.save_settings(&settings).unwrap();
+        std::fs::write(dir.join(".gitignore"), "node_modules/\ntarget/\n").unwrap();
+        std::fs::write(dir.join("notes.txt"), "mine").unwrap();
+        for folder in ["node_modules/pkg/held", "target"] {
+            std::fs::create_dir_all(dir.join(folder)).unwrap();
+            std::fs::write(dir.join(folder).join("big"), vec![1; 51 << 20]).unwrap();
+        }
+        std::fs::write(
+            dir.join("target/CACHEDIR.TAG"),
+            "Signature: 8a477f597d28d172789f06886806bc55",
+        )
+        .unwrap();
+        let held = dir.join("node_modules/pkg/held");
+        std::fs::set_permissions(&held, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let later = perihelion_core::now_ms() + 3 * DAY_MS;
+        let notes = || {
+            (engine.inner.store.list_items(&thread.id).unwrap())
+                .into_iter()
+                .filter(|item| item.kind == ItemKind::HandoffMarker)
+                .map(|item| item.text)
+                .collect::<Vec<_>>()
+        };
+        let run = || {
+            let plan = engine
+                .plan_cleanup(CleanupScope::Rules, &[], later, &|_| Ok(None))
+                .unwrap();
+            let mut report = CleanupReport::default();
+            for candidate in &plan.candidates {
+                engine
+                    .remove_candidate(candidate, &[], later, &mut report)
+                    .unwrap();
+            }
+            report
+        };
+
+        let report = run();
+        let entry = report.entries.last().unwrap().clone();
+        let cache_gone = !dir.join("target").exists();
+        let first = notes();
+        run();
+        let second = notes();
+        // Writable again, wherever it went, so that the folder can be removed.
+        let writable = |path: &Path| {
+            let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755));
+        };
+        for aside in std::fs::read_dir(dir.join("node_modules")).unwrap() {
+            writable(&aside.unwrap().path().join("pkg/held"));
+        }
+        assert_eq!(entry.outcome, CleanupOutcome::Failed);
+        assert!(entry.reason.contains("by hand"), "{}", entry.reason);
+        assert!(entry.bytes >= 51 << 20);
+        assert!(cache_gone, "the cache still goes");
+        assert_eq!(first.len(), 1, "{first:?}");
+        assert!(first[0].contains("node_modules and target"), "{first:?}");
+        assert_eq!(second, first, "nothing more went, so nothing more is said");
+        // The next cleanup finishes once the folder can be emptied.
+        run();
+        assert!(!dir.join("node_modules").exists());
+        assert!(dir.join("notes.txt").exists());
     }
 }

@@ -132,7 +132,11 @@ fn deleting_follows_no_link_and_keeps_the_rest_of_the_worktree() {
     let (chosen, bytes) = worth(&root, KeepWhen::UncommittedChanges, 1);
     assert_eq!(chosen, [root.join("node_modules"), root.join("target")]);
     assert!(bytes > 0);
-    remove(std::slice::from_ref(&root), &chosen).unwrap();
+    assert!(
+        remove(std::slice::from_ref(&root), &chosen)
+            .failed
+            .is_none()
+    );
     assert!(!root.join("node_modules").exists() && !root.join("target").exists());
     assert!(outside.join("node_modules/precious").exists());
     assert!(root.join(".env").exists() && root.join(".gitignore").exists());
@@ -149,13 +153,13 @@ fn a_folder_swapped_for_a_link_or_holding_a_clone_is_left_as_it_was() {
     write(&root.join("elsewhere/precious"), "x");
     symlink(root.join("elsewhere"), &second).unwrap();
     let roots = std::slice::from_ref(&root);
-    assert!(remove(roots, &[first.clone(), second]).is_err());
+    assert!(remove(roots, &[first.clone(), second]).failed.is_some());
     assert!(first.join("a").exists() && root.join("elsewhere/precious").exists());
     assert!(!cut_short(&first));
 
     fs::create_dir_all(first.join("cloned")).unwrap();
     git(&first.join("cloned"), &["init", "-q"]);
-    assert!(remove(roots, std::slice::from_ref(&first)).is_err());
+    assert!(remove(roots, std::slice::from_ref(&first)).failed.is_some());
     assert!(first.join("a").exists() && first.join("cloned/.git").is_dir());
     assert!(!cut_short(&first));
 }
@@ -194,7 +198,7 @@ fn a_disk_mounted_at_or_above_an_ignored_folder_is_left_alone() {
     for mounted in ["node_modules", "web/node_modules"] {
         let chosen = [root.join("target"), root.join(mounted)];
         let roots = std::slice::from_ref(&root);
-        assert!(remove_on(roots, &chosen, &device).is_err());
+        assert!(remove_on(roots, &chosen, &device).failed.is_some());
         assert!(root.join(mounted).exists() && root.join("target").exists());
     }
 }

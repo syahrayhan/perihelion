@@ -187,95 +187,189 @@ fn cut_short(folder: &Path) -> bool {
         .any(|entry| entry.file_name().to_string_lossy().starts_with(ASIDE))
 }
 
-/// Deletes `folders`, or leaves them all as they were. What each holds first
-/// moves into a folder inside it, so that no installer takes a half-deleted
-/// folder for a finished install, and a delete cut short stays inside the
-/// ignored folder, where the next cleanup finds it. No link is followed.
-/// `roots` are the worktrees the folders lie in.
-pub(crate) fn remove(roots: &[PathBuf], folders: &[PathBuf]) -> io::Result<()> {
+/// What a delete got through.
+#[derive(Debug)]
+pub(crate) struct Removal {
+    /// The folders that lost what was installed or built in them.
+    pub emptied: Vec<PathBuf>,
+    /// The first thing that stood in the way.
+    pub failed: Option<io::Error>,
+}
+
+/// Deletes `folders`. What each holds first moves into a folder inside it, so
+/// that no installer takes a half-deleted folder for a finished install, and a
+/// delete cut short stays inside the ignored folder, where the next cleanup
+/// finds it. No link is followed. `roots` are the worktrees the folders lie in.
+///
+/// A folder that is not what was looked at, or holds a repository by now, stops
+/// all of it before anything goes. One that cannot be moved or deleted is left,
+/// and the others still go. Nothing is made writable to get at it.
+pub(crate) fn remove(roots: &[PathBuf], folders: &[PathBuf]) -> Removal {
     remove_on(roots, folders, &device_of)
 }
 
-fn remove_on(roots: &[PathBuf], folders: &[PathBuf], device: Device) -> io::Result<()> {
+/// A folder being deleted.
+struct Taken<'a> {
+    folder: &'a Path,
+    /// The new folder, and any left by a delete cut short.
+    asides: Vec<PathBuf>,
+    moved: Vec<(PathBuf, PathBuf)>,
+    /// What marks a folder as deletable stays until everything else is gone.
+    tags: Vec<(PathBuf, std::time::SystemTime)>,
+}
+
+impl Taken<'_> {
+    fn put_back(&self) -> io::Result<()> {
+        for (from, to) in self.moved.iter().rev() {
+            // A file written again under the name is newer: the old one stays aside.
+            if fs::symlink_metadata(from).is_err() {
+                fs::rename(to, from)?;
+            }
+        }
+        for aside in &self.asides {
+            let _ = fs::remove_dir(aside);
+        }
+        Ok(())
+    }
+}
+
+fn remove_on(roots: &[PathBuf], folders: &[PathBuf], device: Device) -> Removal {
+    let mut removal = Removal {
+        emptied: Vec::new(),
+        failed: None,
+    };
+    let at = |folder: &Path, error: io::Error| {
+        io::Error::other(format!("{}: {error}", folder.display()))
+    };
     // Looked at again, all of them, before anything moves.
     let roots: Vec<PathBuf> = (roots.iter())
         .filter_map(|root| root.canonicalize().ok())
         .collect();
     for folder in folders {
         // Swapped for a link since it was looked at, it leads elsewhere.
-        let real = fs::symlink_metadata(folder)?.is_dir() && folder.canonicalize()? == *folder;
+        let real = fs::symlink_metadata(folder).is_ok_and(|meta| meta.is_dir())
+            && folder.canonicalize().is_ok_and(|real| real == *folder);
         let root = roots.iter().find(|root| folder.starts_with(root));
         if !real || !root.is_some_and(|root| on_its_disk(root, folder, device)) {
-            return Err(io::Error::other(format!(
+            removal.failed = Some(io::Error::other(format!(
                 "{} is not a folder of this worktree",
                 folder.display()
             )));
+            return removal;
         }
     }
-    let mut asides: Vec<PathBuf> = Vec::new();
-    let mut moved: Vec<(PathBuf, PathBuf)> = Vec::new();
-    // What marks a folder as deletable stays until everything else is gone.
-    let mut tags = Vec::new();
-    let taken = (|| {
-        for folder in folders {
-            let entries = fs::read_dir(folder)?.collect::<io::Result<Vec<_>>>()?;
-            let aside = folder.join(format!("{ASIDE}{}", uuid::Uuid::new_v4().simple()));
-            fs::create_dir(&aside)?;
-            asides.push(aside.clone());
-            for entry in entries {
-                let (from, name) = (entry.path(), entry.file_name());
-                let meta = fs::symlink_metadata(&from)?;
-                if name == CACHE_TAG && meta.is_file() {
-                    tags.push((from, meta.modified()?));
-                    continue;
-                }
-                let to = aside.join(name);
-                fs::rename(&from, &to)?;
-                moved.push((from, to));
+
+    let mut taken = Vec::new();
+    for folder in folders {
+        let mut one = Taken {
+            folder,
+            asides: Vec::new(),
+            moved: Vec::new(),
+            tags: Vec::new(),
+        };
+        match move_aside(&mut one) {
+            Ok(()) => taken.push(one),
+            Err(error) => {
+                let error = one.put_back().err().unwrap_or(error);
+                removal.failed.get_or_insert(at(folder, error));
             }
         }
-        // The last look before anything goes: a clone made meanwhile.
-        for aside in &asides {
-            if perihelion_git::holds_repository(aside).map_err(io::Error::other)?
-                || crosses_disks(aside)?
-            {
-                return Err(io::Error::other(format!(
+    }
+
+    // The last look before anything goes: a clone made meanwhile.
+    let unsafe_now = (taken.iter())
+        .flat_map(|one| &one.asides)
+        .find_map(|aside| {
+            let held = || -> io::Result<bool> {
+                Ok(
+                    perihelion_git::holds_repository(aside).map_err(io::Error::other)?
+                        || crosses_disks(aside)?,
+                )
+            };
+            match held() {
+                Ok(false) => None,
+                Ok(true) => Some(io::Error::other(format!(
                     "{} now holds a repository or another disk",
                     aside.display()
-                )));
+                ))),
+                Err(error) => Some(at(aside, error)),
+            }
+        });
+    if let Some(error) = unsafe_now {
+        for one in &taken {
+            if let Err(error) = one.put_back() {
+                removal.failed.get_or_insert(at(one.folder, error));
             }
         }
-        Ok(())
-    })();
-    if let Err(error) = taken {
-        for (from, to) in moved.into_iter().rev() {
-            // A file written again under the name is newer: the old one stays aside.
-            if fs::symlink_metadata(&from).is_err() {
-                fs::rename(to, from)?;
+        removal.failed.get_or_insert(error);
+        return removal;
+    }
+
+    for one in taken {
+        match delete(&one) {
+            Ok(()) => removal.emptied.push(one.folder.to_path_buf()),
+            Err(error) => {
+                // What was only left over from before was not lost just now.
+                if !one.moved.is_empty() {
+                    removal.emptied.push(one.folder.to_path_buf());
+                }
+                removal.failed.get_or_insert(at(one.folder, error));
             }
         }
-        for aside in asides {
-            let _ = fs::remove_dir(aside);
+    }
+    removal
+}
+
+fn move_aside(one: &mut Taken) -> io::Result<()> {
+    let entries = fs::read_dir(one.folder)?.collect::<io::Result<Vec<_>>>()?;
+    let aside = one
+        .folder
+        .join(format!("{ASIDE}{}", uuid::Uuid::new_v4().simple()));
+    fs::create_dir(&aside)?;
+    one.asides.push(aside.clone());
+    for entry in entries {
+        let (from, name) = (entry.path(), entry.file_name());
+        let meta = fs::symlink_metadata(&from)?;
+        if name == CACHE_TAG && meta.is_file() {
+            one.tags.push((from, meta.modified()?));
+            continue;
         }
+        // Left by a delete cut short: deleted where it is, or every try would
+        // bury it one folder deeper.
+        if name.to_string_lossy().starts_with(ASIDE) && meta.is_dir() {
+            one.asides.push(from);
+            continue;
+        }
+        let to = aside.join(name);
+        fs::rename(&from, &to)?;
+        one.moved.push((from, to));
+    }
+    Ok(())
+}
+
+fn delete(one: &Taken) -> io::Result<()> {
+    let mut failed = None;
+    for aside in &one.asides {
+        // Removes links as links.
+        if let Err(error) = fs::remove_dir_all(aside) {
+            failed.get_or_insert(error);
+        }
+    }
+    if let Some(error) = failed {
         return Err(error);
     }
-    for (folder, aside) in folders.iter().zip(asides) {
-        // Removes links as links.
-        fs::remove_dir_all(aside)?;
-        // Anything written since the move was not looked at, so it stays with
-        // its folder.
-        let rest = fs::read_dir(folder)?.collect::<io::Result<Vec<_>>>()?;
-        let only_tags = rest.iter().all(|entry| {
-            let now = entry.metadata().and_then(|meta| meta.modified()).ok();
-            tags.iter()
-                .any(|(tag, then)| *tag == entry.path() && now == Some(*then))
-        });
-        if only_tags {
-            for entry in rest {
-                fs::remove_file(entry.path())?;
-            }
-            fs::remove_dir(folder)?;
+    // Anything written since the move was not looked at, so it stays with its
+    // folder.
+    let rest = fs::read_dir(one.folder)?.collect::<io::Result<Vec<_>>>()?;
+    let only_tags = rest.iter().all(|entry| {
+        let now = entry.metadata().and_then(|meta| meta.modified()).ok();
+        (one.tags.iter()).any(|(tag, then)| *tag == entry.path() && now == Some(*then))
+    });
+    if only_tags {
+        for entry in rest {
+            fs::remove_file(entry.path())?;
         }
+        fs::remove_dir(one.folder)?;
     }
     Ok(())
 }
