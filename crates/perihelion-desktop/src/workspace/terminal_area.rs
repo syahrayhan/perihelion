@@ -92,6 +92,8 @@ impl Workspace {
 
     /// The terminal area while it has no shell; `None` when it is not on screen.
     pub(super) fn render_no_terminal(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        // Without a chat there is no folder to start a shell in.
+        self.open.as_ref()?;
         if !self.terminal_open && self.surface() != Some(Surface::Terminal) {
             return None;
         }
@@ -207,5 +209,15 @@ mod tests {
             window.click("no-terminal-new", app);
         });
         cx.read(|app| assert!(owner.read(app).active_terminal_view().is_some()));
+
+        // With no chat left, the drawer offers nothing.
+        step(cx, &|window, app| {
+            owner.update(app, |view, cx| {
+                view.terminals.clear();
+                view.open = None;
+                assert!(view.render_no_terminal(cx).is_none());
+            });
+            window.render_frame(app);
+        });
     }
 }
