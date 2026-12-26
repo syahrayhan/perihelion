@@ -3,6 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::delegation::may_be_tuning;
 use crate::provider_instance::scope_provider;
 use crate::settings::AppSettings;
 
@@ -32,8 +33,9 @@ pub fn takes_model_options(provider: &str) -> bool {
     )
 }
 
-/// Why `options` can't be saved, mostly in T3 Code's words.
-pub fn model_options_problem(options: &[ModelOption]) -> Option<String> {
+/// Why `options` can't be saved, mostly in T3 Code's words. `known` are the
+/// options the agent is known to have, whatever their ids look like.
+pub fn model_options_problem(options: &[ModelOption], known: &[ModelOption]) -> Option<String> {
     let mut ids = Vec::new();
     for (position, option) in (1..).zip(options) {
         let id = option.id.trim();
@@ -44,6 +46,11 @@ pub fn model_options_problem(options: &[ModelOption]) -> Option<String> {
         if ["mode", "model", "provider"].contains(&id) {
             return Some(format!(
                 "Option {position}: \"{id}\" can't be a model option."
+            ));
+        }
+        if !may_be_tuning(id) && !known.iter().any(|k| k.id == id) {
+            return Some(format!(
+                "Option {position}: the composer does not offer \"{id}\", so it would never be sent."
             ));
         }
         if ids.contains(&id) {
@@ -161,7 +168,7 @@ mod tests {
         let problem = |change: fn(&mut ModelOption)| {
             let mut option = effort();
             change(&mut option);
-            model_options_problem(&[option]).unwrap()
+            model_options_problem(&[option], &[]).unwrap()
         };
         assert_eq!(problem(|o| o.id.clear()), "Option 1 needs an id.");
         assert_eq!(
@@ -174,9 +181,26 @@ mod tests {
             "Option 1: choice \"low\" is used twice."
         );
         assert_eq!(
-            model_options_problem(&[effort(), effort()]).unwrap(),
+            model_options_problem(&[effort(), effort()], &[]).unwrap(),
             "Option 2: id \"effort\" is used twice."
         );
-        assert_eq!(model_options_problem(&[effort()]), None);
+        assert_eq!(model_options_problem(&[effort()], &[]), None);
+
+        let sandbox = ModelOption {
+            id: "sandbox".into(),
+            ..effort()
+        };
+        assert_eq!(
+            model_options_problem(std::slice::from_ref(&sandbox), &[]).unwrap(),
+            "Option 1: the composer does not offer \"sandbox\", so it would never be sent."
+        );
+        // An id the agent reported is one the composer offers.
+        assert_eq!(
+            model_options_problem(
+                std::slice::from_ref(&sandbox),
+                std::slice::from_ref(&sandbox)
+            ),
+            None
+        );
     }
 }

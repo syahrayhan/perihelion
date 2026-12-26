@@ -187,7 +187,9 @@ impl SettingsView {
         };
         let name = read_text(&self.instance.model_name, cx);
         let options = self.drafted_model_options(cx);
-        if let Some(problem) = perihelion_engine::model_options_problem(&options) {
+        if let Some(problem) =
+            perihelion_engine::model_options_problem(&options, &self.option_presets(&scope))
+        {
             self.notice = Some(problem.into());
             cx.notify();
             return;

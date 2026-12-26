@@ -128,7 +128,7 @@ impl SettingsView {
 
     /// The options the provider's agent is known to have: what it last reported,
     /// else what Perihelion knows of it.
-    fn option_presets(&self, scope: &str) -> Vec<ModelOption> {
+    pub(super) fn option_presets(&self, scope: &str) -> Vec<ModelOption> {
         let kept = crate::workspace::kept_tuning_options(&self.engine, scope);
         if !kept.is_empty() {
             return kept;
