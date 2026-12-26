@@ -1025,6 +1025,8 @@ mod subagent_view;
 mod subagents_panel;
 mod suggestions;
 mod table_copy;
+#[cfg(target_os = "macos")]
+mod table_png;
 mod terminal_context;
 mod terminal_groups;
 mod terminal_panes;

@@ -16,6 +16,8 @@ mod agent_native;
 #[cfg(any(target_os = "macos", test))]
 mod annotate;
 mod automation;
+#[cfg(target_os = "macos")]
+pub(crate) use annotate::png;
 pub(crate) use automation::Picture;
 use profile::StoresGoing;
 pub(crate) use profile::profile_cleared;
