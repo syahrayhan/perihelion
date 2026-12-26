@@ -93,8 +93,8 @@ impl Workspace {
         {
             let prompt = workflow.expand(&args);
             let name = workflow.name.clone();
-            self.run_workflow_here(prompt, window, cx);
-            if let Some(open) = &self.open
+            if self.run_workflow_here(prompt, window, cx)
+                && let Some(open) = &self.open
                 && let Err(error) = self.engine.record_workflow_run(&name, &open.thread.id)
             {
                 log::warn!("listing a workflow run: {error}");
@@ -113,15 +113,16 @@ impl Workspace {
     }
 
     /// Sends a workflow's prompt in the open thread, as if typed: it queues
-    /// behind a running turn and keeps any attached files.
+    /// behind a running turn and keeps any attached files. `false` when it
+    /// stays unsent.
     pub(super) fn run_workflow_here(
         &mut self,
         prompt: String,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
-        if prompt.trim().is_empty() || self.dictation_refuses_prompt(cx) {
-            return;
+    ) -> bool {
+        if prompt.trim().is_empty() || self.dictation_refuses_prompt(cx) || self.held_by_keys(cx) {
+            return false;
         }
         // A workflow is its own generated prompt, not an implicit send of
         // the quote selected for an ordinary reply.
@@ -132,13 +133,14 @@ impl Workspace {
             .update(cx, |list, _| std::mem::take(list));
         self.composer
             .update(cx, |state, cx| state.set_value(prompt, window, cx));
-        self.send(window, cx);
+        let sent = self.send(window, cx);
         self.reply_draft = reply;
         self.review_comments.update(cx, |list, cx| {
             *list = comments;
             cx.notify();
         });
         cx.notify();
+        sent
     }
 
     /// Sends or queues the composer's message. `false` when it stays unsent.
@@ -152,6 +154,9 @@ impl Workspace {
             self.notice =
                 Some("This subagent is read-only. Message the parent thread instead.".into());
             cx.notify();
+            return false;
+        }
+        if self.held_by_keys(cx) {
             return false;
         }
         let mut draft = self.current_draft(cx);
@@ -2326,6 +2331,17 @@ impl Workspace {
         if sends && self.dictation_refuses_prompt(cx) {
             return;
         }
+        // Whatever takes words out of the composer waits for the keys.
+        let carries = match command {
+            SlashCommand::Goal => !matches!(args.trim(), "" | "clear" | "pause"),
+            SlashCommand::Btw | SlashCommand::Compare | SlashCommand::Remember => {
+                !args.trim().is_empty()
+            }
+            _ => sends,
+        };
+        if carries && self.held_by_keys(cx) {
+            return;
+        }
         self.suggestion_menu.dismissed = None;
         self.composer
             .update(cx, |state, cx| state.set_value("", window, cx));
@@ -2398,6 +2414,7 @@ impl Workspace {
             SlashCommand::Terminal => self.toggle_terminal(window, cx),
             SlashCommand::Settings => self.open_settings(window, cx),
             SlashCommand::UsageLimits => self.show_usage_limits(window, cx),
+            SlashCommand::Secret => self.open_add_secret(0, window, cx),
             SlashCommand::Fork => self.fork(window, cx),
             SlashCommand::Push => self.push_branch(cx),
             SlashCommand::New => self.new_chat(window, cx),
@@ -2517,15 +2534,19 @@ impl Workspace {
         }
     }
 
-    /// Asks for files to attach to the next message.
-    pub(super) fn attach_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Asks for files, or for folders, to attach to the next message.
+    pub(super) fn attach_files(
+        &mut self,
+        folders: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(open) = &self.open else { return };
         let workdir = open.workdir.clone();
         let origin = open.thread.id.clone();
         let paths = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            // Elsewhere a folder chooser can't also pick files.
-            directories: cfg!(target_os = "macos"),
+            files: !folders,
+            directories: folders,
             multiple: true,
             prompt: Some("Attach".into()),
         });

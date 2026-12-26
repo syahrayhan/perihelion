@@ -12,6 +12,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A model you add yourself can say which options it takes (such as effort), and the composer offers them.
 - A theme can colour the toolbar, errors, warnings and the update button.
 - A project's icon can be picked from the images in the project.
+- A message waits while a pasted key beside it is not secured or shares its name with another.
+- Add a secret from the attach menu or with `/secret`.
+- Shortcuts for bold, italic, strikethrough and inline code in the message box. Typing a quote, bracket, backtick, `*` or `_` over a selection wraps it.
+- Point at a `$skill` in a message to see what it does.
+- The effort control shows when "Ultrathink" in a message raises the effort (Claude).
+- `Cmd+Backspace`, `Cmd+Left/Right` and `Option+Left/Right` edit the line in the terminal.
+- Files named in terminal output open with a click.
 - Long sent messages fold behind Show full message.
 - The queue has Move down and folds past three rows.
 - Sent messages say Steer, Not sent or Cancelled.

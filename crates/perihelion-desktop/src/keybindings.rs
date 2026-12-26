@@ -26,6 +26,8 @@ pub(crate) enum Place {
     Terminal,
     Browser,
     Composer,
+    /// The message box, where these take their key ahead of what the window does with it.
+    MessageBox,
     ModelPicker,
     OutsideModelPicker,
     Usage,
@@ -40,7 +42,7 @@ impl Place {
             Self::OutsideTerminalAndBrowser => "!terminalFocus && !previewFocus",
             Self::Terminal => "terminalFocus",
             Self::Browser => "previewFocus",
-            Self::Composer => "composerFocus",
+            Self::Composer | Self::MessageBox => "composerFocus",
             Self::ModelPicker => "modelPickerOpen",
             Self::OutsideModelPicker => "!modelPickerOpen",
             Self::Usage => "usagePageOpen",
@@ -56,7 +58,7 @@ impl Place {
         match self {
             Self::Terminal => &[TERMINAL_CONTEXT],
             Self::Browser => &[BROWSER_CONTEXT, "PerihelionBrowser > Input"],
-            Self::Composer => &COMPOSER_CONTEXTS,
+            Self::Composer | Self::MessageBox => &COMPOSER_CONTEXTS,
             Self::ModelPicker => &["PerihelionModelPicker", "PerihelionModelPicker > Input"],
             Self::Usage => &[USAGE_CONTEXT],
             _ => &[KEY_CONTEXT],
@@ -75,6 +77,11 @@ impl Place {
     /// Whether both can be in force at once, so that one key cannot serve both.
     pub(crate) fn overlaps(self, other: Self) -> bool {
         use Place::*;
+        // As in T3 Code's editor: `Cmd+B` is bold in the message and the sidebar elsewhere.
+        if self == MessageBox || other == MessageBox {
+            let shares = |place| matches!(place, Composer | MessageBox);
+            return shares(self) && shares(other);
+        }
         let excludes = |a, b| {
             matches!(
                 (a, b),
@@ -889,6 +896,34 @@ pub(crate) const SHORTCUTS: &[Shortcut] = &[
         "Toggle Appearance",
         "",
         &ToggleAppearance,
+    ),
+    on(
+        Place::MessageBox,
+        "composer.bold",
+        "Composer: Bold",
+        "mod-b",
+        &ToggleBold,
+    ),
+    on(
+        Place::MessageBox,
+        "composer.italic",
+        "Composer: Italic",
+        "mod-i",
+        &ToggleItalic,
+    ),
+    on(
+        Place::MessageBox,
+        "composer.strikethrough",
+        "Composer: Strikethrough",
+        "mod-shift-s",
+        &ToggleStrikethrough,
+    ),
+    on(
+        Place::MessageBox,
+        "composer.inlineCode",
+        "Composer: Inline Code",
+        "mod-e",
+        &ToggleCode,
     ),
 ];
 

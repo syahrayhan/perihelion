@@ -513,6 +513,7 @@ pub struct Workspace {
     agent_browsers: agent_browser::AgentBrowsers,
     secret_cards: secret_cards::SecretCards,
     key_chips: secret_keys::KeyChips,
+    skill_card: Option<skill_card::SkillCard>,
     visuals: visuals::Visuals,
     /// The browser pane beside the chat, created when first opened.
     browser: Option<(Entity<BrowserView>, Subscription)>,
@@ -869,8 +870,10 @@ mod code_block;
 mod code_workspace;
 mod compare;
 mod composer_attachments;
+mod composer_format;
 mod composer_limits;
 mod composer_paste;
+pub(crate) use composer_format::{ToggleBold, ToggleCode, ToggleItalic, ToggleStrikethrough};
 mod composer_rich;
 mod conflicts;
 mod cross_review;
@@ -890,6 +893,7 @@ mod edit_from_here;
 mod effort_bars;
 mod file_dialog;
 mod file_links;
+pub(crate) use file_links::tidy;
 mod file_tabs;
 mod focus;
 mod folders;
@@ -989,12 +993,15 @@ mod scheduled_tasks;
 mod scratch;
 mod scripts;
 pub(crate) use scripts::rows as command_rows;
+mod add_secret;
 mod scroll;
 mod secret_cards;
 mod secret_keys;
 mod selection;
 mod selection_menu;
 mod send_keys;
+mod skill_card;
+mod ultrathink;
 use send_keys::SendKey;
 #[cfg(test)]
 mod settings_tests;
@@ -1373,6 +1380,7 @@ impl Workspace {
             agent_browsers: Default::default(),
             secret_cards: Default::default(),
             key_chips: Default::default(),
+            skill_card: None,
             visuals: Default::default(),
             browser: None,
             right: right_panel::RightPanel::new(cx),

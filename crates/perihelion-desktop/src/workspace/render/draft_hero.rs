@@ -267,6 +267,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.move_dictation(from, to);
+        self.move_keys(from, to);
         let Some(mut draft) = self.drafts.remove(from) else {
             return;
         };
