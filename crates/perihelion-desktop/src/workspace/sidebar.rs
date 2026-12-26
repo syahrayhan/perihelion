@@ -2260,6 +2260,27 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn a_rename_that_changed_nothing_keeps_a_title_that_came_meanwhile(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use super::super::shortcuts::tests::window_with_chats;
+        let (owner, window, ids, _dirs) = window_with_chats(cx, &["One", "Two"]);
+        cx.update_window(window, |_, window, app| {
+            owner.update(app, |view, cx| {
+                view.start_rename(ids[0].clone(), false, window, cx);
+                view.engine
+                    .rename_thread(&ids[0], "Named by itself")
+                    .unwrap();
+                view.reload_projects();
+                view.commit_rename(cx);
+                let thread = view.engine.store().get_thread(&ids[0]).unwrap().unwrap();
+                assert_eq!(thread.title, "Named by itself");
+            })
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
     fn escape_leaves_the_title_as_it_was(cx: &mut gpui_kit::TestAppContext) {
         use super::super::shortcuts::tests::window_with_chats;
         use gpui_kit::test::TestWindowExt as _;

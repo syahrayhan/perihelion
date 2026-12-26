@@ -757,6 +757,8 @@ pub struct Workspace {
     idle_compaction: idle_compaction::IdleCompactions,
     /// The sidebar thread whose title is being edited in place.
     renaming_thread: Option<ThreadId>,
+    /// Its title when the rename started.
+    rename_from: String,
     /// Chats whose title is being written again.
     regenerating_titles: HashSet<ThreadId>,
     /// The title is edited in the header instead of its sidebar row.
@@ -1534,6 +1536,7 @@ impl Workspace {
             queue: queue::FollowUpQueue::default(),
             idle_compaction: Default::default(),
             renaming_thread: None,
+            rename_from: String::new(),
             regenerating_titles: HashSet::new(),
             renaming_in_header: false,
             hovered_row: None,
