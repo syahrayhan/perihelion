@@ -191,7 +191,7 @@ impl Workspace {
     pub(super) fn end_kills_for_quit(&mut self, cx: &mut Context<Self>) -> Task<()> {
         // For good, and every test's app quits in the same process.
         if !cfg!(test) {
-            perihelion_acp::processes::kill_held();
+            perihelion_acp::processes::end_holds();
         }
         let running = self.running_kills.clone();
         let timers = cx.background_executor().clone();
