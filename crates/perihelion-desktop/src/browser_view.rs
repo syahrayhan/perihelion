@@ -31,6 +31,8 @@ mod navigation;
 mod profile;
 #[cfg(target_os = "macos")]
 mod record;
+#[cfg(target_os = "macos")]
+pub(crate) mod trust;
 mod unreachable;
 #[cfg(target_os = "macos")]
 pub(crate) use record::finish_recordings_on_quit;
@@ -149,6 +151,9 @@ pub enum BrowserEvent {
     Visited(String),
     /// The page at `url` is called `title`.
     Titled { url: String, title: String },
+    /// Ask whether to trust a certificate the system refused.
+    #[cfg(target_os = "macos")]
+    Certificate(Box<trust::CertificateAsk>),
     /// Remove `url` from the history.
     Forget(String),
     /// Go back to the worktree's own app.
@@ -180,6 +185,9 @@ enum PageMessage {
     /// The page did not load.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     Failed(PageFailure),
+    /// The failed load was for a certificate the user may trust.
+    #[cfg(target_os = "macos")]
+    Certificate(Box<trust::CertificateAsk>),
     /// The page asked for a new window; it opens in the pane instead.
     OpenHere(String),
     /// A browser shortcut pressed while the page had the keyboard.
@@ -603,6 +611,12 @@ impl BrowserView {
                 self.failure = Some(failure);
                 self.sync_native(cx);
             }
+            #[cfg(target_os = "macos")]
+            PageMessage::Certificate(ask) => {
+                if self.waits_for(&ask) {
+                    cx.emit(BrowserEvent::Certificate(ask));
+                }
+            }
             PageMessage::Finished(url) => {
                 self.loading = false;
                 #[cfg(target_os = "macos")]
@@ -743,7 +757,13 @@ impl BrowserView {
                         return;
                     }
                 }
-                self.navigation_guard = navigation::guard(page.raw(), self.messages.clone());
+                // An agent's tab neither asks about certificates nor uses the user's answers.
+                let profile = self
+                    .agent
+                    .is_none()
+                    .then(|| self.profiles.current().to_owned());
+                self.navigation_guard =
+                    navigation::guard(page.raw(), self.messages.clone(), profile);
                 let page = cx.new(|_| page);
                 self.page = Some(page);
                 self.requested = None;

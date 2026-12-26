@@ -854,6 +854,7 @@ mod board;
 mod browser;
 #[cfg(target_os = "macos")]
 mod browser_cleanup;
+mod browser_prompts;
 mod browser_recents;
 #[cfg(target_os = "macos")]
 mod browser_recording;

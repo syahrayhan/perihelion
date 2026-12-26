@@ -32,6 +32,8 @@ impl Workspace {
         view.update(cx, |view, _| {
             view.set_recording_folder(self.data_dir.join("screenshots"))
         });
+        #[cfg(target_os = "macos")]
+        crate::browser_view::trust::load(self.engine.certificate_approvals());
         let subscription = cx.subscribe_in(
             &view,
             window,
@@ -54,6 +56,8 @@ impl Workspace {
                     BrowserEvent::Visited(url) => this.record_visit(url, cx),
                     BrowserEvent::Titled { url, title } => this.record_title(url, title, cx),
                     BrowserEvent::Forget(url) => this.forget_visit(url, cx),
+                    #[cfg(target_os = "macos")]
+                    BrowserEvent::Certificate(ask) => this.ask_about_certificate(ask, window, cx),
                     // Only an agent's tab changes hands.
                     BrowserEvent::ControlChanged => {}
                     BrowserEvent::Refused(reason) => this.notice = Some(reason.clone().into()),

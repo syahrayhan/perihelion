@@ -375,6 +375,11 @@ impl SettingsView {
         if let Some(mtm) = objc2::MainThreadMarker::new() {
             let (cleared, done) = async_channel::bounded(1);
             self.browser_profiles.busy = true;
+            // Clearing a profile's cookies forgets its certificates too.
+            if let Err(error) = self.engine.forget_certificates(&id) {
+                log::warn!("forgetting a profile's certificates: {error}");
+            }
+            crate::browser_view::trust::forget(&id);
             crate::browser_view::data_store::clear(&id, mtm, move || {
                 let _ = cleared.try_send(());
             });

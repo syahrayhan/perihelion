@@ -20,6 +20,36 @@ fn site(url: &str) -> String {
 }
 
 impl BrowserView {
+    /// Whether the pane still shows the failed load `ask` is about.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn waits_for(&self, ask: &super::trust::CertificateAsk) -> bool {
+        self.agent.is_none()
+            && ask.profile == self.profiles.current()
+            && self
+                .failure
+                .as_ref()
+                .and_then(|failure| url::Url::parse(&failure.url).ok())
+                .and_then(|url| {
+                    Some(perihelion_engine::certificate_origin(
+                        url.host_str()?,
+                        url.port_or_known_default()?,
+                    ))
+                })
+                .is_some_and(|origin| origin == ask.origin)
+    }
+
+    #[cfg(all(test, target_os = "macos"))]
+    pub(crate) fn failed_with(
+        &mut self,
+        failure: PageFailure,
+        ask: super::trust::CertificateAsk,
+        cx: &mut Context<Self>,
+    ) {
+        self.phase = super::Phase::Showing;
+        self.on_message(super::PageMessage::Failed(failure), cx);
+        self.on_message(super::PageMessage::Certificate(Box::new(ask)), cx);
+    }
+
     /// Gives up on the address that failed for the page still loaded behind it.
     pub(super) fn leave_failure(&mut self, cx: &mut Context<Self>) -> bool {
         if self.failure.is_none() {

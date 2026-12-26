@@ -43,6 +43,7 @@ mod auto_pull;
 mod background;
 mod bridge;
 mod browser;
+mod browser_certificates;
 mod browser_history;
 mod browser_import;
 mod browser_profiles;
@@ -279,6 +280,10 @@ pub use browser::{
     BROWSER_ZOOM_LEVELS, BrowserViewport, PageFailure, RESPONSIVE_VIEWPORT, VIEWPORT_MIN_SIDE,
     VIEWPORT_PRESETS, ViewportPreset, address_or_search, drag_viewport, fit_viewport,
     is_search_template, link_opens_in_app, page_failure, resize_viewport, step_zoom,
+};
+pub use browser_certificates::{
+    CertificateApproval, CertificateApprovals, CertificateDetails, CertificateFault,
+    certificate_details, certificate_origin,
 };
 pub use browser_history::HistoryEntry;
 pub use browser_import::{
