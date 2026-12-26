@@ -2049,3 +2049,19 @@ fn an_id_a_session_gives_up_is_kept_for_the_years_spend() {
     let past: HashSet<_> = rows.past_natives.into_iter().collect();
     assert_eq!(past, [(first, id.clone()), ("second".into(), id)].into());
 }
+
+#[test]
+fn a_cost_in_another_currency_keeps_the_session_and_is_not_read_as_dollars() {
+    let store = store();
+    let thread = thread_in(&store, &project(&store), "t", 1_000);
+    let mut session = session_in(&store, &thread, "claude-code", "opus", 1_000);
+    session.cost_micros = Some(5_000_000);
+    session.cost_currency = Some("EUR".into());
+    for native in [Some("native".into()), None] {
+        session.native_session_id = native;
+        store.upsert_session(&session).unwrap();
+        let rows = store.wrapped_rows(0, i64::MAX).unwrap();
+        assert_eq!(rows.sessions.len(), 1);
+        assert_eq!(rows.sessions[0].cost_micros, None);
+    }
+}

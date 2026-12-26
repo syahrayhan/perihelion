@@ -34,7 +34,7 @@ pub struct WrappedSession {
     pub provider: String,
     pub model: String,
     pub native_session_id: Option<String>,
-    /// What the agent reported, in millionths of a dollar.
+    /// What the agent reported, in millionths of a dollar; `None` in another currency.
     pub cost_micros: Option<i64>,
     pub created_at: i64,
 }
@@ -94,10 +94,13 @@ impl Store {
                     })
                 })?
                 .collect::<rusqlite::Result<_>>()?;
+            // A cost in another currency is not one in dollars; the session's messages count.
             let mut statement = conn.prepare(
-                "SELECT id, thread_id, provider, model, native_session_id, cost_micros, created_at \
-                 FROM provider_sessions \
-                 WHERE cost_currency IS NULL OR cost_currency = 'USD' OR native_session_id IS NOT NULL",
+                "SELECT id, thread_id, provider, model, native_session_id, \
+                        CASE WHEN cost_currency IS NULL OR cost_currency = 'USD' \
+                             THEN cost_micros END, \
+                        created_at \
+                 FROM provider_sessions",
             )?;
             let sessions = statement
                 .query_map([], |row| {
