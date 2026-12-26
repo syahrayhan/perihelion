@@ -983,6 +983,7 @@ mod selection;
 mod selection_menu;
 mod send_keys;
 mod skill_card;
+mod ultrathink;
 use send_keys::SendKey;
 #[cfg(test)]
 mod settings_tests;
