@@ -1063,6 +1063,8 @@ struct ProjectKey {
     created_at: i64,
     last_used: i64,
     meta: perihelion_engine::ProjectMeta,
+    /// Where it was dragged to, for the manual order.
+    place: usize,
 }
 
 impl Workspace {

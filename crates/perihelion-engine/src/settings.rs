@@ -285,6 +285,7 @@ settings_enum! {
         Oldest => ("oldest", "Oldest first"),
         Name => ("name", "Name"),
         Recent => ("recent", "Recently used"),
+        Manual => ("manual", "Manual"),
     }
 }
 
@@ -939,6 +940,8 @@ pub struct AppSettings {
     #[serde(deserialize_with = "or_default")]
     pub sidebar_row_layout: crate::StoredRowLayout,
     pub project_order: ProjectOrder,
+    /// Projects as they were dragged, for [`ProjectOrder::Manual`].
+    pub manual_project_order: Vec<String>,
     pub pinned_threads: Vec<String>,
     pub snoozed_threads: Vec<String>,
     /// Where each dragged chat sorts in Active and Settled; see
@@ -1207,6 +1210,7 @@ impl Default for AppSettings {
             text_generators: Vec::new(),
             sidebar_row_layout: Default::default(),
             project_order: ProjectOrder::default(),
+            manual_project_order: Vec::new(),
             pinned_threads: Vec::new(),
             snoozed_threads: Vec::new(),
             thread_keys: BTreeMap::new(),
