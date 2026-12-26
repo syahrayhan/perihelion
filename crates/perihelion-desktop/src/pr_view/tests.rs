@@ -69,6 +69,7 @@ fn detail(number: u64, head: &str) -> PrDetail {
         commits_truncated: false,
         auto_merge: None,
         merge_queue: None,
+        maintainer_edits: None,
         can_auto_merge: false,
         merge_methods: vec![MergeMethod::Squash],
         can_write: true,

@@ -712,6 +712,23 @@ impl PrView {
                 cx,
             ));
         }
+        if let Some(allowed) = detail.maintainer_edits {
+            let mut row = Row::new(
+                "pr-menu-maintainer-edits",
+                "Allow edits from maintainers",
+                IconName::UserPlus,
+            )
+            .note(
+                "Maintainers can push to this branch. If your fork has workflows, this can also \
+                 give access to its secrets.",
+            )
+            .disabled(self.busy(cx));
+            row.checked = allowed;
+            rows.push(row.render(cx, move |this, _, cx| {
+                this.close_menu(cx);
+                this.run(PrAction::MaintainerEdits(!allowed), cx);
+            }));
+        }
         let method = self.merge_method(&detail);
         if let Some(method) = method.filter(|_| open && detail.can_write) {
             let head = self.head(&detail);

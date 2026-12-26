@@ -123,6 +123,17 @@ fn every_github_action() {
 }
 
 #[test]
+fn maintainer_edits_send_a_boolean() {
+    let call = command(&github(), 5, &PrAction::MaintainerEdits(false)).unwrap();
+    assert!(
+        line(&call).ends_with("-f id=PR_x -F allowed=false"),
+        "{}",
+        line(&call)
+    );
+    assert!(command(&gitlab(), 5, &PrAction::MaintainerEdits(true)).is_err());
+}
+
+#[test]
 fn every_gitlab_action() {
     let got: Vec<String> = every_action("x")
         .iter()

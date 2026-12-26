@@ -123,6 +123,21 @@ fn a_queued_pull_request_says_where_it_stands() {
     assert_eq!(primary_control(&pr), PrimaryControl::AutoMergeArmed);
 }
 
+#[test]
+fn maintainer_edits_show_only_to_the_author_of_an_own_fork() {
+    let pr = |owner: &str, mine: bool, state: &str| {
+        maintainer_edits(&serde_json::json!({
+            "state": state, "isCrossRepository": true, "viewerDidAuthor": mine,
+            "maintainerCanModify": true, "headRef": { "id": "R_1" },
+            "headRepositoryOwner": { "__typename": owner }
+        }))
+    };
+    assert_eq!(pr("User", true, "OPEN"), Some(true));
+    assert_eq!(pr("Organization", true, "OPEN"), None);
+    assert_eq!(pr("User", false, "OPEN"), None);
+    assert_eq!(pr("User", true, "MERGED"), None);
+}
+
 /// The fixtures with `event` as the event of the first `build` run.
 fn github_with_first_run_on(event: &str) -> PrDetail {
     let repo = fixture("gh_repo.json").replacen(

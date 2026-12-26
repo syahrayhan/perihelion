@@ -950,6 +950,7 @@ impl Forge for GitCafe {
             commits_truncated,
             auto_merge: None,
             merge_queue: None,
+            maintainer_edits: None,
             can_auto_merge: false,
             merge_methods,
             can_write: pull["capabilities"]["merge"] != false,

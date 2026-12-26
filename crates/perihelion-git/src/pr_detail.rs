@@ -296,6 +296,9 @@ pub struct PrDetail {
     pub auto_merge: Option<MergeMethod>,
     /// Where it stands in the base branch's merge queue (GitHub).
     pub merge_queue: Option<QueueEntry>,
+    /// Whether maintainers may push to the head branch; `None` where the reader
+    /// cannot say (only the author of a pull request from their own fork can).
+    pub maintainer_edits: Option<bool>,
     /// Auto-merge can be turned on now and would wait rather than merge at once.
     pub can_auto_merge: bool,
     pub merge_methods: Vec<MergeMethod>,
@@ -512,6 +515,8 @@ const GITHUB_QUERY: &str = "query=query($owner: String!, $repo: String!, $number
     squashMergeAllowed rebaseMergeAllowed autoMergeAllowed viewerPermission \
     pullRequest(number: $number) { \
     mergeQueueEntry @include(if: $queue) { state position } \
+    state isCrossRepository viewerDidAuthor maintainerCanModify headRef { id } \
+    headRepositoryOwner { __typename } \
     latestReviews(first: 100) { nodes { state author { login } commit { oid } } } \
     commits(last: 100) { totalCount nodes { commit { oid messageHeadline committedDate \
     authors(first: 1) { nodes { name user { login } } } } } } \
@@ -587,6 +592,20 @@ pub(crate) fn github_checks(v: &Value, events: &HashMap<String, String>) -> Vec<
         }
     }
     runs.into_iter().map(|run| run.2).collect()
+}
+
+/// As GitHub allows it: an open pull request of the reader's, from a fork of
+/// their own that still has the branch.
+fn maintainer_edits(pr: &Value) -> Option<bool> {
+    let allowed = opt_str(pr, "state") == "OPEN"
+        && flag(pr, "isCrossRepository")
+        && flag(pr, "viewerDidAuthor")
+        && pr
+            .pointer("/headRepositoryOwner/__typename")
+            .and_then(Value::as_str)
+            == Some("User")
+        && pr.get("headRef").is_some_and(|head| !head.is_null());
+    allowed.then(|| flag(pr, "maintainerCanModify"))
 }
 
 fn queue_entry(pr: &Value) -> Option<QueueEntry> {
@@ -732,6 +751,7 @@ fn github_detail(view: &str, repo_answer: &str) -> Result<PrDetail> {
             }
         }),
         merge_queue: queue_entry(pr),
+        maintainer_edits: maintainer_edits(pr),
         // Only states that do wait; `UNKNOWN` may turn out mergeable.
         can_auto_merge: flag(repo, "autoMergeAllowed")
             && matches!(merge_state.as_str(), "BLOCKED" | "BEHIND"),
@@ -930,6 +950,7 @@ fn gitlab_detail(raw: &GitLabAnswers<'_>) -> Result<PrDetail> {
             }
         }),
         merge_queue: None,
+        maintainer_edits: None,
         can_auto_merge: checks_state(&checks) == Some(ChecksState::Pending),
         checks,
         checks_truncated,

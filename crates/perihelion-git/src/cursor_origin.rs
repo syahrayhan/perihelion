@@ -690,6 +690,7 @@ impl Forge for CursorOrigin {
             commits_truncated,
             auto_merge: None,
             merge_queue: None,
+            maintainer_edits: None,
             can_auto_merge: false,
             merge_methods,
             // Origin says nothing of what the reader may do, and explains a refusal itself.

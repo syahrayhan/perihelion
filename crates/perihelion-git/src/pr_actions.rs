@@ -30,6 +30,8 @@ pub enum PrAction {
     DisableAutoMerge,
     /// Takes it out of the merge queue (GitHub).
     Dequeue,
+    /// Lets the base repository's maintainers push to the head branch, or not (GitHub).
+    MaintainerEdits(bool),
     /// Marks a draft ready for review.
     Ready,
     /// Turns it back into a draft.
@@ -327,6 +329,18 @@ fn github_command(repo: &RepoId, number: u64, action: &PrAction, live: &Live) ->
             graphql_call(repo, &query, &variables)
         }
         PrAction::DisableAutoMerge => pr("merge", &["--disable-auto"]),
+        PrAction::MaintainerEdits(allowed) => {
+            let mut call = graphql_call(
+                repo,
+                "mutation($id: ID!, $allowed: Boolean!) { updatePullRequest(input: \
+                 {pullRequestId: $id, maintainerCanModify: $allowed}) { clientMutationId } }",
+                &[format!("id={}", filled(&live.id, "pull request id")?)],
+            );
+            // `-F` sends a boolean, not the word.
+            call.args
+                .extend(["-F".into(), format!("allowed={allowed}")]);
+            call
+        }
         PrAction::Dequeue => graphql_call(
             repo,
             "mutation($id: ID!) { dequeuePullRequest(input: {id: $id}) { clientMutationId } }",
@@ -522,6 +536,9 @@ fn gitlab_command(repo: &RepoId, number: u64, action: &PrAction, live: &Live) ->
         }
         PrAction::Revert => return Err(invalid("revert is not supported on GitLab")),
         PrAction::Dequeue => return Err(invalid("only GitHub has a merge queue")),
+        PrAction::MaintainerEdits(_) => {
+            return Err(invalid("maintainer edits are set on GitHub only"));
+        }
         PrAction::ApproveWorkflows { .. } => {
             return Err(invalid("only GitHub holds workflows back for approval"));
         }
@@ -735,10 +752,14 @@ pub fn run_pr_change_with(
         return crate::pr_workflows::approve(&dir, repository, number, head);
     }
     let mut live = match action {
-        PrAction::EnableAutoMerge { .. } | PrAction::Dequeue if github => Live {
-            id: opt_str(&read_live(&dir, repository, number)?, "id"),
-            ..Live::default()
-        },
+        PrAction::EnableAutoMerge { .. } | PrAction::Dequeue | PrAction::MaintainerEdits(_)
+            if github =>
+        {
+            Live {
+                id: opt_str(&read_live(&dir, repository, number)?, "id"),
+                ..Live::default()
+            }
+        }
         PrAction::DeleteBranch(branch) if github => {
             read_deletable(&dir, repository, number, deletable_name(branch)?)?
         }
