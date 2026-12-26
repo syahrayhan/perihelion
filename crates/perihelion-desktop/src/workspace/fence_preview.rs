@@ -337,4 +337,14 @@ mod tests {
             click(view, "markdown-view");
         }
     }
+
+    #[gpui_kit::test]
+    fn a_markdown_block_of_a_list_keeps_its_own_words(cx: &mut gpui_kit::TestAppContext) {
+        let view = reply(cx, "1. one\n\n   ```md\n   # Listed\n\n   - a\n   ```\n");
+        for shown in ["as source", "rendered"] {
+            click(view, "copy");
+            assert_eq!(copied(view), "# Listed\n\n- a", "{shown}");
+            click(view, "markdown-view");
+        }
+    }
 }
