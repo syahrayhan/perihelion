@@ -496,6 +496,8 @@ pub struct InstanceSettings {
     pub model_order: Vec<String>,
     /// The user's names for the models they added, by id.
     pub model_names: BTreeMap<String, String>,
+    /// The options the composer offers for them, by id.
+    pub model_options: BTreeMap<String, Vec<crate::ModelOption>>,
     /// Its sign-in and limits are not read, though its agent's may be.
     pub usage_off: bool,
 }

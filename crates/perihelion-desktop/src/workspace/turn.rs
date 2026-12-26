@@ -2,6 +2,7 @@
 
 use super::*;
 use perihelion_engine::folder_check_applies;
+use perihelion_engine::{ModelChoice, ModelOption};
 
 /// The `(id, label)` pairs a session config lists.
 fn listed_models(config: Option<SessionConfig>) -> Vec<(String, String)> {
@@ -24,6 +25,7 @@ fn listed_models(config: Option<SessionConfig>) -> Vec<(String, String)> {
     models
 }
 
+mod model_options;
 mod picks;
 pub(super) use picks::{LatePicks, Picking};
 mod plan_hold;
@@ -886,6 +888,7 @@ impl Workspace {
                         mode: ModeState::default(),
                         model: None,
                         options: Vec::new(),
+                        declared: Vec::new(),
                     },
                 );
                 let event_key = key.clone();
@@ -943,6 +946,11 @@ impl Workspace {
         if let Some(late) = late {
             late.apply(&mut model, &mut options);
         }
+        let scope = plan.session.provider_scope();
+        let fit = &mut options;
+        live.declared = self
+            .settings
+            .fit_model_options(&scope, model.as_deref(), fit);
         live.model = model;
         live.options = options;
         live.mode.interaction = interaction;
@@ -1994,6 +2002,9 @@ impl Workspace {
 
     /// Effort / thinking style options for the picked provider.
     pub(super) fn option_specs(&self) -> Vec<OptionSpec> {
+        if let Some(declared) = self.declared_specs() {
+            return declared;
+        }
         let mut out: Vec<OptionSpec> = Vec::new();
         let live = self.composer_config();
         for option in live
@@ -2556,6 +2567,37 @@ pub(crate) fn kept_models(engine: &Engine, scope: &str) -> Vec<(String, String)>
     let key = model_cache_key(&format!("catalog:{scope}"));
     let stored = engine.store().get_setting(&key).ok().flatten();
     listed_models(stored.and_then(|raw| serde_json::from_str::<SessionConfig>(&raw).ok()))
+}
+
+/// The tuning options last reported for the instance `scope`, from the store.
+pub(crate) fn kept_tuning_options(engine: &Engine, scope: &str) -> Vec<ModelOption> {
+    let key = model_cache_key(&format!("catalog:{scope}"));
+    let stored = engine.store().get_setting(&key).ok().flatten();
+    let config = stored.and_then(|raw| serde_json::from_str::<SessionConfig>(&raw).ok());
+    let options = config
+        .map(|config| config.config_options)
+        .unwrap_or_default();
+    options
+        .into_iter()
+        .filter(|o| is_tuning_option(&o.id, o.category.as_deref()) && o.id != "provider")
+        .map(|o| {
+            let spec = in_t3_words(OptionSpec {
+                id: o.id,
+                label: o.name,
+                current: o.current_value,
+                values: o.options.into_iter().map(|c| (c.value, c.name)).collect(),
+            });
+            let choices = spec.values.into_iter();
+            ModelOption {
+                id: spec.id,
+                label: spec.label,
+                choices: choices
+                    .map(|(value, label)| ModelChoice { value, label })
+                    .collect(),
+                default: Some(spec.current).filter(|current| !current.is_empty()),
+            }
+        })
+        .collect()
 }
 
 /// Store key for the model options reported by one origin.

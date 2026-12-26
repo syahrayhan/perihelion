@@ -104,6 +104,7 @@ mod mcp_tools;
 mod memory;
 mod mentionable;
 mod merged;
+mod model_options;
 mod multitask;
 mod open_vsx;
 mod opencode_rules;
@@ -376,6 +377,7 @@ pub use mcp_server::{MCP_SERVER_ARG, MCP_SERVER_NAME, serve_mcp, serve_mcp_as};
 pub use memory::{ContextPreamble, UsedMemory};
 pub use mentionable::{rank_chats, rank_models, rank_projects, rank_pulls};
 pub use merged::MergedCleanup;
+pub use model_options::{ModelChoice, ModelOption, model_options_problem, takes_model_options};
 pub use multitask::{
     MAX_SUBTASKS, MIN_SUBTASKS, SUBTASKS_FENCE, Subtask, multitask_goal, multitask_prompt,
     parse_subtasks, subtask_prompt,
