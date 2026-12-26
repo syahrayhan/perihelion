@@ -206,7 +206,7 @@ mod tests {
         load([("default".to_owned(), vec![approval.clone()])].into());
         assert_eq!(
             approved("default", "https://a", "sha256/x"),
-            [approval.error.clone()]
+            std::slice::from_ref(&approval.error)
         );
         for (profile, origin, fingerprint) in [
             ("work", "https://a", "sha256/x"),

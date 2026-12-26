@@ -297,29 +297,28 @@ pub fn page_failure(url: &str, domain: &str, code: i64, description: &str) -> Op
     if (domain, code) == (URL_ERRORS, -999) || (domain, code) == ("WebKitErrorDomain", 102) {
         return None;
     }
-    let known = (domain == URL_ERRORS)
-        .then(|| match code {
-            -1001 => Some(("ERR_CONNECTION_TIMED_OUT", "Connection timed out")),
-            -1003 => Some(("ERR_NAME_NOT_RESOLVED", "DNS address could not be found")),
-            -1004 => Some(("ERR_CONNECTION_REFUSED", "Connection refused")),
-            -1005 => Some(("ERR_CONNECTION_RESET", "Connection was reset")),
-            -1006 => Some((
-                "ERR_NAME_RESOLUTION_FAILED",
-                "DNS address could not be found",
-            )),
-            -1007 => Some(("ERR_TOO_MANY_REDIRECTS", "Too many redirects")),
-            -1009 => Some(("ERR_INTERNET_DISCONNECTED", "No internet connection")),
-            -1201 | -1204 => Some((
-                "ERR_CERT_DATE_INVALID",
-                "Certificate is expired or not yet valid",
-            )),
-            -1202 | -1203 => Some((
-                "ERR_CERT_AUTHORITY_INVALID",
-                "Certificate authority is not trusted",
-            )),
-            _ => None,
-        })
-        .flatten();
+    let known = match code {
+        -1001 => Some(("ERR_CONNECTION_TIMED_OUT", "Connection timed out")),
+        -1003 => Some(("ERR_NAME_NOT_RESOLVED", "DNS address could not be found")),
+        -1004 => Some(("ERR_CONNECTION_REFUSED", "Connection refused")),
+        -1005 => Some(("ERR_CONNECTION_RESET", "Connection was reset")),
+        -1006 => Some((
+            "ERR_NAME_RESOLUTION_FAILED",
+            "DNS address could not be found",
+        )),
+        -1007 => Some(("ERR_TOO_MANY_REDIRECTS", "Too many redirects")),
+        -1009 => Some(("ERR_INTERNET_DISCONNECTED", "No internet connection")),
+        -1201 | -1204 => Some((
+            "ERR_CERT_DATE_INVALID",
+            "Certificate is expired or not yet valid",
+        )),
+        -1202 | -1203 => Some((
+            "ERR_CERT_AUTHORITY_INVALID",
+            "Certificate authority is not trusted",
+        )),
+        _ => None,
+    }
+    .filter(|_| domain == URL_ERRORS);
     let (label, message) = match known {
         Some((label, message)) => (label.to_owned(), message.to_owned()),
         None => (
