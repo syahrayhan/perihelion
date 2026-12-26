@@ -1,6 +1,7 @@
 //! The button under a table of a reply: copy it as T3 Code does.
 // shortcut: no "Copy as PNG", which needs a way to draw one block into an image.
 
+use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::time::Duration;
 
 use super::*;
@@ -240,7 +241,11 @@ fn for_chat(table: &TableData) -> (String, String) {
 
 /// The row under a table. The kit keeps its ids apart for each table.
 pub(super) fn actions(table: &TableData, window: &mut Window, cx: &mut App) -> gpui_kit::Div {
-    let copied = window.use_keyed_state("table-copied", cx, |_, _| None::<Task<()>>);
+    // The kit's ids for the table are not set yet here, so the text tells tables apart.
+    let mut hasher = DefaultHasher::new();
+    table.markdown.hash(&mut hasher);
+    let key = SharedString::from(format!("table-copied-{}", hasher.finish()));
+    let copied = window.use_keyed_state(key, cx, |_, _| None::<Task<()>>);
     let shows = copied.read(cx).is_some();
     let label = if shows { "Copied" } else { "Copy table" };
     let table = table.clone();
