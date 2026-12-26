@@ -58,6 +58,8 @@ pub struct CheckOutcome {
     pub problems: Vec<CheckProblem>,
     /// The script that ran.
     pub command: String,
+    /// Whether the shell was started, however it ended.
+    pub started: bool,
     /// Whether it exited with status 0 in time.
     pub passed: bool,
     /// Its exit status; `None` when it was stopped or never started.
@@ -161,6 +163,7 @@ pub(crate) fn run_shell(
         workdir: workdir.into(),
         problems: Vec::new(),
         command: script.to_string(),
+        started: false,
         passed: false,
         exit_code: None,
         output,
@@ -266,6 +269,7 @@ pub(crate) fn run_shell(
         workdir: workdir.into(),
         problems: problems::parse(&output, workdir),
         command: script.to_string(),
+        started: true,
         passed: !timed_out && status.is_some_and(|s| s.success()),
         exit_code,
         output,

@@ -16,7 +16,7 @@ const TIMEOUT: Duration = Duration::from_secs(60);
 
 impl Engine {
     /// Runs the gate script of a claimed run. False when it holds the run back:
-    /// another exit than 0 forgets the run, as if its time had not come, and a
+    /// another end than exit 0 forgets the run, as if its time had not come, and a
     /// command that could not finish fails it. Takes up to a minute, so not for
     /// the UI thread.
     pub fn pass_task_gate(&self, dispatch: &TaskDispatch) -> Result<bool> {
@@ -116,8 +116,9 @@ fn run_gate(script: &str, folder: &Path, timeout: Duration) -> Gate {
             timeout.as_secs()
         )),
         Some(0) => Gate::Passed,
-        Some(_) => Gate::Skipped,
-        None => Gate::Broke(format!("Gate script could not run: {}", done.output.trim())),
+        // Any other end holds the run back, a signal too, as in T3.
+        _ if done.started => Gate::Skipped,
+        _ => Gate::Broke(format!("Gate script could not run: {}", done.output.trim())),
     }
 }
 
@@ -171,9 +172,9 @@ mod tests {
         assert!(
             matches!(nowhere, Gate::Broke(why) if why.starts_with("Gate script could not run"))
         );
-        assert!(matches!(
-            run_gate("exit 3", dir.path(), TIMEOUT),
-            Gate::Skipped
-        ));
+        for ended in ["exit 3", "kill -9 $$"] {
+            let gate = run_gate(ended, dir.path(), TIMEOUT);
+            assert!(matches!(gate, Gate::Skipped), "{ended}");
+        }
     }
 }
