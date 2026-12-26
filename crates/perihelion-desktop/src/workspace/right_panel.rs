@@ -596,7 +596,10 @@ impl Workspace {
             Some(Surface::PullRequest) => self.ensure_prs(window, cx),
             Some(Surface::Device(slot)) => self.ensure_devices(slot, window, cx),
             Some(Surface::Subagents) => self.refresh_subagent_list(),
-            Some(Surface::Thread(slot)) => self.ensure_thread_tab(slot),
+            Some(Surface::Thread(slot)) => {
+                self.ensure_thread_tab(slot);
+                self.refresh_subagent_list();
+            }
             Some(Surface::Linked | Surface::SideChat | Surface::AgentBrowser(_)) | None => {}
         }
         self.sync_browser_visibility(cx);

@@ -6,8 +6,8 @@ use super::*;
 use perihelion_engine::SubagentStatus;
 use perihelion_git::PrState;
 
-/// Why a tab has a dot.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Why a tab has a dot, the most pressing first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum TabActivity {
     NeedsApproval,
     NeedsInput,
@@ -71,14 +71,18 @@ impl Workspace {
                 }
             }
             Surface::Thread(slot) => self.thread_activity(self.tab_thread(slot)?),
+            Surface::Subagents => self
+                .listed_subagents()
+                .filter_map(|id| self.thread_activity(id))
+                .min(),
             _ => None,
         }
     }
 
     fn thread_activity(&self, id: &ThreadId) -> Option<TabActivity> {
         // A native subagent's chat keeps its own record of how it stands.
-        if let Ok(Some(subagent)) = self.engine.store().subagent(id) {
-            return match subagent.status {
+        if let Some(status) = self.subagent_list.natives.get(id) {
+            return match status {
                 SubagentStatus::Running => Some(TabActivity::Running),
                 SubagentStatus::Waiting => {
                     let parent = &self.open.as_ref()?.thread.id;
@@ -181,6 +185,26 @@ mod tests {
                 Some(TabActivity::NeedsApproval)
             );
             assert_eq!(set(ThreadStatus::Idle, app), None);
+
+            // The "Subagents" tab says the most pressing of its rows.
+            owner.update(app, |view, cx| {
+                let threads = view.projects.iter_mut().flat_map(|e| &mut e.threads);
+                for thread in threads.filter(|thread| thread.id == ids[1]) {
+                    thread.parent_thread_id = Some(ids[0].clone());
+                    thread.status = ThreadStatus::Running;
+                }
+                view.refresh_subagent_list();
+                cx.notify();
+                assert_eq!(
+                    view.tab_activity(Surface::Subagents),
+                    Some(TabActivity::Running)
+                );
+                view.subagent_list
+                    .natives
+                    .insert(ids[1].clone(), SubagentStatus::Completed);
+                assert_eq!(view.tab_activity(Surface::Subagents), None);
+                view.subagent_list.natives.clear();
+            });
 
             owner.update(app, |view, cx| {
                 view.open_surface(Surface::SideChat, window, cx);
