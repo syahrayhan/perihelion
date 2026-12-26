@@ -1,6 +1,6 @@
 //! Opt-in, native Mermaid blocks in assistant Markdown. Only the fenced source
 //! is read; neither diagrams nor image syntax grant file or URL access.
-use super::{code_block, table_copy};
+use super::{callout, code_block, table_copy};
 use crate::{math, mermaid, theme};
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::ActiveTheme as _;
@@ -27,8 +27,8 @@ pub(crate) fn assistant_markdown(state: &Entity<TextViewState>, cx: &App) -> Tex
 pub(super) fn reply_style(view: TextView, cx: &App) -> TextView {
     static EXTENSIONS: OnceLock<MarkdownExtensions> = OnceLock::new();
     let extensions = EXTENSIONS.get_or_init(|| {
-        math::extend(MarkdownExtensions::default())
-            .parser_revision(3)
+        callout::extend(math::extend(MarkdownExtensions::default()))
+            .parser_revision(4)
             .plugin(InertImage)
             .block_parser(parse_diagram)
             .block_renderer(DIAGRAM, |node, _, cx| {

@@ -318,7 +318,7 @@ fn split_row(
                     inline_media::reply_style(
                         TextView::markdown(
                             id("message"),
-                            crate::math::shown(text, cx).into_owned(),
+                            crate::math::shown(&perihelion_engine::insights(text), cx).into_owned(),
                         ),
                         cx,
                     ),

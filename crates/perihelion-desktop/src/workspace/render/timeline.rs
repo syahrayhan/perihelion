@@ -370,15 +370,16 @@ impl Workspace {
             .line_height(relative(1.6))
             .children(self.render_assistant_image(item, open, window, cx))
             .when(!text.is_empty(), |this| {
+                let callouts = perihelion_engine::insights(&text);
                 // Large replacements parse after the first layout. Keep
                 // their placeholder height provisional so a cold message
                 // can't make the outer list move the reading anchor.
                 let state = open.transcript.wheel_markdown(&item.id).unwrap_or_else(|| {
                     window.use_keyed_state(element_id("transcript-markdown"), cx, |_, cx| {
-                        TextViewState::markdown(&crate::math::shown(&text, cx), cx)
+                        TextViewState::markdown(&crate::math::shown(&callouts, cx), cx)
                     })
                 });
-                let shown = crate::math::shown(&text, cx);
+                let shown = crate::math::shown(&callouts, cx);
                 state.update(cx, |state, cx| state.set_text(&shown, cx));
                 open.transcript.note_markdown(row, &state, cx);
                 self.mark_found(item, &state, cx);

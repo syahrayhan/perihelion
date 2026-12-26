@@ -869,6 +869,7 @@ mod devices;
 mod snapshot_card;
 pub use devices::stop_devices_on_quit;
 mod agent_theme;
+mod callout;
 mod cite;
 mod default_branch;
 mod dictation;

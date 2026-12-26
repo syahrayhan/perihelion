@@ -4,22 +4,57 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use markdown::mdast::Node;
 
+use crate::callouts::{CALLOUTS, insights};
 use crate::markdown_depth::shallow;
 
 /// The text of `source` without its marks, one line per block. Images and
 /// formulas are drawn rather than read, so they are left out. A source the
 /// parser can't handle is given as it is.
 pub fn visible_markdown(source: &str) -> String {
-    let source = shallow(source);
+    let rewritten = insights(source);
+    let source = shallow(&rewritten);
     let tree = catch_unwind(AssertUnwindSafe(|| {
         markdown::to_mdast(&source, &markdown::ParseOptions::gfm()).ok()
     }));
-    let Ok(Some(tree)) = tree else {
+    let Ok(Some(mut tree)) = tree else {
         return source.into_owned();
     };
+    for block in tree.children_mut().into_iter().flatten() {
+        drop_callout_marker(block);
+    }
     let mut out = String::with_capacity(source.len());
     walk(&tree, &mut out);
     out
+}
+
+/// A callout's `[!name]` line is drawn as its label, which is not searched.
+fn drop_callout_marker(block: &mut Node) {
+    let Node::Blockquote(quote) = block else {
+        return;
+    };
+    let Some(Node::Paragraph(paragraph)) = quote.children.first_mut() else {
+        return;
+    };
+    let Some(Node::Text(text)) = paragraph.children.first_mut() else {
+        return;
+    };
+    let (line, rest) = text.value.split_once('\n').unwrap_or((&text.value, ""));
+    let name = line
+        .strip_prefix("[!")
+        .and_then(|name| name.strip_suffix(']'));
+    if !name.is_some_and(|name| CALLOUTS.iter().any(|one| name.eq_ignore_ascii_case(one))) {
+        return;
+    }
+    text.value = rest.to_owned();
+    if text.value.is_empty() {
+        paragraph.children.remove(0);
+        if matches!(paragraph.children.first(), Some(Node::Break(_))) {
+            paragraph.children.remove(0);
+        }
+        if paragraph.children.is_empty() {
+            quote.children.remove(0);
+        }
+    }
 }
 
 fn walk(node: &Node, out: &mut String) {
@@ -105,6 +140,13 @@ mod tests {
             "## A **bold** [link](https://example.com/bold)\n\n- `code`\n\n| a | b |\n|---|---|\n| c | d |",
         );
         assert_eq!(seen, "A bold link\ncode\na b \nc d \n");
+    }
+
+    #[test]
+    fn a_callouts_marker_is_its_label_and_not_counted() {
+        assert_eq!(visible_markdown("> [!NOTE]\n> mind this"), "mind this\n");
+        assert_eq!(visible_markdown("★ Insight ───\nwhy\n───"), "why\n");
+        assert_eq!(visible_markdown("> [!OTHER]\n> no"), "[!OTHER]\nno\n");
     }
 
     #[test]
