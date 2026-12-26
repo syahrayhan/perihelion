@@ -198,3 +198,37 @@ fn a_disk_mounted_at_or_above_an_ignored_folder_is_left_alone() {
         assert!(root.join(mounted).exists() && root.join("target").exists());
     }
 }
+
+#[test]
+fn what_pnpm_cloned_from_a_store_on_this_disk_counts_nothing() {
+    let (tmp, root) = repository("node_modules/\n");
+    let modules = root.join("node_modules");
+    let store = tmp.path().canonicalize().unwrap().join("store");
+    fs::create_dir_all(&store).unwrap();
+    write(&modules.join(".pnpm/a/index.js"), &"x".repeat(1 << 20));
+    write(&modules.join("own/index.js"), "x");
+    let all = freed(&modules);
+    assert!(all > 1 << 20);
+    let manifest = |text: String| write(&modules.join(".modules.yaml"), &text);
+    let rest = || all - (1 << 20) / 2;
+
+    let path = store.to_string_lossy();
+    manifest(serde_json::json!({"storeDir": path, "virtualStoreDir": ".pnpm"}).to_string());
+    assert!(freed(&modules) < rest());
+    assert!(
+        worth(&root, KeepWhen::UncommittedChanges, 1 << 19)
+            .0
+            .is_empty()
+    );
+    // The YAML of older versions, without the default folder.
+    manifest(format!("layoutVersion: 5\nstoreDir: '{path}'\n"));
+    assert!(freed(&modules) < rest());
+    // A store on another disk is copied from, so it all counts.
+    let device = |path: &Path| Ok(u64::from(path.starts_with(&store)));
+    assert_eq!(shared_store(&modules, &device), None);
+    // Broken, missing a store, or a network path: it all counts.
+    for text in ["{", "virtualStoreDir: .pnpm", "storeDir: //host/share"] {
+        manifest(text.to_owned());
+        assert!(freed(&modules) >= all, "{text}");
+    }
+}

@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use crate::cleanup::KeepWhen;
 
 /// Below this the space is not worth a reinstall. Packages that pnpm hard
-/// links from its store count nothing, so those installs stay.
+/// links or clones from its store count nothing, so those installs stay.
 pub(crate) const MIN_BYTES: u64 = 50 * 1024 * 1024;
 /// <https://bford.info/cachedir/>: how Cargo, uv and others mark a folder they
 /// can fill again.
@@ -18,6 +18,8 @@ const SIGNATURE: &[u8] = b"Signature: 8a477f597d28d172789f06886806bc55";
 const TAG_MAX: u64 = 4096;
 /// The folder inside a folder being deleted that its files move to first.
 const ASIDE: &str = ".removing-";
+/// Far above any `.modules.yaml`.
+const MANIFEST_MAX: u64 = 16 * 1024 * 1024;
 
 /// The disk a path is on. A parameter, so that tests need no real mount.
 type Device<'a> = &'a dyn Fn(&Path) -> io::Result<u64>;
@@ -108,8 +110,50 @@ pub(crate) fn worth(dir: &Path, keep: KeepWhen, least: u64) -> (Vec<PathBuf>, u6
     (chosen, total)
 }
 
-/// What deleting `dir` gives back: a file linked from elsewhere gives nothing.
+/// What deleting `dir` gives back: a file linked from elsewhere gives nothing,
+/// and neither does what pnpm cloned from its store.
 pub(crate) fn freed(dir: &Path) -> u64 {
+    size_without(dir, shared_store(dir, &device_of).as_deref())
+}
+
+/// pnpm clones packages from its store when both are on one disk. Those files
+/// have one link but share their blocks with the store, so deleting them frees
+/// almost nothing. The folder of the `node_modules` at `modules` that holds
+/// them; a manifest that is missing or broken names none.
+fn shared_store(modules: &Path, device: Device) -> Option<PathBuf> {
+    let manifest = modules.join(".modules.yaml");
+    // A pipe by that name would never end.
+    if !fs::metadata(&manifest).ok()?.is_file() {
+        return None;
+    }
+    let mut text = String::new();
+    let file = fs::File::open(manifest).ok()?;
+    file.take(MANIFEST_MAX).read_to_string(&mut text).ok()?;
+    // pnpm 11 writes JSON, older ones YAML.
+    let json: Option<serde_json::Value> = serde_json::from_str(&text).ok();
+    let value = |key: &str| match &json {
+        Some(json) => json.get(key)?.as_str().map(str::to_owned),
+        None => (text.lines())
+            .find_map(|line| line.strip_prefix(key)?.strip_prefix(':'))
+            .map(|value| value.trim().trim_matches(['"', '\'']).to_owned()),
+    };
+    let store = value("storeDir").filter(|store| !store.is_empty())?;
+    let held = value("virtualStoreDir").unwrap_or_else(|| ".pnpm".to_owned());
+    // An agent can write the manifest, and looking at a network path makes
+    // Windows sign in to its host with the user's credentials.
+    let network = |path: &str| path.starts_with("\\\\") || path.starts_with("//");
+    if network(&store) || network(&held) {
+        return None;
+    }
+    let held = modules.join(held).canonicalize().ok()?;
+    (device(&modules.join(store)).ok()? == device(&held).ok()?).then_some(held)
+}
+
+/// The bytes of `dir` that are its own, leaving out the folder `skip`.
+fn size_without(dir: &Path, skip: Option<&Path>) -> u64 {
+    if skip.is_some_and(|skip| dir == skip) {
+        return 0;
+    }
     fs::read_dir(dir)
         .into_iter()
         .flatten()
@@ -118,7 +162,7 @@ pub(crate) fn freed(dir: &Path) -> u64 {
         .filter_map(|entry| Some((entry.path(), entry.metadata().ok()?)))
         .map(|(path, meta)| {
             if meta.is_dir() {
-                return freed(&path);
+                return size_without(&path, skip);
             }
             #[cfg(unix)]
             {
