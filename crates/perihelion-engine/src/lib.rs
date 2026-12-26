@@ -43,6 +43,7 @@ mod auto_pull;
 mod background;
 mod bridge;
 mod browser;
+mod browser_history;
 mod browser_import;
 mod browser_profiles;
 mod chat_tools;
@@ -279,6 +280,7 @@ pub use browser::{
     ViewportPreset, address_or_search, drag_viewport, fit_viewport, is_search_template,
     link_opens_in_app, resize_viewport, step_zoom,
 };
+pub use browser_history::HistoryEntry;
 pub use browser_import::{
     ImportEngine, ImportSource, ImportedCookie, ImportedCookies, SourceProfile,
     browser_keychain_secret, import_sources, read_browser_cookies,

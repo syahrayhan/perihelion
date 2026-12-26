@@ -38,7 +38,6 @@ impl Profiles {
 }
 
 impl BrowserView {
-    #[cfg(test)]
     pub(crate) fn profile(&self) -> &str {
         self.profiles.current()
     }

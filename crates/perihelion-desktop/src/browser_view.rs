@@ -20,6 +20,7 @@ pub(crate) use automation::Picture;
 #[cfg(target_os = "macos")]
 pub(crate) mod data_store;
 pub(crate) mod element_context;
+pub(crate) mod empty;
 #[cfg(target_os = "macos")]
 mod find;
 pub(crate) mod keys;
@@ -59,8 +60,8 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     AnyElement, AppContext as _, Context, EventEmitter, FocusHandle, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, SharedString, Styled as _, Subscription, Task, Window,
-    div, prelude::FluentBuilder as _, px,
+    IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Subscription, Task, Window, div, prelude::FluentBuilder as _, px,
 };
 use perihelion_engine::{
     AppSettings, BrowserAppearance, BrowserViewport, address_or_search, local_endpoint,
@@ -141,6 +142,12 @@ pub enum BrowserEvent {
     },
     #[cfg(target_os = "macos")]
     RecordingStarted(async_channel::Receiver<Result<PathBuf, String>>),
+    /// The user opened `url` themselves; kept for the empty tab.
+    Visited(String),
+    /// The page at `url` is called `title`.
+    Titled { url: String, title: String },
+    /// Remove `url` from the history.
+    Forget(String),
     /// Go back to the worktree's own app.
     Home,
     /// The user took or released an agent's tab.
@@ -166,6 +173,7 @@ enum PageMessage {
     Started,
     Finished(String),
     Error(String),
+    Title(String),
     /// The page asked for a new window; it opens in the pane instead.
     OpenHere(String),
     /// A browser shortcut pressed while the page had the keyboard.
@@ -210,6 +218,7 @@ pub struct BrowserView {
     loading: bool,
     /// Errors the current page reported, oldest first.
     errors: Vec<String>,
+    suggestions: empty::Suggestions,
     /// The owner has the pane on screen and nothing covers it.
     shown: bool,
     /// Text for the address bar, applied at the next render (which has the window).
@@ -298,8 +307,7 @@ impl BrowserView {
                 if let InputEvent::PressEnter { .. } = event {
                     let typed = address_or_search(&input.read(cx).value(), &this.search_url);
                     if let Some(typed) = typed {
-                        this.navigate(typed.clone(), cx);
-                        cx.emit(BrowserEvent::Navigated(typed));
+                        this.visit(typed, cx);
                     }
                 }
             },
@@ -312,6 +320,7 @@ impl BrowserView {
             phase: Phase::Empty,
             loading: false,
             errors: Vec::new(),
+            suggestions: Default::default(),
             shown: false,
             pending_address: None,
             messages,
@@ -373,6 +382,10 @@ impl BrowserView {
     /// The page shown or waited for.
     pub fn url(&self) -> Option<&str> {
         self.url.as_deref()
+    }
+
+    pub(crate) fn shows_page(&self) -> bool {
+        self.phase == Phase::Showing
     }
 
     pub(crate) fn is_shown(&self) -> bool {
@@ -565,6 +578,11 @@ impl BrowserView {
                     cx.emit(BrowserEvent::Navigated(url));
                 }
             }
+            PageMessage::Title(title) => {
+                if let Some(url) = self.url.clone() {
+                    cx.emit(BrowserEvent::Titled { url, title });
+                }
+            }
             PageMessage::Error(text) => {
                 let text: String = text.chars().take(MAX_ERROR_LEN).collect();
                 if self.errors.last() != Some(&text) {
@@ -659,6 +677,10 @@ impl BrowserView {
                 .with_download_started_handler(|_, _| false)
                 .with_focused(false)
         } else {
+            let titles = self.messages.clone();
+            let builder = builder.with_document_title_changed_handler(move |title| {
+                let _ = titles.try_send(PageMessage::Title(title));
+            });
             // Without a handler wry grants the microphone and camera to any
             // page; this makes WebKit ask.
             builder.with_permission_handler(|_| wry::PermissionResponse::Default)
@@ -947,8 +969,10 @@ impl BrowserView {
         let (spinner, title, detail): (bool, String, String) = match &self.phase {
             Phase::Empty => (
                 false,
-                "No page yet".into(),
-                "Press Run to start this worktree's app, or type an address above.".into(),
+                "No preview yet".into(),
+                "Type a URL above, or run a dev script. Local servers this thread starts will \
+                 show up here automatically."
+                    .into(),
             ),
             Phase::Waiting => (
                 true,
@@ -977,7 +1001,12 @@ impl BrowserView {
             },
         };
         let open_external = self.phase == Phase::Showing && self.url.is_some();
+        let suggestions = (self.phase != Phase::Showing)
+            .then(|| self.render_suggestions(cx))
+            .flatten();
         v_flex()
+            .id("browser-placeholder")
+            .overflow_y_scroll()
             .size_full()
             .items_center()
             .justify_center()
@@ -1001,6 +1030,7 @@ impl BrowserView {
                     .text_color(muted)
                     .child(detail),
             )
+            .children(suggestions)
             .when(open_external, |this| {
                 this.child(
                     Button::new("browser-open-default")
