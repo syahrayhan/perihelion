@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- GitHub alerts and Claude's Insight blocks in a reply show as callouts.
+- A Markdown block in a reply can be shown rendered or as source.
+- A changed file's link menu has Open diff.
+- Pointing at a pull request or issue link in a reply shows a card with its title and state.
+- A sound file in a reply plays in place (macOS).
 - The browser pane's empty tab lists recently used addresses and the chat's running local servers.
 - A page that does not load says why, with Details and Reload.
 - An untrusted certificate can be trusted and remembered per browser profile.
@@ -340,6 +345,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `/side`, "Ask in side chat" for text selected in a reply, "Add to chat" on a side chat answer, and "Fork from this response".
 
 ### Changed
+- Codex's marks for follow-ups and artifacts show as words.
 - Committing or pushing on the default branch asks first and can go on a new branch.
 - Agents and the command line can only set the options of an agent that the composer offers; the permission mode follows the chat's own.
 - Read aloud and dictation share the saved keys. Removing one asks first.
