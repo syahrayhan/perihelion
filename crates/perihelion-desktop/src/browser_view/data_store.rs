@@ -19,7 +19,7 @@ use perihelion_engine::{DEFAULT_PROFILE, ImportedCookie, profile_store_id};
 use wry::WebViewBuilderExtDarwin as _;
 
 /// Separate stores for named profiles came with macOS 14.
-fn separate_stores() -> bool {
+pub(super) fn separate_stores() -> bool {
     NSProcessInfo::processInfo().isOperatingSystemAtLeastVersion(NSOperatingSystemVersion {
         majorVersion: 14,
         minorVersion: 0,
