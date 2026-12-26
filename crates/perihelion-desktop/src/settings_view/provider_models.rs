@@ -150,7 +150,7 @@ impl SettingsView {
         self.change_models(scope, |i| i.model_order = order, cx);
     }
 
-    fn start_editing_model(
+    pub(super) fn start_editing_model(
         &mut self,
         id: &str,
         name: &str,
@@ -163,6 +163,7 @@ impl SettingsView {
         self.instance
             .model_name
             .update(cx, |state, cx| state.set_value(name, window, cx));
+        self.draft_model_options(id, window, cx);
         cx.notify();
     }
 
@@ -170,6 +171,7 @@ impl SettingsView {
     pub(super) fn close_model_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.instance.adding = false;
         self.instance.editing = None;
+        self.instance.options.clear();
         for input in [&self.instance.model, &self.instance.model_name] {
             input.update(cx, |state, cx| state.set_value("", window, cx));
         }
@@ -184,10 +186,29 @@ impl SettingsView {
             return;
         };
         let name = read_text(&self.instance.model_name, cx);
+        let options = self.drafted_model_options(cx);
+        if let Some(problem) =
+            perihelion_engine::model_options_problem(&options, &self.option_presets(&scope))
+        {
+            self.notice = Some(problem.into());
+            cx.notify();
+            return;
+        }
+        // An account falls back to the provider's entry, so "none" is saved over one.
+        let provider = perihelion_engine::scope_provider(&scope);
+        let own = provider != scope;
+        let had_options = own && !self.settings.model_options_of(provider, &id).is_empty();
+        let had_name = own && self.settings.model_name_of(provider, &id).is_some();
         self.change_models(
             &scope,
             |i| {
-                if name.is_empty() || name == id {
+                if options.is_empty() && !had_options {
+                    i.model_options.remove(&id);
+                } else {
+                    i.model_options.insert(id.clone(), options);
+                }
+                let name = if name.is_empty() { id.clone() } else { name };
+                if name == id && !had_name {
                     i.model_names.remove(&id);
                 } else {
                     i.model_names.insert(id, name);
@@ -425,17 +446,10 @@ impl SettingsView {
         let name = model.name.clone();
         let button = |kind: &str| SharedString::from(format!("model-{kind}-{id}"));
         if self.instance.editing.as_deref() == Some(id.as_str()) {
-            return h_flex()
+            let options =
+                perihelion_engine::takes_model_options(perihelion_engine::scope_provider(scope));
+            let buttons = h_flex()
                 .gap_2()
-                .items_center()
-                .child(
-                    div().flex_1().min_w_0().child(
-                        Input::new(&self.instance.model_name)
-                            .aria_label("Display name")
-                            .px_3()
-                            .h(theme::layout::input_h()),
-                    ),
-                )
                 .child(
                     Button::new("model-edit-save")
                         .outline()
@@ -453,7 +467,19 @@ impl SettingsView {
                         .on_click(
                             cx.listener(|this, _, window, cx| this.close_model_form(window, cx)),
                         ),
+                );
+            return v_flex()
+                .gap_2()
+                .child(
+                    Input::new(&self.instance.model_name)
+                        .aria_label("Display name")
+                        .px_3()
+                        .h(theme::layout::input_h()),
                 )
+                .when(options, |form| {
+                    form.child(self.render_model_options(scope, look, cx))
+                })
+                .child(buttons)
                 .into_any_element();
         }
         let star = {

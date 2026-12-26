@@ -2,6 +2,7 @@
 
 use super::*;
 use perihelion_engine::folder_check_applies;
+use perihelion_engine::{ModelChoice, ModelOption};
 
 /// The `(id, label)` pairs a session config lists.
 fn listed_models(config: Option<SessionConfig>) -> Vec<(String, String)> {
@@ -24,6 +25,7 @@ fn listed_models(config: Option<SessionConfig>) -> Vec<(String, String)> {
     models
 }
 
+mod model_options;
 mod picks;
 pub(super) use picks::{LatePicks, Picking};
 mod plan_hold;
@@ -91,8 +93,8 @@ impl Workspace {
         {
             let prompt = workflow.expand(&args);
             let name = workflow.name.clone();
-            self.run_workflow_here(prompt, window, cx);
-            if let Some(open) = &self.open
+            if self.run_workflow_here(prompt, window, cx)
+                && let Some(open) = &self.open
                 && let Err(error) = self.engine.record_workflow_run(&name, &open.thread.id)
             {
                 log::warn!("listing a workflow run: {error}");
@@ -111,15 +113,16 @@ impl Workspace {
     }
 
     /// Sends a workflow's prompt in the open thread, as if typed: it queues
-    /// behind a running turn and keeps any attached files.
+    /// behind a running turn and keeps any attached files. `false` when it
+    /// stays unsent.
     pub(super) fn run_workflow_here(
         &mut self,
         prompt: String,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
-        if prompt.trim().is_empty() || self.dictation_refuses_prompt(cx) {
-            return;
+    ) -> bool {
+        if prompt.trim().is_empty() || self.dictation_refuses_prompt(cx) || self.held_by_keys(cx) {
+            return false;
         }
         // A workflow is its own generated prompt, not an implicit send of
         // the quote selected for an ordinary reply.
@@ -130,13 +133,14 @@ impl Workspace {
             .update(cx, |list, _| std::mem::take(list));
         self.composer
             .update(cx, |state, cx| state.set_value(prompt, window, cx));
-        self.send(window, cx);
+        let sent = self.send(window, cx);
         self.reply_draft = reply;
         self.review_comments.update(cx, |list, cx| {
             *list = comments;
             cx.notify();
         });
         cx.notify();
+        sent
     }
 
     /// Sends or queues the composer's message. `false` when it stays unsent.
@@ -150,6 +154,9 @@ impl Workspace {
             self.notice =
                 Some("This subagent is read-only. Message the parent thread instead.".into());
             cx.notify();
+            return false;
+        }
+        if self.held_by_keys(cx) {
             return false;
         }
         let mut draft = self.current_draft(cx);
@@ -239,7 +246,7 @@ impl Workspace {
         }
         let (images, _) = split_images(&item.draft.files, &workdir);
         if !self.start_turn(
-            TurnMessage::Queued(item.draft.clone(), item.fresh),
+            TurnMessage::Queued(item.draft.clone(), item.fresh, item.steer),
             images,
             window,
             cx,
@@ -396,6 +403,7 @@ impl Workspace {
         match &message {
             TurnMessage::CarryOn(_) => context = context.carrying_on(),
             TurnMessage::Request { asked, .. } => context = context.answering(asked.clone()),
+            TurnMessage::Queued(_, _, Some(how)) => context = context.steering(*how),
             _ => {}
         }
         let compaction = match &message {
@@ -436,7 +444,7 @@ impl Workspace {
         let key = live_key(&thread_id, &choice);
         let fresh = match &message {
             TurnMessage::Composer(_) => self.fresh_session_due(&thread_id),
-            TurnMessage::Queued(_, fresh) | TurnMessage::Request { fresh, .. } => *fresh,
+            TurnMessage::Queued(_, fresh, _) | TurnMessage::Request { fresh, .. } => *fresh,
             TurnMessage::Task(dispatch) => {
                 dispatch.task.destination == perihelion_engine::TaskDestination::FreshSession
             }
@@ -886,6 +894,7 @@ impl Workspace {
                         mode: ModeState::default(),
                         model: None,
                         options: Vec::new(),
+                        declared: Vec::new(),
                     },
                 );
                 let event_key = key.clone();
@@ -943,6 +952,11 @@ impl Workspace {
         if let Some(late) = late {
             late.apply(&mut model, &mut options);
         }
+        let scope = plan.session.provider_scope();
+        let fit = &mut options;
+        live.declared = self
+            .settings
+            .fit_model_options(&scope, model.as_deref(), fit);
         live.model = model;
         live.options = options;
         live.mode.interaction = interaction;
@@ -1994,6 +2008,9 @@ impl Workspace {
 
     /// Effort / thinking style options for the picked provider.
     pub(super) fn option_specs(&self) -> Vec<OptionSpec> {
+        if let Some(declared) = self.declared_specs() {
+            return declared;
+        }
         let mut out: Vec<OptionSpec> = Vec::new();
         let live = self.composer_config();
         for option in live
@@ -2314,6 +2331,17 @@ impl Workspace {
         if sends && self.dictation_refuses_prompt(cx) {
             return;
         }
+        // Whatever takes words out of the composer waits for the keys.
+        let carries = match command {
+            SlashCommand::Goal => !matches!(args.trim(), "" | "clear" | "pause"),
+            SlashCommand::Btw | SlashCommand::Compare | SlashCommand::Remember => {
+                !args.trim().is_empty()
+            }
+            _ => sends,
+        };
+        if carries && self.held_by_keys(cx) {
+            return;
+        }
         self.suggestion_menu.dismissed = None;
         self.composer
             .update(cx, |state, cx| state.set_value("", window, cx));
@@ -2386,6 +2414,7 @@ impl Workspace {
             SlashCommand::Terminal => self.toggle_terminal(window, cx),
             SlashCommand::Settings => self.open_settings(window, cx),
             SlashCommand::UsageLimits => self.show_usage_limits(window, cx),
+            SlashCommand::Secret => self.open_add_secret(0, window, cx),
             SlashCommand::Fork => self.fork(window, cx),
             SlashCommand::Push => self.push_branch(cx),
             SlashCommand::New => self.new_chat(window, cx),
@@ -2505,15 +2534,19 @@ impl Workspace {
         }
     }
 
-    /// Asks for files to attach to the next message.
-    pub(super) fn attach_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Asks for files, or for folders, to attach to the next message.
+    pub(super) fn attach_files(
+        &mut self,
+        folders: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(open) = &self.open else { return };
         let workdir = open.workdir.clone();
         let origin = open.thread.id.clone();
         let paths = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            // Elsewhere a folder chooser can't also pick files.
-            directories: cfg!(target_os = "macos"),
+            files: !folders,
+            directories: folders,
             multiple: true,
             prompt: Some("Attach".into()),
         });
@@ -2556,6 +2589,37 @@ pub(crate) fn kept_models(engine: &Engine, scope: &str) -> Vec<(String, String)>
     let key = model_cache_key(&format!("catalog:{scope}"));
     let stored = engine.store().get_setting(&key).ok().flatten();
     listed_models(stored.and_then(|raw| serde_json::from_str::<SessionConfig>(&raw).ok()))
+}
+
+/// The tuning options last reported for the instance `scope`, from the store.
+pub(crate) fn kept_tuning_options(engine: &Engine, scope: &str) -> Vec<ModelOption> {
+    let key = model_cache_key(&format!("catalog:{scope}"));
+    let stored = engine.store().get_setting(&key).ok().flatten();
+    let config = stored.and_then(|raw| serde_json::from_str::<SessionConfig>(&raw).ok());
+    let options = config
+        .map(|config| config.config_options)
+        .unwrap_or_default();
+    options
+        .into_iter()
+        .filter(|o| is_tuning_option(&o.id, o.category.as_deref()) && o.id != "provider")
+        .map(|o| {
+            let spec = in_t3_words(OptionSpec {
+                id: o.id,
+                label: o.name,
+                current: o.current_value,
+                values: o.options.into_iter().map(|c| (c.value, c.name)).collect(),
+            });
+            let choices = spec.values.into_iter();
+            ModelOption {
+                id: spec.id,
+                label: spec.label,
+                choices: choices
+                    .map(|(value, label)| ModelChoice { value, label })
+                    .collect(),
+                default: Some(spec.current).filter(|current| !current.is_empty()),
+            }
+        })
+        .collect()
 }
 
 /// Store key for the model options reported by one origin.

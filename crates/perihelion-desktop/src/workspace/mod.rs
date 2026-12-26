@@ -76,7 +76,7 @@ pub(crate) use shortcuts::{
     NextThread, OpenBranchMenu, OpenUsage, OpenWorkspaceMenu, PopOutThread, PreviousThread,
     PreviousWorktree, ReopenClosedPanel, StopTurn, UndoThreadAction,
 };
-pub(crate) use turn::kept_models;
+pub(crate) use turn::{kept_models, kept_tuning_options};
 pub(crate) use util::{age, favorite_key, local_clock, short_path};
 
 gpui_kit::actions!(
@@ -230,6 +230,8 @@ struct Live {
     model: Option<String>,
     /// Option values to apply as soon as the session starts.
     options: Vec<(String, String)>,
+    /// The values the user declared for the model, sent although not listed.
+    declared: Vec<(String, String)>,
     /// What the prompt waits for before the picks are in, see `turn/picks.rs`.
     picking: Option<turn::Picking>,
 }
@@ -476,6 +478,12 @@ pub struct Workspace {
     memory_query: String,
     transcript_scroll: gpui_kit::ListState,
     transcript_wheel_revision: u64,
+    /// Long sent messages the reader shows in full.
+    unfolded: HashSet<ItemId>,
+    /// Sent messages whose folded files the reader shows.
+    unfolded_files: HashSet<ItemId>,
+    /// The width of the chat as of its last frame.
+    chat_width: std::cell::Cell<Pixels>,
     /// One cancellable animation for both the bottom button and the prompt rail.
     scroll_anim: Option<(scroll::Destination, gpui_kit::Task<()>)>,
     deferred_upward_wheel: Option<scroll::DeferredUpwardWheel>,
@@ -505,6 +513,7 @@ pub struct Workspace {
     agent_browsers: agent_browser::AgentBrowsers,
     secret_cards: secret_cards::SecretCards,
     key_chips: secret_keys::KeyChips,
+    skill_card: Option<skill_card::SkillCard>,
     visuals: visuals::Visuals,
     /// The browser pane beside the chat, created when first opened.
     browser: Option<(Entity<BrowserView>, Subscription)>,
@@ -838,8 +847,10 @@ mod archive;
 mod asking;
 mod at_mentions;
 mod auto_pull;
+mod automation_message;
 mod background;
 mod background_activity;
+mod chat_chip_card;
 pub(crate) use background_activity::background_work;
 mod board;
 mod branch_notice;
@@ -859,11 +870,15 @@ mod code_block;
 mod code_workspace;
 mod compare;
 mod composer_attachments;
+mod composer_format;
 mod composer_limits;
 mod composer_paste;
+pub(crate) use composer_format::{ToggleBold, ToggleCode, ToggleItalic, ToggleStrikethrough};
 mod composer_rich;
+mod composer_spelling;
 mod conflicts;
 mod cross_review;
+mod delivery_marker;
 pub(crate) mod details_rows;
 mod devices;
 mod snapshot_card;
@@ -879,6 +894,7 @@ mod edit_from_here;
 mod effort_bars;
 mod file_dialog;
 mod file_links;
+pub(crate) use file_links::tidy;
 mod file_tabs;
 mod focus;
 mod folders;
@@ -909,6 +925,7 @@ mod last_run;
 mod linked;
 mod linked_panel;
 mod list_pages;
+mod long_message;
 pub(crate) use list_pages::sidebar_order;
 mod markers;
 mod mcp_apps;
@@ -953,6 +970,7 @@ mod push_hooks;
 mod queue;
 mod quit;
 mod read_aloud;
+mod read_chat_row;
 mod recent_threads;
 mod restart_session;
 pub(crate) use recent_threads::{RecentThreadNext, RecentThreadPrevious};
@@ -976,12 +994,15 @@ mod scheduled_tasks;
 mod scratch;
 mod scripts;
 pub(crate) use scripts::rows as command_rows;
+mod add_secret;
 mod scroll;
 mod secret_cards;
 mod secret_keys;
 mod selection;
 mod selection_menu;
 mod send_keys;
+mod skill_card;
+mod ultrathink;
 use send_keys::SendKey;
 mod folder_drop;
 pub(crate) mod row_badges;
@@ -1346,6 +1367,9 @@ impl Workspace {
             },
             scroll_anim: None,
             transcript_wheel_revision: 0,
+            unfolded: HashSet::new(),
+            unfolded_files: HashSet::new(),
+            chat_width: Default::default(),
             deferred_upward_wheel: None,
             hovered_marker: None,
             marker_wheel: markers::MarkerWheel::default(),
@@ -1362,6 +1386,7 @@ impl Workspace {
             agent_browsers: Default::default(),
             secret_cards: Default::default(),
             key_chips: Default::default(),
+            skill_card: None,
             visuals: Default::default(),
             browser: None,
             right: right_panel::RightPanel::new(cx),

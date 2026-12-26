@@ -206,8 +206,8 @@ settings_enum! {
 settings_enum! {
     /// How streamed assistant text is revealed.
     StreamingMode {
-        #[default]
         Live => ("live", "Live"),
+        #[default]
         Paragraphs => ("paragraphs", "By paragraph"),
         OnFinish => ("on-finish", "When finished"),
     }
@@ -281,9 +281,9 @@ settings_enum! {
 settings_enum! {
     /// Sort order of projects in the sidebar.
     ProjectOrder {
-        #[default]
         Oldest => ("oldest", "Oldest first"),
         Name => ("name", "Name"),
+        #[default]
         Recent => ("recent", "Recently used"),
         Manual => ("manual", "Manual"),
     }
@@ -497,6 +497,8 @@ pub struct InstanceSettings {
     pub model_order: Vec<String>,
     /// The user's names for the models they added, by id.
     pub model_names: BTreeMap<String, String>,
+    /// The options the composer offers for them, by id.
+    pub model_options: BTreeMap<String, Vec<crate::ModelOption>>,
     /// Its sign-in and limits are not read, though its agent's may be.
     pub usage_off: bool,
 }
@@ -1176,7 +1178,7 @@ impl Default for AppSettings {
             rich_text_composer: true,
             recover_composer_drafts: false,
             check_after_turn: true,
-            resume_after_limit: true,
+            resume_after_limit: false,
             snooze_until_limit_reset: false,
             continue_interrupted_turns: false,
             default_provider_id: None,
@@ -1382,6 +1384,16 @@ impl Engine {
                 // Saved before there was a choice: the keys quit at once.
                 if !raw.contains("\"quit_shortcut\"") {
                     settings.quit_shortcut = QuitShortcut::Direct;
+                }
+                // Saved before these defaults changed: what was in use stays.
+                if !raw.contains("\"streaming_mode\"") {
+                    settings.streaming_mode = StreamingMode::Live;
+                }
+                if !raw.contains("\"resume_after_limit\"") {
+                    settings.resume_after_limit = true;
+                }
+                if !raw.contains("\"project_order\"") {
+                    settings.project_order = ProjectOrder::Oldest;
                 }
                 // Saved before "In-app notifications": system notifications
                 // were on unless turned off, and off meant no sound either.
@@ -2363,6 +2375,26 @@ mod tests {
             engine.inner.store.set_setting(SETTINGS_KEY, saved).unwrap();
             assert_eq!(engine.settings().unwrap().quit_shortcut, mode, "{saved}");
         }
+    }
+
+    #[test]
+    fn changed_defaults_are_for_new_installs_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(dir.path()).unwrap();
+        let chosen = || {
+            let settings = engine.settings().unwrap();
+            let after = settings.resume_after_limit;
+            (settings.streaming_mode, after, settings.project_order)
+        };
+        let new = (StreamingMode::Paragraphs, false, ProjectOrder::Recent);
+        assert_eq!(chosen(), new);
+        let store = &engine.inner.store;
+        store
+            .set_setting(SETTINGS_KEY, r#"{"dark_mode":true}"#)
+            .unwrap();
+        assert_eq!(chosen(), (StreamingMode::Live, true, ProjectOrder::Oldest));
+        engine.save_settings(&AppSettings::default()).unwrap();
+        assert_eq!(chosen(), new);
     }
 
     #[test]

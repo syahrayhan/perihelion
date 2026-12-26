@@ -18,6 +18,8 @@ use crate::settings::RuntimeMode;
 /// The largest prompt a task takes, as T3 Code's.
 const MAX_PROMPT: usize = 120_000;
 const GONE: &str = "The scheduled task was not found.";
+const GATE_NEEDS_FULL_ACCESS: &str = "A gate script runs on this computer with the user's \
+     rights, so only a chat in Full access may set one, or change or resume a task that has one.";
 
 /// The chat whose agent made or last changed a task, or asked for one run.
 fn author_key(task_or_run: &str) -> String {
@@ -117,6 +119,7 @@ fn shown(task: &ScheduledTask, with_prompt: bool) -> Value {
         "freshSession": task.destination == TaskDestination::FreshSession,
         "sendMode": if task.delivery == TaskDelivery::Steer { "auto" } else { "queue" },
         "schedule": schedule,
+        "gateScript": task.gate_script,
         "nextRunAt": task.next_run_at.and_then(iso),
         "lastRunStatus": last,
         "runtimeMode": task.runtime_mode.id(),
@@ -270,6 +273,36 @@ impl Engine {
         Ok(task)
     }
 
+    /// The `gateScript` given. A chat below Full access may give none, and may
+    /// only pause a task that has one: `has_gate` says it has.
+    fn gate_of_call(
+        &self,
+        caller: &ThreadId,
+        args: &Value,
+        has_gate: bool,
+    ) -> Result<Option<String>, String> {
+        let given = args["gateScript"].as_str().map(str::to_owned);
+        let pauses = args["enabled"] == false
+            && args.as_object().is_some_and(|args| {
+                args.iter().all(|(name, value)| {
+                    value.is_null()
+                        || matches!(
+                            name.as_str(),
+                            "enabled" | "scheduledTaskId" | "clientRequestId"
+                        )
+                })
+            });
+        let adds = given
+            .as_ref()
+            .is_some_and(|script| !script.trim().is_empty());
+        if (adds || (has_gate && !pauses))
+            && self.chat_runtime_mode(caller) != RuntimeMode::FullAccess
+        {
+            return Err(GATE_NEEDS_FULL_ACCESS.into());
+        }
+        Ok(given)
+    }
+
     fn new_schedule(&self, caller: &ThreadId, args: &Value) -> Result<AgentAnswer, String> {
         let _calls = call_lock();
         // Waiting for that lock can take a while: Stop may have come since.
@@ -314,7 +347,9 @@ impl Engine {
             );
         }
         let title = args["title"].as_str().map(str::trim).unwrap_or("");
+        let gate_script = self.gate_of_call(caller, args, false)?;
         let task = ScheduledTask {
+            gate_script,
             name: crate::compare::short_title(if title.is_empty() { prompt } else { title }),
             prompt: prompt.to_owned(),
             project_id: Some(project),
@@ -373,6 +408,9 @@ impl Engine {
         args: &Value,
     ) -> Result<AgentAnswer, String> {
         let mut task = self.own_limit_task(caller, Some(id), "change")?;
+        if let Some(script) = self.gate_of_call(caller, args, task.gate_script.is_some())? {
+            task.gate_script = Some(script);
+        }
         if let Some(prompt) = args["prompt"].as_str() {
             if prompt.chars().count() > MAX_PROMPT {
                 return Err(format!("prompt is at most {MAX_PROMPT} characters."));

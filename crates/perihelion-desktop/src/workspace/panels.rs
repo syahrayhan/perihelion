@@ -276,7 +276,8 @@ impl Workspace {
             ),
             None => TerminalView::with_env(cwd.clone(), env, window, cx),
         });
-        let open = Workspace::link_opener(cx);
+        // Files named in the output open as those named in chat do.
+        let open = Workspace::chat_link_opener(cx);
         view.update(cx, |view, _| view.set_link_opener(open));
         self.offer_to_chat(&view, window, cx);
         let tabs = self.terminals.entry(cwd.clone()).or_default();
@@ -876,7 +877,7 @@ impl Workspace {
         if self
             .onboarding
             .as_ref()
-            .is_some_and(|(view, _)| !view.read(cx).has_work())
+            .is_some_and(|(view, _)| !view.read(cx).has_work(cx))
         {
             self.onboarding = None;
         }
@@ -887,13 +888,13 @@ impl Workspace {
         if self.panel != Panel::Onboarding
             && let Some((view, _)) = &self.onboarding
         {
-            view.update(cx, |view, _| view.left());
+            view.update(cx, |view, cx| view.left(cx));
         }
     }
 
     pub(super) fn open_onboarding(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some((view, _)) = &self.onboarding
-            && view.read(cx).has_work()
+            && view.read(cx).has_work(cx)
         {
             view.clone().update(cx, |view, cx| view.reopened(cx));
             self.panel = Panel::Onboarding;

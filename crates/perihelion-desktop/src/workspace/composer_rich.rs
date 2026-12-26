@@ -62,14 +62,14 @@ impl Workspace {
     }
 
     /// Whether the composer's keys may edit its Markdown.
-    fn edits_markdown(&self, window: &Window, cx: &App) -> bool {
+    pub(super) fn edits_markdown(&self, window: &Window, cx: &App) -> bool {
         let composer = self.composer.read(cx);
         self.settings.rich_text_composer
             && composer.focus_handle(cx).is_focused(window)
             && !composer.is_composing()
     }
 
-    fn apply_composer_edit(
+    pub(super) fn apply_composer_edit(
         &mut self,
         edit: ComposerEdit,
         window: &mut Window,
@@ -117,7 +117,7 @@ impl Workspace {
         composer: impl IntoElement,
         cx: &mut Context<Self>,
     ) -> gpui_kit::Div {
-        div()
+        self.with_skill_card(self.with_format_keys(div(), cx), cx)
             .w_full()
             .capture_action(
                 cx.listener(|this, enter: &Enter, window, cx| this.rich_enter(enter, window, cx)),

@@ -244,7 +244,17 @@ fn subagents_ask_in_their_parents_chat_and_open_read_only(cx: &mut TestAppContex
         let found = cx
             .update_window(fake.frame, |_, window, app| {
                 window.render_frame(app);
-                window.try_find(row(there)).is_some()
+                // Finished agents are folded behind "Previous agents".
+                if window.try_find("lineage-previous").is_some() {
+                    assert!(window.try_find(row(&newest)).is_none());
+                    window.click("lineage-previous", app);
+                    window.render_frame(app);
+                }
+                let found = window.try_find(row(there)).is_some();
+                if window.try_find("lineage-previous").is_some() {
+                    window.click("lineage-previous", app);
+                }
+                found
             })
             .unwrap();
         assert_eq!(found, expected, "from {on} to {there}");

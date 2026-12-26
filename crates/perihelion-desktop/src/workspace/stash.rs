@@ -153,7 +153,10 @@ impl Workspace {
         }
         let draft = self.current_draft(cx);
         if !draft.is_empty() {
-            self.stash_draft(draft, window, cx);
+            // The stash holds no keys, so the words would come back without them.
+            if !self.held_by_keys(cx) {
+                self.stash_draft(draft, window, cx);
+            }
         } else if let [only] = self.stash.list.as_slice() {
             let id = only.id.clone();
             self.restore_stash(&id, window, cx);
@@ -704,6 +707,7 @@ mod tests {
         let queued = super::super::queue::QueuedPrompt {
             fresh: false,
             agent: None,
+            steer: None,
             id: 1,
             thread_id: "a".into(),
             draft,

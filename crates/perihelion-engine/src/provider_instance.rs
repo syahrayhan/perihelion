@@ -358,6 +358,7 @@ impl Engine {
         self.update_provider_settings(instance, |s| {
             if let Some(own) = s.instances.get_mut(instance) {
                 own.model_names.retain(|id, _| unique.contains(id));
+                own.model_options.retain(|id, _| unique.contains(id));
                 if *own == InstanceSettings::default() {
                     s.instances.remove(instance);
                 }

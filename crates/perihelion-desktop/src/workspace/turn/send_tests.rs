@@ -306,13 +306,8 @@ fn several_models_each_get_the_prompt_in_a_worktree_of_their_own(cx: &mut TestAp
 #[gpui_kit::test]
 fn a_limit_without_a_reset_time_retries_until_cancelled(cx: &mut TestAppContext) {
     let fake = Fake::new(cx);
-    fake.act(cx, |ws, _, _| {
-        ws.agent_ix = ws
-            .agents
-            .iter()
-            .position(|a| a.provider == fake.choice.provider)
-            .unwrap();
-    });
+    use_fake(&fake, cx);
+    fake.act(cx, |ws, _, _| ws.settings.resume_after_limit = true);
     fake.how("limit");
     fake.type_message(cx, "work");
     fake.act(cx, |ws, w, cx| {
@@ -354,6 +349,7 @@ fn pass(cx: &mut TestAppContext, minutes: u64) {
 
 /// Sends one message that stops on a limit and waits for the plan.
 fn stop_on_limit(fake: &Fake, cx: &mut TestAppContext, how: &str) {
+    fake.act(cx, |ws, _, _| ws.settings.resume_after_limit = true);
     fake.how(how);
     fake.type_message(cx, "work");
     fake.act(cx, |ws, w, cx| assert!(ws.send(w, cx)));

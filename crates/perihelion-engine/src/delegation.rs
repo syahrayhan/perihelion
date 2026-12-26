@@ -121,7 +121,7 @@ pub fn is_tuning_option(id: &str, category: Option<&str>) -> bool {
 
 /// An id of an agent whose options are not known yet: what its category would be
 /// is guessed from the name. What is sent is checked again against the session's.
-fn may_be_tuning(id: &str) -> bool {
+pub(crate) fn may_be_tuning(id: &str) -> bool {
     is_tuning_option(id, None)
         || id.contains("effort")
         || id.contains("reasoning")

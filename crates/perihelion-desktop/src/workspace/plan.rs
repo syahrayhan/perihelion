@@ -79,7 +79,7 @@ impl Workspace {
 
     /// Leaves Plan mode and asks the same agent to build the plan.
     pub(super) fn approve_plan(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.dictation_refuses_prompt(cx) {
+        if self.dictation_refuses_prompt(cx) || self.held_by_keys(cx) {
             return;
         }
         let notes = self.take_plan_notes(window, cx);
@@ -97,7 +97,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.dictation_refuses_prompt(cx) {
+        if self.dictation_refuses_prompt(cx) || self.held_by_keys(cx) {
             return;
         }
         let Some(open) = &self.open else { return };
@@ -124,7 +124,7 @@ impl Workspace {
     /// Opens the compare bar with the plan as the task, so several agents
     /// build it side by side.
     pub(super) fn compare_plan(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.dictation_refuses_prompt(cx) {
+        if self.dictation_refuses_prompt(cx) || self.held_by_keys(cx) {
             return;
         }
         let Some(open) = &self.open else { return };

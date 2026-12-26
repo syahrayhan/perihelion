@@ -16,6 +16,8 @@ use super::Palette;
 
 /// The largest font file that is read.
 const FONT_BYTES: u64 = 16 * 1024 * 1024;
+/// And the most a web font's tables may come to once unpacked.
+const TABLE_BYTES: usize = 64 * 1024 * 1024;
 
 #[derive(Clone, Debug)]
 pub(super) struct Font {
@@ -33,6 +35,10 @@ pub(super) fn load(file: impl Read) -> Result<Font, String> {
         .map_err(|error| error.to_string())?;
     if bytes.len() as u64 > FONT_BYTES {
         return Err("The font is over the 16 MiB preview limit.".into());
+    }
+    // The text system takes plain font files only.
+    if matches!(bytes.get(..4), Some(b"wOFF" | b"wOF2")) {
+        bytes = super::native::sfnt(&bytes, TABLE_BYTES).ok_or("The font could not be loaded.")?;
     }
     let family = family(&bytes).ok_or("This is not a TrueType or OpenType font.")?;
     Ok(Font {
@@ -237,6 +243,61 @@ mod tests {
         other.push(0);
         assert!(open("Sample Sans", other), "another file of that name");
         assert!(open("Helvetica", named("Helvetica")), "an installed one");
+    }
+
+    /// `ttf` wrapped as WOFF 1: each table deflated behind its own entry.
+    #[cfg(target_os = "macos")]
+    fn woff(ttf: &[u8]) -> Vec<u8> {
+        use std::io::Write as _;
+        let tables = usize::from(u16_at(ttf, 4).unwrap());
+        let start = 44 + 20 * tables;
+        let (mut directory, mut body) = (Vec::new(), Vec::new());
+        for index in 0..tables {
+            let record = &ttf[12 + 16 * index..28 + 16 * index];
+            let at = u32_at(record, 8).unwrap();
+            let data = &ttf[at..at + u32_at(record, 12).unwrap()];
+            let mut zlib =
+                flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+            zlib.write_all(data).unwrap();
+            let packed = zlib.finish().unwrap();
+            let packed = if packed.len() < data.len() {
+                &packed
+            } else {
+                data
+            };
+            directory.extend(&record[..4]);
+            for value in [start + body.len(), packed.len(), data.len(), 0] {
+                directory.extend((value as u32).to_be_bytes());
+            }
+            body.extend(packed);
+            body.resize(body.len().next_multiple_of(4), 0);
+        }
+        let mut file = b"wOFF".to_vec();
+        file.extend(&ttf[..4]);
+        file.extend(((start + body.len()) as u32).to_be_bytes());
+        file.extend((tables as u16).to_be_bytes());
+        file.extend([0; 2]);
+        file.extend((ttf.len() as u32).to_be_bytes());
+        file.resize(44, 0);
+        file.extend(directory);
+        file.extend(body);
+        file
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_web_font_is_unwrapped_into_a_plain_one() {
+        let ttf = std::fs::read("/System/Library/Fonts/Supplemental/Arial.ttf").unwrap();
+        let file = woff(&ttf);
+        let font = load(&file[..]).unwrap();
+        assert_eq!(font.family.as_ref(), "Arial");
+        assert_eq!(font.bytes[..4], [0, 1, 0, 0]);
+        assert!(load(&file[..200]).is_err());
+        assert!(load(&b"wOF2 and nothing more"[..]).is_err());
+        assert!(
+            super::super::native::sfnt(&file, 1000).is_none(),
+            "over the limit"
+        );
     }
 
     #[test]

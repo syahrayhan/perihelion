@@ -51,12 +51,12 @@ pub struct PreparedRun {
 }
 
 impl TaskDispatch {
-    fn run(&self) -> Option<&TaskRun> {
+    pub(crate) fn run(&self) -> Option<&TaskRun> {
         self.task.runs.iter().find(|run| run.id == self.run_id)
     }
 
     /// Tells this claim from a later one of the same run.
-    fn claimed_at(&self) -> Option<TimestampMs> {
+    pub(crate) fn claimed_at(&self) -> Option<TimestampMs> {
         self.run().map(|run| run.started_at)
     }
 }
@@ -122,7 +122,7 @@ impl ScheduledTask {
     }
 
     /// The chat its runs share, once it has one.
-    fn bound_thread(&self) -> Option<&ThreadId> {
+    pub(crate) fn bound_thread(&self) -> Option<&ThreadId> {
         self.thread_id
             .as_ref()
             .filter(|_| self.destination != TaskDestination::NewThread)
@@ -276,6 +276,10 @@ impl Engine {
             })?;
         }
         let last = task.runs.iter().find(|run| run.slot.is_some());
+        let last = last
+            .into_iter()
+            .chain(&task.held_run)
+            .max_by_key(|run| run.slot);
         let ran_on = last.and_then(|run| run.date.as_deref()?.parse().ok());
         let last = last.and_then(|run| run.slot);
         if task.enabled
@@ -492,7 +496,7 @@ impl Engine {
     }
 
     /// Removes a chat a run made and never used, unless the task still needs it.
-    fn discard_task_chat(&self, dispatch: &TaskDispatch, chat: &ThreadId) -> Result<()> {
+    pub(crate) fn discard_task_chat(&self, dispatch: &TaskDispatch, chat: &ThreadId) -> Result<()> {
         if dispatch.task.bound_thread().is_some() || !self.store().list_items(chat)?.is_empty() {
             return Ok(());
         }
@@ -613,6 +617,7 @@ impl Engine {
         if let Some(refusal) = self.task_turn_refusal(run, thread_id, &choice.provider)? {
             return Err(Error::Invalid(refusal));
         }
+        let context = context.sent_by_task(&dispatch.task.id, &dispatch.task.name);
         let plan =
             self.begin_turn_with_context(thread_id, choice, user_text, native_alive, context)?;
         self.record_task_turn(dispatch, &plan)?;
@@ -1320,6 +1325,10 @@ mod tests {
             .unwrap();
         let run = read(&f, &due.task.id).runs.remove(0);
         assert_eq!((run.state, run.turn), (RunState::Running, Some(1)));
+        // The message names its task, so the chat can fold it away.
+        let items = f.engine.store().list_items(&chat).unwrap();
+        let sent = crate::turn::automation_of(&items[0]).unwrap();
+        assert_eq!((sent.id, sent.title), (due.task.id, due.task.name));
     }
 
     #[test]

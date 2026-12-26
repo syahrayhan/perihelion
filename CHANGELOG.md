@@ -16,6 +16,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Projects can be put in an order of your own by dragging.
 - The sidebar says when an agent was updated or still needs an update, and asks before it updates everything.
 - The command palette links a pull request or issue to the chat, shows its linked items, opens the settings of connected apps, and adds a local folder by typing its path.
+- Preview spreadsheets (`.xlsx`, `.ods`), presentations (`.pptx`, `.odp`), SQLite databases, TAR archives, WOFF fonts, and TIFF and HEIC pictures.
+- HEIC pictures are attached as JPEG or PNG.
+- Open a terminal from the Welcome page for an agent Perihelion can't install.
+- When Perihelion can't start, copy the details or open the releases page.
+- Right-click a misspelled word in the message box for suggestions.
+- A scheduled task can have a gate: a script that runs first; the agent starts only if it exits 0. Agents can set one only from a chat with full access.
+- A model you add yourself can say which options it takes (such as effort), and the composer offers them.
+- A theme can colour the toolbar, errors, warnings and the update button.
+- A project's icon can be picked from the images in the project.
+- A message waits while a pasted key beside it is not secured or shares its name with another.
+- Add a secret from the attach menu or with `/secret`.
+- Shortcuts for bold, italic, strikethrough and inline code in the message box. Typing a quote, bracket, backtick, `*` or `_` over a selection wraps it.
+- Point at a `$skill` in a message to see what it does.
+- The effort control shows when "Ultrathink" in a message raises the effort (Claude).
+- `Cmd+Backspace`, `Cmd+Left/Right` and `Option+Left/Right` edit the line in the terminal.
+- Files named in terminal output open with a click.
+- Long sent messages fold behind Show full message.
+- The queue has Move down and folds past three rows.
+- Sent messages say Steer, Not sent or Cancelled.
+- More than four sent files fold behind Show N more.
+- A scheduled task's message folds under Automation, with Open automation.
+- Finished agents fold under Previous agents in the thread details, and headings say how many run.
+- Empty replies say so, a chat's chip has a hover card, and an agent reading another chat shows as a row with a link.
 - The browser pane's empty tab lists recently used addresses and the chat's running local servers.
 - A page that does not load says why, with Details and Reload.
 - An untrusted certificate can be trusted and remembered per browser profile.
@@ -349,6 +372,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - Pointing at a pinned chat's pin turns it into Unpin.
+- In a new installation, replies appear by paragraph, chats do not go on by themselves after a usage limit, and projects are sorted by last use. Installations that already have settings keep theirs.
 - Committing or pushing on the default branch asks first and can go on a new branch.
 - Agents and the command line can only set the options of an agent that the composer offers; the permission mode follows the chat's own.
 - Read aloud and dictation share the saved keys. Removing one asks first.
@@ -435,6 +459,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - CI runs `cargo clippy` and `cargo test` with `--locked`.
 
 ### Fixed
+- A check, layout command or gate script that prints without end no longer fills the memory, and running ones end when the app quits.
 - Cookies imported from another browser are no longer lost now and then on a busy Mac.
 - A page in the browser pane no longer gets the microphone or camera without asking (macOS).
 - A terminal whose output never pauses no longer freezes the window.
