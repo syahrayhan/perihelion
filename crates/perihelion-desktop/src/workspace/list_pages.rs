@@ -12,6 +12,7 @@ use gpui_kit::{
 use perihelion_core::{ProjectId, ThreadId};
 use perihelion_engine::{Engine, PageSource};
 
+use super::folders::place_of;
 use super::util::project_order;
 use super::{Panel, ProjectKey, UNTITLED, Workspace};
 use crate::pr_view::{ListPage, PageEvent, PageKind, PanelState};
@@ -21,6 +22,7 @@ use crate::theme;
 /// were. Blocking.
 pub(crate) fn sidebar_order(engine: &Engine, sources: &mut [PageSource]) {
     let projects = engine.projects().unwrap_or_default();
+    let settings = engine.settings().unwrap_or_default();
     let keys: Vec<ProjectKey> = projects
         .iter()
         .map(|project| ProjectKey {
@@ -34,10 +36,10 @@ pub(crate) fn sidebar_order(engine: &Engine, sources: &mut [PageSource]) {
                 .max()
                 .unwrap_or(project.created_at),
             meta: engine.project_meta(&project.id).unwrap_or_default(),
+            place: place_of(&settings.manual_project_order, &project.id),
         })
         .collect();
-    let chosen = engine.settings().unwrap_or_default().project_order;
-    let order: Vec<&ProjectId> = project_order(&keys, chosen)
+    let order: Vec<&ProjectId> = project_order(&keys, settings.project_order)
         .into_iter()
         .map(|ix| &projects[ix].id)
         .collect();
