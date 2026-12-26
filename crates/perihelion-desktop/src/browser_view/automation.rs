@@ -122,7 +122,16 @@ impl BrowserView {
 
     /// Why the page could not be made, if it could not.
     pub(crate) fn failure(&self) -> Option<String> {
-        self.page_error.as_ref().map(ToString::to_string)
+        self.page_error
+            .as_ref()
+            .map(ToString::to_string)
+            .or_else(|| {
+                let failure = self.failure.as_ref()?;
+                Some(format!(
+                    "{} did not load: {} ({}).",
+                    failure.url, failure.message, failure.label
+                ))
+            })
     }
 
     pub(crate) fn agent_resize(&mut self, viewport: BrowserViewport, cx: &mut Context<Self>) {
@@ -141,6 +150,7 @@ impl BrowserView {
     /// server: the request that asked has its own limit.
     pub(crate) fn agent_load(&mut self, url: String, window: &mut Window, cx: &mut Context<Self>) {
         self.errors.clear();
+        self.failure = None;
         self.pending_address = Some(url.clone());
         self.url = Some(url);
         self.phase = Phase::Showing;
@@ -149,6 +159,8 @@ impl BrowserView {
             self.requested = None;
             self.ensure_page(window, cx);
             self.sync_page(cx);
+            // A cleared profile's page comes after a moment, and loads this then.
+            self.loading |= self.store_going(cx);
         }
         #[cfg(not(target_os = "macos"))]
         let _ = window;

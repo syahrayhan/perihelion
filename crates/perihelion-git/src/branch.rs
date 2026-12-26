@@ -46,6 +46,104 @@ pub fn is_protected_branch(name: &str) -> bool {
     matches!(name, "main" | "master" | "trunk")
 }
 
+/// A name for a feature branch made of `wanted`, as T3 Code writes it: lower
+/// case, at most 64 characters, under `feature/` unless it names a folder itself.
+fn feature_name(wanted: &str) -> String {
+    let mut out = String::new();
+    for c in wanted.trim().to_lowercase().chars() {
+        let c = match c {
+            '\'' | '"' | '`' => continue,
+            'a'..='z' | '0'..='9' | '_' | '/' => c,
+            _ => '-',
+        };
+        if !(matches!(c, '-' | '/') && out.ends_with(c)) {
+            out.push(c);
+        }
+    }
+    let ends: &[char] = &['/', '_', '-'];
+    let out: String = out.trim_matches(ends).chars().take(64).collect();
+    let out = match out.trim_end_matches(ends) {
+        "" => "update",
+        out => out,
+    };
+    if out.contains('/') {
+        out.to_owned()
+    } else {
+        format!("feature/{out}")
+    }
+}
+
+/// Local and remote branch names, lower case as a case-blind file system has
+/// them.
+fn branch_names(dir: &Path) -> Result<Vec<String>> {
+    let refs = Git::new(
+        dir,
+        [
+            "for-each-ref",
+            "--format=%(refname)",
+            "refs/heads",
+            "refs/remotes",
+        ],
+    )
+    .run()?
+    .text();
+    Ok(refs
+        .lines()
+        .filter_map(|name| match name.strip_prefix("refs/heads/") {
+            Some(local) => Some(local),
+            None => Some(name.strip_prefix("refs/remotes/")?.split_once('/')?.1),
+        })
+        .map(str::to_lowercase)
+        .collect())
+}
+
+/// Creates and checks out a new branch named after `wanted`, with `-2`, `-3` …
+/// on each part that is taken, as T3 Code: a branch `feature` turns
+/// `feature/x` into `feature-2/x`. Uncommitted changes come along untouched.
+pub fn create_feature_branch(dir: &Path, wanted: &str) -> Result<String> {
+    let dir = absolute(dir)?;
+    let base = feature_name(wanted);
+    let names = branch_names(&dir)?;
+    let mut name = String::new();
+    let mut parts = base.split('/').peekable();
+    while let Some(part) = parts.next() {
+        let leaf = parts.peek().is_none();
+        let stem = format!("{name}{part}");
+        // A folder only needs to be no branch; the branch itself no folder either.
+        let free = |candidate: &str| {
+            let under = format!("{candidate}/");
+            !(leaf && is_protected_branch(candidate))
+                && !names
+                    .iter()
+                    .any(|n| n == candidate || (leaf && n.starts_with(&under)))
+        };
+        name = std::iter::once(stem.clone())
+            .chain((2..100).map(|suffix| format!("{stem}-{suffix}")))
+            .find(|candidate| free(candidate))
+            .ok_or_else(|| Error::InvalidInput(format!("`{base}` is taken")))?;
+        if !leaf {
+            name.push('/');
+        }
+    }
+    create_branch(&dir, &name, None)?;
+    Ok(name)
+}
+
+/// Deletes local branch `name`, merged or not: for a placeholder nothing worked on.
+pub fn delete_branch(dir: &Path, name: &str) -> Result<()> {
+    Git::new(&absolute(dir)?, ["branch", "-D", "--"])
+        .arg(name)
+        .run()?;
+    Ok(())
+}
+
+/// Whether `branch` of the repository at `dir` is its default branch.
+pub fn is_default_branch(dir: &Path, branch: &str) -> bool {
+    crate::Repo::discover(dir)
+        .and_then(|repo| repo.known_default_branch())
+        .is_ok_and(|default| default.as_deref() == Some(branch))
+}
+
 /// One branch, local or remote-tracking, as shown in a branch picker.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BranchInfo {
@@ -259,6 +357,49 @@ pub fn create_branch(dir: &Path, name: &str, start_point: Option<&str>) -> Resul
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_feature_branch_keeps_the_work_and_takes_a_free_name() {
+        assert_eq!(
+            feature_name("Fix the 'login' bug!"),
+            "feature/fix-the-login-bug"
+        );
+        assert_eq!(feature_name("fix/Login"), "fix/login");
+        assert_eq!(feature_name("  ..  "), "feature/update");
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path();
+        for args in [
+            &["init", "-q", "-b", "main"][..],
+            &["config", "user.name", "T"],
+            &["config", "user.email", "t@e"],
+            &["config", "commit.gpgsign", "false"],
+            &["commit", "-q", "--allow-empty", "-m", "initial"],
+        ] {
+            Git::new(path, args).run().unwrap();
+        }
+        std::fs::write(path.join("work.txt"), "kept").unwrap();
+        assert!(is_default_branch(path, "main"));
+        assert_eq!(
+            create_feature_branch(path, "Add work").unwrap(),
+            "feature/add-work"
+        );
+        assert!(!is_default_branch(path, "feature/add-work"));
+        assert_eq!(
+            create_feature_branch(path, "Add work").unwrap(),
+            "feature/add-work-2"
+        );
+        // A branch of the folder's name keeps it from holding others.
+        Git::new(path, ["branch", "Fix"]).run().unwrap();
+        assert_eq!(
+            create_feature_branch(path, "fix/login").unwrap(),
+            "fix-2/login"
+        );
+        assert_eq!(
+            std::fs::read_to_string(path.join("work.txt")).unwrap(),
+            "kept"
+        );
+    }
 
     #[test]
     fn sanitize_basic_and_edge_cases() {

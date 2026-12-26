@@ -18,6 +18,7 @@ mod drafts;
 mod guide;
 mod header;
 mod issue;
+mod issue_pickers;
 mod list;
 mod new_issue;
 mod page;
@@ -56,6 +57,7 @@ use gpui_kit::{
     SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, canvas,
     div, point, prelude::FluentBuilder as _, px,
 };
+use perihelion_core::ThreadId;
 use perihelion_engine::{Engine, PrDrafts, PrRef};
 use perihelion_git::{
     IssueInfo, IssueReactions, MergeMethod, Mergeability, PrAction, PrActivity, PrDetail, PrHost,
@@ -83,6 +85,8 @@ pub enum PrViewEvent {
     Close,
     /// `gh pr checkout` / `glab mr checkout` succeeded for this PR number.
     CheckedOut(u64),
+    /// A pull request was checked out in a worktree of this new chat.
+    OpenThread(ThreadId),
     /// The user turned auto-fix for the thread's PR on or off.
     SetAutoFix(bool),
     /// The user asked to send the failing checks to the thread's agent now.
@@ -165,6 +169,7 @@ enum DetailTab {
 #[derive(Default)]
 struct Reading {
     menu_open: bool,
+    checkout_open: bool,
     composer_open: bool,
     /// The comment box shows the review form.
     review_mode: bool,
@@ -252,6 +257,7 @@ pub struct PrView {
     /// The boxes open on diff lines.
     line_boxes: HashMap<u64, code::LineBox>,
     picker: Option<pickers::Picker>,
+    issue_picker: Option<issue_pickers::IssuePicker>,
     /// Open editors by pull request and field: `true` is the title.
     editors: HashMap<(u64, bool), Editor>,
     /// Comments being edited, by the host's id of the comment.
@@ -484,6 +490,7 @@ impl PrView {
             stack: stack::Stack::default(),
             line_boxes: HashMap::new(),
             picker: None,
+            issue_picker: None,
             editors: HashMap::new(),
             note_editors: HashMap::new(),
             reactions: Default::default(),
@@ -1307,7 +1314,14 @@ impl PrView {
         }
     }
 
-    fn checkout(&mut self, repository: RepoId, number: u64, cx: &mut Context<Self>) {
+    /// `own` is the title and address of a pull request that gets a worktree and chat of its own.
+    fn checkout(
+        &mut self,
+        repository: RepoId,
+        number: u64,
+        own: Option<(String, String)>,
+        cx: &mut Context<Self>,
+    ) {
         if self.busy(cx) {
             return;
         }
@@ -1324,25 +1338,39 @@ impl PrView {
         }
         self.checking_out = Some(number);
         self.status = None;
+        let engine = self.engine.clone();
         // Detached: the folder is freed even when this view is gone.
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_spawn(async move {
-                    perihelion_git::checkout_pr(&worktree, &repository, number).map_err(error_text)
+                    match own {
+                        Some((title, url)) => engine
+                            .checkout_pr_in_worktree(&worktree, &repository, number, &title, &url)
+                            .map(|thread| Some(thread.id)),
+                        None => engine
+                            .checkout_pr_here(&worktree, &repository, number)
+                            .map(|()| None),
+                    }
+                    .map_err(|error| error.to_string())
                 })
                 .await;
             release_git(&busy, &claimed, cx);
             let _ = this.update(cx, |this, cx| {
                 this.checking_out = None;
                 match result {
-                    Ok(_) => {
-                        this.status = Some((
-                            Some(number),
-                            false,
-                            format!("Checked out #{number}.").into(),
-                        ));
+                    Ok(thread) => {
+                        let own = if thread.is_some() {
+                            " in its own worktree"
+                        } else {
+                            ""
+                        };
+                        let said = format!("Checked out #{number}{own}.");
+                        this.status = Some((Some(number), false, said.into()));
                         this.load(cx);
-                        cx.emit(PrViewEvent::CheckedOut(number));
+                        cx.emit(match thread {
+                            Some(thread) => PrViewEvent::OpenThread(thread),
+                            None => PrViewEvent::CheckedOut(number),
+                        });
                     }
                     Err(error) => this.status = Some((Some(number), true, error.into())),
                 }

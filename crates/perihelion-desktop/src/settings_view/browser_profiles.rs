@@ -375,12 +375,28 @@ impl SettingsView {
         if let Some(mtm) = objc2::MainThreadMarker::new() {
             let (cleared, done) = async_channel::bounded(1);
             self.browser_profiles.busy = true;
+            // Clearing a profile's cookies forgets its certificates too.
+            let kept = self.engine.forget_certificates(&id);
+            if let Err(error) = &kept {
+                log::warn!("forgetting a profile's certificates: {error}");
+            }
+            crate::browser_view::trust::forget(&id);
             crate::browser_view::data_store::clear(&id, mtm, move || {
                 let _ = cleared.try_send(());
             });
             self.browser_profiles.task = Some(cx.spawn(async move |this, cx| {
                 if done.recv().await.is_ok() {
-                    let _ = this.update(cx, then);
+                    let _ = this.update(cx, |this, cx| {
+                        crate::browser_view::profile_cleared(&id, cx);
+                        then(this, cx);
+                        if kept.is_err() {
+                            this.profile_note(
+                                "The cookies and cache were deleted, but the trusted \
+                                 certificates could not be forgotten. Try again.",
+                                cx,
+                            );
+                        }
+                    });
                 }
             }));
             return cx.notify();
@@ -390,8 +406,16 @@ impl SettingsView {
     }
 
     fn clear_profile(&mut self, id: String, name: String, cx: &mut Context<Self>) {
+        let trusted =
+            id == DEFAULT_PROFILE && self.engine.certificate_approvals().contains_key(&id);
         self.delete_profile_data(id, cx, move |this, cx| {
-            this.profile_note(format!("Cleared {name}'s cookies and cache"), cx);
+            let mut note = format!("Cleared {name}'s cookies and cache");
+            if trusted {
+                note.push_str(
+                    ". A certificate you trusted can stay trusted until Perihelion restarts.",
+                );
+            }
+            this.profile_note(note, cx);
         });
     }
 

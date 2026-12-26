@@ -64,6 +64,15 @@ pub fn is_web_link(url: &str) -> bool {
     })
 }
 
+/// The address a `mailto:` link writes to, without what it fills in besides.
+pub fn mail_address(url: &str) -> Option<String> {
+    let scheme = url.get(..7)?;
+    let rest = &url[7..];
+    let address = rest.split(['?', '#']).next().unwrap_or_default();
+    (scheme.eq_ignore_ascii_case("mailto:") && !address.is_empty())
+        .then(|| percent_decode(address).unwrap_or_else(|| address.to_owned()))
+}
+
 /// Takes `:12`, `:12:3` or `:12-20` off the end.
 fn split_position(path: &str) -> (&str, Option<u32>, u32) {
     let number = |text: &str| text.parse::<u32>().ok();
@@ -112,6 +121,17 @@ fn percent_decode(text: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_mail_link_names_its_address() {
+        assert_eq!(
+            mail_address("MailTo:a%2Bb@example.com?subject=hi").as_deref(),
+            Some("a+b@example.com")
+        );
+        for none in ["mailto:", "mailto:?to=a@b.co", "https://a@b.co", "é"] {
+            assert_eq!(mail_address(none), None, "{none}");
+        }
+    }
 
     #[test]
     fn only_web_and_mail_addresses_leave_the_app() {

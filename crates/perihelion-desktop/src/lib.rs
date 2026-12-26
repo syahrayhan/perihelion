@@ -8,6 +8,7 @@ pub mod browser_view;
 mod change_tree;
 mod code_colors;
 pub mod command_palette;
+mod default_branch;
 pub mod device_view;
 mod dialogs;
 mod dock_badge;

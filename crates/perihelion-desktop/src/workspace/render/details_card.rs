@@ -17,7 +17,15 @@ const MIN_CHAT_W: f32 = 640.;
 
 /// The git step a chat needs next, as the card names it. `None` when its work
 /// is all on the pull request.
-fn next_git_step(dirty: bool, ahead: bool, has_pr: bool) -> Option<&'static str> {
+fn next_git_step(dirty: bool, ahead: bool, behind: bool, has_pr: bool) -> Option<&'static str> {
+    // Behind its upstream, a push would be refused: commit, or pull first.
+    if behind {
+        return Some(match (dirty, ahead) {
+            (true, _) => "Commit",
+            (false, true) => "Sync ref",
+            (false, false) => "Pull",
+        });
+    }
     match (dirty, ahead, has_pr) {
         (true, _, false) => Some("Commit, push & PR"),
         (true, _, true) => Some("Commit & push"),
@@ -564,9 +572,20 @@ impl Workspace {
         let dirty = !open.changes.is_empty();
         let has_pr = has_open_pr(open);
         let unpushed = current.ahead > 0 || current.upstream.is_none();
+        let behind = current.behind > 0;
         // A chat that hasn't run yet has nothing to push.
-        let step =
-            next_git_step(dirty, unpushed, has_pr).filter(|_| dirty || !open.items.is_empty());
+        let step = next_git_step(dirty, unpushed, behind, has_pr)
+            .filter(|_| dirty || behind || !open.items.is_empty());
+        // Diverged: neither a pull nor a push goes through.
+        let diverged = step == Some("Sync ref");
+        // A protected branch takes a pull, and a commit by way of a new branch.
+        let refused = protected && !dirty && step != Some("Pull");
+        let hint = match step {
+            Some("Sync ref") => "Branch has diverged from upstream. Rebase/merge first.",
+            Some("Pull") => "Behind upstream. Pull the latest changes.",
+            _ if refused => "This branch is protected. Switch to another one to commit or push.",
+            _ => "Uses the chat's title for the commit and the pull request",
+        };
         let busy = self.git_step_blocked(open, cx);
         let owner = cx.entity().downgrade();
         let menu_branch = current.name.clone();
@@ -594,15 +613,15 @@ impl Workspace {
                         cx,
                     )
                     .flex_1()
-                    .disabled(busy || protected || step.is_none())
-                    .tooltip(if protected {
-                        "This branch is protected. Switch to another one to commit or push."
-                    } else {
-                        "Uses the chat's title for the commit and the pull request"
-                    })
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.publish(branch.clone(), true, !has_pr, cx)
-                    })),
+                    .disabled(busy || diverged || refused || step.is_none())
+                    .tooltip(hint)
+                    .on_click(cx.listener(
+                        move |this, _, window, cx| match step {
+                            Some("Pull") => this.pull_branch(cx),
+                            Some("Commit") => this.open_review(window, cx),
+                            _ => this.publish_asking(branch.clone(), true, !has_pr, window, cx),
+                        },
+                    )),
                 )
                 .child(
                     icon_button("git-actions", IconName::ChevronDown)
@@ -615,13 +634,19 @@ impl Workspace {
                             menu.item(act("Review and commit…", dirty, |this, _, window, cx| {
                                 this.open_review(window, cx)
                             }))
-                            .item(act("Push branch", !protected, |this, branch, _, cx| {
-                                this.publish(branch, false, false, cx)
-                            }))
+                            .item(act(
+                                "Push branch",
+                                !protected && !behind,
+                                |this, branch, window, cx| {
+                                    this.publish_asking(branch, false, false, window, cx)
+                                },
+                            ))
                             .item(act(
                                 "Create pull request",
-                                !protected && !has_pr,
-                                |this, branch, _, cx| this.publish(branch, false, true, cx),
+                                !protected && !has_pr && !behind,
+                                |this, branch, window, cx| {
+                                    this.publish_asking(branch, false, true, window, cx)
+                                },
                             ))
                             .separator()
                             .item(act("Ship it…", worktree, |this, _, window, cx| {
@@ -755,11 +780,19 @@ mod tests {
 
     #[test]
     fn the_git_row_names_the_step_that_is_left() {
+        let next_git_step = |dirty, ahead, has_pr| next_git_step(dirty, ahead, false, has_pr);
         assert_eq!(next_git_step(true, true, false), Some("Commit, push & PR"));
         assert_eq!(next_git_step(true, false, true), Some("Commit & push"));
         assert_eq!(next_git_step(false, true, false), Some("Push & create PR"));
         assert_eq!(next_git_step(false, true, true), Some("Push"));
         assert_eq!(next_git_step(false, false, true), None);
+    }
+
+    #[test]
+    fn a_branch_behind_its_upstream_pulls_before_it_pushes() {
+        assert_eq!(next_git_step(false, false, true, false), Some("Pull"));
+        assert_eq!(next_git_step(false, true, true, true), Some("Sync ref"));
+        assert_eq!(next_git_step(true, false, true, false), Some("Commit"));
     }
 
     #[gpui_kit::test]

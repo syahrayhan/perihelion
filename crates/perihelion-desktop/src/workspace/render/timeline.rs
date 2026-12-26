@@ -473,7 +473,7 @@ impl Workspace {
                     .and_then(|detail| detail.get("path"))
                     .and_then(|path| path.as_str())
                     .unwrap_or(&item.text);
-                TraceLine {
+                let line = TraceLine {
                     icon: IconName::SquarePen,
                     verb: match item.status {
                         ItemStatus::Completed => "Edited",
@@ -482,8 +482,8 @@ impl Workspace {
                     },
                     subject: Some(path.to_owned().into()),
                     failed,
-                }
-                .plain(cx)
+                };
+                self.render_edit_step(line, item, cx)
             }
             _ => {
                 let line = TraceLine {

@@ -522,6 +522,7 @@ pub struct Workspace {
     /// Directories whose Run was just started: the pane opens once the
     /// script prints an address.
     browser_open_on_url: HashSet<PathBuf>,
+    recents_tab: browser_recents::Recents,
     /// The text and files of off-screen chats. The visible draft lives in the editor.
     drafts: HashMap<ThreadId, ComposerDraft>,
     /// The chats nothing was sent in, as they were last read.
@@ -846,6 +847,8 @@ mod branch_notice;
 mod browser;
 #[cfg(target_os = "macos")]
 mod browser_cleanup;
+mod browser_prompts;
+mod browser_recents;
 #[cfg(target_os = "macos")]
 mod browser_recording;
 mod checks;
@@ -870,6 +873,7 @@ mod snapshot_card;
 pub use devices::stop_devices_on_quit;
 mod agent_theme;
 mod cite;
+mod default_branch;
 mod dictation;
 mod discover;
 mod drafts;
@@ -1368,6 +1372,7 @@ impl Workspace {
             browser_urls: HashMap::new(),
             browser_run_urls: HashMap::new(),
             browser_open_on_url: HashSet::new(),
+            recents_tab: Default::default(),
             drafts: HashMap::new(),
             unsent: HashSet::new(),
             opened_draft: None,

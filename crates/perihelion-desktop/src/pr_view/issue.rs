@@ -1,6 +1,9 @@
 //! One issue beside the page's list: its text and comments, and commenting, editing, closing
 //! and reopening it. What the host returns is written by other people.
 
+use std::rc::Rc;
+use std::sync::Arc;
+
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Sizable as _, StyledExt as _,
     button::ButtonVariants as _,
@@ -13,8 +16,9 @@ use gpui_kit::{
     IntoElement, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
     Task, Window, div, prelude::FluentBuilder as _,
 };
-use perihelion_git::{IssueAction, IssueDetail, IssueReactions, Reaction, RepoId};
+use perihelion_git::{ClosingPull, IssueAction, IssueDetail, IssueReactions, Reaction, RepoId};
 
+use super::issue_pickers::{Field, IssueField, named};
 use super::reactions::reaction_bar;
 use super::{PrView, PrViewEvent, error_text};
 use crate::motion::Button;
@@ -28,6 +32,10 @@ pub(super) struct Pane {
     pub(super) detail: Option<IssueDetail>,
     /// Empty until read, and when the host gave none.
     reactions: IssueReactions,
+    /// False without the access labels and assignees need.
+    triage: bool,
+    /// The pull requests that close the issue.
+    closing: Vec<ClosingPull>,
     error: Option<SharedString>,
     pub(super) comment: Entity<TextareaState>,
     /// The title and body boxes while the issue is edited.
@@ -106,6 +114,8 @@ impl PrView {
             repository,
             detail: None,
             reactions: IssueReactions::default(),
+            triage: true,
+            closing: Vec::new(),
             error: None,
             comment,
             editing: None,
@@ -162,7 +172,7 @@ impl PrView {
         let known = pane.repository.clone();
         let sent = action.clone();
         pane._task = cx.spawn(async move |this, cx| {
-            let (repository, changed, detail, reactions) = cx
+            let (repository, changed, detail, reactions, extra) = cx
                 .background_spawn(async move {
                     // Only the first read of a pane opened without a repository resolves one.
                     let repository = match known {
@@ -177,7 +187,7 @@ impl PrView {
                     };
                     let repo = match repository {
                         Ok(repo) => repo,
-                        Err(error) => return (None, Err(error.clone()), Err(error), None),
+                        Err(error) => return (None, Err(error.clone()), Err(error), None, None),
                     };
                     let changed = sent.map_or(Ok(()), |action| {
                         perihelion_git::change_issue(&dir, &repo, number, &action)
@@ -189,10 +199,26 @@ impl PrView {
                     let reactions = perihelion_git::issue_reactions(&dir, &repo, number)
                         .inspect_err(|error| log::warn!("couldn't read reactions: {error}"))
                         .ok();
-                    (Some(repo), changed, detail, reactions)
+                    let triage = perihelion_git::issue_triage(&dir, &repo);
+                    let closing = perihelion_git::issue_closing_pulls(&dir, &repo, number)
+                        .inspect_err(|error| log::warn!("couldn't read linked pulls: {error}"))
+                        .unwrap_or_default();
+                    (
+                        Some(repo),
+                        changed,
+                        detail,
+                        reactions,
+                        Some((triage, closing)),
+                    )
                 })
                 .await;
             let _ = this.update(cx, move |this, cx| {
+                if let Some((triage, closing)) = extra {
+                    let mut panes = this.issue.iter_mut().chain(&mut this.parked_issues);
+                    if let Some(pane) = panes.find(|pane| pane.comment.entity_id() == of) {
+                        (pane.triage, pane.closing) = (triage, closing);
+                    }
+                }
                 if let Some(reactions) = reactions {
                     let mut panes = this.issue.iter_mut().chain(&mut this.parked_issues);
                     if let Some(pane) = panes.find(|pane| pane.comment.entity_id() == of) {
@@ -226,7 +252,17 @@ impl PrView {
         pane.repository = pane.repository.take().or(repository);
         match detail {
             Ok(detail) => pane.detail = Some(detail),
-            Err(error) => pane.error = Some(error.into()),
+            Err(error) => {
+                // A pick sends the whole set: from the old one it undoes the last.
+                let sets = matches!(
+                    action,
+                    Some(IssueAction::SetLabels(_) | IssueAction::SetAssignees(_))
+                );
+                if done && sets {
+                    pane.detail = None;
+                }
+                pane.error = Some(error.into());
+            }
         }
         if let Err(error) = changed {
             // What was typed stays in its box.
@@ -279,6 +315,8 @@ impl PrView {
         let editing = pane.editing.clone();
         let detail = pane.detail.clone();
         let reactions = pane.reactions.clone();
+        let (triage, closing) = (pane.triage, pane.closing.clone());
+        let repository = pane.repository.clone();
         let mut column = v_flex()
             .id("issue-detail")
             .size_full()
@@ -384,6 +422,53 @@ impl PrView {
                     .child(format!("#{number} \u{b7} {state} \u{b7} {}", detail.author)),
             )
             .child(actions);
+        if let Some(repo) = repository.filter(|_| writes) {
+            let of = SharedString::from(format!("{}#{number}", repo.path));
+            let held = [
+                (Field::Labels, &detail.info.labels),
+                (Field::Assignees, &detail.info.facts.assignees),
+            ]
+            .map(|(field, held)| (field, held.iter().map(|name| named(name)).collect()));
+            for (field, held) in held {
+                let (dir, repo) = (self.worktree.clone(), repo.clone());
+                let row = IssueField {
+                    field,
+                    of: of.clone(),
+                    held,
+                    allowed: triage,
+                    single: false,
+                    busy,
+                    choices: Arc::new(move || {
+                        perihelion_git::issue_choices(&dir, &repo).map_err(error_text)
+                    }),
+                    apply: Rc::new(move |this, next, cx| {
+                        let action = match field {
+                            Field::Labels => IssueAction::SetLabels(next),
+                            Field::Assignees => IssueAction::SetAssignees(next),
+                        };
+                        this.change_issue(Some(action), cx);
+                    }),
+                };
+                column = column.child(self.render_issue_field(row, cx));
+            }
+        }
+        for (ix, pull) in closing.into_iter().enumerate() {
+            let name = format!("#{} {}", pull.number, pull.title);
+            column = column.child(
+                h_flex()
+                    .gap_2()
+                    .text_xs()
+                    .child(
+                        Button::new(("issue-closing-pr", ix))
+                            .ghost()
+                            .xsmall()
+                            .label(name.clone())
+                            .accessibility_label(format!("Open linked pull request {name}"))
+                            .on_click(move |_, _, cx| super::open_link(&pull.url, cx)),
+                    )
+                    .child(div().text_color(muted).child("Closes this issue")),
+            );
+        }
         if let Some((name, text)) = editing {
             let (name_value, text_value) = (name.clone(), text.clone());
             column = column
@@ -525,6 +610,34 @@ mod tests {
         let of = view.issue.as_ref().unwrap().comment.entity_id();
         let offline = Err("offline".into());
         view.issue_answered(of, Some(action), None, Ok(()), offline, cx);
+    }
+
+    #[gpui_kit::test]
+    fn a_pick_never_starts_from_the_set_before_the_last(cx: &mut TestAppContext) {
+        let (view, window, _data) = open(cx);
+        cx.update_window(window.into(), |_, window, app| {
+            view.update(app, |view, cx| {
+                view.show_issue(None, 1, window, cx);
+                view.issue.as_mut().unwrap().detail = Some(perihelion_git::IssueDetail {
+                    info: perihelion_git::IssueInfo {
+                        host: perihelion_git::PrHost::GitHub,
+                        number: 1,
+                        title: "Slow".into(),
+                        url: String::new(),
+                        body: String::new(),
+                        labels: vec!["old".into()],
+                        closed: false,
+                        facts: Default::default(),
+                    },
+                    closed: false,
+                    author: "Kim".into(),
+                    comments: Vec::new(),
+                });
+                answer(view, IssueAction::SetLabels(vec!["new".into()]), cx);
+                assert!(view.issue.as_ref().unwrap().detail.is_none());
+            });
+        })
+        .unwrap();
     }
 
     #[gpui_kit::test]

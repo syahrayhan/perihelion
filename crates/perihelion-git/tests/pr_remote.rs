@@ -43,6 +43,8 @@ case "$*" in
   "mr close"*) echo 'PUT https://gitlab.com/api/v4/x: 502 {message: Bad Gateway}' >&2; exit 1 ;;
   "mr reopen"*) echo 'PUT https://gitlab.com/api/v4/x: 403 {message: 403 Forbidden}' >&2; exit 1 ;;
   *"/discussions --input"*) if [ -f "$dir/once" ]; then echo 'glab: refused (HTTP 422)' >&2; exit 1; fi; touch "$dir/once" ;;
+  *"graphql"*"mergeQueueEntry"*) if [ -f "$dir/old-server" ]; then echo "gh: Field 'mergeQueueEntry' doesn't exist on type 'PullRequest'" >&2; exit 1; fi
+    echo '{"data":{"repository":{"pullRequest":{"mergeQueueEntry":{"state":"QUEUED","position":2}}}}}' ;;
   *"graphql"*"reviewThreads"*) cat "$dir/activity.json" ;;
   *"graphql"*"node(id"*) cat "$dir/thread.json" ;;
   *"graphql"*"defaultBranchRef"*) cat "$dir/deletable.json" ;;
@@ -168,6 +170,11 @@ fn drive(fake: &Path) {
         pr_detail(&t.root, 404),
         Err(Error::PrNotFound(404))
     ));
+    // A server that does not know the merge queue still shows the pull request.
+    assert_eq!(detail.merge_queue.map(|entry| entry.position), Some(2));
+    std::fs::write(fake.join("old-server"), "").unwrap();
+    assert_eq!(pr_detail(&t.root, 5).unwrap().merge_queue, None);
+    std::fs::remove_file(fake.join("old-server")).unwrap();
     calls(fake);
 
     let activity = pr_activity(&t.root, &detail.repository, 5).unwrap();

@@ -385,6 +385,7 @@ impl ReviewView {
             DiffScope::Commit { id, .. } => Some(short_id(id).to_string()),
             _ => None,
         };
+        let commit_url = self.shown.commit_url.clone();
         let has_files = !self.changes.is_empty();
         let collapsed = self.all_collapsed(cx);
         let roomy = f32::from(self.header_w.get()) >= NARROW_W;
@@ -405,12 +406,22 @@ impl ReviewView {
                     .overflow_hidden()
                     .child(self.render_scope_menu(cx))
                     .children(sha.map(|sha| {
-                        div()
+                        let text = div()
                             .flex_none()
                             .text_xs()
                             .font_family(cx.theme().mono_font_family.clone())
-                            .text_color(muted)
-                            .child(sha)
+                            .text_color(muted);
+                        let Some(url) = commit_url else {
+                            return text.child(sha).into_any_element();
+                        };
+                        Button::new("review-commit-link")
+                            .ghost()
+                            .xsmall()
+                            .accessibility_label(format!("Open commit {sha}"))
+                            .tooltip(format!("Open commit {sha}"))
+                            .child(text.underline().child(sha))
+                            .on_click(move |_, _, cx| cx.open_url(&url))
+                            .into_any_element()
                     }))
                     .children(self.render_repositories(cx))
                     .children(self.render_comparison(cx)),

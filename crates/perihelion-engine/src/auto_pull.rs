@@ -19,7 +19,7 @@ pub struct Checkout {
 }
 
 /// The canonical top level of the repository `dir` is in.
-fn top_level(dir: &Path) -> PathBuf {
+pub(crate) fn top_level(dir: &Path) -> PathBuf {
     canonical(
         &perihelion_git::Repo::discover(dir)
             .map_or_else(|_| dir.to_path_buf(), |repo| repo.root().to_path_buf()),
