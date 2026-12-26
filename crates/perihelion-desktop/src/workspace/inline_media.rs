@@ -19,16 +19,15 @@ const IMAGE_REFERENCE: &str = "perihelion-unverified-image";
 // Stable even if the reply grows: cap how far into it diagrams are compiled.
 const MARKDOWN_PREVIEW_PREFIX: usize = 32 * 1024;
 
-pub(crate) fn assistant_markdown(state: &Entity<TextViewState>, cx: &App) -> TextView {
+pub(crate) fn assistant_markdown(state: &Entity<TextViewState>, cx: &mut App) -> TextView {
     reply_style(TextView::new(state), cx)
 }
 
 /// `view` with the look and the limits of a reply.
-pub(super) fn reply_style(view: TextView, cx: &App) -> TextView {
+pub(super) fn reply_style(view: TextView, cx: &mut App) -> TextView {
     static EXTENSIONS: OnceLock<MarkdownExtensions> = OnceLock::new();
     let extensions = EXTENSIONS.get_or_init(|| {
         fence_preview::extend(callout::extend(math::extend(MarkdownExtensions::default())))
-            .parser_revision(6)
             .plugin(InertImage)
             .block_parser(parse_diagram)
             .block_renderer(DIAGRAM, |node, _, cx| {
@@ -37,6 +36,7 @@ pub(super) fn reply_style(view: TextView, cx: &App) -> TextView {
                     .unwrap_or_else(|| div().child(node.as_text().to_owned()).into_any_element())
             })
     });
+    let extensions = fence_preview::switched(extensions, cx);
     let rule = cx.theme().border;
     // Tables are rows between hairlines, without a frame or a tinted header.
     let table = StyleRefinement::default()
@@ -64,7 +64,7 @@ pub(super) fn reply_style(view: TextView, cx: &App) -> TextView {
             ..Default::default()
         })
         .selectable(true)
-        .markdown_extensions(extensions.clone())
+        .markdown_extensions(extensions)
         // Defence in depth for image forms converted internally by the HTML
         // renderer. This is authoritative even when sizing the image; the
         // original URI is never consulted. Leave ordinary text links alone.
@@ -80,15 +80,6 @@ pub(super) fn reply_style(view: TextView, cx: &App) -> TextView {
                     .clone(),
             )
         })
-}
-
-/// The look of a code block that stands alone, as a Markdown block's source.
-pub(super) fn fence_style(cx: &App) -> TextViewStyle {
-    TextViewStyle {
-        code_block: code_block::block_style(cx),
-        is_dark: cx.theme().is_dark(),
-        ..Default::default()
-    }
 }
 
 fn parse_diagram(node: &Node, cx: &MarkdownParseContext<'_>) -> Option<MarkdownNode> {

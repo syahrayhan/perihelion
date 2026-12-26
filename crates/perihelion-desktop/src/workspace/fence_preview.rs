@@ -1,8 +1,11 @@
-//! A `markdown` block of a reply, shown as its source or rendered.
+//! A `markdown` block of a reply, shown as its source or rendered. As source it
+//! is a code block like any other, so selecting and finding work in it; only the
+//! rendered view takes its place.
 
-use super::{Workspace, code_block, inline_media};
+use super::{Workspace, inline_media};
 use crate::{math, motion::Button};
 use gpui_kit::assets::IconName;
+use gpui_kit::base::text::CodeBlock;
 use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::clipboard::Clipboard;
 use gpui_kit::component::text::{
@@ -10,21 +13,74 @@ use gpui_kit::component::text::{
 };
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
-    App, ElementId, Entity, IntoElement, ParentElement as _, SharedString, Styled as _, Window,
-    base::Root, div,
+    App, Global, IntoElement, ParentElement as _, SharedString, Styled as _, Window, base::Root,
+    div,
 };
+use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 const FENCE: &str = "perihelion-markdown-fence";
 
 struct Fence {
-    /// The block as written, fences and all.
-    source: String,
     code: String,
+    key: u64,
+}
+
+/// The Markdown blocks of the replies, each known by `key`. The parser reads
+/// this off the UI thread.
+#[derive(Default)]
+struct Fences {
+    /// Those shown rendered: where one starts in its view's text, and what is
+    /// written there.
+    rendered: HashMap<u64, (usize, SharedString)>,
+    /// Those that have their end, which alone can be rendered.
+    closed: HashSet<u64>,
+    /// Counts the switches, so that views parse again after one.
+    generation: u64,
+}
+
+fn lock(fences: &Mutex<Fences>) -> MutexGuard<'_, Fences> {
+    fences.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+#[derive(Default)]
+struct Switches {
+    fences: Arc<Mutex<Fences>>,
+    /// The extensions as of a `generation`.
+    built: Option<(u64, MarkdownExtensions)>,
+}
+
+impl Global for Switches {}
+
+/// Two blocks of the same words at the same place share their view.
+fn key(code: &str, start: usize) -> u64 {
+    let mut hash = DefaultHasher::new();
+    (code, start).hash(&mut hash);
+    hash.finish()
 }
 
 pub(super) fn extend(extensions: MarkdownExtensions) -> MarkdownExtensions {
-    extensions.block_parser(parse).block_renderer(FENCE, render)
+    extensions.block_renderer(FENCE, render)
+}
+
+/// `base` with the blocks that are shown rendered, to be parsed again after one
+/// was switched.
+pub(super) fn switched(base: &MarkdownExtensions, cx: &mut App) -> MarkdownExtensions {
+    let switches = cx.default_global::<Switches>();
+    let generation = lock(&switches.fences).generation;
+    if let Some((built, extensions)) = &switches.built
+        && *built == generation
+    {
+        return extensions.clone();
+    }
+    let fences = switches.fences.clone();
+    let extensions = base
+        .clone()
+        .block_parser(move |node, cx| parse(&fences, node, cx))
+        .parser_revision(6 + generation);
+    switches.built = Some((generation, extensions.clone()));
+    extensions
 }
 
 fn is_markdown(info: &str) -> bool {
@@ -32,9 +88,14 @@ fn is_markdown(info: &str) -> bool {
     language.eq_ignore_ascii_case("markdown") || language.eq_ignore_ascii_case("md")
 }
 
-/// Only a block that has its end: a reply that is still writing one shows it
-/// as any other code.
-fn parse(node: &Node, cx: &MarkdownParseContext<'_>) -> Option<MarkdownNode> {
+/// A block that is shown rendered takes the place of its code block. Only a
+/// block that has its end can be: a reply that is still writing one shows it as
+/// any other code.
+fn parse(
+    fences: &Mutex<Fences>,
+    node: &Node,
+    cx: &MarkdownParseContext<'_>,
+) -> Option<MarkdownNode> {
     let Node::Code(code) = node else { return None };
     if !is_markdown(code.lang.as_deref()?) {
         return None;
@@ -43,9 +104,14 @@ fn parse(node: &Node, cx: &MarkdownParseContext<'_>) -> Option<MarkdownNode> {
     if !inline_media::closed_fence(source, is_markdown) {
         return None;
     }
+    let start = cx.offset() + code.position.as_ref()?.start.offset;
+    let key = key(&code.value, start);
+    let mut fences = lock(fences);
+    fences.closed.insert(key);
+    *fences.rendered.get_mut(&key)? = (start, source.to_owned().into());
     let fence = Fence {
-        source: source.to_owned(),
         code: code.value.clone(),
+        key,
     };
     Some(
         MarkdownNode::new(FENCE, fence)
@@ -92,48 +158,54 @@ fn link_click(window: &mut Window, cx: &mut App, view: TextView) -> TextView {
     }
 }
 
-fn toggle(rendered: &Entity<bool>, shown: bool) -> Button {
+fn toggle(key: u64, shown: bool) -> Button {
     let (label, icon) = if shown {
         ("Show markdown source", IconName::CodeXml)
     } else {
         ("Show rendered markdown", IconName::Eye)
     };
-    let rendered = rendered.clone();
     Button::new("markdown-view")
         .icon(icon)
         .ghost()
         .xsmall()
         .tooltip(label)
         .accessibility_label(label)
-        .on_click(move |_, _, cx| {
-            rendered.update(cx, |rendered, cx| {
-                *rendered = !*rendered;
-                cx.notify();
-            })
+        .on_click(move |_, window, cx| {
+            let fences = cx.default_global::<Switches>().fences.clone();
+            let mut fences = lock(&fences);
+            if fences.rendered.remove(&key).is_none() {
+                fences.rendered.insert(key, Default::default());
+            }
+            fences.generation += 1;
+            drop(fences);
+            window.refresh();
         })
+}
+
+/// The button that shows `block` rendered, when it is a Markdown block that can
+/// be.
+pub(super) fn switch(block: &CodeBlock, cx: &App) -> Option<Button> {
+    let start = block.span.as_ref()?.start;
+    if !is_markdown(&block.lang()?) {
+        return None;
+    }
+    let key = key(&block.code(), start);
+    let fences = &cx.try_global::<Switches>()?.fences;
+    lock(fences)
+        .closed
+        .contains(&key)
+        .then(|| toggle(key, false))
 }
 
 fn render(node: &MarkdownNode, window: &mut Window, cx: &mut App) -> gpui_kit::AnyElement {
     let Some(fence) = node.data::<Fence>() else {
         return div().child(node.as_text().to_owned()).into_any_element();
     };
-    // Two blocks of the same words at the same place share their state.
-    let mut hash = DefaultHasher::new();
-    fence.source.hash(&mut hash);
-    node.source_range().map(|range| range.start).hash(&mut hash);
-    let key = hash.finish();
-    let id = |what: &str| SharedString::from(format!("markdown-fence-{what}-{key}"));
-    let rendered = window.use_keyed_state(ElementId::Name(id("shown")), cx, |_, _| false);
-    if !*rendered.read(cx) {
-        let view = TextView::markdown(id("source"), fence.source.clone());
-        // As a plain view, or the block would be found again.
-        let view = view.selectable(true).style(inline_media::fence_style(cx));
-        let button = rendered.clone();
-        return code_block::with_button(view, move || toggle(&button, false)).into_any_element();
-    }
+    let id = SharedString::from(format!("markdown-fence-{}", fence.key));
     let inner = math::shown(without_front_matter(&fence.code), cx).into_owned();
-    let view = inline_media::reply_style(TextView::markdown(id("rendered"), inner), cx);
-    let view = link_click(window, cx, view);
+    let view = inline_media::reply_style(TextView::markdown(id, inner), cx);
+    // Or a selection over the reply would take these words twice.
+    let view = link_click(window, cx, view).selectable(false);
     let bar = h_flex()
         .w_full()
         .gap_1()
@@ -143,7 +215,7 @@ fn render(node: &MarkdownNode, window: &mut Window, cx: &mut App) -> gpui_kit::A
         .text_xs()
         .text_color(cx.theme().muted_foreground)
         .child(div().flex_1().child("markdown"))
-        .child(toggle(&rendered, true))
+        .child(toggle(fence.key, true))
         .child(
             Clipboard::new("copy")
                 .value(fence.code.clone())
@@ -170,9 +242,49 @@ fn render(node: &MarkdownNode, window: &mut Window, cx: &mut App) -> gpui_kit::A
 mod tests {
     use super::*;
     use crate::workspace::assistant_markdown;
+    use gpui_kit::base::{TestSupportExt as _, TextSelection};
     use gpui_kit::component::text::TextViewState;
     use gpui_kit::test::TestWindowExt as _;
-    use gpui_kit::{AppContext as _, Context, Render, px};
+    use gpui_kit::{
+        AppContext as _, Context, Entity, InteractiveElement as _, Render, VisualTestContext,
+        point, px,
+    };
+    use gpui_kit::{Modifiers, MouseButton};
+
+    struct Reply(Entity<TextViewState>);
+    impl Render for Reply {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .id("reply")
+                .test_support()
+                .w(px(400.))
+                // An earlier message: a selection from it goes on into the reply.
+                .child(TextView::markdown("earlier", "earlier").selectable(true))
+                .child(assistant_markdown(&self.0, cx))
+        }
+    }
+
+    fn reply<'a>(cx: &'a mut gpui_kit::TestAppContext, text: &str) -> &'a mut VisualTestContext {
+        cx.update(gpui_kit::init);
+        let (_, view) = cx.add_window_view(|window, cx| {
+            let reply = cx.new(|cx| Reply(cx.new(|cx| TextViewState::markdown(text, cx))));
+            Root::new(reply, window, cx)
+        });
+        view.run_until_parked();
+        view
+    }
+
+    fn click(view: &mut VisualTestContext, id: &'static str) {
+        view.update(|window, app| {
+            window.render_frame(app);
+            window.click(id, app);
+        });
+        view.run_until_parked();
+    }
+
+    fn copied(view: &mut VisualTestContext) -> String {
+        view.update(|_, app| app.read_from_clipboard().unwrap().text().unwrap())
+    }
 
     #[test]
     fn front_matter_is_left_out_of_the_rendered_view() {
@@ -188,23 +300,41 @@ mod tests {
 
     #[gpui_kit::test]
     fn a_markdown_block_flips_between_source_and_rendered(cx: &mut gpui_kit::TestAppContext) {
-        struct Reply(Entity<TextViewState>);
-        impl Render for Reply {
-            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-                div().w(px(400.)).child(assistant_markdown(&self.0, cx))
+        let view = reply(cx, "```md\n# Flipped\n```");
+        let rendered = |view: &mut VisualTestContext| {
+            view.update(|_, app| !lock(&app.global::<Switches>().fences).rendered.is_empty())
+        };
+        assert!(!rendered(view));
+        click(view, "markdown-view");
+        assert!(rendered(view), "parsed as rendered");
+        click(view, "markdown-view");
+        assert!(!rendered(view), "back to source");
+    }
+
+    #[gpui_kit::test]
+    fn a_selection_over_a_markdown_block_takes_it_once(cx: &mut gpui_kit::TestAppContext) {
+        let view = reply(cx, "before\n\n```md\n# Selected\n```\n\nafter");
+        for shown in ["as source", "rendered"] {
+            let bounds = view.update(|window, app| {
+                window.render_frame(app);
+                window.find("reply").bounds()
+            });
+            let by = point(px(1.), px(1.));
+            let (from, to) = (bounds.origin + by, bounds.bottom_right() - by);
+            let none = Modifiers::default();
+            view.simulate_mouse_down(from, MouseButton::Left, none);
+            for at in [from + by, to, to] {
+                view.update(|window, app| window.draw(app).clear(app));
+                view.simulate_mouse_move(at, MouseButton::Left, none);
             }
+            view.simulate_mouse_up(to, MouseButton::Left, none);
+            view.update(|window, app| window.draw(app).clear(app));
+            let copied = view.update(|window, app| TextSelection::selected_text(window, app));
+            assert_eq!(copied.matches("Selected").count(), 1, "{shown}: {copied:?}");
+            let at = |word| copied.find(word).unwrap_or_else(|| panic!("{copied:?}"));
+            assert!(at("earlier") < at("before"), "{shown}: {copied:?}");
+            assert!(at("before") < at("Selected") && at("Selected") < at("after"));
+            click(view, "markdown-view");
         }
-        cx.update(gpui_kit::init);
-        let (_, view) = cx.add_window_view(|_, cx| {
-            Reply(cx.new(|cx| TextViewState::markdown("```md\n# Title\n```", cx)))
-        });
-        view.run_until_parked();
-        view.update(|window, app| {
-            window.render_frame(app);
-            assert!(window.try_find("markdown-view").is_some());
-            window.click("markdown-view", app);
-            window.render_frame(app);
-            assert!(window.try_find("markdown-view").is_some(), "back to source");
-        });
     }
 }
