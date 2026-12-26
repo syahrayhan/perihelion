@@ -5,6 +5,7 @@ use std::io::Read;
 #[cfg(test)]
 use std::{fs::File, path::Path};
 
+use gpui_kit::SharedString;
 use serde_json::Value;
 
 const TABLE_BYTES: usize = 1024 * 1024;
@@ -19,7 +20,8 @@ const NOTEBOOK_LINES: usize = 24;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Table {
-    pub rows: Vec<Vec<String>>,
+    /// Shared text: a workbook repeats cells.
+    pub rows: Vec<Vec<SharedString>>,
     pub columns: usize,
     pub limited: bool,
 }
@@ -113,7 +115,7 @@ fn parse_table(text: &str, delimiter: char, cut: bool) -> Result<Table, String> 
             '"' => return Err("Unexpected quote in a table cell.".into()),
             _ if state != Field::Quoted && (ch == delimiter || matches!(ch, '\r' | '\n')) => {
                 if fields < TABLE_COLUMNS {
-                    row.push(std::mem::take(&mut value));
+                    row.push(std::mem::take(&mut value).into());
                 } else {
                     limited = true;
                 }
@@ -162,7 +164,7 @@ fn parse_table(text: &str, delimiter: char, cut: bool) -> Result<Table, String> 
             return Err("Unclosed quoted table cell.".into());
         }
         if fields < TABLE_COLUMNS {
-            row.push(value);
+            row.push(value.into());
         } else {
             limited = true;
         }
@@ -278,7 +280,7 @@ fn excerpt(input: &Value) -> String {
 
 use gpui_kit::{
     AnyElement, App, Context, InteractiveElement as _, IntoElement, ParentElement as _,
-    SharedString, StatefulInteractiveElement as _, Styled as _,
+    StatefulInteractiveElement as _, Styled as _,
     base::TestSupportExt as _,
     component::{ActiveTheme as _, StyledExt as _, h_flex, v_flex},
     div,
@@ -302,7 +304,16 @@ pub(super) fn number(text: String, palette: Palette) -> gpui_kit::Div {
         .child(text)
 }
 
-pub(super) fn cell(text: String, border: gpui_kit::Hsla) -> gpui_kit::Div {
+/// A name from a file, short enough to draw.
+pub(super) fn title(name: &str) -> String {
+    let mut shown: String = name.chars().take(100).map(printable).collect();
+    if name.chars().nth(100).is_some() {
+        shown.push('…');
+    }
+    shown
+}
+
+pub(super) fn cell(text: impl IntoElement, border: gpui_kit::Hsla) -> gpui_kit::Div {
     div()
         .w(px(CELL_W))
         .flex_none()

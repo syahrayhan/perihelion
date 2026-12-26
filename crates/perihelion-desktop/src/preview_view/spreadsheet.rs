@@ -24,8 +24,9 @@ const COLUMNS: usize = 64;
 const SHEETS: usize = 64;
 /// Cells kept for the grids of one workbook, empty ones included.
 const CELLS: usize = 1_000_000;
-/// Bytes of the strings a workbook shares between its cells.
+/// Bytes of the strings a workbook shares between its cells, and of all its text.
 const SHARED_BYTES: usize = 32 * 1024 * 1024;
+const TEXT_BYTES: usize = 64 * 1024 * 1024;
 /// T3 Code's limit on one copy.
 const COPY_CELLS: usize = 200_000;
 
@@ -43,9 +44,38 @@ pub(super) struct Sheet {
 /// A cell, by row and column from zero.
 pub(super) type At = (usize, usize);
 
+/// What is left of the limits of one workbook.
+struct Budget {
+    cells: usize,
+    bytes: usize,
+    /// One was refused: nothing more is made.
+    spent: bool,
+}
+
+impl Budget {
+    fn new() -> Self {
+        Self {
+            cells: CELLS,
+            bytes: TEXT_BYTES,
+            spent: false,
+        }
+    }
+
+    /// `text` as it is kept. Its copies are shared, so it is charged once.
+    fn keep(&mut self, text: &str, limited: &mut bool) -> SharedString {
+        let kept = clean(text, limited);
+        if kept.len() > self.bytes {
+            (*limited, self.spent) = (true, true);
+            return SharedString::default();
+        }
+        self.bytes -= kept.len();
+        kept.into()
+    }
+}
+
 pub(super) fn load(mut file: impl Source, ods: bool) -> Result<Book, String> {
     let mut package = Package::open(&mut file)?;
-    let mut budget = CELLS;
+    let mut budget = Budget::new();
     let sheets = if ods {
         open_document(&package.required("content.xml")?, &mut budget)?
     } else {
@@ -72,7 +102,7 @@ fn clean(text: &str, limited: &mut bool) -> String {
 }
 
 /// Puts `text` into the grid, within its limits.
-fn put(table: &mut Table, (row, column): At, text: &str, budget: &mut usize) {
+fn put(table: &mut Table, (row, column): At, text: &SharedString, budget: &mut Budget) {
     if text.is_empty() {
         return;
     }
@@ -82,20 +112,19 @@ fn put(table: &mut Table, (row, column): At, text: &str, budget: &mut usize) {
     }
     let cost = (row + 1).saturating_sub(table.rows.len())
         + (column + 1).saturating_sub(table.rows.get(row).map_or(0, Vec::len));
-    if cost > *budget {
-        table.limited = true;
+    if cost > budget.cells {
+        (table.limited, budget.spent) = (true, true);
         return;
     }
-    *budget -= cost;
+    budget.cells -= cost;
     if table.rows.len() <= row {
         table.rows.resize(row + 1, Vec::new());
     }
-    let text = clean(text, &mut table.limited);
     let cells = &mut table.rows[row];
     if cells.len() <= column {
-        cells.resize(column + 1, String::new());
+        cells.resize(column + 1, SharedString::default());
     }
-    cells[column] = text;
+    cells[column] = text.clone();
     table.columns = table.columns.max(column + 1);
 }
 
@@ -136,7 +165,7 @@ fn column_name(mut column: usize) -> String {
     String::from_utf8(name).unwrap_or_default()
 }
 
-fn open_xml(package: &mut Package, budget: &mut usize) -> Result<Vec<Sheet>, String> {
+fn open_xml(package: &mut Package, budget: &mut Budget) -> Result<Vec<Sheet>, String> {
     const WORKBOOK: &str = "xl/workbook.xml";
     let workbook = package.part(WORKBOOK)?.ok_or(INVALID)?;
     let mut listed = Vec::new();
@@ -150,7 +179,7 @@ fn open_xml(package: &mut Package, budget: &mut usize) -> Result<Vec<Sheet>, Str
             "sheet" => {
                 let hidden = matches!(tag.attr("state").as_deref(), Some("hidden" | "veryHidden"));
                 if !hidden && let Some(id) = tag.prefixed("id") {
-                    let name = tag.attr("name").unwrap_or_default().into_owned();
+                    let name = rich_data::title(&tag.attr("name").unwrap_or_default());
                     listed.push((name, id.into_owned()));
                 }
             }
@@ -172,6 +201,11 @@ fn open_xml(package: &mut Package, budget: &mut usize) -> Result<Vec<Sheet>, Str
         Some(part) => shared_strings(&package.required(&part)?)?,
         None => Vec::new(),
     };
+    budget.bytes -= shared
+        .iter()
+        .flatten()
+        .map(|(text, _)| text.len())
+        .sum::<usize>();
     let formats = match ending("styles.xml") {
         Some(part) => cell_formats(&package.required(&part)?)?,
         None => Vec::new(),
@@ -192,9 +226,12 @@ fn open_xml(package: &mut Package, budget: &mut usize) -> Result<Vec<Sheet>, Str
     Ok(sheets)
 }
 
+/// A string cells point into, and whether it was cut.
+type Shared = Option<(SharedString, bool)>;
+
 /// The strings cells point into. Those past the byte limit are left empty.
-fn shared_strings(xml: &[u8]) -> Result<Vec<Option<String>>, String> {
-    let mut strings: Vec<Option<String>> = Vec::new();
+fn shared_strings(xml: &[u8]) -> Result<Vec<Shared>, String> {
+    let mut strings: Vec<Shared> = Vec::new();
     let mut bytes = SHARED_BYTES;
     let (mut current, mut text, mut phonetic) = (String::new(), false, false);
     walk(xml, |node| {
@@ -210,10 +247,11 @@ fn shared_strings(xml: &[u8]) -> Result<Vec<Option<String>>, String> {
                     if strings.len() == CELLS {
                         return Err("This spreadsheet has too much text to preview.".into());
                     }
-                    let kept: String = current.chars().take(FIELD_CHARS + 1).collect();
+                    let mut cut = false;
+                    let kept = clean(&current, &mut cut);
                     let fits = kept.len() <= bytes;
                     bytes = bytes.saturating_sub(kept.len());
-                    strings.push(fits.then_some(kept));
+                    strings.push(fits.then(|| (kept.into(), cut)));
                 }
                 "t" => text = false,
                 "rPh" => phonetic = false,
@@ -288,10 +326,10 @@ fn builtin_format(id: &str) -> &'static str {
 
 fn worksheet(
     xml: &[u8],
-    shared: &[Option<String>],
+    shared: &[Shared],
     formats: &[String],
     from_1904: bool,
-    budget: &mut usize,
+    budget: &mut Budget,
 ) -> Result<Table, String> {
     let mut table = empty_table();
     // Where the next row and cell go when they do not say.
@@ -325,27 +363,41 @@ fn worksheet(
             Node::Close(name) => match name {
                 "v" | "t" => reading = false,
                 "c" => {
-                    let shown = match kind.as_str() {
-                        "s" => value
-                            .trim()
-                            .parse::<usize>()
-                            .ok()
-                            .and_then(|at| shared.get(at))
-                            .map(|held| held.clone().unwrap_or_else(|| "…".into()))
-                            .ok_or("This workbook contains invalid cell metadata.")?,
-                        "b" if !value.is_empty() => {
-                            if value.trim() == "1" { "TRUE" } else { "FALSE" }.into()
-                        }
-                        "" | "n" => match value.trim().parse::<f64>() {
-                            Ok(number) => {
-                                let code = formats.get(style).map_or("General", String::as_str);
-                                format_number(number, code, from_1904)
+                    if row >= TABLE_ROWS || column >= COLUMNS {
+                        table.limited |= !value.is_empty();
+                    } else if !budget.spent {
+                        let text = match kind.as_str() {
+                            // One that points nowhere, or at nothing, is an empty cell.
+                            "s" => match value
+                                .trim()
+                                .parse()
+                                .ok()
+                                .and_then(|at: usize| shared.get(at))
+                            {
+                                Some(Some((text, cut))) => {
+                                    table.limited |= *cut;
+                                    text.clone()
+                                }
+                                Some(None) => "…".into(),
+                                None => SharedString::default(),
+                            },
+                            "b" if !value.is_empty() => {
+                                if value.trim() == "1" { "TRUE" } else { "FALSE" }.into()
                             }
-                            Err(_) => value.clone(),
-                        },
-                        _ => value.clone(),
-                    };
-                    put(&mut table, (row, column), &shown, budget);
+                            "" | "n" => match value.trim().parse::<f64>() {
+                                Ok(number) => {
+                                    let code = formats.get(style).map_or("General", String::as_str);
+                                    let shown = format_number(number, code, from_1904);
+                                    budget.keep(&shown, &mut table.limited)
+                                }
+                                Err(_) => budget.keep(&value, &mut table.limited),
+                            },
+                            _ => budget.keep(&value, &mut table.limited),
+                        };
+                        put(&mut table, (row, column), &text, budget);
+                    } else {
+                        table.limited = true;
+                    }
                     column = column.saturating_add(1);
                     value.clear();
                 }
@@ -520,13 +572,15 @@ fn date_time(number: f64, code: &str, elapsed: bool, from_1904: bool) -> Option<
 }
 
 /// The text of an OpenDocument cell is the text as shown, so no formats are read.
-fn open_document(xml: &[u8], budget: &mut usize) -> Result<Vec<Sheet>, String> {
+fn open_document(xml: &[u8], budget: &mut Budget) -> Result<Vec<Sheet>, String> {
     let mut sheets: Vec<Sheet> = Vec::new();
     let mut hidden = HashSet::new();
     let mut style = String::new();
     let (mut current, mut shown): (Option<Sheet>, bool) = (None, true);
     // The row being read: its cells as (column, repeats, text).
-    let mut cells: Vec<(usize, usize, String)> = Vec::new();
+    let mut cells: Vec<(usize, usize, SharedString)> = Vec::new();
+    // Hidden tables count too.
+    let mut tables = 0;
     let (mut row, mut row_repeats, mut column) = (0usize, 1usize, 0usize);
     let (mut repeats, mut text, mut paragraphs) = (1usize, String::new(), 0usize);
     let (mut reading, mut note) = (false, 0usize);
@@ -549,8 +603,15 @@ fn open_document(xml: &[u8], budget: &mut usize) -> Result<Vec<Sheet>, String> {
                     shown = !tag
                         .attr("style-name")
                         .is_some_and(|name| hidden.contains(&*name));
-                    current = Some(Sheet {
-                        name: tag.attr("name").unwrap_or_default().into_owned(),
+                    tables += 1;
+                    if tables > SHEETS {
+                        return Err(
+                            "This workbook has no sheets or too many sheets to preview.".into()
+                        );
+                    }
+                    // The rows of a hidden table are not read.
+                    current = shown.then(|| Sheet {
+                        name: rich_data::title(&tag.attr("name").unwrap_or_default()),
                         table: empty_table(),
                     });
                     row = 0;
@@ -587,8 +648,15 @@ fn open_document(xml: &[u8], budget: &mut usize) -> Result<Vec<Sheet>, String> {
                 "annotation" => note = note.saturating_sub(1),
                 "p" | "h" if note == 0 => reading = false,
                 "table-cell" | "covered-table-cell" => {
-                    if !text.is_empty() && cells.len() <= COLUMNS {
-                        cells.push((column, repeats, std::mem::take(&mut text)));
+                    if let Some(sheet) = &mut current
+                        && !text.is_empty()
+                    {
+                        if row >= TABLE_ROWS || column >= COLUMNS || budget.spent {
+                            sheet.table.limited = true;
+                        } else {
+                            let kept = budget.keep(&text, &mut sheet.table.limited);
+                            cells.push((column, repeats, kept));
+                        }
                     }
                     column = column.saturating_add(repeats);
                 }
@@ -600,6 +668,10 @@ fn open_document(xml: &[u8], budget: &mut usize) -> Result<Vec<Sheet>, String> {
                         let end = row.saturating_add(row_repeats);
                         sheet.table.limited |= end > TABLE_ROWS;
                         for at in row..end.min(TABLE_ROWS) {
+                            if budget.spent {
+                                sheet.table.limited = true;
+                                break;
+                            }
                             for (column, repeats, text) in &cells {
                                 let last = column.saturating_add(*repeats);
                                 sheet.table.limited |= last > COLUMNS;
@@ -612,16 +684,7 @@ fn open_document(xml: &[u8], budget: &mut usize) -> Result<Vec<Sheet>, String> {
                     row = row.saturating_add(row_repeats);
                 }
                 "table" => {
-                    if let Some(sheet) = current.take()
-                        && shown
-                    {
-                        if sheets.len() == SHEETS {
-                            return Err(
-                                "This workbook has no sheets or too many sheets to preview.".into(),
-                            );
-                        }
-                        sheets.push(sheet);
-                    }
+                    sheets.extend(current.take());
                 }
                 _ => {}
             },
@@ -653,7 +716,7 @@ pub(super) fn copied(table: &Table, a: At, b: At) -> Result<String, &'static str
             .rows
             .get(row)
             .and_then(|row| row.get(column))
-            .map_or("", String::as_str);
+            .map_or("", |text| &text[..]);
         if text.contains(['\t', '\n', '"']) {
             format!("\"{}\"", text.replace('"', "\"\""))
         } else {
@@ -838,7 +901,7 @@ impl PreviewView {
                     .border_color(border)
                     .child(rich_data::number((row + 1).to_string(), palette))
                     .children((0..columns).map(|column| {
-                        let text = cells.get(column).map_or("", String::as_str);
+                        let text = cells.get(column).map_or("", |text| &text[..]);
                         let shown = text.replace('\n', "↵").replace('\t', "⇥");
                         let selected = chosen.as_ref().is_some_and(|(rows, columns)| {
                             rows.contains(&row) && columns.contains(&column)
@@ -1057,6 +1120,85 @@ two</t></is></c></row></sheetData></worksheet>"#,
                 br#"<w><row r="4000000000"><c r="ZZZZ1" t="s"><v>9</v></c></row></w>"#,
             ),
         ]);
-        assert!(load(Cursor::new(lying), false).is_err());
+        let book = load(Cursor::new(lying), false).unwrap();
+        let table = &book.sheets[0].table;
+        assert_eq!((table.rows.len(), table.limited), (0, true));
+    }
+
+    /// A workbook of one sheet with `cells` in its first row, and the shared string `hi`.
+    fn one_sheet(cells: &str) -> Vec<u8> {
+        let sheet = format!("<w><row>{cells}</row></w>");
+        zipped(&[
+            (
+                "xl/workbook.xml",
+                br#"<w xmlns:r="r"><sheet name="s" r:id="a"/></w>"#,
+            ),
+            (
+                "xl/_rels/workbook.xml.rels",
+                br#"<R><Relationship Id="a" Target="s.xml"/><Relationship Id="s" Target="sharedStrings.xml"/></R>"#,
+            ),
+            ("xl/sharedStrings.xml", b"<sst><si><t>hi</t></si></sst>"),
+            ("xl/s.xml", sheet.as_bytes()),
+        ])
+    }
+
+    #[test]
+    fn an_odd_cell_is_empty_and_keeps_the_workbook() {
+        let file = one_sheet(
+            r#"<c r="A1" t="s"/><c r="B1" s="9" t="s"><v>9</v></c><c r="C1" t="s"><v>x</v></c><c r="D1" t="s"><v>0</v></c>"#,
+        );
+        let book = load(Cursor::new(file), false).unwrap();
+        assert_eq!(book.sheets[0].table.rows[0], ["", "", "", "hi"]);
+    }
+
+    #[test]
+    fn repeated_text_is_shared_and_the_text_of_a_workbook_has_a_budget() {
+        let text = "é".repeat(FIELD_CHARS);
+        let table = format!(
+            r#"<table:table table:name="{}"><table:table-row table:number-rows-repeated="4000000000"><table:table-cell table:number-columns-repeated="64"><text:p>{text}</text:p></table:table-cell></table:table-row></table:table>"#,
+            "n".repeat(100_000)
+        );
+        let content = format!(
+            r#"<o xmlns:table="t" xmlns:text="x">{}</o>"#,
+            table.repeat(64)
+        );
+        let begun = std::time::Instant::now();
+        let book = load(
+            Cursor::new(zipped(&[("content.xml", content.as_bytes())])),
+            true,
+        )
+        .unwrap();
+        assert!(begun.elapsed() < std::time::Duration::from_secs(20));
+        let rows = &book.sheets[0].table.rows;
+        assert_eq!(rows[0][0].as_ptr(), rows[4999][63].as_ptr());
+        assert_eq!(book.sheets[0].name.chars().count(), 101);
+        let last = &book.sheets[63].table;
+        assert_eq!((last.rows.len(), last.limited), (0, true));
+
+        let mut budget = Budget {
+            bytes: 10,
+            ..Budget::new()
+        };
+        let mut limited = false;
+        assert_eq!(&budget.keep("four", &mut limited)[..], "four");
+        assert_eq!(&budget.keep("more than left", &mut limited)[..], "");
+        assert!(limited && budget.spent);
+    }
+
+    #[test]
+    fn hidden_tables_are_not_read_and_are_counted() {
+        let ods = |tables: usize| {
+            let hidden = r#"<table:table table:style-name="gone"><table:table-row table:number-rows-repeated="4000000000"><table:table-cell table:number-columns-repeated="64"><text:p>x</text:p></table:table-cell></table:table-row></table:table>"#;
+            let content = format!(
+                r#"<o xmlns:table="t" xmlns:text="x" xmlns:style="s"><style:style style:name="gone" style:family="table"><style:table-properties table:display="false"/></style:style><table:table table:name="shown"/>{}</o>"#,
+                hidden.repeat(tables)
+            );
+            load(
+                Cursor::new(zipped(&[("content.xml", content.as_bytes())])),
+                true,
+            )
+        };
+        assert_eq!(ods(SHEETS - 1).unwrap().sheets.len(), 1);
+        assert!(ods(SHEETS).unwrap_err().contains("too many sheets"));
     }
 }

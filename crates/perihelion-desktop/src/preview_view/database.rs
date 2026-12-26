@@ -19,7 +19,7 @@ use gpui_kit::{
 };
 use rusqlite::{Connection, config::DbConfig, limits::Limit, types::ValueRef};
 
-use super::rich_data::{self, CELL_W, NUMBER_W, printable};
+use super::rich_data::{self, CELL_W, NUMBER_W, printable, title};
 use super::{Content, Palette, PreviewView, centered};
 use crate::motion::Button;
 use crate::workspace::scrolls_sideways;
@@ -253,10 +253,7 @@ fn rows(connection: &Connection, table: &str, page: u64) -> rusqlite::Result<Row
         })?
         .collect::<rusqlite::Result<_>>()?;
     Ok(Rows {
-        columns: columns
-            .iter()
-            .map(|(name, _)| shown(name.as_bytes()))
-            .collect(),
+        columns: columns.iter().map(|(name, _)| title(name)).collect(),
         rows,
     })
 }
@@ -309,9 +306,10 @@ impl PreviewView {
                     .iter()
                     .enumerate()
                     .map(|(ix, (name, count))| {
+                        let name = title(name);
                         let label = match count {
                             Some(count) => format!("{name} ({count} rows)"),
-                            None => name.clone(),
+                            None => name,
                         };
                         Button::new(("preview-database-table", ix))
                             .ghost()

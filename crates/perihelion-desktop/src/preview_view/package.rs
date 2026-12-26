@@ -4,6 +4,7 @@
 
 use std::borrow::Cow;
 use std::io::{Read, Seek, SeekFrom};
+use std::time::{Duration, Instant};
 
 use quick_xml::XmlVersion;
 use quick_xml::events::{BytesStart, Event};
@@ -15,6 +16,9 @@ const FILE_CAP: u64 = 50 * 1024 * 1024;
 /// One part, and all the parts read from one file, once expanded.
 const PART_CAP: usize = 16 * 1024 * 1024;
 const TOTAL_CAP: usize = 64 * 1024 * 1024;
+/// How long reading the parts of a file may take, and going through one of them.
+const TIME: Duration = Duration::from_secs(5);
+const TOO_SLOW: &str = "This file took too long to preview.";
 
 pub(super) const INVALID: &str = "This file is damaged or is not a valid Office document.";
 const BAD_XML: &str = "This document contains invalid or unsupported XML.";
@@ -26,6 +30,7 @@ pub(super) struct Package<'a> {
     input: &'a mut dyn Source,
     archive: Archive,
     read: usize,
+    until: Instant,
 }
 
 impl<'a> Package<'a> {
@@ -42,6 +47,7 @@ impl<'a> Package<'a> {
             input,
             archive,
             read: 0,
+            until: Instant::now() + TIME,
         })
     }
 
@@ -50,6 +56,9 @@ impl<'a> Package<'a> {
         let Some(entry) = self.archive.entries.iter().find(|entry| entry.name == name) else {
             return Ok(None);
         };
+        if Instant::now() > self.until {
+            return Err(TOO_SLOW.into());
+        }
         let cap = PART_CAP.min(TOTAL_CAP - self.read);
         let bytes = zip_directory::member(&mut self.input, entry, cap)?;
         self.read += bytes.len();
@@ -147,12 +156,23 @@ pub(super) enum Node<'a> {
 /// Calls `visit` for each element and run of text of `xml`, in order.
 pub(super) fn walk(
     xml: &[u8],
+    visit: impl FnMut(Node<'_>) -> Result<(), String>,
+) -> Result<(), String> {
+    walk_until(xml, Instant::now() + TIME, visit)
+}
+
+fn walk_until(
+    xml: &[u8],
+    until: Instant,
     mut visit: impl FnMut(Node<'_>) -> Result<(), String>,
 ) -> Result<(), String> {
     let text = std::str::from_utf8(xml).map_err(|_| BAD_XML)?;
     let mut reader = quick_xml::Reader::from_str(text);
     let mut depth = 0usize;
-    loop {
+    for event in 1usize.. {
+        if event % 1024 == 0 && Instant::now() > until {
+            return Err(TOO_SLOW.into());
+        }
         match reader.read_event().map_err(|_| BAD_XML)? {
             Event::Start(start) => {
                 depth += 1;
@@ -196,6 +216,7 @@ pub(super) fn walk(
             Event::Eof => return Err(BAD_XML.into()),
         }
     }
+    unreachable!("the events of a part end")
 }
 
 /// A zip of `parts` for the tests of the previews, deflated.
@@ -284,6 +305,23 @@ mod tests {
 
         let mut input = Cursor::new(&file[..file.len() - 9]);
         assert_eq!(Package::open(&mut input).err(), Some(INVALID.to_owned()));
+    }
+
+    #[test]
+    fn reading_ends_at_its_deadline() {
+        let xml = format!("<a>{}</a>", "<b/>".repeat(2000));
+        let past = Instant::now() - Duration::from_secs(1);
+        let ignore = |_: Node<'_>| Ok(());
+        assert_eq!(
+            walk_until(xml.as_bytes(), past, ignore),
+            Err(TOO_SLOW.into())
+        );
+        assert_eq!(walk(xml.as_bytes(), ignore), Ok(()));
+        let file = zipped(&[("a.xml", b"<a/>")]);
+        let mut input = Cursor::new(file);
+        let mut package = Package::open(&mut input).unwrap();
+        package.until = past;
+        assert_eq!(package.required("a.xml"), Err(TOO_SLOW.into()));
     }
 
     #[test]
