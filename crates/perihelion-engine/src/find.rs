@@ -4,14 +4,14 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use markdown::mdast::Node;
 
-use crate::callouts::{CALLOUTS, insights};
+use crate::callouts::{CALLOUTS, reply_markdown};
 use crate::markdown_depth::shallow;
 
 /// The text of `source` without its marks, one line per block. Images and
 /// formulas are drawn rather than read, so they are left out. A source the
 /// parser can't handle is given as it is.
 pub fn visible_markdown(source: &str) -> String {
-    let rewritten = insights(source);
+    let rewritten = reply_markdown(source);
     let source = shallow(&rewritten);
     let tree = catch_unwind(AssertUnwindSafe(|| {
         markdown::to_mdast(&source, &markdown::ParseOptions::gfm()).ok()

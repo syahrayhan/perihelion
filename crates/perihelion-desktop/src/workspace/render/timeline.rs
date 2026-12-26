@@ -370,7 +370,7 @@ impl Workspace {
             .line_height(relative(1.6))
             .children(self.render_assistant_image(item, open, window, cx))
             .when(!text.is_empty(), |this| {
-                let callouts = perihelion_engine::insights(&text);
+                let callouts = perihelion_engine::reply_markdown(&text);
                 // Large replacements parse after the first layout. Keep
                 // their placeholder height provisional so a cold message
                 // can't make the outer list move the reading anchor.
@@ -406,7 +406,7 @@ impl Workspace {
                             ))
                             .accessibility_label("Copy reply")
                             .tooltip("Copy the original reply as Markdown")
-                            .value(text),
+                            .value(perihelion_engine::codex_marks(&text).into_owned()),
                         )
                         .children(self.read_aloud_button(item, cx))
                         .children(self.reply_action(item, cx))

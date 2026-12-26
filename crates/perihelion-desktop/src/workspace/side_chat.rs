@@ -895,7 +895,7 @@ impl Workspace {
                                             TextView::markdown(
                                                 SharedString::from(format!("side-answer-{ix}")),
                                                 crate::math::shown(
-                                                    &perihelion_engine::insights(text),
+                                                    &perihelion_engine::reply_markdown(text),
                                                     cx,
                                                 )
                                                 .into_owned(),

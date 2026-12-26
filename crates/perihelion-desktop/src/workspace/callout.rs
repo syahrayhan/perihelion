@@ -63,7 +63,7 @@ mod tests {
         }
         cx.update(gpui_kit::init);
         let source = "> [!WARNING]\n> mind this\n\n★ Insight ───\nwhy\n───";
-        let text = perihelion_engine::insights(source).into_owned();
+        let text = perihelion_engine::reply_markdown(source).into_owned();
         let (reply, view) =
             cx.add_window_view(|_, cx| Reply(cx.new(|cx| TextViewState::markdown(&text, cx))));
         view.run_until_parked();

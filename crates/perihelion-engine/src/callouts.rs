@@ -3,6 +3,8 @@
 
 use std::borrow::Cow;
 
+use crate::codex_marks::codex_marks;
+
 /// The marker name an `★ Insight` block is rewritten to. A reply that writes it
 /// itself only gets the same box.
 pub const INSIGHT_CALLOUT: &str = "perihelion-insight";
@@ -17,10 +19,19 @@ pub const CALLOUTS: [&str; 6] = [
     INSIGHT_CALLOUT,
 ];
 
+/// A reply as its Markdown view is to get it: Codex's marks as words, then
+/// its insights as callouts.
+pub fn reply_markdown(text: &str) -> Cow<'_, str> {
+    match codex_marks(text) {
+        Cow::Borrowed(text) => insights(text),
+        Cow::Owned(text) => Cow::Owned(insights(&text).into_owned()),
+    }
+}
+
 /// `text` with its `★ Insight ───` blocks as quotes, which a `───` line or the
 /// end of the text closes. Such a reply also keeps its lines as written, as
 /// T3 Code shows it. Lines of a code block neither open nor close one.
-pub fn insights(text: &str) -> Cow<'_, str> {
+fn insights(text: &str) -> Cow<'_, str> {
     if !text.contains("★ Insight") {
         return Cow::Borrowed(text);
     }
@@ -104,14 +115,14 @@ fn rule<'a>(line: &'a str, title: &str) -> Option<&'a str> {
     (rest.chars().count() >= 3 && rest.chars().all(|c| c == '─')).then_some(indent)
 }
 
-fn opens_fence(line: &str) -> Option<(char, usize)> {
+pub(crate) fn opens_fence(line: &str) -> Option<(char, usize)> {
     let line = line.trim_start();
     let mark = line.chars().next().filter(|c| matches!(c, '`' | '~'))?;
     let width = line.len() - line.trim_start_matches(mark).len();
     (width >= 3 && (mark == '~' || !line[width..].contains('`'))).then_some((mark, width))
 }
 
-fn closes_fence(line: &str, mark: char, width: usize) -> bool {
+pub(crate) fn closes_fence(line: &str, mark: char, width: usize) -> bool {
     let line = line.trim();
     line.len() >= width && line.chars().all(|c| c == mark)
 }
