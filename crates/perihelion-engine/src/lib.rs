@@ -331,7 +331,7 @@ pub use engine::{AgentChoice, Engine, StorageStats, disabled_message};
 pub use error::{Error, Result};
 pub use fallback_model::used_up_window;
 pub use file_copy::copy_file_over;
-pub use file_link::{FileLink, is_web_link, parse_file_link};
+pub use file_link::{FileLink, is_web_link, mail_address, parse_file_link};
 pub use fork::MergeBack;
 pub use fresh_session::is_new_session;
 pub use history_import::{
