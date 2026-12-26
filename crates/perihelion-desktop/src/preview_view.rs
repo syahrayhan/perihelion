@@ -7,6 +7,7 @@ pub(crate) mod offline_html;
 mod package;
 mod pdf_find;
 mod rich_data;
+mod slides;
 mod spreadsheet;
 mod static_svg;
 mod zip_directory;
@@ -74,6 +75,7 @@ pub enum PreviewKind {
     Document,
     Table,
     Spreadsheet,
+    Presentation,
     Notebook,
     Svg,
     Archive,
@@ -97,6 +99,7 @@ pub fn detect_preview_kind(path: &Path) -> PreviewKind {
         "docx" | "rtf" | "odt" | "epub" => PreviewKind::Document,
         "csv" | "tsv" => PreviewKind::Table,
         "xlsx" | "ods" => PreviewKind::Spreadsheet,
+        "pptx" | "odp" => PreviewKind::Presentation,
         "ipynb" => PreviewKind::Notebook,
         "svg" => PreviewKind::Svg,
         "zip" => PreviewKind::Archive,
@@ -166,6 +169,7 @@ enum Content {
     },
     Table(rich_data::Table),
     Sheets(spreadsheet::Book),
+    Slides(slides::Deck),
     Notebook(rich_data::Notebook),
     Archive(zip_directory::Archive),
     Font(font::Font),
@@ -678,6 +682,7 @@ impl PreviewView {
             Content::Html(_)
             | Content::Table(_)
             | Content::Sheets(_)
+            | Content::Slides(_)
             | Content::Notebook(_)
             | Content::Archive(_)
             | Content::Font(_)
@@ -692,6 +697,7 @@ impl PreviewView {
             Content::Html(_)
                 | Content::Table(_)
                 | Content::Sheets(_)
+                | Content::Slides(_)
                 | Content::Notebook(_)
                 | Content::Archive(_)
                 | Content::Code(_)
@@ -751,6 +757,7 @@ impl PreviewView {
                 ));
             }
             Content::Sheets(book) => parts.push(format!("{} sheets", book.sheets.len())),
+            Content::Slides(deck) => parts.push(format!("{} slides", deck.slides.len())),
             Content::Notebook(notebook) => parts.push(format!("{} cells", notebook.total_cells)),
             Content::Archive(archive) => parts.push(format!("{} entries", archive.total)),
             Content::Html(_)
@@ -886,6 +893,7 @@ impl PreviewView {
             },
             Content::Table(table) => rich_data::render_table(table, palette, mono, cx),
             Content::Sheets(book) => self.render_sheets(book, palette, mono, cx),
+            Content::Slides(deck) => slides::render(deck, palette, cx),
             Content::Notebook(notebook) => rich_data::render_notebook(notebook, palette, mono, cx),
             Content::Font(font) => font::render(font, palette),
             Content::Locked { wrong, .. } => self.render_locked(*wrong, palette, cx),
@@ -1425,6 +1433,9 @@ fn load_bound(
         }
         PreviewKind::Spreadsheet => {
             spreadsheet::load(file, extension(name) == "ods").map(Content::Sheets)
+        }
+        PreviewKind::Presentation => {
+            slides::load(file, extension(name) == "odp").map(Content::Slides)
         }
         PreviewKind::Notebook => rich_data::load_notebook_from(file).map(Content::Notebook),
         PreviewKind::Svg => static_svg::load(file).map(|(image, dims)| Content::Image {
@@ -2468,6 +2479,8 @@ mod tests {
         assert_eq!(kind("lab.ipynb"), PreviewKind::Notebook);
         assert_eq!(kind("a.XLSX"), PreviewKind::Spreadsheet);
         assert_eq!(kind("a.ods"), PreviewKind::Spreadsheet);
+        assert_eq!(kind("a.pptx"), PreviewKind::Presentation);
+        assert_eq!(kind("a.ODP"), PreviewKind::Presentation);
         assert_eq!(kind("image.SVG"), PreviewKind::Svg);
         assert_eq!(kind("a.zip"), PreviewKind::Archive);
         for name in ["main.rs", "Makefile", ".gitignore", "a.tar.gz"] {
