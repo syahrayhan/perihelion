@@ -1131,6 +1131,28 @@ impl ReviewView {
     }
 
     /// Shows what one commit changed.
+    /// Shows the edit one tool call recorded, whatever the files hold now.
+    pub(crate) fn show_tool_call(
+        &mut self,
+        item: String,
+        path: String,
+        old: Option<String>,
+        new: String,
+        cx: &mut Context<Self>,
+    ) {
+        if self.unsaved_edit_blocks("changing the diff scope", cx) {
+            return;
+        }
+        self.all_repositories = false;
+        let scope = DiffScope::ToolCall {
+            item,
+            path,
+            old,
+            new,
+        };
+        self.set_scope(scope, cx);
+    }
+
     pub(crate) fn show_commit(&mut self, id: String, subject: String, cx: &mut Context<Self>) {
         self.set_scope(DiffScope::Commit { id, subject }, cx);
     }
@@ -2083,6 +2105,24 @@ mod tests {
             assert_eq!(view.shown.scope.label(), "add files");
             let page = format!("https://github.com/o/r/commit/{id}");
             assert_eq!(view.shown.commit_url, Some(page));
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_tool_calls_diff_is_of_its_texts_alone(cx: &mut gpui_kit::TestAppContext) {
+        let repo = feature_repo();
+        std::fs::write(repo.path().join("c.txt"), "not part of it\n").unwrap();
+        let (_, view) = open_review(repo.path(), cx);
+        view.update(cx, |view, cx| {
+            let old = Some("one\n".to_owned());
+            view.show_tool_call("i".into(), "src/z.rs".into(), old, "two\n".into(), cx)
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |view, _| {
+            let paths: Vec<_> = view.changes.iter().map(|c| c.path.as_str()).collect();
+            assert_eq!(paths, ["src/z.rs"]);
+            assert!(view.patch.contains("\n-one\n+two\n"), "{}", view.patch);
+            assert!(!view.shown.against_head());
         });
     }
 

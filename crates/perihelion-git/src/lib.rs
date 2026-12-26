@@ -71,7 +71,7 @@ pub use branch::{
 pub use carry::{CarriedChanges, carry_changes};
 pub use changes::{
     ChangeKind, DiffRange, FileChange, branch_base, diff_all, diff_between, diff_file, diff_range,
-    diff_since_branch_base, head_text, status,
+    diff_since_branch_base, head_text, patch_of_texts, status,
 };
 pub use checkpoint::{
     Checkpoint, create_checkpoint, diff_since_checkpoint, list_checkpoints,
