@@ -71,9 +71,7 @@ impl BrowserView {
         #[cfg(target_os = "macos")]
         {
             let shown = self
-                .page
-                .as_ref()
-                .and_then(|page| page.read(cx).raw().url().ok())
+                .address_on_show(cx)
                 .filter(|url| !url.is_empty() && url != "about:blank");
             if let Some(url) = shown {
                 self.failure = None;

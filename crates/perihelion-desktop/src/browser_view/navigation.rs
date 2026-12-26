@@ -24,6 +24,19 @@ use wry::WebViewExtMacOS as _;
 use super::PageMessage;
 use super::trust::{self, CertificateAsk, SecTrust};
 
+/// The address of the page that is on show. WebKit's `URL`, which wry hands on, names a load
+/// that is only on its way as well, and a page can start one towards any site.
+pub(super) fn address_on_show(page: &wry::WebView) -> Option<String> {
+    let webview = page.webview();
+    // SAFETY: public methods of the web view, its list and the list's item, on the main thread.
+    let url: Option<Retained<NSURL>> = unsafe {
+        let list: Retained<AnyObject> = msg_send![&*webview, backForwardList];
+        let item: Option<Retained<AnyObject>> = msg_send![&*list, currentItem];
+        msg_send![&*item?, URL]
+    };
+    url?.absoluteString().map(|url| url.to_string())
+}
+
 /// Sites whose certificates are remembered for the question; a page reaches few.
 const SEEN: usize = 64;
 

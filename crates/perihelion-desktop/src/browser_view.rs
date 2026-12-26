@@ -604,8 +604,16 @@ impl BrowserView {
         let _ = cx;
     }
 
-    /// The page is at `url` now, wherever that came from.
+    #[cfg(target_os = "macos")]
+    fn address_on_show(&self, cx: &gpui_kit::App) -> Option<String> {
+        navigation::address_on_show(self.page.as_ref()?.read(cx).raw())
+    }
+
+    /// The page is somewhere else now, wherever that came from: at `url`, unless WebKit says
+    /// better.
     fn came_to(&mut self, url: String, cx: &mut Context<Self>) {
+        #[cfg(target_os = "macos")]
+        let url = self.address_on_show(cx).unwrap_or(url);
         if url.is_empty()
             || url == "about:blank"
             || (self.url.as_deref())
@@ -680,11 +688,7 @@ impl BrowserView {
             PageMessage::Title(title) => {
                 // The page's own address: a title can come before the load is reported.
                 #[cfg(target_os = "macos")]
-                let url = self
-                    .page
-                    .as_ref()
-                    .and_then(|page| page.read(cx).raw().url().ok())
-                    .or_else(|| self.url.clone());
+                let url = self.address_on_show(cx).or_else(|| self.url.clone());
                 #[cfg(not(target_os = "macos"))]
                 let url = self.url.clone();
                 if let Some(url) = url {
@@ -713,18 +717,13 @@ impl BrowserView {
             }
             #[cfg(target_os = "macos")]
             PageMessage::Found { request, result } => self.found(request, result),
-            PageMessage::OpenHere(url) if self.agent.is_some() => {
-                if perihelion_engine::page_url_allowed(&url) {
-                    self.url = Some(url.clone());
-                    self.pending_address = Some(url);
-                    self.phase = Phase::Showing;
-                    #[cfg(target_os = "macos")]
-                    self.sync_page(cx);
-                }
-            }
+            PageMessage::OpenHere(url)
+                if self.agent.is_some() && !perihelion_engine::page_url_allowed(&url) => {}
             PageMessage::OpenHere(url) if perihelion_engine::external_scheme(&url).is_some() => {
                 self.ask_to_leave(url, cx);
             }
+            // The page that asks is hidden: the pane waits for another address.
+            PageMessage::OpenHere(_) if self.phase != Phase::Showing => {}
             PageMessage::OpenHere(url) => {
                 // The address shows once its page is there: one that never answers must
                 // not stand over what the page that asked still shows.
