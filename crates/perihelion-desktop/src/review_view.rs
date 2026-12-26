@@ -1144,6 +1144,8 @@ impl ReviewView {
             return;
         }
         self.all_repositories = false;
+        // Its one file opens unfolded.
+        let shown = path.trim_start_matches('/').to_string();
         let scope = DiffScope::ToolCall {
             item,
             path,
@@ -1151,6 +1153,7 @@ impl ReviewView {
             new,
         };
         self.set_scope(scope, cx);
+        self.reveal = Some(shown);
     }
 
     pub(crate) fn show_commit(&mut self, id: String, subject: String, cx: &mut Context<Self>) {
@@ -2123,6 +2126,9 @@ mod tests {
             assert_eq!(paths, ["src/z.rs"]);
             assert!(view.patch.contains("\n-one\n+two\n"), "{}", view.patch);
             assert!(!view.shown.against_head());
+        });
+        view.read_with(cx, |view, cx| {
+            assert!(!view.diff.read(cx).is_file_collapsed("src/z.rs"));
         });
     }
 
