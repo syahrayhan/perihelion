@@ -14,6 +14,7 @@ mod model_picker;
 pub(super) mod permission_menu;
 mod question_row;
 pub(super) mod timeline;
+mod tool_diff;
 mod tool_images;
 mod transcript_actions;
 
@@ -934,6 +935,7 @@ impl Workspace {
                 let thread = open.thread.id.clone();
                 // Rows can't ask the list for its size while it lays them out.
                 let width = self.transcript_scroll.viewport_bounds().size.width;
+                self.chat_width.set(width);
                 let roomy = timeline::is_roomy(width, max_width, inset);
                 let scroll = gpui_kit::list(
                     self.transcript_scroll.clone(),

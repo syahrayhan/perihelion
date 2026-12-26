@@ -63,11 +63,21 @@ impl Workspace {
         }
     }
 
+    /// A removed profile's trusted certificates go with its storage.
+    fn forget_certificates(&mut self, id: &str) {
+        if let Err(error) = self.engine.forget_certificates(id) {
+            log::warn!("forgetting a profile's certificates: {error}");
+        }
+        #[cfg(target_os = "macos")]
+        crate::browser_view::trust::forget(id);
+    }
+
     fn remove_store(&mut self, id: String, cx: &mut Context<Self>) {
         // A built-in profile has no store of its own: this would empty the shared one.
         if perihelion_engine::profile_store_id(&id).is_none() {
             return;
         }
+        self.forget_certificates(&id);
         cx.spawn(async move |this, cx| {
             let mut failure = None;
             for wait in WAITS {

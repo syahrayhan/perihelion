@@ -32,6 +32,8 @@ impl Workspace {
         view.update(cx, |view, _| {
             view.set_recording_folder(self.data_dir.join("screenshots"))
         });
+        #[cfg(target_os = "macos")]
+        crate::browser_view::trust::load(self.engine.certificate_approvals());
         let subscription = cx.subscribe_in(
             &view,
             window,
@@ -51,6 +53,12 @@ impl Workspace {
                         }
                     }
                     BrowserEvent::SendToChat(text) => this.append_to_composer(text, window, cx),
+                    BrowserEvent::Visited(url) => this.record_visit(url, cx),
+                    BrowserEvent::Titled { url, title } => this.record_title(url, title, cx),
+                    BrowserEvent::Forget(url) => this.forget_visit(url, cx),
+                    BrowserEvent::External(url) => this.ask_to_open_external(url, window, cx),
+                    #[cfg(target_os = "macos")]
+                    BrowserEvent::Certificate(ask) => this.ask_about_certificate(ask, window, cx),
                     // Only an agent's tab changes hands.
                     BrowserEvent::ControlChanged => {}
                     BrowserEvent::Refused(reason) => this.notice = Some(reason.clone().into()),
@@ -158,6 +166,7 @@ impl Workspace {
             .insert(self.terminal_dir(), url.to_owned());
         self.show_browser(window, cx);
         self.sync_browser(cx);
+        self.record_visit(url, cx);
     }
 
     /// [`Self::open_link`] for chat Markdown and terminals to call on click.
@@ -283,12 +292,13 @@ impl Workspace {
             let scope = self.local_preview_scope(cx);
             view.update(cx, |view, cx| view.set_preview_scope(scope, cx));
         }
-        let Some(target) = self.browser_target(cx) else {
-            return;
-        };
-        if view.read(cx).url() != Some(target.as_str()) {
+        let view = view.clone();
+        if let Some(target) = self.browser_target(cx)
+            && !(view.read(cx).url()).is_some_and(|url| perihelion_engine::same_page(url, &target))
+        {
             view.update(cx, |view, cx| view.navigate(target, cx));
         }
+        self.refresh_suggestions(cx);
     }
 
     /// Whether something of ours lies over the chat or the panel. A new overlay

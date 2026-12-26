@@ -157,6 +157,7 @@ impl ReviewView {
     fn section(&self) -> (String, String) {
         let id = match (&self.shown.scope, self.shown.turn) {
             (DiffScope::Commit { id, .. }, _) => format!("commit:{id}"),
+            (DiffScope::ToolCall { item, .. }, _) => format!("tool:{item}"),
             (_, Some(turn)) => format!("turn:{turn}"),
             (DiffScope::Uncommitted, _) => "uncommitted".to_string(),
             _ => "branch".to_string(),

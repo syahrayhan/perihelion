@@ -385,6 +385,9 @@ fn detail_from(
         })
         .collect();
     Ok(TrackerIssueDetail {
+        assignee_ids: (fields["assignee"]["accountId"].as_str().into_iter())
+            .map(str::to_owned)
+            .collect(),
         body: adf::to_markdown(&fields["description"]),
         body_editable: adf::editable(&fields["description"]),
         author: text(&fields["reporter"], "displayName"),
@@ -449,6 +452,19 @@ pub(super) fn change(site: &Site<'_>, key: &str, action: &TrackerAction) -> Resu
             site.call("PUT", &path, Some(&json!({ "fields": fields })))
         }
         TrackerAction::React { .. } => return Err("Jira has no reactions.".to_owned()),
+        TrackerAction::SetLabels(labels) => {
+            site.call("PUT", &path, Some(&json!({ "fields": { "labels": labels } })))
+        }
+        TrackerAction::SetAssignees(names) => {
+            let project = key.split_once('-').map_or(key, |(project, _)| project);
+            let account = match names.as_slice() {
+                [] => Value::Null,
+                [named] => json!(account_id(site, project, named)?),
+                _ => return Err("A Jira issue has one assignee at most.".to_owned()),
+            };
+            let body = json!({ "accountId": account });
+            site.call("PUT", &format!("{path}/assignee"), Some(&body))
+        }
         TrackerAction::SetState(transition) => {
             let body = json!({ "transition": { "id": transition } });
             site.call("POST", &format!("{path}/transitions"), Some(&body))
@@ -471,6 +487,7 @@ mod tests {
                 "status": { "name": "Open", "statusCategory": { "key": "new" } },
                 "project": { "key": "OPS", "projectTypeKey": "service_desk" },
                 "reporter": { "displayName": "Kim" },
+                "assignee": { "accountId": "acc-7", "displayName": "Sam" },
                 "description": { "version": 1, "type": "doc", "content": [
                     { "type": "paragraph", "content": [{ "type": "text", "text": "It jams." }] }] }
             },
@@ -488,6 +505,7 @@ mod tests {
         assert_eq!(detail.info.url, "https://acme.atlassian.net/browse/OPS-3");
         assert!(!detail.info.closed && detail.internal_notes && detail.body_editable);
         assert_eq!(detail.body, "It jams.");
+        assert_eq!(detail.assignee_ids, ["acc-7"]);
         let names: Vec<&str> = detail.states.iter().map(|s| s.name.as_str()).collect();
         assert_eq!(names, ["In progress", "Resolve", "Reject"]);
         assert_eq!(detail.comments[0].author, "Kim");

@@ -1,9 +1,13 @@
 //! Which profile the pane's page uses, and choosing another.
 
+use std::collections::HashMap;
+use std::time::Duration;
+
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, button::ButtonVariants as _, v_flex};
 use gpui_kit::{
-    AnyElement, Context, InteractiveElement as _, IntoElement as _, ParentElement as _,
-    SharedString, StatefulInteractiveElement as _, Styled as _, assets::IconName, div, px,
+    AnyElement, App, Context, Global, InteractiveElement as _, IntoElement as _,
+    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Task, Window,
+    assets::IconName, div, px,
 };
 use perihelion_engine::{AppSettings, BrowserProfile, DEFAULT_PROFILE};
 
@@ -37,8 +41,63 @@ impl Profiles {
     }
 }
 
+/// How long a cleared profile is left without a page: its store has to go first, and a page
+/// made at once keeps it, with the certificates WebKit trusted in it. 0.3 s was enough.
+const STORE_GONE: Duration = Duration::from_secs(1);
+
+/// Cleared profiles whose store is still going: no view makes a page in one.
+#[derive(Default)]
+pub(crate) struct StoresGoing(HashMap<String, Task<()>>);
+
+impl Global for StoresGoing {}
+
+/// Starts the wait after `id`'s data was deleted. Clearing a profile's cookies is to end the
+/// trust in its certificates. WebKit keeps that for as long as a page holds the profile's
+/// store, an agent's page too, so every view drops its page and none is made for a moment.
+/// The default profile's store never goes: there the trust lasts until the app quits.
+pub(crate) fn profile_cleared(id: &str, cx: &mut App) {
+    if id == DEFAULT_PROFILE {
+        return;
+    }
+    let gone = cx.spawn({
+        let id = id.to_owned();
+        async move |cx| {
+            cx.background_executor().timer(STORE_GONE).await;
+            cx.update(|cx| cx.default_global::<StoresGoing>().0.remove(&id));
+        }
+    });
+    cx.default_global::<StoresGoing>()
+        .0
+        .insert(id.to_owned(), gone);
+}
+
 impl BrowserView {
-    #[cfg(test)]
+    /// Whether this view's profile is one whose store is still going.
+    pub(super) fn store_going(&self, cx: &App) -> bool {
+        cx.try_global::<StoresGoing>()
+            .is_some_and(|going| going.0.contains_key(self.profiles.current()))
+    }
+
+    /// Drops the page of a profile being cleared, and makes an agent's anew after the wait:
+    /// its tab may not be drawn, which is when a page is otherwise made.
+    pub(super) fn stores_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.store_going(cx) {
+            self.use_profile(self.profiles.current().to_owned(), cx);
+            // The address is loaded again, which an agent's request waits for.
+            self.loading = self.agent.is_some() && self.url.is_some();
+        } else if self.agent.is_some() {
+            #[cfg(target_os = "macos")]
+            {
+                self.ensure_page(window, cx);
+                self.sync_page(cx);
+                self.sync_hidden(cx);
+            }
+            #[cfg(not(target_os = "macos"))]
+            let _ = window;
+        }
+        cx.notify();
+    }
+
     pub(crate) fn profile(&self) -> &str {
         self.profiles.current()
     }
@@ -91,11 +150,14 @@ impl BrowserView {
         {
             self.page = None;
             self.panel_guard = None;
+            self.navigation_guard = None;
             self.requested = None;
             self.find = None;
         }
         self.page_error = None;
-        self.loading = false;
+        self.failure = None;
+        // An agent that waits for its page goes on waiting for the new one.
+        self.loading = self.agent.is_some() && self.url.is_some();
         self.errors.clear();
         cx.notify();
     }
@@ -172,7 +234,7 @@ impl BrowserView {
 mod tests {
     use super::*;
     use gpui_kit::test::TestWindowExt as _;
-    use gpui_kit::{AppContext as _, TestAppContext, base::Root, size};
+    use gpui_kit::{AppContext as _, Entity, TestAppContext, WindowHandle, base::Root, size};
 
     #[gpui_kit::test]
     fn the_pane_follows_the_default_profile_and_leaves_a_removed_one(cx: &mut TestAppContext) {
@@ -207,5 +269,74 @@ mod tests {
             assert_eq!(view.read(app).profiles.current(), work);
         })
         .unwrap();
+    }
+
+    /// A window that draws no tab, as an agent's tab off screen is not drawn.
+    struct Nothing;
+
+    impl gpui_kit::Render for Nothing {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl gpui_kit::IntoElement {
+            div()
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_cleared_profile_has_no_page_in_any_view_for_a_moment(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let mut settings = AppSettings::default();
+        let work = settings.add_browser_profile("Work").unwrap();
+        settings.browser_default_profile = work.clone();
+        let open = |cx: &mut TestAppContext, settings: &AppSettings| {
+            let mut owner = None;
+            let frame = cx.open_window(size(px(700.), px(500.)), |window, app| {
+                let view = app.new(|cx| BrowserView::new(window, cx));
+                view.update(app, |view, cx| {
+                    view.for_agent();
+                    view.apply_settings(settings, cx);
+                });
+                owner = Some(view.clone());
+                Root::new(app.new(|_| Nothing), window, app)
+            });
+            (owner.unwrap(), frame)
+        };
+        let load = |cx: &mut TestAppContext,
+                    (view, frame): &(Entity<BrowserView>, WindowHandle<Root>)| {
+            cx.update_window((*frame).into(), |_, window, app| {
+                view.update(app, |view, cx| {
+                    view.agent_load("https://a.invalid/".into(), window, cx)
+                });
+            })
+            .unwrap();
+            cx.run_until_parked();
+        };
+        let held = |cx: &mut TestAppContext,
+                    (view, _): &(Entity<BrowserView>, WindowHandle<Root>)| {
+            cx.read(|app| {
+                let view = view.read(app);
+                (
+                    view.store_going(app),
+                    view.loading(),
+                    view.page_error.is_some(),
+                )
+            })
+        };
+        let old = open(cx, &settings);
+        cx.update(|app| profile_cleared(DEFAULT_PROFILE, app));
+        assert!(!held(cx, &old).0, "the default's store never goes");
+        cx.update(|app| profile_cleared(&work, app));
+        cx.run_until_parked();
+        // A tab opened during the wait waits too, and neither says it has loaded.
+        let new = open(cx, &settings);
+        for tab in [&old, &new] {
+            load(cx, tab);
+            assert_eq!(held(cx, tab), (true, true, false));
+        }
+        cx.executor().advance_clock(STORE_GONE);
+        cx.run_until_parked();
+        // The page is asked for without the tab being drawn; a test window can give none.
+        for tab in [&old, &new] {
+            let (going, _, tried) = held(cx, tab);
+            assert!(!going && tried);
+        }
     }
 }

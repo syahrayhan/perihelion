@@ -36,6 +36,10 @@ pub enum Error {
     #[error("unexpected git output: {0}")]
     Parse(String),
 
+    /// A git step that was not taken, or did not go through, in words for the user.
+    #[error("{0}")]
+    Refused(String),
+
     /// `commit_all` found nothing to commit.
     #[error("nothing to commit")]
     NothingToCommit,

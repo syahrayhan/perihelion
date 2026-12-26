@@ -187,7 +187,7 @@ impl PrView {
         Some(button.outline().into_any_element())
     }
 
-    /// On the page, another branch's pull request can be checked out into the worktree.
+    /// On the page, another branch's pull request can be checked out, here or in a worktree.
     pub(super) fn render_checkout(
         &self,
         detail: &PrDetail,
@@ -197,24 +197,66 @@ impl PrView {
             return None;
         }
         let number = detail.info.number;
-        let repository = detail.repository.clone();
+        let owner = cx.entity();
         Some(
-            Button::new("pr-checkout")
-                .outline()
-                .xsmall()
-                .icon(IconName::Download)
-                .accessibility_label("Check out this pull request")
-                .tooltip("Check out this pull request in the worktree")
-                .loading(self.checking_out == Some(number))
-                .disabled(self.busy(cx))
-                .when(!self.compact(), |this| this.label("Check out"))
-                .on_click(
-                    cx.listener(move |this, _, _, cx| {
-                        this.checkout(repository.clone(), number, cx)
-                    }),
+            Popover::new("pr-checkout-menu")
+                .anchor(gpui_kit::Anchor::TopRight)
+                .open(self.reading.checkout_open)
+                .on_open_change(cx.listener(|this, open: &bool, _, cx| {
+                    this.reading.checkout_open = *open;
+                    cx.notify();
+                }))
+                .trigger(
+                    Button::new("pr-checkout")
+                        .outline()
+                        .xsmall()
+                        .icon(IconName::Download)
+                        .accessibility_label("Check out this pull request")
+                        .tooltip("Check out this pull request")
+                        .loading(self.checking_out == Some(number))
+                        .disabled(self.busy(cx))
+                        .when(!self.compact(), |this| this.label("Check out")),
                 )
+                .content(move |_, _, cx| owner.update(cx, |this, cx| this.checkout_menu(cx)))
                 .into_any_element(),
         )
+    }
+
+    fn checkout_menu(&self, cx: &mut Context<Self>) -> AnyElement {
+        let Load::Ready(detail) = &self.detail else {
+            return div().into_any_element();
+        };
+        let repository = detail.repository.clone();
+        let number = detail.info.number;
+        let own = (detail.info.title.clone(), detail.info.url.clone());
+        let row = |id, label, note, icon, own: Option<(String, String)>, cx: &mut Context<Self>| {
+            let repository = repository.clone();
+            Row::new(id, label, icon)
+                .note(note)
+                .render(cx, move |this, _, cx| {
+                    this.reading.checkout_open = false;
+                    this.checkout(repository.clone(), number, own.clone(), cx)
+                })
+        };
+        v_flex()
+            .w(px(300.))
+            .child(row(
+                "pr-checkout-worktree",
+                "In a separate worktree",
+                "Its own folder and thread. Nothing you have open moves.",
+                IconName::GitBranch,
+                Some(own),
+                cx,
+            ))
+            .child(row(
+                "pr-checkout-here",
+                "In this repository",
+                "Switches the branch you are working in.",
+                IconName::Folder,
+                None,
+                cx,
+            ))
+            .into_any_element()
     }
 
     pub(super) fn render_approve(
@@ -314,18 +356,25 @@ impl PrView {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let control = primary_control(detail);
-        let armed_badge = detail
-            .auto_merge
+        let armed = detail
+            .merge_queue
+            .map(|entry| (entry.label(), "Queued"))
+            .or_else(|| {
+                detail.auto_merge.map(|method| {
+                    let label = format!("Auto-merge ({})", method_label(method).to_lowercase());
+                    (label, "Auto")
+                })
+            });
+        let armed_badge = armed
             .filter(|_| matches!(detail.state, PrState::Open | PrState::Draft))
-            .map(|method| {
-                let label = format!("Auto-merge ({})", method_label(method).to_lowercase());
+            .map(|(label, short)| {
                 let tip = format!(
                     "{label}: the host will merge this on its own once its requirements \
                              are met"
                 );
                 badge(
                     IconName::GitMerge,
-                    if self.compact() { "Auto" } else { &label },
+                    if self.compact() { short } else { &label },
                     cx.theme().magenta,
                     cx,
                 )
@@ -705,6 +754,23 @@ impl PrView {
                 cx,
             ));
         }
+        if let Some(allowed) = detail.maintainer_edits {
+            let mut row = Row::new(
+                "pr-menu-maintainer-edits",
+                "Allow edits from maintainers",
+                IconName::UserPlus,
+            )
+            .note(
+                "Maintainers can push to this branch. If your fork has workflows, this can also \
+                 give access to its secrets.",
+            )
+            .disabled(self.busy(cx));
+            row.checked = allowed;
+            rows.push(row.render(cx, move |this, _, cx| {
+                this.close_menu(cx);
+                this.run(PrAction::MaintainerEdits(!allowed), cx);
+            }));
+        }
         let method = self.merge_method(&detail);
         if let Some(method) = method.filter(|_| open && detail.can_write) {
             let head = self.head(&detail);
@@ -725,7 +791,18 @@ impl PrView {
                     cx,
                 ));
             }
-            if detail.auto_merge.is_some() {
+            if detail.merge_queue.is_some() {
+                rows.push(self.confirm_row(
+                    Row::new(
+                        "pr-menu-dequeue",
+                        "Remove from queue",
+                        IconName::CircleSlash,
+                    ),
+                    "Confirm remove?",
+                    PrAction::Dequeue,
+                    cx,
+                ));
+            } else if detail.auto_merge.is_some() {
                 rows.push(self.confirm_row(
                     Row::new(
                         "pr-menu-auto-off",

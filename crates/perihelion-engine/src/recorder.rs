@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 use crate::diagnostics::{Operation, Outcome, Stopwatch};
 use crate::engine::Engine;
 use crate::questions::{AnswerFiles, QuestionRecord, QuestionState};
-use crate::turn::TurnPlan;
+use crate::turn::{TurnPlan, Unsent};
 
 mod subagents;
 
@@ -134,6 +134,8 @@ pub struct TurnRecorder {
     tracked: Vec<Tracked>,
     current_message: Option<usize>,
     dispatched_native: Option<String>,
+    /// The user's message of the turn; none for a subagent.
+    prompt_item: Option<ItemId>,
     current_thought: Option<usize>,
     plan_index: Option<usize>,
     tools: HashMap<String, usize>,
@@ -181,7 +183,7 @@ impl TurnRecorder {
             .map(|item| item.created_at)
             .max()
             .unwrap_or_else(now_ms);
-        Self::start(
+        let mut recorder = Self::start(
             engine,
             plan.thread_id.clone(),
             plan.run.clone(),
@@ -189,7 +191,9 @@ impl TurnRecorder {
             plan.handoff.as_ref().map(|h| h.id.clone()),
             workdir,
             last_stamp,
-        )
+        );
+        recorder.prompt_item = Some(plan.user_item.id.clone());
+        recorder
     }
 
     fn start(
@@ -217,6 +221,7 @@ impl TurnRecorder {
             tracked: Vec::new(),
             current_message: None,
             dispatched_native: None,
+            prompt_item: None,
             current_thought: None,
             plan_index: None,
             tools: HashMap::new(),
@@ -1174,12 +1179,38 @@ impl TurnRecorder {
         {
             log::warn!("could not finish run {}: {error}", self.run.id);
         }
+        if self.dispatched_native.is_none() && status != RunStatus::Completed {
+            self.note_unsent(status);
+        }
         if status != RunStatus::Interrupted {
             self.engine.forget_recoveries(&self.run.thread_id);
         }
         self.run.status = status;
         self.pending.clear();
         self.finished = true;
+    }
+
+    /// Writes on the user's message that the agent never got it.
+    fn note_unsent(&self, status: RunStatus) {
+        let Some(id) = &self.prompt_item else { return };
+        let why = if status == RunStatus::Interrupted {
+            Unsent::Cancelled
+        } else {
+            Unsent::NotSent
+        };
+        let store = &self.engine.inner.store;
+        let noted = store.get_item(id).and_then(|item| {
+            let Some(item) = item else { return Ok(()) };
+            let mut detail = item.detail.unwrap_or_else(|| serde_json::json!({}));
+            detail[crate::turn::DELIVERY_DETAIL_KEY] = serde_json::json!(why);
+            store.update_item_detail(id, Some(&detail))
+        });
+        if let Err(error) = noted {
+            log::warn!(
+                "could not note an unsent message of run {}: {error}",
+                self.run.id
+            );
+        }
     }
 
     // ---- helpers ----------------------------------------------------------------

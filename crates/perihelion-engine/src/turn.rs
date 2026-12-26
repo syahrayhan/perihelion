@@ -22,6 +22,57 @@ use crate::fresh_session::is_new_session;
 use crate::memory::UsedMemory;
 use crate::recorder::TurnRecorder;
 
+/// Key of a user message's detail that says it was sent with Steer.
+const STEER_DETAIL_KEY: &str = "steer";
+/// Key of a user message's detail that says it never reached the agent.
+pub(crate) const DELIVERY_DETAIL_KEY: &str = "delivery";
+
+/// Key of a user message's detail that names the scheduled task that sent it.
+const AUTOMATION_DETAIL_KEY: &str = "automation";
+
+/// The scheduled task a message came from, as it was called then.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Automation {
+    pub id: String,
+    pub title: String,
+}
+
+/// The scheduled task that sent `item`, when one did.
+pub fn automation_of(item: &Item) -> Option<Automation> {
+    serde_json::from_value(item.detail.as_ref()?.get(AUTOMATION_DETAIL_KEY)?.clone()).ok()
+}
+
+/// How a message came to steer the running turn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Steer {
+    /// Written in the composer and sent with Steer.
+    Composer,
+    /// Queued first, then sent into the running turn.
+    Queued,
+}
+
+/// Why a message never reached the agent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Unsent {
+    /// The turn could not start.
+    NotSent,
+    /// The user stopped the turn before the message was sent.
+    Cancelled,
+}
+
+/// What became of a user's message: whether it steered, and whether it is
+/// known never to have been sent. ACP has no read receipt, so nothing says
+/// whether the agent read one that was sent.
+pub fn delivery_of(item: &Item) -> (Option<Steer>, Option<Unsent>) {
+    let field = |key| item.detail.as_ref()?.get(key).cloned();
+    (
+        field(STEER_DETAIL_KEY).and_then(|v| serde_json::from_value(v).ok()),
+        field(DELIVERY_DETAIL_KEY).and_then(|v| serde_json::from_value(v).ok()),
+    )
+}
+
 /// Explicit metadata for the current user message, separate from its text.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct UserMessageContext {
@@ -35,11 +86,28 @@ pub struct UserMessageContext {
     asked: Option<String>,
     carries_on: bool,
     idle_compaction: Option<crate::IdleCompaction>,
+    steer: Option<Steer>,
+    automation: Option<Automation>,
 }
 
 impl UserMessageContext {
     pub fn with_reply_to(mut self, source: ReplyContext) -> Self {
         self.reply_to = Some(source);
+        self
+    }
+
+    /// The message was sent with Steer, which stopped the running turn for it.
+    pub fn steering(mut self, how: Steer) -> Self {
+        self.steer = Some(how);
+        self
+    }
+
+    /// The message is the prompt of a scheduled task.
+    pub(crate) fn sent_by_task(mut self, id: &str, title: &str) -> Self {
+        self.automation = Some(Automation {
+            id: id.to_owned(),
+            title: title.to_owned(),
+        });
         self
     }
 
@@ -125,6 +193,12 @@ impl UserMessageContext {
         }
         if let Some(why) = self.idle_compaction {
             detail.insert(crate::IDLE_COMPACTION_DETAIL_KEY.into(), json!(why));
+        }
+        if let Some(how) = self.steer {
+            detail.insert(STEER_DETAIL_KEY.into(), json!(how));
+        }
+        if let Some(task) = self.automation {
+            detail.insert(AUTOMATION_DETAIL_KEY.into(), json!(task));
         }
         (!detail.is_empty()).then_some(serde_json::Value::Object(detail))
     }

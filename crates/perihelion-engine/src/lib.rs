@@ -44,6 +44,8 @@ mod auto_pull;
 mod background;
 mod bridge;
 mod browser;
+mod browser_certificates;
+mod browser_history;
 mod browser_import;
 mod browser_profiles;
 mod chat_tools;
@@ -113,6 +115,7 @@ mod pages;
 pub mod palette_search;
 mod permission_modes;
 mod permission_rules;
+mod pr_checkouts;
 mod pr_drafts;
 mod pr_prefs;
 mod pr_prompts;
@@ -283,10 +286,15 @@ pub use announce::{Activity, Announcer, Heard, ScreenReaderAnnouncements, TurnSt
 pub use auto_pull::Checkout;
 pub use background::{Background, HostPower, host_power};
 pub use browser::{
-    BROWSER_ZOOM_LEVELS, BrowserViewport, RESPONSIVE_VIEWPORT, VIEWPORT_MIN_SIDE, VIEWPORT_PRESETS,
-    ViewportPreset, address_or_search, drag_viewport, fit_viewport, is_search_template,
-    link_opens_in_app, resize_viewport, step_zoom,
+    BROWSER_ZOOM_LEVELS, BrowserViewport, PageFailure, RESPONSIVE_VIEWPORT, VIEWPORT_MIN_SIDE,
+    VIEWPORT_PRESETS, ViewportPreset, address_or_search, drag_viewport, external_scheme,
+    fit_viewport, is_search_template, link_opens_in_app, page_failure, resize_viewport, step_zoom,
 };
+pub use browser_certificates::{
+    CertificateApproval, CertificateApprovals, CertificateDetails, CertificateFault,
+    certificate_details, certificate_origin,
+};
+pub use browser_history::HistoryEntry;
 pub use browser_import::{
     ImportEngine, ImportSource, ImportedCookie, ImportedCookies, SourceProfile,
     browser_keychain_secret, import_sources, read_browser_cookies,
@@ -333,7 +341,7 @@ pub use engine::{AgentChoice, Engine, StorageStats, disabled_message};
 pub use error::{Error, Result};
 pub use fallback_model::used_up_window;
 pub use file_copy::copy_file_over;
-pub use file_link::{FileLink, is_web_link, parse_file_link};
+pub use file_link::{FileLink, is_web_link, mail_address, parse_file_link};
 pub use fork::MergeBack;
 pub use fresh_session::is_new_session;
 pub use history_import::{
@@ -498,7 +506,9 @@ pub use tour::tour_prompt;
 pub use triage::{
     TRIAGE_AGENTS, TRIAGE_PLAYBOOK_NAME, TriageAgent, triage_prompt, write_terminal_playbook,
 };
-pub use turn::{TurnPlan, UserMessageContext};
+pub use turn::{
+    Automation, Steer, TurnPlan, Unsent, UserMessageContext, automation_of, delivery_of,
+};
 pub use turn_changes::RepoTurnChanges;
 pub use watch::{WATCH_FAILURE_LIMIT, WATCH_WAKE_LIMIT, WatchWake};
 pub use window_state::{SavedWindow, clamp_zoom_steps, zoom_factor};

@@ -304,6 +304,9 @@ impl DraftAttachmentPreviews {
     }
 }
 
+/// Past this many files, a sent message shows one fewer and folds the rest.
+const FILES_FOLD_AT: usize = 4;
+
 impl Workspace {
     /// Closes the picture viewer once it is shut or its pictures are gone.
     fn sync_media_viewer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -555,7 +558,25 @@ impl Workspace {
                 .into_any_element()
             });
         };
-        let row = row.children(saved.entries.into_iter().enumerate().map(|(ix, entry)| {
+        // Past four files a message shows three and folds the rest, as in T3 Code;
+        // pictures and snapshots always show.
+        let is_file = |entry: &SentAttachment| {
+            entry.captured.is_none()
+                && (entry.locator.as_ref())
+                    .is_none_or(|at| image_format(Path::new(&at.relative_path)).is_none())
+        };
+        let files = saved.entries.iter().filter(|entry| is_file(entry)).count();
+        let all = self.unfolded_files.contains(&item.id);
+        let mut shown_files = 0;
+        let entries = saved
+            .entries
+            .into_iter()
+            .enumerate()
+            .filter(move |(_, entry)| {
+                shown_files += usize::from(is_file(entry));
+                all || files <= FILES_FOLD_AT || !is_file(entry) || shown_files < FILES_FOLD_AT
+            });
+        let row = row.children(entries.map(|(ix, entry)| {
             let name = safe_label(&entry.name);
             let name = entry.captured.as_ref().map_or(name, |from| {
                 captured_label(&from.app_name, &from.window_title)
@@ -631,17 +652,36 @@ impl Workspace {
                 }))
                 .into_any_element()
         }));
+        let folds = (files > FILES_FOLD_AT).then(|| {
+            let id = item.id.clone();
+            Button::new(SharedString::from(format!("sent-files-toggle-{id}")))
+                .ghost()
+                .xsmall()
+                .label(if all {
+                    "Show less".to_string()
+                } else {
+                    format!("Show {} more", files - (FILES_FOLD_AT - 1))
+                })
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if !this.unfolded_files.remove(&id) {
+                        this.unfolded_files.insert(id.clone());
+                    }
+                    this.remeasure(&id);
+                    cx.notify();
+                }))
+        });
         Some(
-            row.when(saved.more > 0, |row| {
-                row.child(
-                    div()
-                        .px_2()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(format!("{} more · Preview unavailable", saved.more)),
-                )
-            })
-            .into_any_element(),
+            row.children(folds)
+                .when(saved.more > 0, |row| {
+                    row.child(
+                        div()
+                            .px_2()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(format!("{} more · Preview unavailable", saved.more)),
+                    )
+                })
+                .into_any_element(),
         )
     }
 

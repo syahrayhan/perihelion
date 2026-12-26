@@ -222,7 +222,11 @@ impl Workspace {
                 )
             })
             .when(!prompt.is_empty(), |this| {
-                this.child(self.found_text(item, prompt, 0, &mut 0, cx))
+                let body = self.found_text(item, prompt, 0, &mut 0, cx);
+                this.child(match perihelion_engine::automation_of(item) {
+                    Some(task) => self.automation_message(item, &task, body, cx),
+                    None => self.folding(item, prompt, body, cx),
+                })
             })
             .children(review_comments::sent_comments(&item.id, comments, cx))
             .children(self.render_sent_attachments(item, open, cx))
@@ -255,6 +259,7 @@ impl Workspace {
             .w_full()
             .items_end()
             .gap_1()
+            .children(delivery_marker::delivery_marker(item, cx))
             .child(bubble)
             .when(!roomy || pill.is_some() || retry.is_some(), |this| {
                 this.child(
@@ -359,6 +364,8 @@ impl Workspace {
             &item.text
         };
         let text = SharedString::from(text.to_owned());
+        let image = self.render_assistant_image(item, open, window, cx);
+        let empty = !streaming && image.is_none() && text.trim().is_empty();
         let group = element_id("reply");
         v_flex()
             .id(group.clone())
@@ -368,7 +375,16 @@ impl Workspace {
             .px_1()
             .text_sm()
             .line_height(relative(1.6))
-            .children(self.render_assistant_image(item, open, window, cx))
+            .children(image)
+            .when(empty, |this| {
+                this.child(
+                    div()
+                        .id(element_id("empty-reply"))
+                        .test_support()
+                        .text_color(cx.theme().muted_foreground)
+                        .child("(empty response)"),
+                )
+            })
             .when(!text.is_empty(), |this| {
                 // Large replacements parse after the first layout. Keep
                 // their placeholder height provisional so a cold message
@@ -473,7 +489,7 @@ impl Workspace {
                     .and_then(|detail| detail.get("path"))
                     .and_then(|path| path.as_str())
                     .unwrap_or(&item.text);
-                TraceLine {
+                let line = TraceLine {
                     icon: IconName::SquarePen,
                     verb: match item.status {
                         ItemStatus::Completed => "Edited",
@@ -482,9 +498,10 @@ impl Workspace {
                     },
                     subject: Some(path.to_owned().into()),
                     failed,
-                }
-                .plain(cx)
+                };
+                self.render_edit_step(line, item, cx)
             }
+            _ if let Some(row) = self.read_chat_row(item, cx) => row,
             _ => {
                 let line = TraceLine {
                     icon: tool_icon(title),

@@ -704,6 +704,7 @@ mod tests {
         let queued = super::super::queue::QueuedPrompt {
             fresh: false,
             agent: None,
+            steer: None,
             id: 1,
             thread_id: "a".into(),
             draft,

@@ -119,7 +119,12 @@ impl BrowserView {
             PageKey::ZoomIn => self.set_zoom(step_zoom(self.zoom, true), cx),
             PageKey::ZoomOut => self.set_zoom(step_zoom(self.zoom, false), cx),
             PageKey::ResetZoom => self.set_zoom(100, cx),
-            PageKey::Reload => self.reload(cx),
+            PageKey::Reload => {
+                // A page can post this without a key press: it does not undo a "no".
+                let declined = self.declined;
+                self.reload(cx);
+                self.declined = declined;
+            }
             PageKey::Address => {
                 self.pending_focus_address = true;
                 cx.notify();
