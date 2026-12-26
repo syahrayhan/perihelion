@@ -8,6 +8,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- The browser pane's empty tab lists recently used addresses and the chat's running local servers.
+- A page that does not load says why, with Details and Reload.
+- An untrusted certificate can be trusted and remembered per browser profile.
+- A page in the browser pane asks before it opens another app.
+- Hard reload in the browser pane's More menu.
+- Mail links offer Copy email address.
+- The update button shows the notes of the newer release.
 - `perihelion thread` gains `configure`, `unsettle`, `send --fresh`, answering a waiting question, `--option` and `--worktree BASE`. Unknown commands print the usage instead of opening the app.
 - `perihelion triage`, `perihelion doctor --dry-run` and `perihelion trace summary --since`.
 - `perihelion policy check`, `show`, `settings`, `sign` and `templates`. A managed policy can come from a macOS device profile, or be hosted on the web and signed.
