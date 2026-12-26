@@ -5995,6 +5995,7 @@ dependencies = [
  "async-channel",
  "libc",
  "log",
+ "markdown",
  "perihelion-core",
  "semver",
  "serde",

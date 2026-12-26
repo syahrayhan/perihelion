@@ -742,6 +742,8 @@ impl Forge for TanStack {
             commits,
             commits_truncated,
             auto_merge: auto,
+            merge_queue: None,
+            maintainer_edits: None,
             can_auto_merge: state == PrState::Open,
             merge_methods: match may_merge {
                 true => vec![MergeMethod::Merge, MergeMethod::Squash],
@@ -1131,6 +1133,9 @@ impl Forge for TanStack {
             IssueAction::Reopen => api.write("PATCH", &path, Some(json!({ "state": "open" }))),
             IssueAction::React { .. } => Err(unsupported(
                 "TanStack Source reactions are not written here.",
+            )),
+            IssueAction::SetLabels(_) | IssueAction::SetAssignees(_) => Err(unsupported(
+                "Perihelion sets no labels or assignees on TanStack Source.",
             )),
         }
     }

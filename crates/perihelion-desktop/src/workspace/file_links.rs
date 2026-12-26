@@ -109,7 +109,11 @@ impl Workspace {
             rows.push(act("Open in system browser", |this, url, window, cx| {
                 this.open_web_link(url, true, window, cx)
             }));
-            rows.push(copy("Copy link", url.to_owned()));
+            // A mail link is copied as the address it names, as T3 Code does.
+            rows.push(match perihelion_engine::mail_address(url) {
+                Some(address) => copy("Copy email address", address),
+                None => copy("Copy link", url.to_owned()),
+            });
             return rows;
         }
         let Some((path, _)) = self.file_of_link(url) else {
@@ -233,6 +237,10 @@ mod tests {
                         .into_iter()
                         .chain(["Open in system browser", "Copy link"])
                         .collect::<Vec<_>>()
+                );
+                assert_eq!(
+                    rows("mailto:a@example.com").last().map(String::as_str),
+                    Some("Copy email address")
                 );
                 assert_eq!(
                     rows("a.txt:2"),

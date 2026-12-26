@@ -36,7 +36,7 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div,
     prelude::FluentBuilder as _, px,
 };
-use perihelion_core::ProjectId;
+use perihelion_core::{ProjectId, ThreadId};
 use perihelion_engine::{
     Engine, IssueListFilter, PageSource, PrEntry, PrGroup, PrListFilter, PrListSort,
     SavedIssueView, SavedPrView, Viewers, choose_merge_method, group_prs, partial_matches,
@@ -92,6 +92,7 @@ impl PageKind {
 pub enum PageEvent {
     /// A pull request was checked out into `folder`.
     CheckedOut(PathBuf),
+    OpenThread(ThreadId),
     /// Text for the composer of a chat of `project`, working in `folder`. Never sent.
     AddToChat {
         project: ProjectId,
@@ -1122,6 +1123,7 @@ impl ListPage {
         let project = source.project.clone();
         match event.clone() {
             PrViewEvent::CheckedOut(_) => cx.emit(PageEvent::CheckedOut(source.folder)),
+            PrViewEvent::OpenThread(thread) => cx.emit(PageEvent::OpenThread(thread)),
             PrViewEvent::AddToChat(text) => cx.emit(PageEvent::AddToChat {
                 project,
                 folder: source.folder,

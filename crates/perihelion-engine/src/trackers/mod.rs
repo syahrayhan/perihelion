@@ -142,6 +142,8 @@ pub struct TrackerState {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TrackerIssueDetail {
     pub info: TrackerIssue,
+    /// The ids of `info.facts.assignees`, in their order: names can repeat.
+    pub assignee_ids: Vec<String>,
     /// Markdown.
     pub body: String,
     /// False when saving the Markdown would drop part of what Jira holds.
@@ -176,6 +178,10 @@ pub enum TrackerAction {
     },
     /// The id of a [`TrackerState`].
     SetState(String),
+    /// The labels the issue has from now on, by name.
+    SetLabels(Vec<String>),
+    /// Whom it is assigned to from now on, by name; at most one.
+    SetAssignees(Vec<String>),
     /// On the issue, or on its comment of this id (Linear).
     React {
         comment: Option<String>,

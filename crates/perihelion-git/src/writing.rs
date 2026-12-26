@@ -407,7 +407,7 @@ fn has_ref(dir: &Path, pattern: &str) -> Result<bool> {
         .is_empty())
 }
 
-fn taken(dir: &Path, name: &str) -> Result<bool> {
+pub(crate) fn taken(dir: &Path, name: &str) -> Result<bool> {
     Ok(has_ref(dir, &format!("refs/heads/{name}"))?
         || has_ref(dir, &format!("refs/remotes/*/{name}"))?)
 }

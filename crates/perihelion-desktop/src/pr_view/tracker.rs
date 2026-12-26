@@ -2,6 +2,9 @@
 //! issue with commenting, editing and moving it. What a tracker returns is written by
 //! other people.
 
+use std::rc::Rc;
+use std::sync::Arc;
+
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Sizable as _, StyledExt as _,
@@ -19,8 +22,9 @@ use gpui_kit::{
 };
 use perihelion_core::ProjectId;
 use perihelion_engine::{TrackerAction, TrackerIssueDetail};
-use perihelion_git::Reaction;
+use perihelion_git::{Person, Reaction};
 
+use super::issue_pickers::{Field, IssueField, named};
 use super::reactions::reaction_bar;
 use super::{PrView, PrViewEvent};
 use crate::motion::Button;
@@ -263,8 +267,17 @@ impl PrView {
         match detail {
             Ok(detail) => pane.detail = Some(detail),
             Err(error) => {
-                // What was read before the edit is not what the next one starts from.
-                if done && matches!(action, Some(TrackerAction::Edit { .. })) {
+                // What was read before is not what the next edit starts from, and a
+                // pick sends the whole set: from the old one it undoes the last.
+                let replaces = matches!(
+                    action,
+                    Some(
+                        TrackerAction::Edit { .. }
+                            | TrackerAction::SetLabels(_)
+                            | TrackerAction::SetAssignees(_)
+                    )
+                );
+                if done && replaces {
                     pane.detail = None;
                 }
                 pane.error = Some(error.into());
@@ -371,6 +384,53 @@ impl PrView {
                 detail.author
             )))
             .child(actions);
+        let account = self.shown_tracker_pane()?.account.clone();
+        let of = SharedString::from(format!("{account}/{}", info.key));
+        let held = [
+            (
+                Field::Labels,
+                info.labels.iter().map(|label| named(label)).collect(),
+            ),
+            (
+                Field::Assignees,
+                (detail.assignee_ids.iter().zip(&info.facts.assignees))
+                    .map(|(id, name)| Person {
+                        id: id.clone(),
+                        name: name.clone(),
+                    })
+                    .collect(),
+            ),
+        ];
+        for (field, held) in held {
+            let (engine, account) = (self.engine.clone(), account.clone());
+            // A team's or project's key leads each of its issues' keys.
+            let scope = info
+                .key
+                .split_once('-')
+                .map_or("", |(scope, _)| scope)
+                .to_owned();
+            let row = IssueField {
+                field,
+                of: of.clone(),
+                held,
+                allowed: true,
+                single: field == Field::Assignees,
+                busy,
+                choices: Arc::new(move || {
+                    engine
+                        .tracker_choices(&account, &scope)
+                        .map_err(|error| error.to_string())
+                }),
+                apply: Rc::new(move |this, next, cx| {
+                    let action = match field {
+                        Field::Labels => TrackerAction::SetLabels(next),
+                        Field::Assignees => TrackerAction::SetAssignees(next),
+                    };
+                    this.change_tracker_issue(Some(action), cx);
+                }),
+            };
+            column = column.child(self.render_issue_field(row, cx));
+        }
         for (ix, (title, url)) in detail.linked_prs.iter().enumerate() {
             let url = url.clone();
             column = column.child(
@@ -671,6 +731,7 @@ mod tests {
                 };
                 view.shown_tracker_pane().unwrap().detail = Some(TrackerIssueDetail {
                     info,
+                    assignee_ids: Vec::new(),
                     body: "It jams.".into(),
                     body_editable: true,
                     author: "Kim".into(),
@@ -724,6 +785,7 @@ mod tests {
         };
         TrackerIssueDetail {
             info,
+            assignee_ids: Vec::new(),
             body: body.into(),
             body_editable: true,
             author: "Kim".into(),
@@ -761,6 +823,22 @@ mod tests {
                         .as_ref()
                         .is_none_or(|editing| editing.was_body != "old")
                 );
+            });
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn a_pick_never_starts_from_the_set_before_the_last(cx: &mut TestAppContext) {
+        let (view, window, _data) = open(cx);
+        cx.update_window(window.into(), |_, window, app| {
+            view.update(app, |view, cx| {
+                view.show_tracker_issue("a".into(), "OPS-3".into(), window, cx);
+                view.shown_tracker_pane().unwrap().detail = Some(read("old"));
+                let of = view.shown_tracker_pane().unwrap().comment.entity_id();
+                let pick = TrackerAction::SetLabels(vec!["new".into()]);
+                view.tracker_answered(of, Some(pick), Ok(()), Err("offline".into()), cx);
+                assert!(view.shown_tracker_pane().unwrap().detail.is_none());
             });
         })
         .unwrap();

@@ -732,7 +732,7 @@ fn read(dir: &Path, repo: &RepoId, detail: &PrDetail, args: &Args<'_>) -> Result
         "headBranch": detail.info.head_branch, "baseBranch": detail.info.base_branch,
         "headSha": detail.info.head_sha,
         "mergeability": format!("{:?}", detail.mergeable).to_lowercase(),
-        "autoMergeEnabled": detail.auto_merge.is_some(),
+        "autoMergeEnabled": detail.auto_merge.is_some() || detail.merge_queue.is_some(),
         "checks": {"passed": count(CheckStatus::Success), "pending": count(CheckStatus::Pending), "failed": failed},
     });
     let include = args.list("include");

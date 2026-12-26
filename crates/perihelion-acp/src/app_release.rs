@@ -4,6 +4,10 @@
 //! updates, so the user downloads from the release page. Install in place once
 //! releases are signed and can be verified here.
 
+use std::panic::{AssertUnwindSafe, catch_unwind};
+
+use markdown::ParseOptions;
+use markdown::mdast::Node;
 use semver::Version;
 
 use crate::provider_release::fetch_https;
@@ -14,6 +18,48 @@ pub struct AppRelease {
     pub version: Version,
     /// Its page, built from the repository and the tag, not taken from the answer.
     pub url: String,
+    /// What it says changed, as Markdown that loads nothing; empty when it says nothing.
+    pub notes: String,
+}
+
+/// Characters kept of one release's notes.
+const NOTES_LIMIT: usize = 6_000;
+
+/// A release's text for drawing: not without end, and without its comments. Raw HTML stays as
+/// written, and pictures too: the view reads no HTML and fetches no picture.
+fn plain_notes(body: &str) -> String {
+    let body = body.replace('\r', "");
+    let body = body.trim();
+    let mut text = match body.char_indices().nth(NOTES_LIMIT) {
+        Some((end, _)) => format!("{}…", &body[..end]),
+        None => body.to_owned(),
+    };
+    // Comments are not for the reader. Where one stands takes a parser: code may show one.
+    if text.contains("<!--") {
+        // The parser has panicked on odd input before; such notes keep their comments.
+        let tree = catch_unwind(AssertUnwindSafe(|| {
+            markdown::to_mdast(&text, &ParseOptions::gfm()).ok()
+        }));
+        if let Ok(Some(tree)) = tree {
+            let mut comments = Vec::new();
+            let mut left = vec![&tree];
+            while let Some(node) = left.pop() {
+                if let Node::Html(html) = node
+                    && html.value.starts_with("<!--")
+                    && html.value.ends_with("-->")
+                    && let Some(position) = &html.position
+                {
+                    comments.push(position.start.offset..position.end.offset);
+                }
+                left.extend(node.children().into_iter().flatten());
+            }
+            comments.sort_unstable_by_key(|comment| comment.start);
+            for comment in comments.into_iter().rev() {
+                text.replace_range(comment, "");
+            }
+        }
+    }
+    text.trim().to_owned()
 }
 
 /// Room for a hundred releases with their files.
@@ -77,12 +123,20 @@ fn newest(
                 && has_file
                 && on_track
                 && version.cmp_precedence(current).is_gt())
-            .then(|| AppRelease {
-                url: format!("{repository}/releases/tag/{tag}"),
-                version,
-            })
+            .then_some((version, tag, release))
         })
-        .max_by(|a, b| a.version.cmp_precedence(&b.version));
+        .max_by(|(a, ..), (b, ..)| a.cmp_precedence(b))
+        // Only the release that is shown is read.
+        .map(|(version, tag, release)| AppRelease {
+            url: format!("{repository}/releases/tag/{tag}"),
+            version,
+            notes: plain_notes(
+                release
+                    .get("body")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or_default(),
+            ),
+        });
     Some(found)
 }
 
@@ -110,10 +164,43 @@ mod tests {
     use super::*;
 
     #[test]
+    fn release_notes_stay_short_and_lose_only_their_comments() {
+        let kept = "## New\nSee <https://a.example/x> and `Vec<String>`, `vec![1]`.\n\n\
+                    ```\n<!-- not a comment -->\n```\n\n![shot](https://a.example/s.png)";
+        assert_eq!(plain_notes(kept), kept);
+        assert_eq!(plain_notes("<!-- made by a tool -->\r\nFixes"), "Fixes");
+        assert_eq!(
+            plain_notes(&"é".repeat(9_000)).chars().count(),
+            NOTES_LIMIT + 1
+        );
+        assert_eq!(plain_notes("  \n"), "");
+    }
+
+    #[test]
+    fn many_releases_with_nested_pictures_are_read_quickly() {
+        let body = format!("{}a](b){}", "![".repeat(900), "](c)".repeat(899));
+        let releases: Vec<_> = (1..=20)
+            .map(|minor| {
+                serde_json::json!({
+                    "assets": [{"name": "Perihelion.dmg"}],
+                    "tag_name": format!("v1.{minor}.0"),
+                    "body": body,
+                })
+            })
+            .collect();
+        let answer = serde_json::to_vec(&releases).unwrap();
+        let started = std::time::Instant::now();
+        let current = "1.0.0".parse().unwrap();
+        let found = newest("https://github.com/o/r", &answer, &current, false, ".dmg");
+        assert_eq!(found.unwrap().unwrap().notes, body);
+        assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
+    }
+
+    #[test]
     fn versions_are_compared_by_semver_within_a_track() {
         let answer = br#"[
             {"assets":[{"name":"Perihelion.dmg"}],"tag_name":"v0.9.0"},
-            {"assets":[{"name":"Perihelion.dmg"}],"tag_name":"v0.10.0","html_url":"https://elsewhere.example"},
+            {"assets":[{"name":"Perihelion.dmg"}],"tag_name":"v0.10.0","html_url":"https://elsewhere.example","body":"Fixes"},
             {"assets":[{"name":"Perihelion.dmg"}],"tag_name":"v0.11.0","draft":true},
             {"assets":[{"name":"Perihelion.dmg"}],"tag_name":"v0.12.0","prerelease":true},
             {"assets":[{"name":"Perihelion.dmg"}],"tag_name":"v0.13.0-nightly.20260102.1","prerelease":true},
@@ -130,6 +217,7 @@ mod tests {
         let stable = at("0.1.0", false).expect("newer");
         assert_eq!(stable.version.to_string(), "0.10.0");
         assert_eq!(stable.url, "https://github.com/o/r/releases/tag/v0.10.0");
+        assert_eq!(stable.notes, "Fixes");
         assert_eq!(at("0.10.0", false), None);
         assert_eq!(
             at("0.1.0", true).expect("nightly").version.to_string(),
