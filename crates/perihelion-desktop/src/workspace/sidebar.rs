@@ -10,14 +10,15 @@ use perihelion_engine::{RowLayout, SidebarList};
 
 use super::folders::{Folder, folder_key, more_key};
 use super::header::icon_button;
+use super::row_badges;
+use super::row_card;
 use super::run_actions::Actions;
 use super::settle_sweep::{SweepAction, SweepFrom};
 use super::thread_groups::{GroupHead, GroupList};
-use super::row_card;
-use super::thread_row::{ChatRow, RowKind, RowStatus};
-use gpui_kit::component::tooltip::Tooltip;
+use super::thread_row::{ChatRow, RowAction, RowKind, RowStatus};
 use super::*;
 use crate::menus;
+use gpui_kit::component::tooltip::Tooltip;
 
 /// Settled chats listed before "Show more".
 pub(super) const SETTLED_PAGE: usize = 10;
@@ -1155,7 +1156,11 @@ impl Workspace {
                     && child.status == ThreadStatus::Running
             })
             .count();
+        let links = self.engine.row_links(&thread.id);
+        let links = links.as_deref();
         ChatRow {
+            pull: links.and_then(|links| row_badges::pull_badge(&links.pulls, cx)),
+            issues: links.and_then(|links| row_badges::issue_badge(&links.issues, cx)),
             strain: self.strain_note(&thread.id),
             title: thread.title.clone().into(),
             project: project.name.clone().into(),
@@ -1199,6 +1204,8 @@ impl Workspace {
                 },
             open_terminal: None,
             unpin: None,
+            open_pull: None,
+            open_issues: None,
         }
     }
 
@@ -1245,6 +1252,16 @@ impl Workspace {
                     }
                 });
             }));
+        }
+        if row.pull.is_some() || row.issues.is_some() {
+            // One pull request opens itself, several their list.
+            let links = self.engine.row_links(&thread.id);
+            let only = links.as_deref().and_then(|links| match &links.pulls[..] {
+                [(item, _)] => Some(item.url.clone()),
+                _ => None,
+            });
+            row.open_pull = Some(self.open_links_of(&thread.id, only, cx));
+            row.open_issues = Some(self.open_links_of(&thread.id, None, cx));
         }
         if row.pinned {
             let (owner, id) = (cx.entity().downgrade(), thread.id.clone());
@@ -1435,6 +1452,26 @@ impl Workspace {
                 )
                 .into_any_element(),
         )
+    }
+
+    /// What a click on a row's mark does: opens the chat, and in it `url`, or
+    /// else its linked items.
+    fn open_links_of(
+        &self,
+        thread_id: &ThreadId,
+        url: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> RowAction {
+        let (owner, id) = (cx.entity().downgrade(), thread_id.clone());
+        Rc::new(move |window, cx| {
+            let _ = owner.update(cx, |this, cx| {
+                this.open_thread(&id, window, cx);
+                match &url {
+                    Some(url) => this.open_link(url, false, window, cx),
+                    None => this.open_surface(Surface::Linked, window, cx),
+                }
+            });
+        })
     }
 
     /// Snooze and settle, in place of a hovered row's status.
@@ -2279,6 +2316,40 @@ mod tests {
                 assert!(matches!(facts.first(), Some(Fact::Project(_))));
                 assert!(facts.contains(&Fact::Branch("topic".into())));
                 assert_eq!(facts.last(), Some(&Fact::Error));
+            })
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_rows_pull_request_and_issue_marks_show_what_is_linked(cx: &mut gpui_kit::TestAppContext) {
+        use super::super::shortcuts::tests::window_with_chats;
+        let (owner, _window, ids, dirs) = window_with_chats(cx, &["One", "Two"]);
+        for args in [
+            vec!["init", "-q"],
+            vec!["remote", "add", "origin", "git@github.com:o/r.git"],
+        ] {
+            let done = std::process::Command::new("git")
+                .args(args)
+                .current_dir(dirs[1].path())
+                .status()
+                .unwrap();
+            assert!(done.success());
+        }
+        cx.update(|app| {
+            owner.update(app, |this, cx| {
+                for input in ["#7", "https://github.com/o/r/issues/3"] {
+                    this.engine.link_item(&ids[0], input, "").unwrap();
+                }
+                let row = |this: &Workspace, id: &ThreadId, cx: &App| {
+                    let entry = &this.projects[0];
+                    let thread = entry.threads.iter().find(|thread| thread.id == *id);
+                    let thread = thread.unwrap();
+                    this.chat_row((thread, &entry.project), this.thread_flags(thread), cx)
+                };
+                let shown = row(this, &ids[0], cx);
+                assert_eq!(shown.pull.unwrap().text, "7");
+                assert_eq!(shown.issues.unwrap().text, "3");
+                assert!(row(this, &ids[1], cx).pull.is_none());
             })
         });
     }

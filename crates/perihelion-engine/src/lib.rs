@@ -377,7 +377,7 @@ pub use limit_sources::{
     reorders_text,
 };
 pub use limits::{LimitHit, limit_hit, resume_at};
-pub use linked::LinkedItem;
+pub use linked::{LinkedItem, RowLinks};
 pub use linked_lines::{LinkedLine, LinkedList, LinkedSort, PullSeen};
 pub use mcp_server::{MCP_SERVER_ARG, MCP_SERVER_NAME, serve_mcp, serve_mcp_as};
 pub use memory::{ContextPreamble, UsedMemory};

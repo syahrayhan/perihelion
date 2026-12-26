@@ -6,6 +6,7 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{Div, Stateful};
 use perihelion_engine::{ProjectIcon, RowForm, RowItem, RowLayout, RowLine, RowToken};
 
+use super::row_badges::Badge;
 use super::*;
 
 /// The gap between two items of a line.
@@ -32,7 +33,7 @@ pub(crate) struct RowStatus {
     pub(crate) color: gpui_kit::Hsla,
 }
 
-type RowAction = Rc<dyn Fn(&mut Window, &mut App)>;
+pub(super) type RowAction = Rc<dyn Fn(&mut Window, &mut App)>;
 
 /// What a row can show of a chat.
 #[derive(Clone, Default)]
@@ -44,6 +45,8 @@ pub(crate) struct ChatRow {
     /// It works in a worktree of its own.
     pub(crate) worktree: bool,
     pub(crate) terminals: usize,
+    pub(crate) pull: Option<Badge>,
+    pub(crate) issues: Option<Badge>,
     pub(crate) subagents: usize,
     pub(crate) provider: Option<SharedString>,
     /// The colour of the account it runs on.
@@ -64,6 +67,8 @@ pub(crate) struct ChatRow {
     /// Shows its running terminal.
     pub(crate) open_terminal: Option<RowAction>,
     pub(crate) unpin: Option<RowAction>,
+    pub(crate) open_pull: Option<RowAction>,
+    pub(crate) open_issues: Option<RowAction>,
 }
 
 impl ChatRow {
@@ -89,6 +94,8 @@ impl ChatRow {
         match token.item {
             RowItem::Branch => self.branch.is_some(),
             RowItem::Terminals => self.terminals > 0,
+            RowItem::PullRequest => self.pull.is_some(),
+            RowItem::Issues => self.issues.is_some(),
             RowItem::Subagents => self.subagents > 0,
             RowItem::Provider => self.provider.is_some(),
             _ => true,
@@ -249,6 +256,9 @@ impl ChatRow {
             .when(shows(RowItem::Terminals), |this| {
                 this.child(self.terminals_mark(id, cx))
             })
+            .when(shows(RowItem::Issues), |this| {
+                this.children(self.issues_mark(id))
+            })
             .child(corner.unwrap_or_else(|| self.time_or_status(cx)))
             .into_any_element()
     }
@@ -263,13 +273,13 @@ impl ChatRow {
         let (beside, under) = if self.two_lines {
             layout.shown_in_folder(|token| self.has(token))
         } else {
-            // One line has room for the running terminal alone.
-            let terminals = RowToken {
-                item: RowItem::Terminals,
-                form: None,
-            };
-            let shown = !layout.is_hidden(RowItem::Terminals) && self.has(terminals);
-            (shown.then_some(terminals).into_iter().collect(), None)
+            // One line has room for the running terminal and the issues.
+            let shown = [RowItem::Terminals, RowItem::Issues]
+                .into_iter()
+                .filter(|item| !layout.is_hidden(*item))
+                .map(|item| RowToken { item, form: None })
+                .filter(|token| self.has(*token));
+            (shown.collect(), None)
         };
         let items = |tokens: &[RowToken]| -> Vec<AnyElement> {
             tokens
@@ -353,6 +363,12 @@ impl ChatRow {
                 }
             }
             RowItem::Terminals => self.terminals_mark(id, cx),
+            RowItem::PullRequest => {
+                badge_mark(id, "pull", self.pull.as_ref(), self.open_pull.clone())
+            }
+            RowItem::Issues => self
+                .issues_mark(id)
+                .unwrap_or_else(|| div().into_any_element()),
             RowItem::Subagents => {
                 let label = match self.subagents {
                     1 => "1 subagent running".into(),
@@ -451,6 +467,12 @@ impl ChatRow {
         .into_any_element()
     }
 
+    fn issues_mark(&self, id: &SharedString) -> Option<AnyElement> {
+        let badge = self.issues.as_ref()?;
+        let open = self.open_issues.clone();
+        Some(badge_mark(id, "issues", Some(badge), open))
+    }
+
     fn draft_mark(&self, id: &SharedString, cx: &App) -> Option<AnyElement> {
         let icon = Icon::new(IconName::SquarePen)
             .size(px(12.))
@@ -527,6 +549,38 @@ fn mark(icon: IconName, cx: &App) -> Icon {
     Icon::new(icon)
         .size(px(12.))
         .text_color(theme::palette(cx).sidebar_muted)
+}
+
+/// A pull request or issue mark, which opens what it stands for.
+fn badge_mark(
+    id: &SharedString,
+    part: &str,
+    badge: Option<&Badge>,
+    open: Option<RowAction>,
+) -> AnyElement {
+    let Some(badge) = badge else {
+        return div().into_any_element();
+    };
+    let content = h_flex()
+        .flex_none()
+        .gap_1()
+        .items_center()
+        .text_xs()
+        .text_color(badge.color)
+        .child(Icon::new(badge.icon).size(px(12.)))
+        .child(badge.text.clone());
+    hint(id, part, badge.label.clone(), content)
+        .test_support()
+        .when_some(open, |this, open| {
+            this.role(gpui_kit::Role::Button)
+                .cursor_pointer()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(move |_, window, cx| {
+                    cx.stop_propagation();
+                    open(window, cx);
+                })
+        })
+        .into_any_element()
 }
 
 fn status_label(status: &RowStatus) -> AnyElement {

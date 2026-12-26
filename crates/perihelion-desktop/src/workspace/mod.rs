@@ -983,6 +983,8 @@ mod selection;
 mod selection_menu;
 mod send_keys;
 use send_keys::SendKey;
+pub(crate) mod row_badges;
+mod row_card;
 #[cfg(test)]
 mod settings_tests;
 mod setup_failed;
@@ -1013,7 +1015,6 @@ mod thread_menu;
 mod thread_repos;
 pub(crate) mod thread_row;
 mod threads;
-mod row_card;
 mod toasts;
 mod tool_pruning;
 mod transcript;
