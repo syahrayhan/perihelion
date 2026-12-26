@@ -21,8 +21,11 @@ const SLIDES: usize = 500;
 const SLIDE_LINES: usize = 100;
 const DECK_LINES: usize = 5_000;
 const LINE_CHARS: usize = 512;
-/// Pictures of the whole deck, and the longest edge one is kept at.
+/// Different pictures of the whole deck, how often a slide and the deck name one, and the longest
+/// edge one is kept at.
 const PICTURES: usize = 60;
+const SLIDE_REFERENCES: usize = 60;
+const DECK_REFERENCES: usize = 1_000;
 const PICTURE_EDGE: u32 = 800;
 /// The width a picture is shown at, at most.
 const SHOWN_WIDTH: f32 = 360.;
@@ -39,8 +42,8 @@ pub(super) struct Slide {
     pub text: Vec<String>,
     pub notes: Vec<String>,
     pub hidden: bool,
-    /// The pictures as their parts of the file, then as read.
-    parts: Vec<String>,
+    /// The pictures as their parts of the file, then as read. A name is shared by all who use it.
+    parts: Vec<Arc<str>>,
     pub pictures: Vec<Arc<RenderImage>>,
     /// Some lines or pictures are left out.
     pub cut: bool,
@@ -54,13 +57,24 @@ enum Into {
     Notes,
 }
 
-/// The lines of the deck as they are read.
+/// The lines of the deck as they are read, and what is left of its limits.
 struct Lines {
     line: String,
     left: usize,
+    pictures: usize,
 }
 
 impl Lines {
+    /// Whether `slide` may name one more picture.
+    fn admit(&mut self, slide: &mut Slide) -> bool {
+        if self.pictures == 0 || slide.parts.len() == SLIDE_REFERENCES {
+            slide.cut = true;
+            return false;
+        }
+        self.pictures -= 1;
+        true
+    }
+
     fn push(&mut self, part: &str) {
         if self.line.len() <= LINE_CHARS * 4 {
             self.line.push_str(part);
@@ -100,6 +114,7 @@ pub(super) fn load(mut file: impl Source, odp: bool) -> Result<Deck, String> {
     let mut lines = Lines {
         line: String::new(),
         left: DECK_LINES,
+        pictures: DECK_REFERENCES,
     };
     let mut slides = if odp {
         open_document(&package.required("content.xml")?, &mut lines)?
@@ -116,7 +131,7 @@ pub(super) fn load(mut file: impl Source, odp: bool) -> Result<Deck, String> {
 /// Reads each slide's pictures, one decode for a picture many slides share. One
 /// that cannot be read is left out.
 fn pictures(package: &mut Package, slides: &mut [Slide]) {
-    let mut read: HashMap<String, Option<Arc<RenderImage>>> = HashMap::new();
+    let mut read: HashMap<Arc<str>, Option<Arc<RenderImage>>> = HashMap::new();
     for slide in slides {
         for part in std::mem::take(&mut slide.parts) {
             let picture = match read.get(&part) {
@@ -162,7 +177,11 @@ fn open_xml(package: &mut Package, lines: &mut Lines) -> Result<Vec<Slide>, Stri
     for id in ids {
         let part = relations.get(&id).ok_or(super::package::INVALID)?;
         let xml = package.required(part)?;
-        let linked: HashMap<_, _> = package.relations(part)?.into_iter().collect();
+        let linked: HashMap<String, Arc<str>> = package
+            .relations(part)?
+            .into_iter()
+            .map(|(id, part)| (id, part.into()))
+            .collect();
         let mut slide = Slide::default();
         shapes(&xml, &linked, false, &mut slide, lines)?;
         if let Some(notes) = linked.values().find(|part| part.contains("notesSlide")) {
@@ -177,7 +196,7 @@ fn open_xml(package: &mut Package, lines: &mut Lines) -> Result<Vec<Slide>, Stri
 /// The text and pictures of one slide, or the text of its notes page.
 fn shapes(
     xml: &[u8],
-    linked: &HashMap<String, String>,
+    linked: &HashMap<String, Arc<str>>,
     notes: bool,
     slide: &mut Slide,
     lines: &mut Lines,
@@ -199,7 +218,9 @@ fn shapes(
                 "br" => lines.push(" "),
                 "blip" if !notes => {
                     let part = tag.prefixed("embed").and_then(|id| linked.get(&*id));
-                    if let Some(part) = part {
+                    if let Some(part) = part
+                        && lines.admit(slide)
+                    {
                         slide.parts.push(part.clone());
                     }
                 }
@@ -267,7 +288,9 @@ fn open_document(xml: &[u8], lines: &mut Lines) -> Result<Vec<Slide>, String> {
                     if let (Some(slide), Some(href)) = (&mut slide, tag.attr("href")) {
                         pictured = true;
                         // Only what the file itself carries: a web address is no part.
-                        slide.parts.push(super::package::resolve("", &href));
+                        if lines.admit(slide) {
+                            slide.parts.push(super::package::resolve("", &href).into());
+                        }
                     }
                 }
                 "p" | "h" => reading += 1,
@@ -452,6 +475,42 @@ mod tests {
         let second = &deck.slides[1];
         assert_eq!(second.text, ["a b"]);
         assert!(second.hidden);
+    }
+
+    #[test]
+    fn a_slide_and_a_deck_name_only_so_many_pictures() {
+        let deck = |slides: usize, references: usize| {
+            let ids: String = (0..slides).map(|_| r#"<p:sldId r:id="s"/>"#).collect();
+            let deck = format!(r#"<p:presentation xmlns:p="p" xmlns:r="r">{ids}</p:presentation>"#);
+            let slide = format!(
+                r#"<p:sld xmlns:p="p" xmlns:a="a" xmlns:r="r">{}</p:sld>"#,
+                r#"<a:blip r:embed="i"/>"#.repeat(references)
+            );
+            let picture = png();
+            let file = zipped(&[
+                ("ppt/presentation.xml", deck.as_bytes()),
+                (
+                    "ppt/_rels/presentation.xml.rels",
+                    br#"<R><Relationship Id="s" Target="slides/slide1.xml"/></R>"#,
+                ),
+                ("ppt/slides/slide1.xml", slide.as_bytes()),
+                (
+                    "ppt/slides/_rels/slide1.xml.rels",
+                    br#"<R><Relationship Id="i" Target="../media/a.png"/></R>"#,
+                ),
+                ("ppt/media/a.png", &picture),
+            ]);
+            load(Cursor::new(file), false).unwrap()
+        };
+        let one = deck(1, 20_000);
+        assert_eq!(
+            (one.slides[0].pictures.len(), one.slides[0].cut),
+            (SLIDE_REFERENCES, true)
+        );
+        let many = deck(40, SLIDE_REFERENCES);
+        let shown: usize = many.slides.iter().map(|slide| slide.pictures.len()).sum();
+        assert_eq!(shown, DECK_REFERENCES);
+        assert!(!many.slides[0].cut && many.slides[39].cut);
     }
 
     #[test]
