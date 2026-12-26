@@ -524,6 +524,34 @@ fn a_folder_that_left_its_branch_while_the_message_was_written_is_not_committed(
 }
 
 #[test]
+fn a_new_branch_is_not_made_once_the_asked_one_is_left() {
+    let f = fixture();
+    let thread = f
+        .engine
+        .create_thread(&f.project.id, "Line", Isolation::ProjectRoot)
+        .unwrap();
+    let root = Path::new(&f.project.root_path);
+    // Asked on `main`, then a terminal moved on.
+    git(root, &["checkout", "-qb", "private"]);
+    std::fs::write(root.join("a.txt"), "two\n").unwrap();
+    let error = f
+        .engine
+        .publish_on_new_branch(&thread.id, "main", "Line", false)
+        .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("`main` is no longer checked out"),
+        "{error}"
+    );
+    assert_eq!(
+        perihelion_git::head_branch(root).unwrap().as_deref(),
+        Some("private")
+    );
+    assert!(!perihelion_git::status(root).unwrap().is_empty());
+}
+
+#[test]
 fn an_error_that_is_cut_never_shows_a_part_of_the_key() {
     let dir = tempfile::tempdir().unwrap();
     let key = "sk-test-0123456789abcdef";

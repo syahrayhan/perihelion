@@ -412,6 +412,10 @@ pub enum IssueAction {
     },
     Close,
     Reopen,
+    /// The labels the issue has from now on.
+    SetLabels(Vec<String>),
+    /// Whom it is assigned to from now on, by login or username.
+    SetAssignees(Vec<String>),
     /// `subject` is a [`crate::Reactable`] id of this issue.
     React {
         subject: String,
@@ -540,6 +544,14 @@ fn issue_call(repo: &RepoId, number: u64, action: &IssueAction) -> Result<CliCal
         IssueAction::Close => update(json!({ "state_event": "close" })),
         IssueAction::Reopen if github => update(json!({ "state": "open" })),
         IssueAction::Reopen => update(json!({ "state_event": "reopen" })),
+        IssueAction::SetLabels(labels) if github => update(json!({ "labels": labels })),
+        IssueAction::SetLabels(labels) => update(json!({ "labels": labels.join(",") })),
+        IssueAction::SetAssignees(logins) if github => update(json!({ "assignees": logins })),
+        // GitLab takes numbers, which [`change_issue`] looks up.
+        IssueAction::SetAssignees(ids) => {
+            let ids: Vec<u64> = ids.iter().filter_map(|id| id.parse().ok()).collect();
+            update(json!({ "assignee_ids": ids }))
+        }
         IssueAction::React {
             subject,
             content,
@@ -548,12 +560,104 @@ fn issue_call(repo: &RepoId, number: u64, action: &IssueAction) -> Result<CliCal
     })
 }
 
+/// Whether the signed-in account may set labels and assignees: triage access on
+/// GitHub, reporter on GitLab. True where the host does not say, which then
+/// refuses the change itself. Blocking.
+pub fn issue_triage(dir: &Path, repo: &RepoId) -> bool {
+    let path = match repo.host {
+        PrHost::GitHub => format!("repos/{}", repo.path),
+        PrHost::GitLab => format!("projects/{}", encode(&repo.path)),
+        _ => return true,
+    };
+    let Ok(dir) = absolute(dir) else { return true };
+    read_issue_api(&dir, repo, 0, &path)
+        .ok()
+        .is_none_or(|v| can_triage(&v))
+}
+
+fn can_triage(v: &Value) -> bool {
+    let Some(permissions) = v.get("permissions") else {
+        return true;
+    };
+    let github = ["admin", "maintain", "push", "triage"];
+    let gitlab = ["project_access", "group_access"];
+    github.iter().any(|role| permissions[role] == true)
+        || gitlab
+            .iter()
+            .any(|of| permissions[of]["access_level"].as_u64() >= Some(20))
+}
+
+/// A pull request that closes an issue when it merges.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ClosingPull {
+    pub number: u64,
+    pub title: String,
+    pub url: String,
+}
+
+const CLOSING: &str = "query=query($owner: String!, $repo: String!, $number: Int!) { \
+    repository(owner: $owner, name: $repo) { issue(number: $number) { \
+    closedByPullRequestsReferences(first: 10, includeClosedPrs: true) { \
+    nodes { number title url } } } } }";
+
+/// The pull requests that close issue `number` of `repo` (GitHub). Blocking.
+pub fn issue_closing_pulls(dir: &Path, repo: &RepoId, number: u64) -> Result<Vec<ClosingPull>> {
+    if repo.host != PrHost::GitHub {
+        return Ok(Vec::new());
+    }
+    let (owner, name) = repo.path.split_once('/').unwrap_or_default();
+    let answer = read_cli(
+        &absolute(dir)?,
+        "gh",
+        &[
+            "api",
+            "--hostname",
+            &repo.domain,
+            "graphql",
+            "-f",
+            CLOSING,
+            "-f",
+            &format!("owner={owner}"),
+            "-f",
+            &format!("repo={name}"),
+            "-F",
+            &format!("number={number}"),
+        ],
+        number,
+    )?;
+    Ok(closing_pulls(&parse_json(&answer)?))
+}
+
+fn closing_pulls(v: &Value) -> Vec<ClosingPull> {
+    v.pointer("/data/repository/issue/closedByPullRequestsReferences/nodes")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|node| {
+            Some(ClosingPull {
+                number: node["number"].as_u64()?,
+                title: text(node, "title"),
+                url: text(node, "url"),
+            })
+        })
+        .collect()
+}
+
 /// Applies `action` to issue `number` of `repo`. Never retried.
 pub fn change_issue(dir: &Path, repo: &RepoId, number: u64, action: &IssueAction) -> Result<()> {
     let dir = absolute(dir)?;
     if let Some(forge) = crate::forge::forge_for(repo) {
         return forge.change_issue(&dir, repo, number, action);
     }
+    let numbered;
+    let action = match action {
+        IssueAction::SetAssignees(names) if repo.host == PrHost::GitLab => {
+            let ids = gitlab_ids(&dir, repo, names)?;
+            numbered = IssueAction::SetAssignees(ids.iter().map(u64::to_string).collect());
+            &numbered
+        }
+        action => action,
+    };
     let call = issue_call(repo, number, action)?;
     // Refuses a pull request number before anything is changed.
     issue_value(&dir, repo, number)?;
@@ -736,6 +840,44 @@ mod tests {
         assert!(line.starts_with("glab api --hostname gitlab.com -X PUT projects/g%2Fp/issues/4"));
         assert_eq!(stdin, Some(r#"{"state_event":"close"}"#));
         assert!(issue_call(&repo, 4, &IssueAction::Comment(" ".into())).is_err());
+    }
+
+    #[test]
+    fn labels_and_assignees_replace_what_the_issue_had() {
+        let call = |remote: &str, action: IssueAction| {
+            let repo = crate::items::repo_of_remote(remote).unwrap();
+            let call = issue_call(&repo, 4, &action).unwrap();
+            let (line, stdin) = call.parts();
+            (line, stdin.unwrap_or_default().to_owned())
+        };
+        let github = "git@github.com:o/r.git";
+        let gitlab = "git@gitlab.com:g/p.git";
+        let labels = || IssueAction::SetLabels(vec!["a".into(), "b".into()]);
+        let (line, body) = call(github, labels());
+        assert!(line.contains("-X PATCH repos/o/r/issues/4"), "{line}");
+        assert_eq!(body, r#"{"labels":["a","b"]}"#);
+        assert_eq!(call(gitlab, labels()).1, r#"{"labels":"a,b"}"#);
+        let to = |id: &str| IssueAction::SetAssignees(vec![id.into()]);
+        assert_eq!(call(github, to("ann")).1, r#"{"assignees":["ann"]}"#);
+        assert_eq!(call(gitlab, to("7")).1, r#"{"assignee_ids":[7]}"#);
+    }
+
+    #[test]
+    fn triage_and_closing_pull_requests_are_read() {
+        let allowed = |v: Value| can_triage(&v);
+        assert!(allowed(json!({ "permissions": { "triage": true } })));
+        assert!(!allowed(json!({ "permissions": { "pull": true } })));
+        assert!(allowed(
+            json!({ "permissions": { "group_access": { "access_level": 20 } } })
+        ));
+        assert!(!allowed(
+            json!({ "permissions": { "project_access": { "access_level": 10 } } })
+        ));
+        let found = closing_pulls(&json!({ "data": { "repository": { "issue": {
+            "closedByPullRequestsReferences": { "nodes": [
+                { "number": 5, "title": "Fix", "url": "https://github.com/o/r/pull/5" }
+            ] } } } } }));
+        assert_eq!((found[0].number, found[0].title.as_str()), (5, "Fix"));
     }
 
     #[test]

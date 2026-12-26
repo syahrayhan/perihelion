@@ -19,6 +19,13 @@ pub(super) enum DiffScope {
     Turn(u32),
     /// What one local commit changed.
     Commit { id: String, subject: String },
+    /// The edit one tool call recorded, by the texts it names.
+    ToolCall {
+        item: String,
+        path: String,
+        old: Option<String>,
+        new: String,
+    },
 }
 
 impl DiffScope {
@@ -36,7 +43,7 @@ impl DiffScope {
             Self::Branch(_) => Some(DiffViewScope::Branch),
             Self::Uncommitted => Some(DiffViewScope::Uncommitted),
             Self::LatestTurn => Some(DiffViewScope::LatestTurn),
-            Self::Turn(_) | Self::Commit { .. } => None,
+            Self::Turn(_) | Self::Commit { .. } | Self::ToolCall { .. } => None,
         }
     }
 
@@ -53,6 +60,9 @@ impl DiffScope {
         match self {
             Self::Turn(number) => format!("Turn {number}"),
             Self::Commit { subject, .. } => subject.clone(),
+            Self::ToolCall { path, .. } => {
+                format!("Edit of {}", path.rsplit('/').next().unwrap_or(path))
+            }
             other => other.to_remember().unwrap_or_default().label().to_string(),
         }
     }
@@ -118,6 +128,8 @@ pub(super) struct Shown {
     /// What the branch is measured against; `None` is `HEAD`.
     pub(super) base: Option<String>,
     pub(super) turn: Option<u32>,
+    /// The page of the shown commit on its host.
+    pub(super) commit_url: Option<String>,
 }
 
 impl Shown {
@@ -130,6 +142,7 @@ impl Shown {
             },
             scope,
             turn: None,
+            commit_url: None,
         }
     }
 
@@ -193,12 +206,22 @@ pub(super) fn read_scope(
         (_, _, Some(base)) => DiffRange::BranchBase(base),
         _ => DiffRange::Uncommitted,
     };
+    let tool = match &scope {
+        DiffScope::ToolCall { path, old, new, .. } => Some((path, old, new)),
+        _ => None,
+    };
     let diff = |ignore| {
-        perihelion_git::diff_range(worktree, range, ignore).map_err(|error| error.to_string())
+        match tool {
+            Some((path, old, new)) => {
+                perihelion_git::patch_of_texts(path, old.as_deref(), new, ignore)
+            }
+            None => perihelion_git::diff_range(worktree, range, ignore),
+        }
+        .map_err(|error| error.to_string())
     };
     // Against `HEAD` the list comes from git's status, which tells new from untracked.
     let status = match range {
-        DiffRange::Uncommitted => {
+        DiffRange::Uncommitted if tool.is_none() => {
             Some(perihelion_git::status(worktree).map_err(|error| error.to_string())?)
         }
         _ => None,
@@ -233,9 +256,16 @@ pub(super) fn read_scope(
             .sort_by(|a, b| tree_order(a.path().as_ref(), b.path().as_ref()));
         parsed
     });
+    let commit_url = match &scope {
+        DiffScope::Commit { id, .. } => {
+            perihelion_git::origin_repo(&root).map(|repo| perihelion_git::commit_url(&repo, id))
+        }
+        _ => None,
+    };
     Ok(ScopeChanges {
         root,
         shown: Shown {
+            commit_url,
             turn: turn.map(|turn| turn.number),
             scope,
             base,
@@ -323,6 +353,7 @@ pub(super) fn read_all(
             scope: scope.clone(),
             base: None,
             turn: number,
+            commit_url: None,
         },
         changes,
         patch,
@@ -406,11 +437,12 @@ impl ReviewView {
             return;
         }
         // The turns on screen are another chat's. An open editor keeps its text.
-        if self.scope.of_a_turn() && self.thread.is_some() {
+        let edit = matches!(self.scope, DiffScope::ToolCall { .. });
+        if (self.scope.of_a_turn() || edit) && self.thread.is_some() {
             self.clear_changes(cx);
         }
         self.thread = Some(thread.to_string());
-        if matches!(self.scope, DiffScope::Turn(_)) {
+        if matches!(self.scope, DiffScope::Turn(_)) || edit {
             self.scope = DiffScope::Branch(None);
         }
         self.load_changes(cx);

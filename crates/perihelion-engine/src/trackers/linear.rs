@@ -31,7 +31,7 @@ const SHORT_NAMES: [&str; 8] = [
 ];
 const REACTIONS: &str = "reactions { id emoji user { id } }";
 const ISSUE: &str = "identifier title url createdAt updatedAt state { name type } \
-     labels { nodes { name color } } creator { displayName } assignee { displayName }";
+     labels { nodes { name color } } creator { displayName } assignee { id displayName }";
 
 fn call(key: &str, query: &str, variables: Value) -> Result<Value, String> {
     let body = json!({ "query": query, "variables": variables });
@@ -91,9 +91,8 @@ pub(super) fn new_issue(key: &str, scope: &str, issue: &NewIssue) -> Result<Valu
     variables(&team(key, scope)?, issue)
 }
 
-fn variables(team: &Team, issue: &NewIssue) -> Result<Value, String> {
-    let labels = issue
-        .labels
+fn label_ids(team: &Team, names: &[String]) -> Result<Vec<String>, String> {
+    names
         .iter()
         .map(|name| {
             let name = name.trim();
@@ -103,25 +102,34 @@ fn variables(team: &Team, issue: &NewIssue) -> Result<Value, String> {
                 .map(|(id, _)| id.clone())
                 .ok_or_else(|| format!("Linear has no label named \"{name}\" for this team."))
         })
-        .collect::<Result<Vec<_>, _>>()?;
-    let mut input = json!({ "teamId": team.id, "title": issue.title,
-        "description": issue.body, "labelIds": labels });
-    match issue.assignees.as_slice() {
-        [] => {}
-        [named] => {
-            let member = team
-                .members
-                .iter()
-                .find(|who| {
-                    who["id"] == named.as_str()
-                        || ["email", "displayName"]
-                            .iter()
-                            .any(|field| text(who, field).eq_ignore_ascii_case(named))
-                })
-                .ok_or_else(|| format!("\"{named}\" is not a member of this Linear team."))?;
-            input["assigneeId"] = member["id"].clone();
-        }
+        .collect()
+}
+
+/// The member `named` by id, email or display name; `None` for nobody.
+fn assignee_id(team: &Team, named: &[String]) -> Result<Option<Value>, String> {
+    let named = match named {
+        [] => return Ok(None),
+        [named] => named,
         _ => return Err("A Linear issue has one assignee at most.".to_owned()),
+    };
+    let member = team
+        .members
+        .iter()
+        .find(|who| {
+            who["id"] == named.as_str()
+                || ["email", "displayName"]
+                    .iter()
+                    .any(|field| text(who, field).eq_ignore_ascii_case(named))
+        })
+        .ok_or_else(|| format!("\"{named}\" is not a member of this Linear team."))?;
+    Ok(Some(member["id"].clone()))
+}
+
+fn variables(team: &Team, issue: &NewIssue) -> Result<Value, String> {
+    let mut input = json!({ "teamId": team.id, "title": issue.title,
+        "description": issue.body, "labelIds": label_ids(team, &issue.labels)? });
+    if let Some(member) = assignee_id(team, &issue.assignees)? {
+        input["assigneeId"] = member;
     }
     Ok(json!({ "input": input }))
 }
@@ -431,6 +439,9 @@ fn detail_from(account: &str, value: &Value) -> Result<TrackerIssueDetail, Strin
         a.0.cmp(&b.0).then(a.1.total_cmp(&b.1))
     });
     Ok(TrackerIssueDetail {
+        assignee_ids: (value["assignee"]["id"].as_str().into_iter())
+            .map(str::to_owned)
+            .collect(),
         body: text(value, "description"),
         body_editable: true,
         author: author(value, "creator"),
@@ -450,6 +461,11 @@ fn detail_from(account: &str, value: &Value) -> Result<TrackerIssueDetail, Strin
         reactions: None,
         info,
     })
+}
+
+/// `ENG` of `ENG-123`.
+fn team_key(issue: &str) -> &str {
+    issue.split_once('-').map_or(issue, |(team, _)| team)
 }
 
 fn applied(data: &Value, mutation: &str) -> Result<(), String> {
@@ -504,6 +520,14 @@ pub(super) fn change(key: &str, issue: &str, action: &TrackerAction) -> Result<(
             update(Value::Object(input))
         }
         TrackerAction::SetState(state) => update(json!({ "stateId": state })),
+        TrackerAction::SetLabels(names) => {
+            let team = team(key, team_key(issue))?;
+            update(json!({ "labelIds": label_ids(&team, names)? }))
+        }
+        TrackerAction::SetAssignees(names) => {
+            let team = team(key, team_key(issue))?;
+            update(json!({ "assigneeId": assignee_id(&team, names)? }))
+        }
         TrackerAction::React {
             comment,
             content,
@@ -535,8 +559,11 @@ mod tests {
                 { "title": "Fix it", "url": "https://github.com/o/r/pull/3" },
                 { "title": "A thread", "url": "https://example.com/t" }] }
         });
+        let mut value = value;
+        value["assignee"] = json!({ "id": "u7", "displayName": "Sam" });
         let detail = detail_from("acc", &value).unwrap();
         assert!(detail.info.closed);
+        assert_eq!(detail.assignee_ids, ["u7"]);
         assert_eq!(detail.info.labels, ["bug"]);
         assert_eq!(detail.author, "Forms");
         let order: Vec<&str> = detail.states.iter().map(|s| s.name.as_str()).collect();
