@@ -49,8 +49,12 @@ fn file_target(cwd: &Path, link: &PathLink) -> Option<String> {
     if !path.is_file() {
         return None;
     }
-    // Read back as a link, where these two have a meaning of their own.
+    // Read back as a link, where these have a meaning of their own.
     let mut target = path.to_str()?.replace('%', "%25").replace('#', "%23");
+    // So has a colon before a number. Windows names have none but the drive's.
+    if cfg!(unix) {
+        target = target.replace(':', "%3A");
+    }
     if let Some((line, column)) = line {
         target.push_str(&format!(":{line}:{column}"));
     }
@@ -215,6 +219,15 @@ mod tests {
         assert_eq!(target("sub/a#1.rs", None), Some(shown));
         for path in ["sub", "sub/none.rs", "//host/share/a.rs", "/net/host/a.rs"] {
             assert_eq!(target(path, None), None, "{path}");
+        }
+        // A name that ends like a line number stays the name.
+        #[cfg(unix)]
+        {
+            std::fs::write(dir.path().join("log:3"), "").unwrap();
+            let opened = perihelion_engine::parse_file_link(&target("log:3", None).unwrap());
+            let opened = opened.unwrap();
+            assert!(opened.path.ends_with("/log:3"), "{}", opened.path);
+            assert_eq!(opened.line, None);
         }
         // Network folders are refused before the disk is asked.
         let cwd = Path::new("/a/b");
