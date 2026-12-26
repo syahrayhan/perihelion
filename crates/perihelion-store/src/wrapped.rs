@@ -54,7 +54,7 @@ pub struct WrappedRows {
 impl Store {
     /// Everything between `from` and `until`, both in milliseconds, `until` excluded.
     pub fn wrapped_rows(&self, from: i64, until: i64) -> Result<WrappedRows> {
-        self.with_conn(|conn| {
+        self.with_reader(|conn| {
             // Imported history has no run: it was typed in another app. A merged-back fork's
             // messages are copies of the fork's own.
             let mut statement = conn.prepare(

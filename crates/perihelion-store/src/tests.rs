@@ -2065,3 +2065,20 @@ fn a_cost_in_another_currency_keeps_the_session_and_is_not_read_as_dollars() {
         assert_eq!(rows.sessions[0].cost_micros, None);
     }
 }
+
+#[test]
+fn the_years_rows_are_read_while_the_shared_connection_is_busy() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(Store::open(dir.path().join("perihelion.db")).unwrap());
+    project(&store);
+    let other = store.clone();
+    store
+        .with_conn(|_| {
+            let (done, read) = std::sync::mpsc::channel();
+            std::thread::spawn(move || done.send(other.wrapped_rows(0, i64::MAX).is_ok()));
+            let waited = std::time::Duration::from_secs(10);
+            assert_eq!(read.recv_timeout(waited), Ok(true));
+            Ok(())
+        })
+        .unwrap();
+}

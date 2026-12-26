@@ -57,6 +57,8 @@ const CHECKPOINT_TIMEOUT: Duration = Duration::from_millis(50);
 #[derive(Debug)]
 pub struct Store {
     conn: Mutex<Connection>,
+    /// Where the database is; `None` for one in memory.
+    path: Option<PathBuf>,
     /// Drafts are kept whatever the saved settings say: a managed policy decides.
     pub drafts_by_policy: std::sync::atomic::AtomicBool,
 }
@@ -84,7 +86,10 @@ impl Store {
     ///
     /// The parent directory must already exist.
     pub fn open(path: impl AsRef<Path>) -> Result<Store> {
-        Self::init(Connection::open(path)?)
+        let path = path.as_ref();
+        let mut store = Self::init(Connection::open(path)?)?;
+        store.path = Some(path.to_owned());
+        Ok(store)
     }
 
     /// What `perihelion doctor` reports: the result of SQLite's quick check, and
@@ -117,6 +122,7 @@ impl Store {
         migrate(&mut conn)?;
         Ok(Store {
             conn: Mutex::new(conn),
+            path: None,
             drafts_by_policy: false.into(),
         })
     }
@@ -159,6 +165,18 @@ impl Store {
     /// Runs `f` with the connection locked.
     pub(crate) fn with_conn<R>(&self, f: impl FnOnce(&Connection) -> Result<R>) -> Result<R> {
         f(&self.lock())
+    }
+
+    /// Runs `f` for a long read, on a connection of its own so that nobody waits behind it,
+    /// and in one transaction so that it sees one state. A database in memory has only the
+    /// shared one.
+    pub(crate) fn with_reader<R>(&self, f: impl FnOnce(&Connection) -> Result<R>) -> Result<R> {
+        let Some(path) = &self.path else {
+            return self.with_conn(f);
+        };
+        let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        conn.busy_timeout(BUSY_TIMEOUT)?;
+        f(&*conn.unchecked_transaction()?)
     }
 
     /// Runs `f` inside a write transaction that commits when `f` returns
