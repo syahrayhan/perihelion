@@ -113,7 +113,7 @@ pub fn detect_preview_kind(path: &Path) -> PreviewKind {
         {
             PreviewKind::Archive
         }
-        "ttf" | "otf" | "ttc" => PreviewKind::Font,
+        "ttf" | "otf" | "ttc" | "woff" | "woff2" => PreviewKind::Font,
         _ => PreviewKind::Code,
     }
 }
@@ -2524,6 +2524,8 @@ mod tests {
         }
         assert_eq!(kind("image.SVG"), PreviewKind::Svg);
         assert_eq!(kind("a.zip"), PreviewKind::Archive);
+        assert_eq!(kind("a.woff"), PreviewKind::Font);
+        assert_eq!(kind("a.WOFF2"), PreviewKind::Font);
         for name in ["a.tar", "a.TGZ", "a.tar.gz", "dir/a.Tar.GZ"] {
             assert_eq!(kind(name), PreviewKind::Archive, "{name}");
         }

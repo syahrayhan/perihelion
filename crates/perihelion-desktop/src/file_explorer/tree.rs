@@ -352,7 +352,7 @@ pub(crate) fn file_icon(name: &str) -> IconName {
         "wav" | "mp3" | "m4a" | "aac" | "flac" | "ogg" => IconName::FileMusic,
         "mp4" | "mov" | "webm" | "mkv" | "avi" => IconName::FileVideoCamera,
         "csv" | "tsv" | "xlsx" | "ods" => IconName::FileSpreadsheet,
-        "ttf" | "otf" => IconName::FileType,
+        "ttf" | "otf" | "woff" | "woff2" => IconName::FileType,
         "md" | "markdown" | "mdx" | "txt" | "pdf" => IconName::FileText,
         _ => IconName::File,
     }

@@ -61,6 +61,13 @@ mod mac {
             out_length: *mut usize,
         ) -> i32;
         fn perihelion_preview_free(ptr: *mut c_void);
+        fn perihelion_font_sfnt(
+            bytes: *const u8,
+            length: usize,
+            cap: usize,
+            output: *mut *mut c_void,
+            out_length: *mut usize,
+        ) -> i32;
         fn perihelion_media_probe(path: *const c_char, video: i32, seconds: *mut f64) -> i32;
         fn perihelion_media_sheet(view: *mut c_void, path: *const c_char) -> i32;
         fn perihelion_wav_make(bytes: *const u8, length: usize) -> *mut c_void;
@@ -113,6 +120,21 @@ mod mac {
             // SAFETY: consume this unique retain and stop playback.
             unsafe { perihelion_wav_drop(self.0.as_ptr()) }
         }
+    }
+
+    pub(super) fn sfnt(bytes: &[u8], cap: usize) -> Option<Vec<u8>> {
+        let (mut output, mut length) = (std::ptr::null_mut(), 0usize);
+        // SAFETY: the input is valid for the synchronous call. The bridge either
+        // returns an owned malloc buffer on success or no buffer on failure.
+        let rc = unsafe {
+            perihelion_font_sfnt(bytes.as_ptr(), bytes.len(), cap, &mut output, &mut length)
+        };
+        if rc != 0 || output.is_null() {
+            return None;
+        }
+        let font = unsafe { std::slice::from_raw_parts(output.cast::<u8>(), length).to_vec() };
+        unsafe { perihelion_preview_free(output) };
+        Some(font)
     }
 
     pub(super) fn pdf(file: File) -> Result<Content, String> {
@@ -246,6 +268,20 @@ mod mac {
 
 #[cfg(target_os = "macos")]
 pub(super) use mac::WavPlayer;
+
+/// A web font (WOFF or WOFF2) as the plain font file inside it, at most `cap`
+/// bytes of tables.
+pub(super) fn sfnt(bytes: &[u8], cap: usize) -> Option<Vec<u8>> {
+    #[cfg(target_os = "macos")]
+    {
+        mac::sfnt(bytes, cap)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (bytes, cap);
+        None
+    }
+}
 
 /// How long the video at `path` is, or why the player can't play it.
 pub(crate) fn video_seconds(path: &Path) -> Result<Option<u64>, String> {
