@@ -82,20 +82,17 @@ impl Workspace {
         .detach();
     }
 
-    /// Reads the servers off the UI thread, if the card would show them.
-    pub(super) fn sample_servers(&mut self, cx: &mut Context<Self>) {
-        let Some(open) = &self.open else { return };
-        if !self.details_shown() || !self.details_item("servers") {
-            return;
-        }
-        let thread = open.thread.id.clone();
+    /// The processes of the open chat's agents and terminals, as
+    /// [`perihelion_engine::listening_servers`] takes them.
+    pub(super) fn chat_processes(&self, open: &OpenThread, cx: &App) -> (Vec<u32>, Vec<u32>) {
+        let thread = &open.thread.id;
         let mut agents: Vec<u32> = self
             .live
             .values()
-            .filter(|live| live.thread_id == thread)
+            .filter(|live| live.thread_id == *thread)
             .map(|live| live.connection.pid())
             .collect();
-        agents.extend(self.side_chats.get(&thread).and_then(|side| side.pid()));
+        agents.extend(self.side_chats.get(thread).and_then(|side| side.pid()));
         let terminals: Vec<u32> = self
             .terminals
             .get(&open.workdir)
@@ -103,6 +100,17 @@ impl Workspace {
             .flatten()
             .filter_map(|view| view.read(cx).process_id())
             .collect();
+        (agents, terminals)
+    }
+
+    /// Reads the servers off the UI thread, if the card would show them.
+    pub(super) fn sample_servers(&mut self, cx: &mut Context<Self>) {
+        let Some(open) = &self.open else { return };
+        if !self.details_shown() || !self.details_item("servers") {
+            return;
+        }
+        let thread = open.thread.id.clone();
+        let (agents, terminals) = self.chat_processes(open, cx);
         cx.spawn(async move |this, cx| {
             let found = cx
                 .background_spawn(async move {
