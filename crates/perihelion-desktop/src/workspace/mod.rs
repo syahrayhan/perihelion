@@ -513,6 +513,7 @@ pub struct Workspace {
     columns: Entity<ResizableState>,
     /// Heights of the chat and the terminal under it.
     rows: Entity<ResizableState>,
+    terminal_heights: terminal_area::TerminalHeights,
     /// Pages the user chose in the browser pane, per working directory; a
     /// directory without one shows its own app.
     browser_urls: HashMap<PathBuf, String>,
@@ -1006,6 +1007,7 @@ mod tab_profiles;
 mod tab_selection;
 mod tab_state;
 mod table_copy;
+mod terminal_area;
 mod terminal_context;
 mod terminal_groups;
 mod terminal_panes;
@@ -1312,6 +1314,7 @@ impl Workspace {
         }
         let sidebar = sidebar_edge::SavedSidebar::load(&engine);
         let collapsed_projects = Self::load_collapsed(&engine);
+        let terminal_heights = terminal_area::TerminalHeights::load(&engine);
         let mut this = Self {
             engine,
             data_dir,
@@ -1363,7 +1366,12 @@ impl Workspace {
             browser: None,
             right: right_panel::RightPanel::new(cx),
             columns: sidebar.columns(cx),
-            rows: cx.new(|_| ResizableState::default()),
+            rows: {
+                let rows = cx.new(|_| ResizableState::default());
+                Self::watch_terminal_height(&rows, cx);
+                rows
+            },
+            terminal_heights,
             browser_urls: HashMap::new(),
             browser_run_urls: HashMap::new(),
             browser_open_on_url: HashSet::new(),

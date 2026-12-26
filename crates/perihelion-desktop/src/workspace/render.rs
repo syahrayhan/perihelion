@@ -1321,6 +1321,8 @@ impl Render for Workspace {
         // two join the layout only when they first open.
         let dock_mounted = right_dock.is_some() || self.columns.read(cx).sizes().len() > 2;
         let terminal_mounted = terminal.is_some() || self.rows.read(cx).sizes().len() > 1;
+        let terminal_h = self.terminal_height(window, cx);
+        let terminal_range = terminal_area::height_range(window);
         let sidebar_w = self.sidebar_on_screen(window, cx);
         let dock_max_w = (window.viewport_size().width - sidebar_w - CHAT_MIN_W)
             .max(theme::layout::right_dock_min_w());
@@ -1422,8 +1424,8 @@ impl Render for Workspace {
                                 rows.child(
                                     resizable_panel()
                                         .visible(terminal.is_some())
-                                        .size(px(280.))
-                                        .size_range(px(140.)..px(560.))
+                                        .size(terminal_h)
+                                        .size_range(terminal_range)
                                         .children(terminal.map(|body| {
                                             div()
                                                 .size_full()
