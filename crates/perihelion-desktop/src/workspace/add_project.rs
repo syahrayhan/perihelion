@@ -264,6 +264,16 @@ impl AddProjectView {
                         cx.notify();
                     })),
             )
+            .child(
+                source(
+                    "add-existing-project",
+                    IconName::FolderPlus,
+                    "Add existing project",
+                    "Open a folder or clone a repository",
+                    cx,
+                )
+                .on_click(cx.listener(|this, _, window, cx| this.show(Step::Sources, window, cx))),
+            )
             .children(self.error_line(cx))
             .child(
                 self.actions(
@@ -425,6 +435,21 @@ impl Workspace {
     }
 
     /// Opens the same dialog on the "New project" page.
+    /// Adds a typed folder as a project and starts a chat in it.
+    pub(super) fn add_folder(
+        &mut self,
+        folder: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.create_chat(
+            "Couldn't open the folder",
+            move |engine| Ok(engine.add_project_creating(&folder)?.id),
+            window,
+            cx,
+        );
+    }
+
     pub(super) fn open_new_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.add_project_dialog(None, Step::NewProject, window, cx);
     }
@@ -560,6 +585,47 @@ mod tests {
         .unwrap();
         cx.run_until_parked();
         assert!(cx.did_prompt_for_paths());
+    }
+
+    #[gpui_kit::test]
+    fn the_new_project_form_leads_to_the_ways_to_add_an_existing_one(cx: &mut TestAppContext) {
+        let (owner, window, _, _dirs) = window_with_chats(cx, &["One"]);
+        cx.update_window(window, |_, window, app| {
+            window.render_frame(app);
+            owner.update(app, |owner, cx| owner.open_new_project(window, cx));
+            window.render_frame(app);
+            window.click("add-existing-project", app);
+            window.render_frame(app);
+            assert!(window.try_find("add-local-folder").is_some());
+            assert!(window.try_find("add-git-url").is_some());
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn the_palette_adds_a_typed_folder_that_is_not_there_yet(cx: &mut TestAppContext) {
+        let (owner, window, _, dirs) = window_with_chats(cx, &["One"]);
+        let folder = dirs[1].path().join("made/here");
+        cx.update_window(window, |_, window, app| {
+            owner.update(app, |owner, cx| owner.open_command_palette(window, cx));
+            let (palette, ..) = owner.read(app).palette.as_ref().unwrap();
+            palette.clone().update(app, |_, cx| {
+                cx.emit(crate::command_palette::PaletteEvent::AddFolder(
+                    folder.clone(),
+                ))
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert!(folder.is_dir());
+        owner.read_with(cx, |owner, _| {
+            assert!(
+                owner
+                    .projects
+                    .iter()
+                    .any(|entry| entry.project.name == "here")
+            );
+        });
     }
 
     #[test]

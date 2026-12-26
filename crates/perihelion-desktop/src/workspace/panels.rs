@@ -1165,6 +1165,17 @@ impl Workspace {
                 }
             }
             PaletteEvent::AddProjectFrom(source) => self.add_project_from(*source, window, cx),
+            PaletteEvent::AddFolder(folder) => self.add_folder(folder.clone(), window, cx),
+            PaletteEvent::LinkItem(id) => {
+                if open.as_ref() == Some(id) {
+                    self.open_link_dialog(id.clone(), window, cx);
+                }
+            }
+            PaletteEvent::ShowLinked(id) => {
+                if open.as_ref() == Some(id) {
+                    self.open_surface(Surface::Linked, window, cx);
+                }
+            }
             PaletteEvent::PublishRepository => self.publish_open_project(window, cx),
             PaletteEvent::ProjectSettings(project) => {
                 let project = self
