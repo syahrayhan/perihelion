@@ -359,7 +359,7 @@ mod tests {
             }
             view.simulate_mouse_up(to, MouseButton::Left, none);
             view.update(|window, app| window.draw(app).clear(app));
-            let copied = view.update(|window, app| TextSelection::selected_text(window, app));
+            let copied = view.update(TextSelection::selected_text);
             assert_eq!(copied.matches("Selected").count(), 1, "{shown}: {copied:?}");
             let at = |word| copied.find(word).unwrap_or_else(|| panic!("{copied:?}"));
             assert!(at("earlier") < at("before"), "{shown}: {copied:?}");
