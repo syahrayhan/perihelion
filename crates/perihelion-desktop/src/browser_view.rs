@@ -154,6 +154,8 @@ pub enum BrowserEvent {
     /// Ask whether to trust a certificate the system refused.
     #[cfg(target_os = "macos")]
     Certificate(Box<trust::CertificateAsk>),
+    /// The page wants another app to open this address; ask the user.
+    External(String),
     /// Remove `url` from the history.
     Forget(String),
     /// Go back to the worktree's own app.
@@ -188,6 +190,9 @@ enum PageMessage {
     /// The failed load was for a certificate the user may trust.
     #[cfg(target_os = "macos")]
     Certificate(Box<trust::CertificateAsk>),
+    /// The page tried to go to an address another app opens.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    External(String),
     /// The page asked for a new window; it opens in the pane instead.
     OpenHere(String),
     /// A browser shortcut pressed while the page had the keyboard.
@@ -255,6 +260,8 @@ pub struct BrowserView {
     page_error: Option<SharedString>,
     /// Why the address on show did not load; the native page is hidden meanwhile.
     failure: Option<PageFailure>,
+    /// How often this page was told no to opening another app.
+    declined: u8,
     /// "Details" of the failure are open.
     failure_details: bool,
     /// Holds the delegate the page reports failures to, which it holds weakly.
@@ -355,6 +362,7 @@ impl BrowserView {
             applied_appearance: None,
             page_error: None,
             failure: None,
+            declined: 0,
             failure_details: false,
             #[cfg(target_os = "macos")]
             navigation_guard: None,
@@ -427,6 +435,7 @@ impl BrowserView {
             return;
         }
         self.failure = None;
+        self.declined = 0;
         self.reset_element_pick(cx);
         self.pause_visual_review();
         self.pending_address = Some(url.clone());
@@ -594,6 +603,7 @@ impl BrowserView {
                 self.recording_page_left();
                 self.loading = true;
                 self.failure = None;
+                self.declined = 0;
                 self.errors.clear();
                 self.sync_native(cx);
             }
@@ -675,13 +685,29 @@ impl BrowserView {
                     self.sync_page(cx);
                 }
             }
+            PageMessage::OpenHere(url) if perihelion_engine::external_scheme(&url).is_some() => {
+                self.ask_to_leave(url, cx);
+            }
             PageMessage::OpenHere(url) => {
                 self.navigate(url.clone(), cx);
                 cx.emit(BrowserEvent::Navigated(url));
             }
+            PageMessage::External(url) => self.ask_to_leave(url, cx),
             PageMessage::Human => self.human_input(),
         }
         cx.notify();
+    }
+
+    /// Passes on a page's wish to open another app. An agent's tab never may, and a page told
+    /// no twice is not heard again until it loads anew, so it cannot ask in a loop.
+    fn ask_to_leave(&mut self, url: String, cx: &mut Context<Self>) {
+        if self.agent.is_none() && self.declined < 2 {
+            cx.emit(BrowserEvent::External(url));
+        }
+    }
+
+    pub(crate) fn told_no(&mut self) {
+        self.declined = self.declined.saturating_add(1);
     }
 
     /// The page's errors as a message for the agent.
@@ -741,6 +767,15 @@ impl BrowserView {
             let titles = self.messages.clone();
             let builder = builder.with_document_title_changed_handler(move |title| {
                 let _ = titles.try_send(PageMessage::Title(title));
+            });
+            // Another app's address opens only after the user is asked.
+            let leaves = self.messages.clone();
+            let builder = builder.with_navigation_handler(move |url| {
+                let stays = perihelion_engine::external_scheme(&url).is_none();
+                if !stays {
+                    let _ = leaves.try_send(PageMessage::External(url));
+                }
+                stays
             });
             // Without a handler wry grants the microphone and camera to any
             // page; this makes WebKit ask.

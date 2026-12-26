@@ -50,6 +50,11 @@ impl BrowserView {
         self.on_message(super::PageMessage::Certificate(Box::new(ask)), cx);
     }
 
+    #[cfg(all(test, target_os = "macos"))]
+    pub(crate) fn page_left_for(&mut self, url: &str, cx: &mut Context<Self>) {
+        self.on_message(super::PageMessage::External(url.to_owned()), cx);
+    }
+
     /// Gives up on the address that failed for the page still loaded behind it.
     pub(super) fn leave_failure(&mut self, cx: &mut Context<Self>) -> bool {
         if self.failure.is_none() {

@@ -56,6 +56,7 @@ impl Workspace {
                     BrowserEvent::Visited(url) => this.record_visit(url, cx),
                     BrowserEvent::Titled { url, title } => this.record_title(url, title, cx),
                     BrowserEvent::Forget(url) => this.forget_visit(url, cx),
+                    BrowserEvent::External(url) => this.ask_to_open_external(url, window, cx),
                     #[cfg(target_os = "macos")]
                     BrowserEvent::Certificate(ask) => this.ask_about_certificate(ask, window, cx),
                     // Only an agent's tab changes hands.

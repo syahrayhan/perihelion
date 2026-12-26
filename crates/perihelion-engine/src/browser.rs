@@ -337,6 +337,26 @@ pub fn page_failure(url: &str, domain: &str, code: i64, description: &str) -> Op
     })
 }
 
+/// The scheme of an address that another app opens, which a page may only do once the user said
+/// so. T3 Code's list of what never leaves the browser.
+pub fn external_scheme(url: &str) -> Option<String> {
+    const STAYS: [&str; 11] = [
+        "about",
+        "blob",
+        "chrome",
+        "data",
+        "devtools",
+        "file",
+        "filesystem",
+        "http",
+        "https",
+        "javascript",
+        "view-source",
+    ];
+    let url = url::Url::parse(url).ok()?;
+    (!STAYS.contains(&url.scheme())).then(|| url.scheme().to_owned())
+}
+
 /// Schemes that name something other than a web page.
 const NON_WEB_SCHEMES: [&str; 14] = [
     "about",
@@ -481,6 +501,26 @@ pub fn address_or_search(input: &str, template: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_another_apps_address_leaves_the_browser() {
+        assert_eq!(external_scheme("MAILTO:a@b.co").as_deref(), Some("mailto"));
+        assert_eq!(
+            external_scheme("zoommtg://x/join").as_deref(),
+            Some("zoommtg")
+        );
+        for stays in [
+            "https://example.com",
+            "HTTP://example.com",
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+            "data:text/html,x",
+            "about:blank",
+            "not an address",
+        ] {
+            assert_eq!(external_scheme(stays), None, "{stays}");
+        }
+    }
 
     #[test]
     fn a_loading_error_is_named_as_t3_code_names_it() {

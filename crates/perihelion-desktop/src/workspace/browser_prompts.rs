@@ -31,8 +31,15 @@ fn ask(
         };
         let [enter, escape] = [answer.clone(), answer.clone()];
         let mut alert = alert.title(title.clone());
-        for line in &lines {
-            alert = alert.detail(div().child(line.clone()));
+        for (index, line) in lines.iter().enumerate() {
+            // A long address scrolls; it is never cut.
+            alert = alert.detail(
+                div()
+                    .id(("browser-ask-line", index))
+                    .max_h(px(160.))
+                    .overflow_y_scroll()
+                    .child(line.clone()),
+            );
         }
         alert
             .footer(
@@ -54,6 +61,37 @@ fn ask(
 }
 
 impl Workspace {
+    /// T3 Code's question before a page opens another app.
+    pub(super) fn ask_to_open_external(
+        &mut self,
+        url: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(scheme) = perihelion_engine::external_scheme(url) else {
+            return;
+        };
+        let view = self.browser.as_ref().map(|(view, _)| view.downgrade());
+        let url = url.to_owned();
+        ask(
+            window,
+            cx,
+            format!("Open this {scheme} link?").into(),
+            vec![
+                "A page in the browser wants to open another application:".into(),
+                url.clone().into(),
+            ],
+            "Open",
+            move |yes, _, cx| {
+                if yes {
+                    cx.open_url(&url);
+                } else if let Some(view) = &view {
+                    let _ = view.update(cx, |view, _| view.told_no());
+                }
+            },
+        );
+    }
+
     /// T3 Code's question for a certificate the system refused.
     #[cfg(target_os = "macos")]
     pub(super) fn ask_about_certificate(
@@ -135,6 +173,60 @@ mod tests {
     use gpui_kit::TestAppContext;
     use gpui_kit::test::TestWindowExt as _;
     use perihelion_engine::{CertificateDetails, CertificateFault, page_failure};
+
+    #[gpui_kit::test]
+    fn another_app_opens_only_after_yes_and_a_page_cannot_ask_in_a_loop(cx: &mut TestAppContext) {
+        let (owner, window, _ids, _dirs) = window_with_chats(cx, &["One"]);
+        let view = cx
+            .update_window(window, |_, window, app| {
+                owner.update(app, |this, cx| {
+                    this.show_browser(window, cx);
+                    this.browser.as_ref().unwrap().0.clone()
+                })
+            })
+            .unwrap();
+        cx.run_until_parked();
+        let url = "zoommtg://example.invalid/join";
+        // What the page's handler sends.
+        let wish = |cx: &mut TestAppContext| {
+            cx.update_window(window, |_, _, app| {
+                view.update(app, |view, cx| view.page_left_for(url, cx));
+            })
+            .unwrap();
+            cx.run_until_parked();
+        };
+        let press = |cx: &mut TestAppContext, button: &'static str| {
+            cx.update_window(window, |_, window, app| {
+                window.render_frame(app);
+                window.click(button, app);
+            })
+            .unwrap();
+            cx.run_until_parked();
+        };
+        let asking = |cx: &mut TestAppContext| {
+            cx.update_window(window, |_, window, app| window.has_active_dialog(app))
+                .unwrap()
+        };
+        wish(cx);
+        assert!(asking(cx));
+        assert_eq!(cx.opened_url(), None, "never without the question");
+        press(cx, "browser-ask-no");
+        wish(cx);
+        press(cx, "browser-ask-no");
+        wish(cx);
+        assert!(!asking(cx), "told no twice");
+        assert_eq!(cx.opened_url(), None);
+        // A page loading anew may ask again.
+        cx.update_window(window, |_, _, app| {
+            view.update(app, |view, cx| {
+                view.navigate("https://b.invalid/".into(), cx)
+            });
+        })
+        .unwrap();
+        wish(cx);
+        press(cx, "browser-ask-yes");
+        assert_eq!(cx.opened_url().as_deref(), Some(url));
+    }
 
     #[gpui_kit::test]
     fn a_certificate_is_trusted_only_by_its_button(cx: &mut TestAppContext) {
