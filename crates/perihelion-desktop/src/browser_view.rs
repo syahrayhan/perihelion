@@ -691,7 +691,6 @@ impl BrowserView {
                 self.pause_visual_review();
                 #[cfg(target_os = "macos")]
                 self.recording_page_left();
-                self.asks.started();
                 self.loading = true;
                 self.failure = None;
                 self.errors.clear();
@@ -828,6 +827,8 @@ impl BrowserView {
     fn stayed(&mut self, url: Option<String>, title: Option<String>, cx: &mut Context<Self>) {
         self.loading = false;
         if let Some(url) = url
+            && self.phase == Phase::Showing
+            && self.failure.is_none()
             && (self.url.as_deref()).is_some_and(|asked| !perihelion_engine::same_page(asked, &url))
         {
             #[cfg(target_os = "macos")]
@@ -894,6 +895,7 @@ impl BrowserView {
         let messages = self.messages.clone();
         let loads = messages.clone();
         let windows = messages.clone();
+        let asks = self.asks.clone();
         let builder = wry::WebViewBuilder::new()
             .with_devtools(true)
             .with_initialization_script(ERROR_HOOK)
@@ -906,6 +908,10 @@ impl BrowserView {
                 }
             })
             .with_on_page_load_handler(move |event, url| {
+                // Here and not with the message: the new page may ask before that is read.
+                if matches!(event, wry::PageLoadEvent::Started) {
+                    asks.started();
+                }
                 let message = match event {
                     wry::PageLoadEvent::Started => PageMessage::Started(url),
                     wry::PageLoadEvent::Finished => PageMessage::Finished(url),
@@ -1568,6 +1574,10 @@ mod tests {
                 assert_eq!(view.pending_address.as_deref(), Some("https://a.invalid/"));
                 assert_eq!(view.title(), Some("A"));
                 assert!(!view.loading);
+                // A page behind one that is waited for moves nothing.
+                view.phase = Phase::Waiting;
+                view.stayed(Some("https://c.invalid/".into()), None, cx);
+                assert_eq!(view.url(), Some("https://a.invalid/"));
             })
         });
     }
