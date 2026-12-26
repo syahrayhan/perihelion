@@ -14,6 +14,40 @@ pub struct AppRelease {
     pub version: Version,
     /// Its page, built from the repository and the tag, not taken from the answer.
     pub url: String,
+    /// What it says changed, as Markdown that loads nothing; empty when it says nothing.
+    pub notes: String,
+}
+
+/// Characters kept of one release's notes.
+const NOTES_LIMIT: usize = 6_000;
+
+/// A release's text made safe to draw: no pictures, no HTML, and not without end.
+fn plain_notes(body: &str) -> String {
+    let mut text = String::with_capacity(body.len().min(NOTES_LIMIT));
+    let mut rest = body;
+    while let Some(at) = rest.find('<') {
+        text.push_str(&rest[..at]);
+        let after = &rest[at + 1..];
+        let tag = after.starts_with(|c: char| c.is_ascii_alphabetic() || c == '/' || c == '!');
+        rest = match after.find('>').filter(|_| tag) {
+            Some(end) => &after[end + 1..],
+            // Not a tag to drop; kept as the character it is.
+            None => {
+                text.push_str("&lt;");
+                after
+            }
+        };
+    }
+    text.push_str(rest);
+    // `![alt](address)` becomes a link, which loads nothing by itself.
+    while text.contains("![") {
+        text = text.replace("![", "[");
+    }
+    let text = text.replace('\r', "");
+    match text.trim().char_indices().nth(NOTES_LIMIT) {
+        Some((end, _)) => format!("{}…", &text.trim()[..end]),
+        None => text.trim().to_owned(),
+    }
 }
 
 /// Room for a hundred releases with their files.
@@ -80,6 +114,12 @@ fn newest(
             .then(|| AppRelease {
                 url: format!("{repository}/releases/tag/{tag}"),
                 version,
+                notes: plain_notes(
+                    release
+                        .get("body")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or_default(),
+                ),
             })
         })
         .max_by(|a, b| a.version.cmp_precedence(&b.version));
@@ -110,10 +150,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn release_notes_load_nothing_and_stay_short() {
+        let notes = plain_notes(
+            "## New\r\n<img src=\"https://a.example/p.png\">![shot](https://a.example/s.png)\n\
+             !![x](y) <<b>img src=z> a < b <!-- c --> <details><summary>More</summary></details>",
+        );
+        assert!(!notes.contains("![") && !notes.contains('<'), "{notes}");
+        assert!(notes.starts_with("## New\n[shot](https://a.example/s.png)"));
+        assert!(notes.contains("a &lt; b") && notes.contains("More"));
+        assert_eq!(
+            plain_notes(&"é".repeat(9_000)).chars().count(),
+            NOTES_LIMIT + 1
+        );
+        assert_eq!(plain_notes("  \n"), "");
+    }
+
+    #[test]
     fn versions_are_compared_by_semver_within_a_track() {
         let answer = br#"[
             {"assets":[{"name":"Perihelion.dmg"}],"tag_name":"v0.9.0"},
-            {"assets":[{"name":"Perihelion.dmg"}],"tag_name":"v0.10.0","html_url":"https://elsewhere.example"},
+            {"assets":[{"name":"Perihelion.dmg"}],"tag_name":"v0.10.0","html_url":"https://elsewhere.example","body":"Fixes"},
             {"assets":[{"name":"Perihelion.dmg"}],"tag_name":"v0.11.0","draft":true},
             {"assets":[{"name":"Perihelion.dmg"}],"tag_name":"v0.12.0","prerelease":true},
             {"assets":[{"name":"Perihelion.dmg"}],"tag_name":"v0.13.0-nightly.20260102.1","prerelease":true},
@@ -130,6 +186,7 @@ mod tests {
         let stable = at("0.1.0", false).expect("newer");
         assert_eq!(stable.version.to_string(), "0.10.0");
         assert_eq!(stable.url, "https://github.com/o/r/releases/tag/v0.10.0");
+        assert_eq!(stable.notes, "Fixes");
         assert_eq!(at("0.10.0", false), None);
         assert_eq!(
             at("0.1.0", true).expect("nightly").version.to_string(),

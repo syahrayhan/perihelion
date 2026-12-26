@@ -1,8 +1,17 @@
 //! The sidebar's update button: there while an agent CLI or Perihelion is behind,
 //! as T3 Code's. Hovering says what; a click updates the agents.
 
-use gpui_kit::component::{IconName, Sizable as _, button::ButtonVariants as _, spinner::Spinner};
-use gpui_kit::{AnyElement, Context, IntoElement as _, ParentElement as _, Styled as _};
+use gpui_kit::base::TestSupportExt as _;
+use gpui_kit::component::{
+    ActiveTheme as _, IconName, Sizable as _, StyledExt as _, button::ButtonVariants as _, h_flex,
+    hover_card::HoverCard, spinner::Spinner, text::TextView, v_flex,
+};
+use gpui_kit::{
+    Anchor, AnyElement, App, Context, InteractiveElement as _, IntoElement as _,
+    ParentElement as _, StatefulInteractiveElement as _, Styled as _, div,
+    prelude::FluentBuilder as _, px,
+};
+use perihelion_acp::app_release::AppRelease;
 use perihelion_engine::{AppSettings, ProviderAccount};
 
 use crate::motion::Button;
@@ -24,8 +33,8 @@ struct Pill {
     lines: Vec<String>,
     click: Click,
     failed: bool,
-    /// The release page, when Perihelion itself is behind.
-    page: Option<String>,
+    /// The newer Perihelion, when it is behind.
+    release: Option<AppRelease>,
 }
 
 /// What the button says for the current state; `None` hides it.
@@ -85,8 +94,51 @@ fn pill(updates: &Updates, settings: &AppSettings, accounts: &[ProviderAccount])
         lines,
         click,
         failed: agents.iter().any(|(_, a)| matches!(a.run, Run::Failed(_))),
-        page: app.map(|release| release.url.clone()),
+        release: app.cloned(),
     })
+}
+
+/// What is behind, and what the newer Perihelion says it changes.
+fn release_card(lines: &[String], release: &AppRelease, cx: &App) -> AnyElement {
+    let muted = cx.theme().muted_foreground;
+    let page = release.url.clone();
+    v_flex()
+        .id("sidebar-update-card")
+        .test_support()
+        .w(px(320.))
+        .gap_2()
+        .child(
+            v_flex().text_xs().text_color(muted).children(
+                lines
+                    .iter()
+                    .map(|line| div().child(line.clone()).into_any_element()),
+            ),
+        )
+        .child(div().text_sm().font_semibold().child("What's changed"))
+        .child(
+            div()
+                .id("sidebar-update-text")
+                .max_h(px(360.))
+                .overflow_y_scroll()
+                .text_xs()
+                .child(
+                    TextView::markdown("sidebar-update-markdown", release.notes.clone())
+                        .on_link_click(|url, _, _, cx| {
+                            if let Err(reason) = crate::links::open_url(url, cx) {
+                                log::warn!("release notes link: {reason}");
+                            }
+                        }),
+                ),
+        )
+        .child(
+            Button::new("sidebar-update-release")
+                .ghost()
+                .xsmall()
+                .icon(IconName::ExternalLink)
+                .label("View release on GitHub")
+                .on_click(move |_, _, cx| cx.open_url(&page)),
+        )
+        .into_any_element()
 }
 
 impl Workspace {
@@ -113,35 +165,49 @@ impl Workspace {
             .collect();
         let pill = pill(updates.read(cx), &self.settings, &accounts)?;
         let summary = pill.lines.join("\n");
-        let (click, page) = (pill.click, pill.page);
+        let (click, release) = (pill.click, pill.release);
+        let page = release.as_ref().map(|release| release.url.clone());
+        // With release notes the card on hover takes the tooltip's place.
+        let notes = release.filter(|release| !release.notes.is_empty());
         let button = Button::new("sidebar-update")
             .small()
             .label(pill.label)
             .accessibility_label(format!("{} {}", pill.label, pill.lines.join(", ")))
-            .tooltip(summary);
+            .when(notes.is_none(), |button| button.tooltip(summary));
         let button = if pill.failed {
             super::project_filter::filled(button.icon(IconName::TriangleAlert), cx)
         } else {
             button.primary()
         };
+        let button = button.on_click(cx.listener(move |this, _, window, cx| match click {
+            Click::UpdateAll => {
+                updates::shared(&this.engine, cx).update(cx, |updates, cx| updates.update_all(cx))
+            }
+            Click::Download => {
+                if let Some(page) = &page {
+                    cx.open_url(page);
+                }
+            }
+            Click::Show => this.open_provider_setup(window, cx),
+        }));
+        let button = match notes {
+            Some(release) => {
+                let lines = pill.lines;
+                HoverCard::new("sidebar-update-notes")
+                    .anchor(Anchor::BottomLeft)
+                    .trigger(button)
+                    .content(move |_, _, cx| release_card(&lines, &release, cx))
+                    .into_any_element()
+            }
+            None => button.into_any_element(),
+        };
         Some(
-            gpui_kit::component::h_flex()
+            h_flex()
                 .ml_auto()
                 .gap_1()
                 .items_center()
                 .children((pill.label != "Update").then(|| Spinner::new().xsmall()))
-                .child(button.on_click(cx.listener(move |this, _, window, cx| {
-                    match click {
-                        Click::UpdateAll => updates::shared(&this.engine, cx)
-                            .update(cx, |updates, cx| updates.update_all(cx)),
-                        Click::Download => {
-                            if let Some(page) = &page {
-                                cx.open_url(page);
-                            }
-                        }
-                        Click::Show => this.open_provider_setup(window, cx),
-                    }
-                })))
+                .child(button)
                 .into_any_element(),
         )
     }
@@ -208,6 +274,40 @@ mod tests {
             settings.check_provider_releases = false;
             assert!(pill(this, &settings, &[]).is_none());
         });
+    }
+
+    #[gpui_kit::test]
+    fn a_newer_perihelion_shows_what_it_changes(cx: &mut TestAppContext) {
+        use gpui_kit::test::TestWindowExt as _;
+        use gpui_kit::{AppContext as _, base::Root, size};
+
+        struct Card(AppRelease);
+        impl gpui_kit::Render for Card {
+            fn render(
+                &mut self,
+                _: &mut gpui_kit::Window,
+                cx: &mut Context<Self>,
+            ) -> impl gpui_kit::IntoElement {
+                release_card(&["Perihelion 9.0.0: download".into()], &self.0, cx)
+            }
+        }
+
+        cx.update(gpui_kit::init);
+        let release = AppRelease {
+            version: "9.0.0".parse().expect("version"),
+            url: "https://github.com/o/r/releases/tag/v9.0.0".into(),
+            notes: "- Faster".into(),
+        };
+        let frame = cx.open_window(size(px(500.), px(500.)), |window, cx| {
+            let card = cx.new(|_| Card(release.clone()));
+            Root::new(card, window, cx)
+        });
+        cx.update_window(frame.into(), |_, window, app| {
+            window.render_frame(app);
+            window.click("sidebar-update-release", app);
+        })
+        .expect("window");
+        assert_eq!(cx.opened_url().as_deref(), Some(release.url.as_str()));
     }
 
     #[gpui_kit::test]
