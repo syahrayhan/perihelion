@@ -15,6 +15,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Hard reload in the browser pane's More menu.
 - Mail links offer Copy email address.
 - The update button shows the notes of the newer release.
+- Pull a branch that is behind its upstream.
+- See a pull request's place in the merge queue and take it out of the queue.
+- Allow or stop edits from maintainers on your pull request.
+- Change an issue's labels and assignees, and see which pull requests close it.
+- Check a pull request out in this repository or in a separate worktree.
+- Open a commit on its host from the diff.
+- Open the diff of a single edit from the chat.
 - Force stop an agent that does not respond to Stop.
 - Perihelion warns when this computer is short on memory, CPU or disk space, names the chats that use most, and can force stop them. Thread details can show the computer's load.
 - Agents can group chats, change environment preferences and set a project's default model. Outside clients can force stop a chat.
@@ -333,6 +340,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `/side`, "Ask in side chat" for text selected in a reply, "Add to chat" on a side chat answer, and "Fork from this response".
 
 ### Changed
+- Committing or pushing on the default branch asks first and can go on a new branch.
 - Agents and the command line can only set the options of an agent that the composer offers; the permission mode follows the chat's own.
 - Read aloud and dictation share the saved keys. Removing one asks first.
 - Stop on a question card ends the whole turn, with the tasks it handed out.

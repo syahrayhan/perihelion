@@ -18,6 +18,7 @@ use perihelion_core::ProjectId;
 use perihelion_engine::TrackerKind;
 use perihelion_git::{IssueChoices, NewIssue, RepoId};
 
+use super::issue_pickers::told_apart;
 use super::{IssueKey, PrLayout, PrView, PrViewEvent, error_text, host_supported};
 use crate::motion::Button;
 
@@ -434,7 +435,7 @@ impl PrView {
             let label = people
                 .iter()
                 .find(|who| Some(&who.id) == chosen.as_ref())
-                .map_or_else(|| "Assignee".to_owned(), |who| who.name.clone());
+                .map_or_else(|| "Assignee".to_owned(), |who| told_apart(&people, who));
             pickers = pickers.child(
                 Button::new("new-issue-assignee")
                     .outline()
@@ -446,7 +447,7 @@ impl PrView {
                         let nobody = (None, "Nobody".to_owned());
                         let all = people
                             .iter()
-                            .map(|who| (Some(who.id.clone()), who.name.clone()));
+                            .map(|who| (Some(who.id.clone()), told_apart(&people, who)));
                         std::iter::once(nobody).chain(all).fold(
                             menu.scrollable(true).min_w(px(200.)).max_h(px(320.)),
                             |menu, (id, name)| {

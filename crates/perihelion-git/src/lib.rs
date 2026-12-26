@@ -65,13 +65,13 @@ mod tanstack;
 mod writing;
 
 pub use branch::{
-    BranchInfo, checkout_branch, comparison_refs, create_branch, is_protected_branch,
-    list_branches, sanitize_branch_name,
+    BranchInfo, checkout_branch, comparison_refs, create_branch, create_feature_branch,
+    delete_branch, is_default_branch, is_protected_branch, list_branches, sanitize_branch_name,
 };
 pub use carry::{CarriedChanges, carry_changes};
 pub use changes::{
     ChangeKind, DiffRange, FileChange, branch_base, diff_all, diff_between, diff_file, diff_range,
-    diff_since_branch_base, head_text, status,
+    diff_since_branch_base, head_text, patch_of_texts, status,
 };
 pub use checkpoint::{
     Checkpoint, create_checkpoint, diff_since_checkpoint, list_checkpoints,
@@ -108,14 +108,15 @@ pub use git::{commit_of, head_branch};
 pub use hosts::{HostCaps, host_caps, repo_caps};
 pub use http::fetch_public;
 pub use issues::{
-    Assignee, IssueAction, IssueChoices, IssueComment, IssueDetail, IssueFacts, IssueFilter,
-    IssueInfo, IssueState, Mine, NewIssue, Person, change_issue, create_issue, issue_choices,
-    issue_comment_counts, issue_detail, list_issues, list_issues_in, list_open_issues,
-    parse_github_issue_list, parse_gitlab_issue_list,
+    Assignee, ClosingPull, IssueAction, IssueChoices, IssueComment, IssueDetail, IssueFacts,
+    IssueFilter, IssueInfo, IssueState, Mine, NewIssue, Person, change_issue, create_issue,
+    issue_choices, issue_closing_pulls, issue_comment_counts, issue_detail, issue_triage,
+    list_issues, list_issues_in, list_open_issues, parse_github_issue_list,
+    parse_gitlab_issue_list,
 };
 pub use items::{
-    ItemRef, alias_refusal, origin_alias_refusal, origin_repo, origin_unsupported, page_repo,
-    parse_commit_url, repo_of_remote,
+    ItemRef, alias_refusal, commit_url, origin_alias_refusal, origin_repo, origin_unsupported,
+    page_repo, parse_commit_url, repo_of_remote,
 };
 pub use log::{COMMIT_LIMIT, CommitInfo, branch_commits, commit_diff, find_commit};
 pub use patch::{
@@ -174,8 +175,8 @@ pub use setup::{Checkout, committed_file, init_submodules};
 pub use spotlight::{SpotlightRecord, spotlight_off, spotlight_on};
 pub use submodules::held_below;
 pub use sync::{
-    BaseMerge, conflicted_files, files_with_conflict_markers, finish_merge, merge_base_in,
-    merge_in_progress,
+    BaseMerge, Pulled, conflicted_files, files_with_conflict_markers, finish_merge, merge_base_in,
+    merge_in_progress, pull,
 };
 pub use writing::{
     ChangeContext, commit_context, is_secret_path, pull_request_template, range_context,

@@ -68,6 +68,17 @@ impl ItemRef {
     }
 }
 
+/// The page of commit `sha` on `repo`'s host, addressed as its pull requests are.
+pub fn commit_url(repo: &RepoId, sha: &str) -> String {
+    let pull = ItemRef::url(repo, 1, false);
+    let base = pull.rsplitn(3, '/').last().unwrap_or(&pull);
+    let kind = match repo.host {
+        PrHost::Bitbucket => "commits",
+        _ => "commit",
+    };
+    format!("{base}/{kind}/{sha}")
+}
+
 /// The word a pull request's page has in its address on the server of `base`.
 fn pull_word(base: &str) -> &'static str {
     match host_of_web(base) {
@@ -478,5 +489,26 @@ esac
             .status()
             .unwrap();
         assert!(status.success());
+    }
+
+    #[test]
+    fn a_commit_page_is_named_as_each_host_does() {
+        let of = |remote: &str| commit_url(&repo_of_remote(remote).unwrap(), "abc1234");
+        assert_eq!(
+            of("git@github.com:o/r.git"),
+            "https://github.com/o/r/commit/abc1234"
+        );
+        assert_eq!(
+            of("https://gitlab.com/g/s/r"),
+            "https://gitlab.com/g/s/r/-/commit/abc1234"
+        );
+        assert_eq!(
+            of("https://bitbucket.org/o/r"),
+            "https://bitbucket.org/o/r/commits/abc1234"
+        );
+        assert_eq!(
+            of("https://dev.azure.com/org/project/_git/r"),
+            "https://dev.azure.com/org/project/_git/r/commit/abc1234"
+        );
     }
 }

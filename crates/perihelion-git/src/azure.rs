@@ -962,6 +962,8 @@ impl Forge for Azure {
                 "" if pull["completionOptions"]["squashMerge"] == true => MergeMethod::Squash,
                 _ => MergeMethod::Merge,
             }),
+            merge_queue: None,
+            maintainer_edits: None,
             can_auto_merge: open_now && !info.is_draft,
             merge_methods,
             // Azure says nothing of permission here; it refuses what is not allowed.

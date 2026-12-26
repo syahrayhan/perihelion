@@ -870,6 +870,7 @@ mod snapshot_card;
 pub use devices::stop_devices_on_quit;
 mod agent_theme;
 mod cite;
+mod default_branch;
 mod dictation;
 mod discover;
 mod drafts;

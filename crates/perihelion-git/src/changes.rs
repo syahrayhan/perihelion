@@ -271,6 +271,50 @@ pub fn diff_all(worktree: &Path) -> Result<String> {
     diff_range(worktree, DiffRange::Uncommitted, false)
 }
 
+/// Unified patch of an edit of `path` from the text `old` (`None` for a new file) to `new`,
+/// named as a repository's diff names it. Empty when nothing differs. No repository is read.
+pub fn patch_of_texts(
+    path: &str,
+    old: Option<&str>,
+    new: &str,
+    ignore_whitespace: bool,
+) -> Result<String> {
+    let path = path.trim_start_matches('/');
+    if path.is_empty() || path.chars().any(char::is_control) {
+        return Err(Error::InvalidInput(format!("invalid path: {path:?}")));
+    }
+    let dir = tempfile::tempdir()?;
+    std::fs::write(dir.path().join("old"), old.unwrap_or_default())?;
+    std::fs::write(dir.path().join("new"), new)?;
+    let mut git = Git::new(
+        dir.path(),
+        [
+            "diff",
+            "--no-index",
+            "--no-color",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--unified=3",
+        ],
+    )
+    .allow_exit(1);
+    if ignore_whitespace {
+        git = git.arg("--ignore-all-space");
+    }
+    let out = git.arg("old").arg("new").run()?.raw_text();
+    let Some(hunks) = out.find("\n@@") else {
+        return Ok(String::new());
+    };
+    let (mode, from) = match old {
+        Some(_) => ("", format!("a/{path}")),
+        None => ("new file mode 100644\n", "/dev/null".to_owned()),
+    };
+    Ok(format!(
+        "diff --git a/{path} b/{path}\n{mode}--- {from}\n+++ b/{path}{}",
+        &out[hunks..]
+    ))
+}
+
 /// Unified patch between two refs (`git diff from_ref to_ref`), with rename detection.
 ///
 /// # Errors
@@ -460,5 +504,21 @@ mod tests {
         assert_eq!(m["src/a.rs"], (3, 1, false));
         assert_eq!(m["img.png"], (0, 0, true));
         assert_eq!(m["new"], (0, 0, false));
+    }
+
+    #[test]
+    fn an_edit_reads_as_a_patch_of_its_file() {
+        let changed = patch_of_texts("src/a b.rs", Some("one\ntwo\n"), "one\n2\n", false).unwrap();
+        let file = &crate::parse_patch(&changed)[0];
+        assert_eq!(file.hunks.len(), 1, "{changed}");
+        assert!(changed.starts_with("diff --git a/src/a b.rs b/src/a b.rs\n--- a/src/a b.rs\n"));
+        assert!(changed.contains("\n-two\n+2\n"), "{changed}");
+        let new = patch_of_texts("n", None, "x\n", false).unwrap();
+        assert!(
+            new.contains("new file mode 100644\n--- /dev/null\n+++ b/n\n@@"),
+            "{new}"
+        );
+        assert_eq!(patch_of_texts("n", Some("x\n"), "x\n", false).unwrap(), "");
+        assert!(patch_of_texts("a\nb", None, "x", false).is_err());
     }
 }

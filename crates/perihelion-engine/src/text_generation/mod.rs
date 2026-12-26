@@ -591,6 +591,34 @@ impl Engine {
         Ok(Some(WrittenBranch { name, folders }))
     }
 
+    /// A branch name for work described by `text`, `None` when nothing writes one.
+    pub fn write_branch_name(&self, thread_id: &ThreadId, text: &str) -> Option<String> {
+        let written = || -> Result<Option<String>> {
+            let settings = self.settings()?.text_generation;
+            let purpose = Purpose {
+                source_control: true,
+                cleanup: false,
+                thread: Some(thread_id),
+            };
+            if self.writers(purpose)?.is_empty() {
+                return Ok(None);
+            }
+            let prompt =
+                prompts::branch(text, settings.branch_naming, &settings.branch_instructions);
+            Ok(self.write(purpose, &prompt, WRITE_TIMEOUT)?.and_then(|v| {
+                prompts::clean_branch(
+                    v["branch"].as_str()?,
+                    settings.branch_naming,
+                    &settings.branch_prefix,
+                )
+            }))
+        };
+        written().unwrap_or_else(|error| {
+            log::warn!("couldn't write a branch name: {error}");
+            None
+        })
+    }
+
     /// Renames the placeholder branch of a chat's new worktree. No git step
     /// may run in its folders meanwhile. Returns the name it got.
     pub fn rename_branch(

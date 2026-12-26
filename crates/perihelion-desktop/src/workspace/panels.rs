@@ -71,6 +71,7 @@ impl Workspace {
                         cx,
                     ),
                     ReviewEvent::ChangesReverted => this.refresh_side_data(cx),
+                    ReviewEvent::BranchCreated(branch) => this.note_new_branch(branch, cx),
                     ReviewEvent::ShowCandidate(thread_id) => {
                         this.show_candidate(&thread_id.clone(), window, cx);
                     }
@@ -166,6 +167,10 @@ impl Workspace {
                     PrViewEvent::CheckedOut(_) => {
                         this.reload_open_thread();
                         this.refresh_side_data(cx);
+                    }
+                    PrViewEvent::OpenThread(thread) => {
+                        this.reload_projects();
+                        this.open_thread(thread, window, cx);
                     }
                     PrViewEvent::SetAutoFix(enabled) => this.set_auto_fix(*enabled, cx),
                     PrViewEvent::FixChecks => this.fix_checks_now(window, cx),
