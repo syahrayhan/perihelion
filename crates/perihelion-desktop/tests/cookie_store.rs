@@ -72,8 +72,9 @@ fn main() {
         (50, 50, 0),
         "stored, sent, refused"
     );
-    // A second handle of the same profile finds them, once WebKit has written them out.
-    let end = Instant::now() + Duration::from_secs(20);
+    // A new handle finds them soon. Without `write_out` in the store's module that takes 2 to 14
+    // seconds, or never happens.
+    let end = Instant::now() + Duration::from_secs(10);
     loop {
         run_loop_for(Duration::from_millis(500));
         let (done, held) = channel();

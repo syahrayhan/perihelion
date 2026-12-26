@@ -129,22 +129,6 @@ const REVEAL_LABEL: &str = "Reveal in Finder";
 const REVEAL_LABEL: &str = "Reveal in file manager";
 /// Prepended to a prompt sent in plan mode.
 const PLAN_PREFIX: &str = perihelion_core::COMPOSER_PLAN_PREFIX;
-/// Config option ids or categories shown as the effort / thinking selector.
-/// Ids and categories of the agent's options the model picker offers.
-const TUNING_OPTIONS: [&str; 10] = [
-    "thought_level",
-    "effort",
-    "variant",
-    "agent",
-    // Speed: Codex and Claude by category, Fx by id.
-    "speed",
-    "fast",
-    "ultrafast",
-    // Claude's Ultracode, Kiro's reasoning level and Fx's backend.
-    "model_config",
-    "effortLevel",
-    "provider",
-];
 
 /// Registers the default shortcuts (used by the native workspace tests).
 pub fn init(cx: &mut App) {
@@ -861,6 +845,7 @@ mod browser_cleanup;
 mod browser_recording;
 mod checks;
 mod ci;
+mod cli_calls;
 mod clone_jobs;
 mod close_guard;
 mod code_block;
@@ -1163,9 +1148,13 @@ impl Workspace {
             }),
             cx.on_app_quit(|this, cx| {
                 this.awake.set(false);
-                let busy = this.end_all_dictation();
+                let mut busy = this.end_all_dictation();
+                busy |= this.end_reading_for_quit(cx);
+                if let Some((settings, _)) = &this.settings_view {
+                    busy |= settings.update(cx, |settings, _| settings.end_preview());
+                }
                 this.flush_composer_draft(cx);
-                // Time for a stopped request to remove its audio file.
+                // Time for a stopped request to remove its file.
                 let wait = Duration::from_millis(if busy { 90 } else { 0 });
                 cx.background_executor().timer(wait)
             }),
