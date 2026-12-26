@@ -364,6 +364,8 @@ impl Workspace {
             &item.text
         };
         let text = SharedString::from(text.to_owned());
+        let image = self.render_assistant_image(item, open, window, cx);
+        let empty = !streaming && image.is_none() && text.trim().is_empty();
         let group = element_id("reply");
         v_flex()
             .id(group.clone())
@@ -373,7 +375,16 @@ impl Workspace {
             .px_1()
             .text_sm()
             .line_height(relative(1.6))
-            .children(self.render_assistant_image(item, open, window, cx))
+            .children(image)
+            .when(empty, |this| {
+                this.child(
+                    div()
+                        .id(element_id("empty-reply"))
+                        .test_support()
+                        .text_color(cx.theme().muted_foreground)
+                        .child("(empty response)"),
+                )
+            })
             .when(!text.is_empty(), |this| {
                 // Large replacements parse after the first layout. Keep
                 // their placeholder height provisional so a cold message
@@ -490,6 +501,7 @@ impl Workspace {
                 }
                 .plain(cx)
             }
+            _ if let Some(row) = self.read_chat_row(item, cx) => row,
             _ => {
                 let line = TraceLine {
                     icon: tool_icon(title),

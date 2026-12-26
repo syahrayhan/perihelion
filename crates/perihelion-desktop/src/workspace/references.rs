@@ -538,8 +538,12 @@ impl Workspace {
                 1 => "1 quote".to_owned(),
                 n => format!("{n} quotes"),
             };
+            let chat = reference.source.clone();
+            let card = chat_chip_card::chat_card(cx.entity().downgrade(), chat, title.clone());
             // As high and as wide apart as the buttons of the other chips.
             return h_flex()
+                .id(SharedString::from(format!("chat-quotes-{ix}")))
+                .tooltip(card)
                 .h_5()
                 .px_1()
                 .gap_1()
@@ -590,13 +594,22 @@ impl Workspace {
                 }))
                 .into_any_element();
         }
-        Button::new(SharedString::from(format!("chat-chip-{ix}")))
-            .ghost()
-            .xsmall()
-            .icon(IconName::MessagesSquare)
-            .accessibility_label(format!("Open the thread {title}"))
-            .child(div().max_w(px(230.)).truncate().child(title))
-            .on_click(cx.listener(move |this, _, window, cx| this.open_thread(&source, window, cx)))
+        let workspace = cx.entity().downgrade();
+        let card = chat_chip_card::chat_card(workspace, source.clone(), title.clone());
+        div()
+            .id(SharedString::from(format!("chat-card-{ix}")))
+            .tooltip(card)
+            .child(
+                Button::new(SharedString::from(format!("chat-chip-{ix}")))
+                    .ghost()
+                    .xsmall()
+                    .icon(IconName::MessagesSquare)
+                    .accessibility_label(format!("Open the thread {title}"))
+                    .child(div().max_w(px(230.)).truncate().child(title))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.open_thread(&source, window, cx)
+                    })),
+            )
             .into_any_element()
     }
 
