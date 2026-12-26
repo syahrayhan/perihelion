@@ -24,6 +24,7 @@ pub(crate) mod empty;
 #[cfg(target_os = "macos")]
 mod find;
 pub(crate) mod keys;
+mod more;
 #[cfg(target_os = "macos")]
 mod native_js;
 #[cfg(target_os = "macos")]
@@ -951,6 +952,7 @@ impl BrowserView {
                 .children(self.annotate_button(cx))
             })
             .children(self.toolbar_record_button(cx))
+            .when(embedded, |this| this.child(self.more_button(cx)))
             .child(
                 Button::new("browser-home")
                     .ghost()
