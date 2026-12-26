@@ -272,6 +272,7 @@ fn stop(target: impl Fn(&Process) -> bool, grace: Duration) -> Result<(), String
         if running(&tree).is_empty() {
             return Ok(());
         }
+        adopt(&mut tree, &child_processes()?);
     }
     // Killed whatever holding it still says.
     let frozen = freeze(&mut tree, Signal::Kill);
@@ -338,11 +339,13 @@ fn hold(processes: &[&Process], last: Signal) {
 /// end by itself, so its number is still its own; the others are asked for first.
 fn release(tree: &[Process], signals: &[Signal]) {
     let mut others = Vec::new();
+    // A mere `Term` ends no hold; one found then is another stop's.
+    let ends = signals.iter().any(|s| *s != Signal::Term);
     {
         let mut holds = holds();
         for process in tree {
             let mine = (process.pid, signals[0]);
-            let Some(at) = holds.held.iter().position(|held| *held == mine) else {
+            let Some(at) = holds.held.iter().position(|held| ends && *held == mine) else {
                 others.push(process.clone());
                 continue;
             };
