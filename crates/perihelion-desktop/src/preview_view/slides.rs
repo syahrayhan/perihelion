@@ -21,12 +21,11 @@ const SLIDES: usize = 500;
 const SLIDE_LINES: usize = 100;
 const DECK_LINES: usize = 5_000;
 const LINE_CHARS: usize = 512;
-/// Different pictures of the whole deck, how often a slide and the deck name one, and the longest
-/// edge one is kept at.
 /// Distinct pictures of a deck, and the memory they take once decoded (T3 Code's
 /// limit on a file's media).
 const PICTURES: usize = 500;
 const DECODED: usize = 128 * 1024 * 1024;
+/// How often a slide and the deck name one, and the longest edge one is kept at.
 const SLIDE_REFERENCES: usize = 60;
 const DECK_REFERENCES: usize = 1_000;
 const PICTURE_EDGE: u32 = 800;

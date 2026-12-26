@@ -6,6 +6,7 @@
 use std::fs::File;
 use std::io::{Read, Seek as _};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::time::Duration;
 
@@ -42,6 +43,8 @@ const CHANGED: &str = "This database changed. Open it again.";
 pub(super) struct Database {
     /// The open file, given to each reader. Locked so that one reads it at a time.
     file: Arc<Mutex<File>>,
+    /// How many pages were asked for. Only the newest is read once it is its turn.
+    asked: Arc<AtomicU64>,
     /// Each table with its row count, unknown when counting took too long.
     pub tables: Vec<(String, Option<u64>)>,
     /// The table and page on show.
@@ -54,25 +57,31 @@ pub(super) struct Database {
 
 pub(super) fn load(file: File) -> Result<Database, String> {
     let file = Arc::new(Mutex::new(file));
-    let Listing { tables, logged } = question(&file, &["tables"])??;
+    let Listing { tables, logged } = question(&file, &["tables"], || true)??;
     let mut database = Database {
         file,
+        asked: Arc::default(),
         tables,
         table: 0,
         page: 0,
         rows: Ok(Rows::default()),
         logged,
     };
-    database.rows = database.read(0, 0);
+    database.rows = database.read(database.ask(), 0, 0);
     Ok(database)
 }
 
-/// Asks a reader of `file`, which gives its own answer or why it has none.
+/// Asks a reader of `file`, which gives its own answer or why it has none. `wanted` is looked
+/// at once other questions are done.
 fn question<T: DeserializeOwned>(
     file: &Mutex<File>,
     question: &[&str],
+    wanted: impl Fn() -> bool,
 ) -> Result<Result<T, String>, &'static str> {
     let mut file = file.lock().unwrap_or_else(PoisonError::into_inner);
+    if !wanted() {
+        return Err(TOO_SLOW);
+    }
     file.rewind().map_err(|_| UNREADABLE)?;
     let input = file.try_clone().map_err(|_| UNREADABLE)?;
     let answer = answer(reader_command(question).ok_or(NO_READER)?, input, DEADLINE)?;
@@ -148,13 +157,19 @@ fn answer(mut command: Command, input: File, deadline: Duration) -> Result<Vec<u
 }
 
 impl Database {
-    /// Page `page` of the table at `table`.
-    pub(super) fn read(&self, table: usize, page: u64) -> Result<Rows, &'static str> {
+    /// The number of a new question, which makes the ones before it unwanted.
+    fn ask(&self) -> u64 {
+        self.asked.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
+    /// Page `page` of the table at `table`, for the question `asked`.
+    fn read(&self, asked: u64, table: usize, page: u64) -> Result<Rows, &'static str> {
         let Some((name, _)) = self.tables.get(table) else {
             return Ok(Rows::default());
         };
         let (at, from) = (table.to_string(), page.to_string());
-        match question::<(String, Rows)>(&self.file, &["rows", &at, &from])? {
+        let wanted = || self.asked.load(Ordering::SeqCst) == asked;
+        match question::<(String, Rows)>(&self.file, &["rows", &at, &from], wanted)? {
             Ok((read, rows)) if read == *name => Ok(rows),
             Ok(_) => Err(CHANGED),
             Err(why) if why == TOO_SLOW => Err(TOO_SLOW),
@@ -171,9 +186,10 @@ impl PreviewView {
         };
         let database = database.clone();
         let revision = self.revision;
+        let asked = database.ask();
         self._load_task = cx.spawn(async move |this, cx| {
             let rows = cx
-                .background_spawn(async move { database.read(table, page) })
+                .background_spawn(async move { database.read(asked, table, page) })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 if this.revision == revision
@@ -380,12 +396,16 @@ pub(super) mod tests {
         );
         assert_eq!(database.tables[1].1, Some(120));
         assert_eq!(database.rows.as_ref().unwrap().rows.len(), 0);
-        let first = database.read(1, 0).unwrap();
+        let first = database.read(database.ask(), 1, 0).unwrap();
         assert_eq!(first.columns, ["n", "note", "data", "double"]);
         assert_eq!(first.rows.len(), 50);
         assert_eq!(first.rows[0], ["1", "a↵1", "Blob, 3 bytes", "computed"]);
         assert_eq!(first.rows[1][2], "NULL");
-        let last = database.read(1, 2).unwrap();
+        // A question that waited while a newer one came is not read.
+        let old = database.ask();
+        assert!(database.read(database.ask(), 1, 0).is_ok());
+        assert_eq!(database.read(old, 1, 0), Err(TOO_SLOW));
+        let last = database.read(database.ask(), 1, 2).unwrap();
         assert_eq!(last.rows.len(), 20);
         assert_eq!(last.rows[0][0], "101");
     }
@@ -413,7 +433,7 @@ pub(super) mod tests {
         change("CREATE TABLE b(x); INSERT INTO b VALUES(1)");
         let database = load(File::open(&path).unwrap()).unwrap();
         change("CREATE TABLE a(x)");
-        assert_eq!(database.read(0, 0), Err(CHANGED));
+        assert_eq!(database.read(database.ask(), 0, 0), Err(CHANGED));
     }
 
     /// A table b-tree whose pages point at one child over and over: counting it never ends.
