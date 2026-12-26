@@ -13,6 +13,7 @@ const MAX_NAMES: usize = 10_000;
 const MAX_NAME_CHARS: usize = 240;
 type ZipResult<T> = Result<T, &'static str>;
 const INVALID: &str = "Invalid or incomplete ZIP directory.";
+pub(super) const EXPANDED_TOO_LARGE: &str = "The expanded document is too large to preview safely.";
 const UNSUPPORTED: &str = "ZIP64 and split archives are not supported by this preview.";
 const TOO_LARGE: &str = "ZIP central directory exceeds the 1 MiB preview limit.";
 
@@ -151,13 +152,12 @@ pub(super) fn member(
     entry: &Entry,
     cap: usize,
 ) -> Result<Vec<u8>, &'static str> {
-    const TOO_LARGE: &str = "The expanded document is too large to preview safely.";
     if entry.encrypted {
         return Err("This file is encrypted.");
     }
     let size = entry.packed.ok_or(INVALID)?;
     if size > cap as u64 {
-        return Err(TOO_LARGE);
+        return Err(EXPANDED_TOO_LARGE);
     }
     let mut header = [0; 30];
     input
@@ -180,7 +180,7 @@ pub(super) fn member(
     }
     .map_err(|_| INVALID)?;
     if bytes.len() > cap {
-        return Err(TOO_LARGE);
+        return Err(EXPANDED_TOO_LARGE);
     }
     Ok(bytes)
 }

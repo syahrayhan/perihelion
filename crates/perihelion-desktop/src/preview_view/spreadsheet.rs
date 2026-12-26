@@ -14,7 +14,7 @@ use gpui_kit::{
     prelude::FluentBuilder as _, px, uniform_list,
 };
 
-use super::package::{INVALID, Node, Package, Source, walk};
+use super::package::{INVALID, Node, Package, Source, is_limit, walk};
 use super::rich_data::{self, CELL_W, FIELD_CHARS, NUMBER_W, TABLE_ROWS, Table};
 use super::{Content, Palette, PreviewView, centered};
 use crate::motion::Button;
@@ -23,7 +23,7 @@ use crate::workspace::scrolls_sideways;
 const COLUMNS: usize = 64;
 const SHEETS: usize = 64;
 /// Cells kept for the grids of one workbook, empty ones included.
-const CELLS: usize = 1_000_000;
+const CELLS: usize = 2_500_000;
 /// Bytes of the strings a workbook shares between its cells, and of all its text.
 const SHARED_BYTES: usize = 32 * 1024 * 1024;
 const TEXT_BYTES: usize = 64 * 1024 * 1024;
@@ -39,6 +39,8 @@ pub(super) struct Book {
 pub(super) struct Sheet {
     pub name: String,
     pub table: Table,
+    /// A limit of the whole workbook came before all of this sheet was read.
+    pub cut: bool,
 }
 
 /// A cell, by row and column from zero.
@@ -74,7 +76,7 @@ impl Budget {
 }
 
 pub(super) fn load(mut file: impl Source, ods: bool) -> Result<Book, String> {
-    let mut package = Package::open(&mut file)?;
+    let mut package = Package::open(&mut file)?.spreadsheet();
     let mut budget = Budget::new();
     let sheets = if ods {
         open_document(&package.required("content.xml")?, &mut budget)?
@@ -210,20 +212,47 @@ fn open_xml(package: &mut Package, budget: &mut Budget) -> Result<Vec<Sheet>, St
         Some(part) => cell_formats(&package.required(&part)?)?,
         None => Vec::new(),
     };
-    let mut sheets = Vec::new();
+    let (mut sheets, mut stopped) = (Vec::new(), None);
     for (name, id) in listed {
         let part = relations
             .iter()
             .find(|(held, _)| *held == id)
             .map(|(_, part)| part.clone())
             .ok_or("This workbook has a missing worksheet.")?;
-        let xml = package.required(&part)?;
-        sheets.push(Sheet {
-            name,
-            table: worksheet(&xml, &shared, &formats, from_1904, budget)?,
-        });
+        // A limit keeps what was read so far, this sheet's first rows included.
+        let mut table = empty_table();
+        let read = package
+            .required(&part)
+            .and_then(|xml| worksheet(&xml, &shared, &formats, from_1904, budget, &mut table));
+        let cut = match read {
+            Ok(()) => budget.spent && table.limited,
+            Err(why) if is_limit(&why) => {
+                stopped = Some(why);
+                true
+            }
+            Err(why) => return Err(why),
+        };
+        table.limited |= cut;
+        sheets.push(Sheet { name, table, cut });
     }
-    Ok(sheets)
+    unless_nothing_was_read(sheets, stopped)
+}
+
+/// The sheets, or why the reading stopped when it stopped before any of them.
+fn unless_nothing_was_read(
+    sheets: Vec<Sheet>,
+    stopped: Option<String>,
+) -> Result<Vec<Sheet>, String> {
+    match stopped {
+        Some(why)
+            if sheets
+                .iter()
+                .all(|sheet| sheet.cut && sheet.table.rows.is_empty()) =>
+        {
+            Err(why)
+        }
+        _ => Ok(sheets),
+    }
 }
 
 /// A string cells point into, and whether it was cut.
@@ -330,8 +359,8 @@ fn worksheet(
     formats: &[String],
     from_1904: bool,
     budget: &mut Budget,
-) -> Result<Table, String> {
-    let mut table = empty_table();
+    table: &mut Table,
+) -> Result<(), String> {
     // Where the next row and cell go when they do not say.
     let (mut row, mut column) = (0usize, 0usize);
     let mut next_row = 0usize;
@@ -394,7 +423,7 @@ fn worksheet(
                             },
                             _ => budget.keep(&value, &mut table.limited),
                         };
-                        put(&mut table, (row, column), &text, budget);
+                        put(table, (row, column), &text, budget);
                     } else {
                         table.limited = true;
                     }
@@ -410,8 +439,7 @@ fn worksheet(
             }
         }
         Ok(())
-    })?;
-    Ok(table)
+    })
 }
 
 /// A number the way its format shows it, as far as the common formats go.
@@ -590,7 +618,7 @@ fn open_document(xml: &[u8], budget: &mut Budget) -> Result<Vec<Sheet>, String> 
             .unwrap_or(1)
             .max(1)
     };
-    walk(xml, |node| {
+    let walked = walk(xml, |node| {
         match node {
             Node::Open(tag) => match tag.name() {
                 "style" if tag.attr("family").as_deref() == Some("table") => {
@@ -613,6 +641,7 @@ fn open_document(xml: &[u8], budget: &mut Budget) -> Result<Vec<Sheet>, String> 
                     current = shown.then(|| Sheet {
                         name: rich_data::title(&tag.attr("name").unwrap_or_default()),
                         table: empty_table(),
+                        cut: false,
                     });
                     row = 0;
                 }
@@ -695,8 +724,16 @@ fn open_document(xml: &[u8], budget: &mut Budget) -> Result<Vec<Sheet>, String> 
             }
         }
         Ok(())
-    })?;
-    Ok(sheets)
+    });
+    let Err(why) = walked else { return Ok(sheets) };
+    if !is_limit(&why) {
+        return Err(why);
+    }
+    sheets.extend(current);
+    if let Some(sheet) = sheets.last_mut() {
+        (sheet.cut, sheet.table.limited) = (true, true);
+    }
+    unless_nothing_was_read(sheets, Some(why))
 }
 
 /// The cells of the rectangle between `a` and `b` as tab-separated lines,
@@ -810,7 +847,12 @@ impl PreviewView {
             }));
         let columns = sheet.table.columns;
         let grid = if sheet.table.rows.is_empty() {
-            centered("This sheet is empty.", palette)
+            let why = if sheet.cut {
+                "This sheet was not read."
+            } else {
+                "This sheet is empty."
+            };
+            centered(why, palette)
         } else {
             let header = h_flex()
                 .flex_none()
@@ -873,7 +915,16 @@ impl PreviewView {
             .size_full()
             .text_xs()
             .child(tabs)
-            .when(sheet.table.limited, |this| {
+            .when(sheet.cut, |this| {
+                this.child(
+                    div()
+                        .flex_none()
+                        .px_3()
+                        .text_color(palette.warning)
+                        .child("Cut: this workbook is larger than the preview reads."),
+                )
+            })
+            .when(sheet.table.limited && !sheet.cut, |this| {
                 this.child(rich_data::limited_note(palette))
             })
             .child(v_flex().flex_1().min_h_0().font_family(mono).child(grid))
@@ -1140,6 +1191,51 @@ two</t></is></c></row></sheetData></worksheet>"#,
             ("xl/sharedStrings.xml", b"<sst><si><t>hi</t></si></sst>"),
             ("xl/s.xml", sheet.as_bytes()),
         ])
+    }
+
+    /// A workbook whose sheets hold one number each, padded to `sizes` bytes.
+    fn padded(sizes: &[usize]) -> Vec<u8> {
+        let mut workbook = String::from(r#"<w xmlns:r="r">"#);
+        let mut relations = String::from("<R>");
+        let mut sheets = Vec::new();
+        for (at, size) in sizes.iter().enumerate() {
+            workbook += &format!(r#"<sheet name="{at}" r:id="{at}"/>"#);
+            relations += &format!(r#"<Relationship Id="{at}" Target="{at}.xml"/>"#);
+            let sheet = format!(
+                r#"<w><row><c r="A1"><v>{at}</v></c></row>{}</w>"#,
+                " ".repeat(*size)
+            );
+            sheets.push((format!("xl/{at}.xml"), sheet));
+        }
+        workbook += "</w>";
+        relations += "</R>";
+        let mut parts = vec![
+            ("xl/workbook.xml", workbook.as_bytes()),
+            ("xl/_rels/workbook.xml.rels", relations.as_bytes()),
+        ];
+        parts.extend(sheets.iter().map(|(name, xml)| (&name[..], xml.as_bytes())));
+        zipped(&parts)
+    }
+
+    #[test]
+    fn large_sheets_are_read_and_a_limit_keeps_what_was_read() {
+        const MB: usize = 1024 * 1024;
+        let read = |sizes: &[usize]| load(Cursor::new(padded(sizes)), false);
+        // One part over 16 MB, and over 64 MB in all.
+        let book = read(&[17 * MB, 14 * MB, 14 * MB, 14 * MB, 14 * MB]).unwrap();
+        assert!(
+            book.sheets
+                .iter()
+                .all(|sheet| !sheet.cut && sheet.table.rows.len() == 1)
+        );
+        // One sheet over the limit of a part: the others are kept.
+        let book = read(&[10, 65 * MB, 10]).unwrap();
+        let cut: Vec<_> = book.sheets.iter().map(|sheet| sheet.cut).collect();
+        assert_eq!(cut, [false, true, false]);
+        assert!(book.sheets[1].table.rows.is_empty() && book.sheets[1].table.limited);
+        assert_eq!(book.sheets[2].table.rows[0], ["2"]);
+        // Nothing to keep says why.
+        assert!(read(&[65 * MB]).is_err());
     }
 
     #[test]

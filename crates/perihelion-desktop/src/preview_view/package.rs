@@ -16,12 +16,20 @@ const FILE_CAP: u64 = 50 * 1024 * 1024;
 /// One part, and all the parts read from one file, once expanded.
 const PART_CAP: usize = 16 * 1024 * 1024;
 const TOTAL_CAP: usize = 64 * 1024 * 1024;
+/// The same for a spreadsheet, whose sheets are far larger than other parts.
+const SHEET_PART_CAP: usize = 64 * 1024 * 1024;
+const SHEET_TOTAL_CAP: usize = 128 * 1024 * 1024;
 /// How long reading the parts of a file may take, and going through one of them.
 const TIME: Duration = Duration::from_secs(5);
 const TOO_SLOW: &str = "This file took too long to preview.";
 
 pub(super) const INVALID: &str = "This file is damaged or is not a valid Office document.";
 const BAD_XML: &str = "This document contains invalid or unsupported XML.";
+
+/// Whether `why` says that a limit came, rather than that the file is wrong.
+pub(super) fn is_limit(why: &str) -> bool {
+    why == TOO_SLOW || why == zip_directory::EXPANDED_TOO_LARGE
+}
 
 pub(super) trait Source: Read + Seek {}
 impl<T: Read + Seek> Source for T {}
@@ -30,6 +38,8 @@ pub(super) struct Package<'a> {
     input: &'a mut dyn Source,
     archive: Archive,
     read: usize,
+    part_cap: usize,
+    total_cap: usize,
     until: Instant,
 }
 
@@ -47,8 +57,16 @@ impl<'a> Package<'a> {
             input,
             archive,
             read: 0,
+            part_cap: PART_CAP,
+            total_cap: TOTAL_CAP,
             until: Instant::now() + TIME,
         })
+    }
+
+    /// With the limits of a spreadsheet.
+    pub(super) fn spreadsheet(mut self) -> Self {
+        (self.part_cap, self.total_cap) = (SHEET_PART_CAP, SHEET_TOTAL_CAP);
+        self
     }
 
     /// The part called `name`, or `None` when the file has no such part.
@@ -59,7 +77,7 @@ impl<'a> Package<'a> {
         if Instant::now() > self.until {
             return Err(TOO_SLOW.into());
         }
-        let cap = PART_CAP.min(TOTAL_CAP - self.read);
+        let cap = self.part_cap.min(self.total_cap - self.read);
         let bytes = zip_directory::member(&mut self.input, entry, cap)?;
         self.read += bytes.len();
         Ok(Some(bytes))
