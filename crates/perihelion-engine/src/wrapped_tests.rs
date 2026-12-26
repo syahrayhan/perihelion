@@ -240,7 +240,7 @@ fn spend_counts_what_ran_here_and_beside_it_what_other_tools_did() {
         provider: "claude-code".into(),
         model: "claude-opus-5-5".into(),
         native_session_id: Some("native".into()),
-        cost_micros: Some(999_000_000),
+        cost_micros: Some(25_000_000),
         created_at: at("2026-11-01T00:00:00Z"),
     };
     let record = |session: &str, cost| Record {
@@ -257,13 +257,19 @@ fn spend_counts_what_ran_here_and_beside_it_what_other_tools_did() {
     // Its own history is counted, and then not what the agent reported as well.
     let records = [record("native", 30.), record("elsewhere", 70.)];
     let mut settings = UsageSettings::default();
-    let spent = spent(std::slice::from_ref(&session), &records, &settings, true);
+    let spent = spent(
+        std::slice::from_ref(&session),
+        &[],
+        &records,
+        &settings,
+        true,
+    );
     assert_eq!(spent.items.len(), 1);
     assert_eq!((spent.items[0].1, spent.elsewhere), (30., 70.));
     assert!(!spent.complete);
     // With no history read, what the agent reported is all there is.
-    let alone = super::spent(&[session], &[], &settings, false);
-    assert_eq!(alone.items[0].1, 999.);
+    let alone = super::spent(&[session], &[], &[], &settings, false);
+    assert_eq!(alone.items[0].1, 25.);
     for provider in UsageProvider::ALL {
         settings.access.insert(provider.id().into(), true);
     }
@@ -282,6 +288,45 @@ fn spend_counts_what_ran_here_and_beside_it_what_other_tools_did() {
         machines.sentence(),
         "All your tools came to $100. 30% was in Perihelion."
     );
+}
+
+#[test]
+fn what_ran_under_an_id_a_session_gave_up_is_still_perihelions() {
+    let session = WrappedSession {
+        id: "s".into(),
+        thread_id: "t".into(),
+        provider: "claude-code".into(),
+        model: "claude-opus-5-5".into(),
+        native_session_id: None,
+        cost_micros: Some(300_000_000),
+        created_at: at("2026-11-01T00:00:00Z"),
+    };
+    let records = [Record {
+        time: at("2026-11-02T12:00:00Z"),
+        model: "claude-opus-5-5".into(),
+        session: "cleared".into(),
+        cost: Some(300.),
+        tokens: Tokens {
+            output: 1,
+            ..Default::default()
+        },
+        ..Default::default()
+    }];
+    let counted = |past: &[(String, String)]| {
+        let spent = spent(
+            std::slice::from_ref(&session),
+            past,
+            &records,
+            &UsageSettings::default(),
+            true,
+        );
+        let here: f64 = spent.items.iter().map(|item| item.1).sum();
+        (here, spent.elsewhere)
+    };
+    // The id was kept when it was given up.
+    assert_eq!(counted(&[("cleared".into(), "s".into())]), (300., 0.));
+    // It was given up before ids were kept: the report is taken out of the others'.
+    assert_eq!(counted(&[]), (300., 0.));
 }
 
 #[test]

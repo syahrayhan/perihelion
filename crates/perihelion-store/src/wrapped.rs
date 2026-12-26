@@ -45,6 +45,8 @@ pub struct WrappedRows {
     pub messages: Vec<WrappedMessage>,
     pub runs: Vec<WrappedRun>,
     pub sessions: Vec<WrappedSession>,
+    /// Ids sessions gave up: the id, and the session that had it.
+    pub past_natives: Vec<(String, String)>,
     /// Chats that are an agent's own subagents.
     pub subagent_threads: HashSet<String>,
 }
@@ -110,6 +112,13 @@ impl Store {
                     })
                 })?
                 .collect::<rusqlite::Result<_>>()?;
+            let mut statement = conn.prepare(
+                "SELECT substr(key, 13), value FROM kv \
+                 WHERE key >= 'past_native:' AND key < 'past_native;'",
+            )?;
+            let past_natives = statement
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+                .collect::<rusqlite::Result<_>>()?;
             let mut statement = conn.prepare("SELECT thread_id FROM subagents")?;
             let subagent_threads = statement
                 .query_map([], |row| row.get(0))?
@@ -118,6 +127,7 @@ impl Store {
                 messages,
                 runs,
                 sessions,
+                past_natives,
                 subagent_threads,
             })
         })

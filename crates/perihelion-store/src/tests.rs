@@ -2031,3 +2031,21 @@ fn a_database_from_when_the_app_was_called_tempa_is_used_in_place() {
     std::fs::write(&now, "").unwrap();
     assert_eq!(crate::database_path(dir.path()), now);
 }
+
+#[test]
+fn an_id_a_session_gives_up_is_kept_for_the_years_spend() {
+    let store = store();
+    let thread = thread_in(&store, &project(&store), "t", 1_000);
+    let mut session = session_in(&store, &thread, "claude-code", "opus", 1_000);
+    let first = session.native_session_id.clone().unwrap();
+    session.drop_native();
+    store.upsert_session(&session).unwrap();
+    session.native_session_id = Some("second".into());
+    store.upsert_session(&session).unwrap();
+    session.native_session_id = Some("third".into());
+    store.upsert_session(&session).unwrap();
+    let rows = store.wrapped_rows(0, i64::MAX).unwrap();
+    let id = session.id.as_str().to_owned();
+    let past: HashSet<_> = rows.past_natives.into_iter().collect();
+    assert_eq!(past, [(first, id.clone()), ("second".into(), id)].into());
+}

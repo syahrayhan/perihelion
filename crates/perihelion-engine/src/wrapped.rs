@@ -993,23 +993,34 @@ fn written(head: &str, detail: Option<&str>) -> Option<bool> {
     (!sent_by_app && !from_agents).then_some(!command)
 }
 
-/// The session and chat behind each id of an agent's own history.
-type Sessions<'a> = HashMap<&'a str, &'a WrappedSession>;
+/// The session behind each id of an agent's own history, the ids it gave up included.
+fn by_native<'a>(
+    sessions: &'a [WrappedSession],
+    past: &'a [(String, String)],
+) -> HashMap<&'a str, &'a WrappedSession> {
+    let by_id: HashMap<&str, &WrappedSession> =
+        sessions.iter().map(|s| (s.id.as_str(), s)).collect();
+    let past = past
+        .iter()
+        .filter_map(|(native, id)| Some((native.as_str(), *by_id.get(id.as_str())?)));
+    let current = sessions
+        .iter()
+        .filter_map(|s| Some((s.native_session_id.as_deref()?, s)));
+    past.chain(current).collect()
+}
 
 /// Prices what the agents' histories hold of the year.
 fn spent(
     sessions: &[WrappedSession],
+    past: &[(String, String)],
     records: &[Record],
     settings: &UsageSettings,
     scanned: bool,
 ) -> Spent {
-    let by_native: Sessions = sessions
-        .iter()
-        .filter_map(|s| Some((s.native_session_id.as_deref()?, s)))
-        .collect();
+    let by_native = by_native(sessions, past);
     let table = RateTable::built_in();
     let mut spent = Spent::default();
-    let mut priced = HashSet::new();
+    let mut priced: HashMap<&str, f64> = HashMap::new();
     let mut elsewhere = Vec::new();
     for record in records.iter().filter(|r| (FROM..UNTIL).contains(&r.time)) {
         let Some((model, usd)) = priced_as(settings, table, record) else {
@@ -1019,22 +1030,23 @@ fn spent(
             continue;
         }
         let Some(session) = by_native.get(record.session.as_str()) else {
-            elsewhere.push((record.time, usd));
+            elsewhere.push((record.time, usd, record.provider));
             continue;
         };
-        priced.insert(session.id.as_str());
+        *priced.entry(session.id.as_str()).or_default() += usd;
         let model = model_of(&session.provider, model);
         spent.items.push((model, usd));
         spent.by_day.push((record.time - record.time % DAY_MS, usd));
         spent.since = Some(spent.since.map_or(record.time, |s| s.min(record.time)));
     }
-    // A chat whose history is gone or may not be read still has what its agent reported.
+    // What an agent reported beyond the records found for its session: a history that is gone
+    // or may not be read, or one under an id given up before those were kept. The latter's
+    // records are among the others', so the same amount comes out of them.
+    let mut over: HashMap<UsageProvider, f64> = HashMap::new();
     for session in sessions {
-        let usd = session.cost_micros.unwrap_or(0) as f64 / 1e6;
-        if usd <= 0.
-            || priced.contains(session.id.as_str())
-            || !(FROM..UNTIL).contains(&session.created_at)
-        {
+        let found = priced.get(session.id.as_str()).copied().unwrap_or(0.);
+        let usd = session.cost_micros.unwrap_or(0) as f64 / 1e6 - found;
+        if usd <= 0.005 || !(FROM..UNTIL).contains(&session.created_at) {
             continue;
         }
         spent
@@ -1042,12 +1054,18 @@ fn spent(
             .push((model_of(&session.provider, &session.model), usd));
         let at = session.created_at;
         spent.since = Some(spent.since.map_or(at, |s| s.min(at)));
+        if let Some(provider) = UsageProvider::from_id(&session.provider) {
+            *over.entry(provider).or_default() += usd;
+        }
     }
     let since = spent.since.unwrap_or(i64::MAX);
-    spent.elsewhere = elsewhere
+    let mut others: HashMap<UsageProvider, f64> = HashMap::new();
+    for (_, usd, provider) in elsewhere.iter().filter(|(at, ..)| *at >= since) {
+        *others.entry(*provider).or_default() += usd;
+    }
+    spent.elsewhere = others
         .iter()
-        .filter(|(at, _)| *at >= since)
-        .map(|(_, usd)| usd)
+        .map(|(provider, usd)| (usd - over.get(provider).unwrap_or(&0.)).max(0.))
         .sum();
     spent.counts_other_tools = scanned;
     spent.complete = [
@@ -1071,10 +1089,14 @@ fn history(
     let sessions: HashMap<&str, &WrappedSession> =
         rows.sessions.iter().map(|s| (s.id.as_str(), s)).collect();
     // A session that names no model, such as "default", is named by its own history.
+    let natives = by_native(&rows.sessions, &rows.past_natives);
     let mut recorded: HashMap<&str, HashMap<&str, usize>> = HashMap::new();
     for record in records {
+        let Some(session) = natives.get(record.session.as_str()) else {
+            continue;
+        };
         *recorded
-            .entry(&record.session)
+            .entry(&session.id)
             .or_default()
             .entry(&record.model)
             .or_default() += 1;
@@ -1083,10 +1105,8 @@ fn history(
         .sessions
         .iter()
         .map(|session| {
-            let used = session
-                .native_session_id
-                .as_deref()
-                .and_then(|id| recorded.get(id))
+            let used = recorded
+                .get(session.id.as_str())
                 .and_then(|models| models.iter().max_by_key(|m| (*m.1, *m.0)))
                 .map(|m| *m.0);
             let model = model_of(&session.provider, &session.model)
@@ -1207,6 +1227,7 @@ impl Engine {
         let mut history = history(&rows, &scan.records, &delegated, settled);
         history.spent = spent(
             &rows.sessions,
+            &rows.past_natives,
             &scan.records,
             &settings.usage,
             !scan.sources.is_empty(),
