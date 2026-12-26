@@ -456,3 +456,31 @@ fn thousands_of_chats_are_counted_quickly() {
         started.elapsed()
     );
 }
+
+#[test]
+fn thousands_of_delegated_tasks_are_matched_quickly() {
+    let run = |thread: usize, n: i64| perihelion_store::WrappedRun {
+        thread_id: format!("t{thread}"),
+        session_id: "s".into(),
+        started_at: n,
+        finished_at: n + 1,
+        interrupted: false,
+    };
+    let rows = WrappedRows {
+        runs: (0..100_000).map(|n| run(n % 10_000, n as i64)).collect(),
+        ..Default::default()
+    };
+    let delegated: Vec<(String, String)> = (0..5_000)
+        .map(|n| (format!("t{n}"), format!("t{}", n + 5_000)))
+        .collect();
+    let started = Instant::now();
+    assert_eq!(
+        history(&rows, &[], &delegated, Vec::new()).tasks.len(),
+        5_000
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        started.elapsed()
+    );
+}

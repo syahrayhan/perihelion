@@ -16,7 +16,7 @@ use jiff::civil::Date;
 use jiff::tz::TimeZone;
 use jiff::{Timestamp, ToSpan as _};
 use perihelion_core::ThreadId;
-use perihelion_store::{WrappedRows, WrappedSession};
+use perihelion_store::{WrappedRows, WrappedRun, WrappedSession};
 
 use crate::engine::Engine;
 use crate::error::Result;
@@ -1162,18 +1162,22 @@ fn history(
             .get(session)
             .and_then(|_| models[session].0.clone())
     };
+    let mut runs: HashMap<&str, Vec<&WrappedRun>> = HashMap::new();
+    for run in &rows.runs {
+        runs.entry(&run.thread_id).or_default().push(run);
+    }
     let tasks = delegated
         .iter()
         .filter_map(|(parent, child)| {
-            let first = rows
-                .runs
+            let first = runs
+                .get(child.as_str())?
                 .iter()
-                .filter(|run| &run.thread_id == child)
                 .min_by_key(|run| run.started_at)?;
-            let asking = rows
-                .runs
-                .iter()
-                .filter(|run| &run.thread_id == parent && run.started_at <= first.started_at)
+            let asking = runs
+                .get(parent.as_str())
+                .into_iter()
+                .flatten()
+                .filter(|run| run.started_at <= first.started_at)
                 .max_by_key(|run| run.started_at);
             Some(Task {
                 thread: parent.clone(),
