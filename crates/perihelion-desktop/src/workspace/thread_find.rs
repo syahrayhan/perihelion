@@ -1246,7 +1246,7 @@ mod tests {
 
     /// A message far taller than the window with the word on three of its
     /// lines, read at its end.
-    fn tall_message_is_followed(kind: ItemKind, cx: &mut gpui_kit::TestAppContext) {
+    fn tall_message_is_followed(kind: ItemKind, folded: bool, cx: &mut gpui_kit::TestAppContext) {
         let (owner, window, ids, _dirs) =
             crate::workspace::shortcuts::tests::window_with_chats(cx, &["One"]);
         let lines: Vec<String> = (1..=200)
@@ -1279,7 +1279,9 @@ mod tests {
         cx.update(|app| {
             owner.update(app, |ws, cx| {
                 // Read in full: a long prompt is folded until it is opened.
-                ws.unfolded.insert(message.id.clone());
+                if !folded {
+                    ws.unfolded.insert(message.id.clone());
+                }
                 let open = ws.open.as_mut().unwrap();
                 open.items.push(message);
                 open.transcript.changed(0);
@@ -1308,18 +1310,21 @@ mod tests {
                 find.selected.as_ref().unwrap().1
             })
         };
-        assert_eq!(selected(cx), 2, "{kind:?}");
-        assert_eq!(offset(cx), end, "{kind:?}");
+        let first = selected(cx);
+        if !folded {
+            assert_eq!(first, 2, "{kind:?}");
+            assert_eq!(offset(cx), end, "{kind:?}");
+        }
         // Each step brings its own line into view.
-        let mut offsets = Vec::new();
-        for expected in [0, 1, 2] {
+        let mut offsets = [px(0.); 3];
+        for expected in (1..=3).map(|step| (first + step) % 3) {
             cx.update_window(window, |_, w, app| {
                 owner.update(app, |ws, cx| ws.step_thread_find(false, w, cx))
             })
             .unwrap();
             frame(cx);
             assert_eq!(selected(cx), expected, "{kind:?}");
-            offsets.push(offset(cx).offset_in_item);
+            offsets[expected] = offset(cx).offset_in_item;
             cx.read(|app| {
                 let ws = owner.read(app);
                 let view = ws.transcript_scroll.viewport_bounds();
@@ -1338,17 +1343,22 @@ mod tests {
 
     #[gpui_kit::test]
     fn a_match_deep_in_a_long_prompt_is_scrolled_to(cx: &mut gpui_kit::TestAppContext) {
-        tall_message_is_followed(ItemKind::UserMessage, cx);
+        tall_message_is_followed(ItemKind::UserMessage, false, cx);
+    }
+
+    #[gpui_kit::test]
+    fn a_match_deep_in_a_folded_prompt_is_scrolled_to(cx: &mut gpui_kit::TestAppContext) {
+        tall_message_is_followed(ItemKind::UserMessage, true, cx);
     }
 
     #[gpui_kit::test]
     fn a_match_deep_in_a_long_plan_is_scrolled_to(cx: &mut gpui_kit::TestAppContext) {
-        tall_message_is_followed(ItemKind::ProposedPlan, cx);
+        tall_message_is_followed(ItemKind::ProposedPlan, false, cx);
     }
 
     #[gpui_kit::test]
     fn a_match_deep_in_a_long_reply_is_scrolled_to(cx: &mut gpui_kit::TestAppContext) {
-        tall_message_is_followed(ItemKind::AssistantMessage, cx);
+        tall_message_is_followed(ItemKind::AssistantMessage, false, cx);
     }
 
     #[test]

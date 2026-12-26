@@ -118,7 +118,36 @@ mod tests {
             assert!(w.try_find(body.clone()).is_none());
             w.click(SharedString::from(format!("automation-{id}")), app);
             w.render_frame(app);
-            assert!(w.try_find(body).is_some());
+            assert!(w.try_find(body.clone()).is_some());
+            // Find and a jump open it, though its prompt is short.
+            let fold = |w: &mut Window, app: &mut App| {
+                owner.update(app, |view, cx| {
+                    view.unfolded.remove(&id);
+                    view.remeasure(&id);
+                    cx.notify();
+                });
+                w.render_frame(app);
+                assert!(w.try_find(body.clone()).is_none());
+            };
+            fold(w, app);
+            let source = {
+                let open = owner.read(app).open.as_ref().unwrap();
+                perihelion_core::ReplyContext::from_source(&open.items[0]).unwrap()
+            };
+            let thread = ids[0].clone();
+            owner.update(app, |view, cx| {
+                let target = scroll::Destination::Message { thread, source };
+                view.smooth_scroll_to(target, w, cx);
+            });
+            w.render_frame(app);
+            assert!(w.try_find(body.clone()).is_some());
+            fold(w, app);
+            owner.update(app, |view, cx| {
+                view.open_thread_find(w, cx);
+                view.find_typed("build", w, cx);
+            });
+            w.render_frame(app);
+            assert!(w.try_find(body.clone()).is_some());
             w.click(SharedString::from(format!("open-automation-{id}")), app);
             assert_eq!(owner.read(app).panel, Panel::Settings);
         })

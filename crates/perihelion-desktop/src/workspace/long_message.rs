@@ -22,7 +22,9 @@ fn is_long(text: &str, width: Pixels) -> bool {
     let per_line = ((f32::from(width) / CHAR_W) as usize).max(40);
     let mut lines = 0;
     text.lines().any(|line| {
-        lines += line.chars().count().div_ceil(per_line).max(1);
+        // Han, kana, Hangul and emoji take the room of two letters.
+        let letters: usize = line.chars().map(|c| 1 + usize::from(c >= '\u{2e80}')).sum();
+        lines += letters.div_ceil(per_line).max(1);
         lines >= FOLD_LINES
     })
 }
@@ -103,10 +105,13 @@ impl Workspace {
 
     /// Shows all of the sent message `id`, as Find and a jump into it do.
     pub(super) fn unfold_message(&mut self, id: &ItemId) {
-        // Remeasuring a row that does not fold would only move the list.
+        // Remeasuring a row that does not fold would only move the list. A
+        // scheduled task's message is folded at any length.
         let folds = self.open.as_ref().is_some_and(|open| {
             open.items.iter().any(|item| {
-                item.id == *id && item.kind == ItemKind::UserMessage && self.folds(&item.text)
+                item.id == *id
+                    && item.kind == ItemKind::UserMessage
+                    && (perihelion_engine::automation_of(item).is_some() || self.folds(&item.text))
             })
         });
         if folds && self.unfolded.insert(id.clone()) {
@@ -206,6 +211,9 @@ mod tests {
         assert!(is_long(&"x".repeat(900), wide));
         // Wider bubbles wrap less.
         assert!(!is_long(&"x".repeat(900), px(1200.)));
+        // Wide letters wrap twice as often.
+        assert!(!is_long(&"字".repeat(400), wide));
+        assert!(is_long(&"字".repeat(450), wide));
     }
 
     #[gpui_kit::test]
