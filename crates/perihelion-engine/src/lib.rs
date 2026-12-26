@@ -135,6 +135,7 @@ mod provider_auto_update;
 mod provider_instance;
 mod provider_usage;
 mod questions;
+mod rebuildable;
 mod recent_threads;
 mod recorder;
 mod references;

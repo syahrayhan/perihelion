@@ -3,7 +3,9 @@
 //!
 //! Whatever a rule says, a worktree goes only when Perihelion made it, nothing is
 //! using it, nothing in it is uncommitted and its commits are kept somewhere
-//! else. Removal is never forced, and branches and chats are kept.
+//! else. Removal is never forced, and branches and chats are kept. One that
+//! stays for its local changes alone still gives back what can be rebuilt (see
+//! [`crate::rebuildable`]).
 //!
 //! A cleanup first plans, then looks at each worktree again right before it
 //! removes it, while the caller holds a [`RemovalClaim`] on its folders: git
@@ -14,12 +16,15 @@ use std::path::{Path, PathBuf};
 use std::sync::{MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime};
 
-use perihelion_core::{ProjectId, Thread, ThreadId, ThreadStatus, TimestampMs};
+use perihelion_core::{
+    Item, ItemId, ItemKind, ItemStatus, ProjectId, Thread, ThreadId, ThreadStatus, TimestampMs,
+};
 use perihelion_git::{PullRequestInfo, WorktreeSafety};
 use serde::{Deserialize, Serialize};
 
 use crate::engine::{Engine, canonical, dir_size};
 use crate::error::{Error, Result};
+use crate::rebuildable;
 use crate::settings::{AppSettings, is_settled};
 
 const DAY_MS: TimestampMs = 86_400_000;
@@ -104,11 +109,10 @@ pub struct CleanupReport {
 
 impl CleanupReport {
     fn add(&mut self, entry: CleanupEntry) {
+        // A kept worktree frees bytes too, when what it can rebuild goes.
+        self.bytes_freed += entry.bytes;
         match entry.outcome {
-            CleanupOutcome::Removed => {
-                self.removed += 1;
-                self.bytes_freed += entry.bytes;
-            }
+            CleanupOutcome::Removed => self.removed += 1,
             CleanupOutcome::Kept => self.kept += 1,
             CleanupOutcome::Failed => self.failed += 1,
         }
@@ -150,12 +154,22 @@ pub struct CleanupCandidate {
     /// What asked for it to go.
     pub rule: &'static str,
     pub thread_title: Option<String>,
+    /// The worktree stays and only these folders of it go.
+    frees: Vec<PathBuf>,
 }
 
 impl CleanupCandidate {
     /// What removing it would free. Blocking: it walks the folders.
     pub fn bytes(&self) -> u64 {
-        self.dirs.iter().map(|dir| dir_size(dir)).sum()
+        if self.frees.is_empty() {
+            return self.dirs.iter().map(|dir| dir_size(dir)).sum();
+        }
+        self.frees.iter().map(|dir| rebuildable::freed(dir)).sum()
+    }
+
+    /// The folders that go while the worktree stays; none when all of it goes.
+    pub fn frees(&self) -> &[PathBuf] {
+        &self.frees
     }
 }
 
@@ -524,8 +538,21 @@ impl Engine {
                         dirs: group.dirs,
                         scope,
                         merged_head: wanted.merged_head,
+                        frees: Vec::new(),
                     }),
-                    Err(reason) => report.add(kept(&group, &facts, reason)),
+                    Err(reason) => {
+                        match self.freeable(&settings, &group, &facts, &wanted, &in_use, now) {
+                            Some(frees) => candidates.push(CleanupCandidate {
+                                thread_title: title(&group, &facts),
+                                rule: "It stays, and what can be rebuilt goes.",
+                                dirs: group.dirs,
+                                scope,
+                                merged_head: wanted.merged_head,
+                                frees,
+                            }),
+                            None => report.add(kept(&group, &facts, reason)),
+                        }
+                    }
                 }
             }
         }
@@ -549,6 +576,11 @@ impl Engine {
             dirs: candidate.dirs.clone(),
         };
         let merged_head = candidate.merged_head.clone();
+        if !candidate.frees.is_empty() {
+            let wanted = self.wanted(&settings, candidate.scope, &group, &facts, now, merged_head);
+            self.free_kept(candidate, &settings, &facts, wanted, &in_use, now, report);
+            return Ok(());
+        }
         // Measured first: a walk between the last check and the removal would
         // leave that long for new work to appear.
         let sizes: Vec<u64> = group.dirs.iter().map(|dir| dir_size(dir)).collect();
@@ -839,6 +871,147 @@ impl Engine {
         in_use: &[PathBuf],
         now: TimestampMs,
     ) -> Verdict {
+        self.busy(group, facts, in_use, now)?;
+        if is_leftover(group, &facts.owners) {
+            return Ok(());
+        }
+        // The merged head counts for the chat's own repository only.
+        group.dirs.iter().enumerate().try_for_each(|(ix, dir)| {
+            let merged_head = wanted.merged_head.as_deref().filter(|_| ix == 0);
+            let keep = facts.rules(group, settings).keep_when;
+            may_remove(dir, &facts.owners, keep, merged_head)
+        })
+    }
+
+    /// The folders a group that stays can give back, when nothing works in it
+    /// and its local changes alone keep it. Blocking: it runs git and walks.
+    fn freeable(
+        &self,
+        settings: &AppSettings,
+        group: &Group,
+        facts: &Facts,
+        wanted: &Wanted,
+        in_use: &[PathBuf],
+        now: TimestampMs,
+    ) -> Option<Vec<PathBuf>> {
+        self.busy(group, facts, in_use, now).ok()?;
+        let keep = facts.rules(group, settings).keep_when;
+        let frees: Vec<PathBuf> = (group.dirs.iter().enumerate())
+            .filter(|(ix, dir)| {
+                let merged_head = wanted.merged_head.as_deref().filter(|_| *ix == 0);
+                self.is_made_worktree(dir)
+                    && kept_for_changes(dir, &facts.owners, keep, merged_head)
+            })
+            .flat_map(|(_, dir)| rebuildable::worth(dir, keep, rebuildable::MIN_BYTES).0)
+            .collect();
+        (!frees.is_empty()).then_some(frees)
+    }
+
+    /// Deletes what `candidate`'s worktrees can rebuild, if they still stay for
+    /// their local changes alone.
+    #[allow(clippy::too_many_arguments)]
+    fn free_kept(
+        &self,
+        candidate: &CleanupCandidate,
+        settings: &AppSettings,
+        facts: &Facts,
+        wanted: Option<Wanted>,
+        in_use: &[PathBuf],
+        now: TimestampMs,
+        report: &mut CleanupReport,
+    ) {
+        let group = Group {
+            dirs: candidate.dirs.clone(),
+        };
+        let changed = || "It changed during the cleanup.".to_owned();
+        let Some(wanted) = wanted else {
+            return report.add(kept(&group, facts, changed()));
+        };
+        let Err(reason) = self.guard(settings, &group, facts, &wanted, in_use, now) else {
+            return report.add(kept(&group, facts, changed()));
+        };
+        // Measuring takes a while, so everything is asked about again after it.
+        let still = self
+            .freeable(settings, &group, facts, &wanted, in_use, now)
+            .is_some_and(|fresh| candidate.frees.iter().all(|dir| fresh.contains(dir)))
+            && {
+                let keep = facts.rules(&group, settings).keep_when;
+                let current: Vec<PathBuf> = (group.dirs.iter())
+                    .flat_map(|dir| rebuildable::folders(dir, keep))
+                    .flatten()
+                    .collect();
+                candidate.frees.iter().all(|dir| current.contains(dir))
+            };
+        if !still {
+            return report.add(kept(&group, facts, reason));
+        }
+        let bytes = candidate.bytes();
+        let mut names: Vec<String> = (candidate.frees.iter())
+            .filter_map(|dir| Some(dir.file_name()?.to_string_lossy().into_owned()))
+            .collect();
+        names.sort();
+        names.dedup();
+        let names = match names.split_last() {
+            Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
+            _ => names.concat(),
+        };
+        let mut entry = kept(&group, facts, reason);
+        match rebuildable::remove(&candidate.frees) {
+            Ok(()) => {
+                entry.reason = format!("{} Deleted {names} to free disk space.", entry.reason);
+                entry.bytes = bytes;
+                self.note_freed(&group, facts, &names, now);
+            }
+            Err(error) => {
+                entry.outcome = CleanupOutcome::Failed;
+                entry.reason = format!(
+                    "{} Could not delete installed packages and build output: {error}",
+                    entry.reason
+                );
+            }
+        }
+        report.add(entry);
+        self.save_report(report, now);
+    }
+
+    /// The only trace in a chat of why its packages are gone: its setup script
+    /// does not run again, where it could overwrite what the worktree was kept
+    /// for.
+    fn note_freed(&self, group: &Group, facts: &Facts, names: &str, now: TimestampMs) {
+        let text = format!(
+            "Cleanup deleted {names} to save space. Reinstall or rebuild to continue. \
+             Your local changes were kept."
+        );
+        for thread in using(group, facts) {
+            let store = &self.inner.store;
+            // A chat nothing was said in has nothing to explain.
+            if !store
+                .list_items(&thread.id)
+                .is_ok_and(|items| !items.is_empty())
+            {
+                continue;
+            }
+            let note = Item {
+                id: ItemId::generate(),
+                thread_id: thread.id.clone(),
+                run_id: None,
+                run_ordinal: 0,
+                session_id: None,
+                kind: ItemKind::HandoffMarker,
+                text: text.clone(),
+                detail: Some(serde_json::json!({"kind": "storage_cleanup"})),
+                status: ItemStatus::Completed,
+                run_status: None,
+                created_at: now,
+            };
+            if let Err(error) = store.insert_item(&note) {
+                log::warn!("couldn't note the cleanup in {}: {error}", thread.id);
+            }
+        }
+    }
+
+    /// What keeps a worktree without looking at what is in it.
+    fn busy(&self, group: &Group, facts: &Facts, in_use: &[PathBuf], now: TimestampMs) -> Verdict {
         let using = using(group, facts);
         let dirs: Vec<PathBuf> = group.dirs.iter().map(|dir| canonical(dir)).collect();
         if dirs
@@ -888,15 +1061,7 @@ impl Engine {
         if let Some(held) = self.layout_held(&group.dirs[0]) {
             return Err(held.to_string());
         }
-        if is_leftover(group, &facts.owners) {
-            return Ok(());
-        }
-        // The merged head counts for the chat's own repository only.
-        group.dirs.iter().enumerate().try_for_each(|(ix, dir)| {
-            let merged_head = wanted.merged_head.as_deref().filter(|_| ix == 0);
-            let keep = facts.rules(group, settings).keep_when;
-            may_remove(dir, &facts.owners, keep, merged_head)
-        })
+        Ok(())
     }
 
     /// Stores the branch each chat's worktree is on, so that the next message
@@ -1191,6 +1356,22 @@ fn groups(mut dirs: Vec<PathBuf>) -> Vec<Group> {
     groups
 }
 
+/// Whether the worktree at `dir` stays for what is in it and nothing else: its
+/// commits are kept elsewhere and no git step waits in it.
+fn kept_for_changes(
+    dir: &Path,
+    owners: &HashMap<PathBuf, PathBuf>,
+    keep: KeepWhen,
+    merged_head: Option<&str>,
+) -> bool {
+    safety(dir, owners).is_ok_and(|safety| {
+        !safety.hidden
+            && !safety.unfinished
+            && (safety.uncommitted > 0 || keep == KeepWhen::AnyLocalFiles && safety.ignored)
+            && (safety.commits_are_safe() || merged_head == Some(safety.head.as_str()))
+    })
+}
+
 /// Whether removing `dir` loses nothing.
 fn may_remove(
     dir: &Path,
@@ -1336,6 +1517,65 @@ mod tests {
         assert_eq!(
             (now.title.as_str(), now.branch.as_deref()),
             ("After", Some("moved"))
+        );
+    }
+
+    #[test]
+    fn a_worktree_kept_for_its_changes_gives_back_its_packages_and_nothing_else() {
+        let tmp = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(&tmp.path().join("data")).unwrap();
+        let project = engine
+            .create_demo_project(&tmp.path().join("demo"))
+            .unwrap();
+        let thread = engine
+            .create_thread(&project.id, "Fix it", Isolation::Worktree)
+            .unwrap();
+        let dir = PathBuf::from(thread.worktree_path.clone().unwrap());
+        let mut settings = engine.settings().unwrap();
+        settings.cleanup.worktree_after_days = Some(1);
+        engine.save_settings(&settings).unwrap();
+        let packages = dir.join("node_modules");
+        std::fs::create_dir_all(&packages).unwrap();
+        // Written whole: a sparse file would free nothing.
+        std::fs::write(packages.join("big"), vec![1; 51 << 20]).unwrap();
+        std::fs::write(dir.join(".gitignore"), "node_modules/\n.env\n").unwrap();
+        std::fs::write(dir.join(".env"), "SECRET=1").unwrap();
+        std::fs::write(dir.join("notes.txt"), "mine").unwrap();
+        let later = perihelion_core::now_ms() + 3 * DAY_MS;
+        let no_pr = |_: &Path| Ok(None);
+
+        // Something in it: nothing goes.
+        let held = [dir.join("sub")];
+        let plan = engine
+            .plan_cleanup(CleanupScope::Rules, &held, later, &no_pr)
+            .unwrap();
+        assert!(plan.candidates.is_empty(), "{plan:?}");
+
+        let plan = engine
+            .plan_cleanup(CleanupScope::Rules, &[], later, &no_pr)
+            .unwrap();
+        let [candidate] = plan.candidates.as_slice() else {
+            panic!("{plan:?}");
+        };
+        assert_eq!(candidate.frees(), [packages.canonicalize().unwrap()]);
+        assert!(packages.exists(), "a plan deletes nothing");
+        let mut report = plan.report;
+        // Checked again right before: in use by now.
+        engine
+            .remove_candidate(candidate, &held, later, &mut report)
+            .unwrap();
+        assert!(packages.exists());
+        let mut report = CleanupReport::default();
+        engine
+            .remove_candidate(candidate, &[], later, &mut report)
+            .unwrap();
+        assert!(!packages.exists(), "{report:?}");
+        assert!(dir.join(".env").exists() && dir.join("notes.txt").exists());
+        assert_eq!((report.kept, report.removed), (1, 0));
+        assert!(report.bytes_freed >= 51 << 20);
+        assert!(
+            report.entries[0].reason.contains("Deleted node_modules"),
+            "{report:?}"
         );
     }
 }

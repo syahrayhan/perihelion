@@ -13,6 +13,8 @@ const NAMED: usize = 12;
 struct Preview {
     worktrees: Vec<String>,
     dirs: HashSet<PathBuf>,
+    /// How many of them go whole; the rest only lose what can be rebuilt.
+    removes: usize,
     bytes: u64,
     /// Old captures and logs, and what they take.
     files: (Vec<PathBuf>, u64),
@@ -36,7 +38,7 @@ impl Preview {
                 format_bytes(bytes)
             ));
         }
-        if !self.dirs.is_empty() {
+        if self.removes > 0 {
             lines.push("Branches and chats are kept.".to_owned());
         }
         lines.join("\n")
@@ -63,6 +65,7 @@ impl Workspace {
                     let mut preview = Preview {
                         worktrees: Vec::new(),
                         dirs: HashSet::new(),
+                        removes: 0,
                         bytes: 0,
                         files: match scope {
                             CleanupScope::Rules => engine.old_file_preview(&in_use, now)?,
@@ -75,10 +78,27 @@ impl Workspace {
                             .file_name()
                             .map(|name| name.to_string_lossy().into_owned())
                             .unwrap_or_default();
+                        let rule = if candidate.frees().is_empty() {
+                            preview.removes += 1;
+                            candidate.rule.to_owned()
+                        } else {
+                            // Named one by one: these are deleted.
+                            let folders: Vec<String> = (candidate.frees().iter())
+                                .map(|folder| {
+                                    let shown = candidate.dirs[0]
+                                        .canonicalize()
+                                        .ok()
+                                        .and_then(|dir| folder.strip_prefix(dir).ok())
+                                        .unwrap_or(folder);
+                                    shown.display().to_string()
+                                })
+                                .collect();
+                            format!("Keeps the worktree, deletes {}", folders.join(", "))
+                        };
                         preview.worktrees.push(line(
                             &name,
                             candidate.thread_title.as_deref(),
-                            candidate.rule,
+                            &rule,
                             bytes,
                         ));
                         preview.bytes += bytes;
@@ -105,11 +125,12 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let title = format!(
-            "Delete {} worktree(s), {}?",
-            preview.dirs.len(),
-            format_bytes(preview.bytes + preview.files.1)
-        );
+        let bytes = format_bytes(preview.bytes + preview.files.1);
+        let title = if preview.removes == 0 && !preview.dirs.is_empty() {
+            format!("Delete installed packages and caches, {bytes}?")
+        } else {
+            format!("Delete {} worktree(s), {bytes}?", preview.removes)
+        };
         let text = preview.text();
         // Worktrees and files alike: nothing but what was shown goes.
         let mut dirs = preview.dirs;
@@ -165,6 +186,7 @@ mod tests {
         let preview = Preview {
             worktrees: (0..NAMED + 2).map(|n| format!("w{n}")).collect(),
             dirs: HashSet::from([PathBuf::from("/w")]),
+            removes: 1,
             bytes: 1,
             files: (vec![PathBuf::new(); 3], 2048),
         };
