@@ -28,6 +28,8 @@ struct Page {
 pub(super) struct UserBrowsers {
     pages: HashMap<Key, Page>,
     clock: u64,
+    /// The last app address of each folder, for a chat that is away.
+    pub(super) app_urls: HashMap<PathBuf, String>,
 }
 
 impl UserBrowsers {
@@ -172,7 +174,7 @@ impl Workspace {
             view.update(cx, |view, cx| view.choose_profile(profile, cx));
         }
         if let Some(url) = url {
-            self.keep_choice(&chat, slot, &url);
+            self.keep_app_page_of(&chat, slot, &url, cx);
             view.update(cx, |view, cx| view.navigate(url, cx));
         }
         self.open_surface(Surface::Browser(slot), window, cx);
@@ -193,14 +195,15 @@ impl Workspace {
         }
     }
 
-    /// Tab 0 follows the worktree's app, so an address it is given has to be kept
-    /// as the choice there, or showing the tab would lead it away.
-    fn keep_choice(&mut self, chat: &ThreadId, slot: u8, url: &str) {
-        if slot == 0
-            && let Some(dir) = self.app_dir(chat)
-        {
-            self.browser_urls
-                .insert((chat.clone(), dir), url.to_owned());
+    /// A chat's page is made in a worktree: the page the user chose goes along.
+    pub(super) fn move_browser_choice(
+        &mut self,
+        chat: &ThreadId,
+        from: &std::path::Path,
+        to: &std::path::Path,
+    ) {
+        if let Some(url) = self.browser_urls.remove(&(chat.clone(), from.to_owned())) {
+            self.browser_urls.insert((chat.clone(), to.to_owned()), url);
         }
     }
 
@@ -226,7 +229,7 @@ impl Workspace {
             return;
         };
         let view = self.make_browser(chat.clone(), new, window, cx);
-        self.keep_choice(&chat, new, &url);
+        self.keep_app_page_of(&chat, new, &url, cx);
         view.update(cx, |view, cx| {
             view.choose_profile(profile, cx);
             view.copy_look(look);
@@ -263,7 +266,7 @@ impl Workspace {
         let view = self.make_browser(chat.clone(), slot, window, cx);
         view.update(cx, |view, cx| view.choose_profile(profile, cx));
         if let Some(url) = url {
-            self.keep_choice(&chat, slot, &url);
+            self.keep_app_page_of(&chat, slot, &url, cx);
             view.update(cx, |view, cx| view.navigate(url, cx));
         }
         self.open_surface(Surface::Browser(slot), window, cx);
@@ -286,7 +289,7 @@ impl Workspace {
             return;
         };
         let view = self.make_browser(chat.clone(), slot, window, cx);
-        self.keep_choice(chat, slot, url);
+        self.keep_app_page_of(chat, slot, url, cx);
         view.update(cx, |view, cx| {
             view.choose_profile(profile, cx);
             view.navigate(url.to_owned(), cx);
@@ -306,7 +309,16 @@ impl Workspace {
         }
     }
 
-    /// Keeps the page tab 0 of `chat` came to as its choice for the worktree.
+    /// Tab 0 follows the worktree's app, so an address it is given has to be kept
+    /// as the choice there, or showing the tab would lead it away.
+    fn keep_app_page_of(&mut self, chat: &ThreadId, slot: u8, url: &str, cx: &mut Context<Self>) {
+        if slot == 0 {
+            self.keep_app_page(chat, url, cx);
+        }
+    }
+
+    /// Keeps the page tab 0 of `chat` came to as its choice for the worktree. The app's
+    /// own page is no choice.
     fn keep_app_page(&mut self, chat: &ThreadId, url: &str, cx: &mut Context<Self>) {
         let open = self
             .open
@@ -317,7 +329,9 @@ impl Workspace {
         };
         let auto = match open {
             true => self.browser_auto_url(cx),
-            false => self.browser_run_urls.get(&dir).cloned(),
+            false => (self.browser_run_urls.get(&dir))
+                .or_else(|| self.browsers.app_urls.get(&dir))
+                .cloned(),
         };
         let key = (chat.clone(), dir);
         if auto.is_some_and(|auto| perihelion_engine::same_page(&auto, url)) {
@@ -780,6 +794,68 @@ mod tests {
         cx.run_until_parked();
         emit(cx, &second, ask);
         assert!(dialog(cx));
+    }
+
+    #[gpui_kit::test]
+    fn the_app_is_no_choice_however_it_was_opened_and_a_chosen_page_moves_to_the_worktree(
+        cx: &mut TestAppContext,
+    ) {
+        let (owner, window, ids, _dirs) = window_with_chats(cx, &["One", "Two"]);
+        let at = (&owner, window);
+        let old = "http://127.0.0.1:4000/";
+        let new = "http://127.0.0.1:4001/";
+        let shown = |cx: &mut TestAppContext| {
+            on(cx, at, |this, _, cx| {
+                this.sync_browser(cx);
+                let view = this.browser_view(0).unwrap();
+                view.read(cx).url().map(str::to_owned)
+            })
+        };
+        on(cx, at, |this, window, cx| {
+            this.open_thread(&ids[0], window, cx);
+            let dir = this.terminal_dir();
+            this.browser_run_urls.insert(dir, old.into());
+            this.open_new_browser_tab(None, None, window, cx).unwrap();
+            this.sync_browser(cx);
+            this.duplicate_browser_tab(0, window, cx);
+            this.close_surface(Surface::Browser(0), window, cx);
+            window.dispatch_action(Box::new(ReopenClosedPanel), cx);
+        });
+        on(cx, at, |this, window, cx| {
+            assert!(this.browser_urls.is_empty(), "{:?}", this.browser_urls);
+            let dir = this.terminal_dir();
+            this.browser_run_urls.insert(dir, new.into());
+            this.open_surface(Surface::Browser(0), window, cx);
+        });
+        assert_eq!(shown(cx).as_deref(), Some(new));
+
+        // Away, the app's last address is remembered when Run printed none.
+        let dir = on(cx, at, |this, window, cx| {
+            let dir = this.terminal_dir();
+            this.browser_run_urls.remove(&dir);
+            this.open_thread(&ids[1], window, cx);
+            dir
+        });
+        let view = on(cx, at, |this, _, _| {
+            // Both chats share the folder; it was last known at this address.
+            this.browsers.app_urls.insert(dir, new.into());
+            this.browsers.view(&(ids[0].clone(), 0)).unwrap().clone()
+        });
+        emit(cx, &view, BrowserEvent::Navigated(new.into()));
+        on(cx, at, |this, window, cx| {
+            assert!(this.browser_urls.is_empty(), "{:?}", this.browser_urls);
+            // A page the user chose goes to the worktree made for the first message.
+            this.open_thread(&ids[0], window, cx);
+            let root = this.terminal_dir();
+            let link = "https://link.invalid/";
+            this.open_in_app_browser(link, window, cx);
+            this.browser_urls
+                .insert((ids[0].clone(), root.clone()), link.into());
+            let worktree = root.join("worktree");
+            this.move_browser_choice(&ids[0], &root, &worktree);
+            assert_eq!(this.browser_urls[&(ids[0].clone(), worktree)], link);
+            assert_eq!(this.browser_urls.len(), 1);
+        });
     }
 
     #[test]

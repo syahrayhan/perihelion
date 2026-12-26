@@ -151,6 +151,7 @@ impl Workspace {
                         let stopped = stop.load(Ordering::Relaxed);
                         if let Some((made, workdir, scripts, warning)) = made {
                             target.workdir = workdir.clone();
+                            this.move_browser_choice(&thread_id, &root, &workdir);
                             if let TurnMessage::Composer(draft) | TurnMessage::Queued(draft, ..) =
                                 &mut message
                             {
