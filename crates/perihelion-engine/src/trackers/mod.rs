@@ -142,6 +142,8 @@ pub struct TrackerState {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TrackerIssueDetail {
     pub info: TrackerIssue,
+    /// The ids of `info.facts.assignees`, in their order: names can repeat.
+    pub assignee_ids: Vec<String>,
     /// Markdown.
     pub body: String,
     /// False when saving the Markdown would drop part of what Jira holds.

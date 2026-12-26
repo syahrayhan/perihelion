@@ -509,19 +509,32 @@ const GITHUB_VIEW: &str = "number,title,url,state,isDraft,body,author,createdAt,
 /// What `gh pr view` cannot say: repository settings and the signed-in user (`gh repo view` has
 /// no auto-merge field), the commit of each latest review, the newest commits with their total,
 /// and the event behind each check run.
-// GitHub Enterprise servers may not know the merge queue, and would refuse the whole query.
-const GITHUB_QUERY: &str = "query=query($owner: String!, $repo: String!, $number: Int!, $queue: Boolean!) { \
+const GITHUB_QUERY: &str = "query=query($owner: String!, $repo: String!, $number: Int!) { \
     viewer { login } repository(owner: $owner, name: $repo) { isPrivate mergeCommitAllowed \
     squashMergeAllowed rebaseMergeAllowed autoMergeAllowed viewerPermission \
     pullRequest(number: $number) { \
-    mergeQueueEntry @include(if: $queue) { state position } \
-    state isCrossRepository viewerDidAuthor maintainerCanModify headRef { id } \
-    headRepositoryOwner { __typename } \
     latestReviews(first: 100) { nodes { state author { login } commit { oid } } } \
     commits(last: 100) { totalCount nodes { commit { oid messageHeadline committedDate \
     authors(first: 1) { nodes { name user { login } } } } } } \
     head: commits(last: 1) { nodes { commit { statusCheckRollup { contexts(last: 100) { totalCount nodes { \
     ... on CheckRun { detailsUrl checkSuite { workflowRun { event } } } } } } } } } } } }";
+
+/// The merge queue and the maintainer flag, apart from [`GITHUB_QUERY`]: an older GitHub
+/// Enterprise server refuses a whole query over a field it does not know.
+const GITHUB_EXTRA_QUERY: &str = "query=query($owner: String!, $repo: String!, $number: Int!) { \
+    repository(owner: $owner, name: $repo) { pullRequest(number: $number) { \
+    mergeQueueEntry { state position } \
+    state isCrossRepository viewerDidAuthor maintainerCanModify headRef { id } \
+    headRepositoryOwner { __typename } } } }";
+
+/// Adds what [`GITHUB_EXTRA_QUERY`] answered.
+fn github_extra(detail: &mut PrDetail, answer: &str) -> Result<()> {
+    let answer = parse_json(answer)?;
+    let pr = field(field(field(&answer, "data")?, "repository")?, "pullRequest")?;
+    detail.merge_queue = queue_entry(pr);
+    detail.maintainer_edits = maintainer_edits(pr);
+    Ok(())
+}
 
 fn github_check(v: &Value) -> CheckStatus {
     let status = opt_str(v, "status");
@@ -750,8 +763,8 @@ fn github_detail(view: &str, repo_answer: &str) -> Result<PrDetail> {
                 _ => MergeMethod::Merge,
             }
         }),
-        merge_queue: queue_entry(pr),
-        maintainer_edits: maintainer_edits(pr),
+        merge_queue: None,
+        maintainer_edits: None,
         // Only states that do wait; `UNKNOWN` may turn out mergeable.
         can_auto_merge: flag(repo, "autoMergeAllowed")
             && matches!(merge_state.as_str(), "BLOCKED" | "BEHIND"),
@@ -968,7 +981,7 @@ fn gitlab_detail(raw: &GitLabAnswers<'_>) -> Result<PrDetail> {
 
 /// Reads pull request / merge request `number` of the repository in `dir`.
 ///
-/// Blocking: makes two calls on GitHub and up to six on GitLab.
+/// Blocking: makes three calls on GitHub and up to six on GitLab.
 ///
 /// # Errors
 /// [`Error::PrNotFound`] when the host has no such number; [`Error::InvalidInput`] when the
@@ -1004,26 +1017,32 @@ pub fn pr_detail_in(dir: &Path, other: Option<&RepoId>, number: u64) -> Result<P
             let repo = RepoId::from_pr_url(&url)
                 .ok_or_else(|| Error::Parse(format!("unexpected pull request url: {url}")))?;
             let (owner, name) = repo.path.split_once('/').unwrap_or_default();
-            let answer = read(
-                "gh",
-                &[
-                    "api",
-                    "--hostname",
-                    &repo.domain,
-                    "graphql",
-                    "-f",
-                    GITHUB_QUERY,
-                    "-f",
-                    &format!("owner={owner}"),
-                    "-f",
-                    &format!("repo={name}"),
-                    "-F",
-                    &format!("number={number}"),
-                    "-F",
-                    &format!("queue={}", repo.domain == "github.com"),
-                ],
-            )?;
-            let mut detail = github_detail(&view, &answer)?;
+            let ask = |query: &str| {
+                let [owner, name] = [format!("owner={owner}"), format!("repo={name}")];
+                read(
+                    "gh",
+                    &[
+                        "api",
+                        "--hostname",
+                        &repo.domain,
+                        "graphql",
+                        "-f",
+                        query,
+                        "-f",
+                        &owner,
+                        "-f",
+                        &name,
+                        "-F",
+                        &format!("number={number}"),
+                    ],
+                )
+            };
+            let mut detail = github_detail(&view, &ask(GITHUB_QUERY)?)?;
+            if let Err(error) =
+                ask(GITHUB_EXTRA_QUERY).and_then(|answer| github_extra(&mut detail, &answer))
+            {
+                log::warn!("couldn't read the merge queue: {error}");
+            }
             let open = matches!(detail.state, PrState::Open | PrState::Draft);
             let held = |c: &DetailCheck| c.status == CheckStatus::ActionRequired;
             // GitHub holds back a fork's runs, most of them before any check exists.

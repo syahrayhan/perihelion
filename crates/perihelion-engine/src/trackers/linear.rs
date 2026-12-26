@@ -31,7 +31,7 @@ const SHORT_NAMES: [&str; 8] = [
 ];
 const REACTIONS: &str = "reactions { id emoji user { id } }";
 const ISSUE: &str = "identifier title url createdAt updatedAt state { name type } \
-     labels { nodes { name color } } creator { displayName } assignee { displayName }";
+     labels { nodes { name color } } creator { displayName } assignee { id displayName }";
 
 fn call(key: &str, query: &str, variables: Value) -> Result<Value, String> {
     let body = json!({ "query": query, "variables": variables });
@@ -439,6 +439,9 @@ fn detail_from(account: &str, value: &Value) -> Result<TrackerIssueDetail, Strin
         a.0.cmp(&b.0).then(a.1.total_cmp(&b.1))
     });
     Ok(TrackerIssueDetail {
+        assignee_ids: (value["assignee"]["id"].as_str().into_iter())
+            .map(str::to_owned)
+            .collect(),
         body: text(value, "description"),
         body_editable: true,
         author: author(value, "creator"),
@@ -556,8 +559,11 @@ mod tests {
                 { "title": "Fix it", "url": "https://github.com/o/r/pull/3" },
                 { "title": "A thread", "url": "https://example.com/t" }] }
         });
+        let mut value = value;
+        value["assignee"] = json!({ "id": "u7", "displayName": "Sam" });
         let detail = detail_from("acc", &value).unwrap();
         assert!(detail.info.closed);
+        assert_eq!(detail.assignee_ids, ["u7"]);
         assert_eq!(detail.info.labels, ["bug"]);
         assert_eq!(detail.author, "Forms");
         let order: Vec<&str> = detail.states.iter().map(|s| s.name.as_str()).collect();

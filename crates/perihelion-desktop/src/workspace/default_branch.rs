@@ -114,6 +114,7 @@ impl Workspace {
                     return;
                 };
                 let owner = cx.entity().downgrade();
+                let branch = question.branch.clone();
                 default_branch::ask(window, cx, question, move |feature, _, cx| {
                     let branch = branch.clone();
                     let _ = owner.update(cx, |this, cx| {

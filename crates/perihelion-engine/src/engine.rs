@@ -1071,17 +1071,26 @@ impl Engine {
 
     /// Commits what is in the thread's folder to a new branch, then pushes it
     /// and opens a pull request as [`Self::publish`] does. The message is
-    /// written first, since the branch is named from it.
+    /// written first, since the branch is named from it. `asked` is the branch
+    /// this was offered on: nothing happens once another one is checked out.
     pub fn publish_on_new_branch(
         &self,
         thread_id: &perihelion_core::ThreadId,
+        asked: &str,
         title: &str,
         pr: bool,
     ) -> Result<Option<String>> {
         let branch = {
             let _use = self.use_thread_folder(thread_id)?;
             let dir = self.workdir_of(thread_id)?;
-            let before = perihelion_git::head_branch(&dir)?;
+            let moved = || {
+                Error::Invalid(format!(
+                    "`{asked}` is no longer checked out. Nothing was changed."
+                ))
+            };
+            if perihelion_git::head_branch(&dir)?.as_deref() != Some(asked) {
+                return Err(moved());
+            }
             if perihelion_git::status(&dir)?.is_empty() {
                 return Err(Error::Invalid(
                     "Cannot create a feature branch because there are no changes to commit."
@@ -1091,11 +1100,8 @@ impl Engine {
             let message = self.commit_message_or(thread_id, &dir, title);
             let written = self.write_branch_name(thread_id, &message);
             // Writing them can take a minute.
-            if perihelion_git::head_branch(&dir)? != before {
-                return Err(Error::Invalid(format!(
-                    "`{}` is no longer checked out. Nothing was changed.",
-                    before.as_deref().unwrap_or("The starting commit")
-                )));
+            if perihelion_git::head_branch(&dir)?.as_deref() != Some(asked) {
+                return Err(moved());
             }
             let subject = message.lines().next().unwrap_or_default();
             let branch =

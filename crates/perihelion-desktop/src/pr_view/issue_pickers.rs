@@ -19,7 +19,7 @@ use gpui_kit::{
     ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
     Task, Window, div, prelude::FluentBuilder as _, px,
 };
-use perihelion_git::IssueChoices;
+use perihelion_git::{IssueChoices, Person};
 
 use super::{Load, PrView};
 use crate::motion::Button;
@@ -61,7 +61,7 @@ pub(super) struct IssuePicker {
     field: Field,
     /// The issue it was opened on.
     of: SharedString,
-    load: Load<Vec<String>>,
+    load: Load<Vec<Person>>,
     query: Entity<InputState>,
     _subscription: Subscription,
     _task: Task<()>,
@@ -76,7 +76,7 @@ pub(super) struct IssueField {
     pub field: Field,
     /// Tells this issue from any other.
     pub of: SharedString,
-    pub held: Vec<String>,
+    pub held: Vec<Person>,
     /// False without the access the change needs.
     pub allowed: bool,
     /// The issue takes one assignee only.
@@ -84,20 +84,41 @@ pub(super) struct IssueField {
     pub busy: bool,
     /// Reads what there is to pick. Blocking.
     pub choices: Choices,
-    /// Sends the whole new set.
+    /// Sends the ids of the whole new set.
     pub apply: Apply,
 }
 
-/// `held` with `name` added or taken out.
-fn toggled(held: &[String], name: &str, single: bool) -> Vec<String> {
-    let mut next: Vec<String> = held.iter().filter(|each| *each != name).cloned().collect();
+/// A label, or a person whose id is their login.
+pub(super) fn named(name: &str) -> Person {
+    Person {
+        id: name.to_owned(),
+        name: name.to_owned(),
+    }
+}
+
+/// The ids of `held` with `id` added or taken out.
+fn toggled(held: &[Person], id: &str, single: bool) -> Vec<String> {
+    let mut next: Vec<String> = (held.iter().map(|each| &each.id))
+        .filter(|each| *each != id)
+        .cloned()
+        .collect();
     if next.len() == held.len() {
         if single {
             next.clear();
         }
-        next.push(name.to_owned());
+        next.push(id.to_owned());
     }
     next
+}
+
+/// `person`'s name, with the end of their id when another of `all` has it too.
+pub(super) fn told_apart(all: &[Person], person: &Person) -> String {
+    if all.iter().filter(|each| each.name == person.name).count() < 2 {
+        return person.name.clone();
+    }
+    let skip = person.id.chars().count().saturating_sub(6);
+    let end: String = person.id.chars().skip(skip).collect();
+    format!("{} ({end})", person.name)
 }
 
 impl PrView {
@@ -124,10 +145,10 @@ impl PrView {
                 {
                     picker.load = match result {
                         Ok(found) => Load::Ready(match field {
-                            Field::Labels => found.labels,
-                            Field::Assignees => {
-                                found.people.into_iter().map(|who| who.name).collect()
+                            Field::Labels => {
+                                found.labels.iter().map(|label| named(label)).collect()
                             }
+                            Field::Assignees => found.people,
                         }),
                         Err(error) => Load::Failed(error.into()),
                     };
@@ -154,7 +175,8 @@ impl PrView {
             .issue_picker
             .as_ref()
             .is_some_and(|picker| picker.field == field && picker.of == of.of);
-        let names = match of.held.join(", ") {
+        let held: Vec<&str> = of.held.iter().map(|each| each.name.as_str()).collect();
+        let names = match held.join(", ") {
             none if none.is_empty() => "None".to_owned(),
             names => names,
         };
@@ -249,9 +271,9 @@ impl PrView {
             }
         };
         let query = picker.query.read(cx).value().trim().to_lowercase();
-        let matching: Vec<&String> = choices
+        let matching: Vec<&Person> = choices
             .iter()
-            .filter(|name| name.to_lowercase().contains(&query))
+            .filter(|each| each.name.to_lowercase().contains(&query))
             .collect();
         let empty = match (of.field, choices.is_empty()) {
             (Field::Labels, true) => "This tracker has no labels.",
@@ -263,11 +285,11 @@ impl PrView {
         let rows: Vec<AnyElement> = matching
             .iter()
             .enumerate()
-            .map(|(ix, name)| {
-                let on = of.held.contains(name);
-                let next = toggled(&of.held, name, of.single);
+            .map(|(ix, choice)| {
+                let on = of.held.iter().any(|each| each.id == choice.id);
+                let next = toggled(&of.held, &choice.id, of.single);
                 let apply = of.apply.clone();
-                let label: SharedString = (*name).clone().into();
+                let label: SharedString = told_apart(choices, choice).into();
                 Button::new(("issue-pick", ix))
                     .ghost()
                     .xsmall()
@@ -311,14 +333,29 @@ impl PrView {
 
 #[cfg(test)]
 mod tests {
-    use super::toggled;
+    use super::{Person, named, toggled, told_apart};
 
     #[test]
     fn a_pick_adds_takes_out_or_replaces() {
-        let held = ["a".to_owned(), "b".to_owned()];
+        let held = [named("a"), named("b")];
         assert_eq!(toggled(&held, "c", false), ["a", "b", "c"]);
         assert_eq!(toggled(&held, "a", false), ["b"]);
         assert_eq!(toggled(&held[..1], "c", true), ["c"]);
         assert!(toggled(&held[..1], "a", true).is_empty());
+    }
+
+    #[test]
+    fn people_of_one_name_are_told_apart_and_picked_by_id() {
+        let sam = |id: &str| Person {
+            id: id.into(),
+            name: "Sam".into(),
+        };
+        let all = [sam("account-000001"), sam("account-000002"), named("Kim")];
+        assert_eq!(told_apart(&all, &all[0]), "Sam (000001)");
+        assert_eq!(told_apart(&all, &all[1]), "Sam (000002)");
+        assert_eq!(told_apart(&all, &all[2]), "Kim");
+        // The first Sam holds the issue: picking the second replaces, not clears.
+        let next = toggled(&all[..1], &all[1].id, true);
+        assert_eq!(next, ["account-000002"]);
     }
 }

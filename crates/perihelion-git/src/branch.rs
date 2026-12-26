@@ -73,20 +73,68 @@ fn feature_name(wanted: &str) -> String {
     }
 }
 
+/// Local and remote branch names, lower case as a case-blind file system has
+/// them.
+fn branch_names(dir: &Path) -> Result<Vec<String>> {
+    let refs = Git::new(
+        dir,
+        [
+            "for-each-ref",
+            "--format=%(refname)",
+            "refs/heads",
+            "refs/remotes",
+        ],
+    )
+    .run()?
+    .text();
+    Ok(refs
+        .lines()
+        .filter_map(|name| match name.strip_prefix("refs/heads/") {
+            Some(local) => Some(local),
+            None => Some(name.strip_prefix("refs/remotes/")?.split_once('/')?.1),
+        })
+        .map(str::to_lowercase)
+        .collect())
+}
+
 /// Creates and checks out a new branch named after `wanted`, with `-2`, `-3` …
-/// when the name is taken. Uncommitted changes come along untouched.
+/// on each part that is taken, as T3 Code: a branch `feature` turns
+/// `feature/x` into `feature-2/x`. Uncommitted changes come along untouched.
 pub fn create_feature_branch(dir: &Path, wanted: &str) -> Result<String> {
     let dir = absolute(dir)?;
     let base = feature_name(wanted);
-    let mut name = base.clone();
-    for suffix in 2..100 {
-        if !is_protected_branch(&name) && !crate::writing::taken(&dir, &name)? {
-            create_branch(&dir, &name, None)?;
-            return Ok(name);
+    let names = branch_names(&dir)?;
+    let mut name = String::new();
+    let mut parts = base.split('/').peekable();
+    while let Some(part) = parts.next() {
+        let leaf = parts.peek().is_none();
+        let stem = format!("{name}{part}");
+        // A folder only needs to be no branch; the branch itself no folder either.
+        let free = |candidate: &str| {
+            let under = format!("{candidate}/");
+            !(leaf && is_protected_branch(candidate))
+                && !names
+                    .iter()
+                    .any(|n| n == candidate || (leaf && n.starts_with(&under)))
+        };
+        name = std::iter::once(stem.clone())
+            .chain((2..100).map(|suffix| format!("{stem}-{suffix}")))
+            .find(|candidate| free(candidate))
+            .ok_or_else(|| Error::InvalidInput(format!("`{base}` is taken")))?;
+        if !leaf {
+            name.push('/');
         }
-        name = format!("{base}-{suffix}");
     }
-    Err(Error::InvalidInput(format!("`{base}` is taken")))
+    create_branch(&dir, &name, None)?;
+    Ok(name)
+}
+
+/// Deletes local branch `name`, merged or not: for a placeholder nothing worked on.
+pub fn delete_branch(dir: &Path, name: &str) -> Result<()> {
+    Git::new(&absolute(dir)?, ["branch", "-D", "--"])
+        .arg(name)
+        .run()?;
+    Ok(())
 }
 
 /// Whether `branch` of the repository at `dir` is its default branch.
@@ -340,6 +388,12 @@ mod tests {
         assert_eq!(
             create_feature_branch(path, "Add work").unwrap(),
             "feature/add-work-2"
+        );
+        // A branch of the folder's name keeps it from holding others.
+        Git::new(path, ["branch", "Fix"]).run().unwrap();
+        assert_eq!(
+            create_feature_branch(path, "fix/login").unwrap(),
+            "fix-2/login"
         );
         assert_eq!(
             std::fs::read_to_string(path.join("work.txt")).unwrap(),

@@ -1,7 +1,7 @@
 //! Checking a pull request out: in the repository the user works in, or in a worktree and chat
 //! of its own.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use perihelion_core::{Thread, ThreadStatus};
 use perihelion_git::{ChangeKind, RepoId};
@@ -39,7 +39,13 @@ impl Engine {
                     thread.status,
                     ThreadStatus::Running | ThreadStatus::NeedsApproval
                 );
-                if works && (self.workdir(&thread)).is_ok_and(|dir| top_level(&dir) == top) {
+                if !works {
+                    continue;
+                }
+                // Its own folder and every repository linked into it.
+                let mut dirs: Vec<PathBuf> = self.workdir(&thread).into_iter().collect();
+                dirs.extend(self.thread_repos(&thread)?.into_iter().map(|r| r.path));
+                if dirs.iter().any(|dir| top_level(dir) == top) {
                     running.push(thread.title);
                 }
             }
@@ -82,6 +88,16 @@ impl Engine {
         let thread = self.create_worktree_thread(&project.id, &name, None)?;
         let checked_out = self.workdir(&thread).and_then(|dir| {
             perihelion_git::checkout_pr(&dir, repo, number)?;
+            // Noted, or a cleaned worktree would come back on the placeholder.
+            let branch = perihelion_git::head_branch(&dir)?;
+            if let Some(branch) = branch.filter(|b| Some(b) != thread.branch.as_ref()) {
+                self.keep_branch(&thread.id, &branch)?;
+                if let Some(placeholder) = &thread.branch
+                    && let Err(error) = perihelion_git::delete_branch(&dir, placeholder)
+                {
+                    log::warn!("couldn't delete {placeholder}: {error}");
+                }
+            }
             Ok(())
         });
         if let Err(error) = checked_out {
@@ -89,7 +105,7 @@ impl Engine {
             return Err(error);
         }
         self.auto_link(&thread.id, url, title);
-        Ok(thread)
+        self.thread_of(&thread.id)
     }
 }
 
@@ -109,6 +125,92 @@ mod tests {
             .output()
             .unwrap();
         assert!(out.status.success(), "git {args:?}");
+    }
+
+    fn repo_in(dir: &Path, name: &str) -> PathBuf {
+        let folder = dir.join(name);
+        std::fs::create_dir(&folder).unwrap();
+        git(&folder, &["init", "-q", "-b", "main"]);
+        std::fs::write(folder.join("a"), "one").unwrap();
+        git(&folder, &["add", "."]);
+        git(&folder, &["commit", "-qm", "one"]);
+        folder
+    }
+
+    fn github() -> RepoId {
+        RepoId {
+            host: PrHost::GitHub,
+            domain: "github.com".into(),
+            path: "o/r".into(),
+        }
+    }
+
+    #[test]
+    fn a_linked_repository_is_not_moved_under_a_running_chat() {
+        let dir = tempfile::tempdir().unwrap();
+        let [folder, linked] = ["repo", "linked"].map(|name| repo_in(dir.path(), name));
+        let engine = Engine::open(&dir.path().join("data")).unwrap();
+        let project = engine.add_project(&folder).unwrap();
+        engine.link_repo(&project.id, &linked).unwrap();
+        let mut chat = engine
+            .create_thread(&project.id, "Busy", Isolation::ProjectRoot)
+            .unwrap();
+        chat.status = ThreadStatus::Running;
+        engine.store().update_thread(&chat).unwrap();
+        // It has no remote, so no host's CLI can run past the guard.
+        let error = engine.checkout_pr_here(&linked, &github(), 7).unwrap_err();
+        assert!(
+            (error.to_string()).starts_with("'Busy' is still working in this checkout."),
+            "{error}"
+        );
+    }
+
+    /// Runs again in a process of its own, with a fake `gh` first on `PATH` and no git
+    /// transport but local files.
+    #[cfg(unix)]
+    #[test]
+    fn a_worktree_checkout_notes_its_branch_and_drops_the_placeholder() {
+        use std::os::unix::fs::PermissionsExt as _;
+        const CHILD: &str = "PERIHELION_FAKE_GH_CHECKOUT";
+        let Ok(fake) = std::env::var(CHILD) else {
+            let tmp = tempfile::tempdir().unwrap();
+            let gh = tmp.path().join("gh");
+            let script = "#!/bin/sh\n[ \"$1 $2\" = 'pr checkout' ] && git checkout -q -b fix-it\n";
+            std::fs::write(&gh, script).unwrap();
+            std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o700)).unwrap();
+            let path = std::env::var("PATH").unwrap();
+            let test = "pr_checkouts::tests::a_worktree_checkout_notes_its_branch_and_drops_the_placeholder";
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", test])
+                .env("PATH", format!("{}:{path}", tmp.path().display()))
+                .env("GH_CONFIG_DIR", tmp.path())
+                .env("GIT_ALLOW_PROTOCOL", "file")
+                .env(CHILD, tmp.path())
+                .status()
+                .unwrap();
+            assert!(status.success());
+            return;
+        };
+        let folder = repo_in(Path::new(&fake), "repo");
+        git(
+            &folder,
+            &["remote", "add", "origin", "https://github.com/o/r.git"],
+        );
+        let engine = Engine::in_memory(&Path::new(&fake).join("data")).unwrap();
+        // As the app passes it: the path the project was stored with.
+        let project = engine.add_project(&folder).unwrap();
+        let root = Path::new(&project.root_path);
+        let thread = engine
+            .checkout_pr_in_worktree(root, &github(), 7, "Fix it", "")
+            .unwrap();
+        assert_eq!(thread.branch.as_deref(), Some("fix-it"));
+        let left = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&folder)
+            .args(["branch", "--list", "perihelion/*"])
+            .output()
+            .unwrap();
+        assert_eq!(String::from_utf8_lossy(&left.stdout), "");
     }
 
     // Only the refusals: past them a real host's CLI would run.

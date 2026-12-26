@@ -18,7 +18,7 @@ use gpui_kit::{
 };
 use perihelion_git::{ClosingPull, IssueAction, IssueDetail, IssueReactions, Reaction, RepoId};
 
-use super::issue_pickers::{Field, IssueField};
+use super::issue_pickers::{Field, IssueField, named};
 use super::reactions::reaction_bar;
 use super::{PrView, PrViewEvent, error_text};
 use crate::motion::Button;
@@ -252,7 +252,17 @@ impl PrView {
         pane.repository = pane.repository.take().or(repository);
         match detail {
             Ok(detail) => pane.detail = Some(detail),
-            Err(error) => pane.error = Some(error.into()),
+            Err(error) => {
+                // A pick sends the whole set: from the old one it undoes the last.
+                let sets = matches!(
+                    action,
+                    Some(IssueAction::SetLabels(_) | IssueAction::SetAssignees(_))
+                );
+                if done && sets {
+                    pane.detail = None;
+                }
+                pane.error = Some(error.into());
+            }
         }
         if let Err(error) = changed {
             // What was typed stays in its box.
@@ -415,9 +425,10 @@ impl PrView {
         if let Some(repo) = repository.filter(|_| writes) {
             let of = SharedString::from(format!("{}#{number}", repo.path));
             let held = [
-                (Field::Labels, detail.info.labels.clone()),
-                (Field::Assignees, detail.info.facts.assignees.clone()),
-            ];
+                (Field::Labels, &detail.info.labels),
+                (Field::Assignees, &detail.info.facts.assignees),
+            ]
+            .map(|(field, held)| (field, held.iter().map(|name| named(name)).collect()));
             for (field, held) in held {
                 let (dir, repo) = (self.worktree.clone(), repo.clone());
                 let row = IssueField {
@@ -599,6 +610,34 @@ mod tests {
         let of = view.issue.as_ref().unwrap().comment.entity_id();
         let offline = Err("offline".into());
         view.issue_answered(of, Some(action), None, Ok(()), offline, cx);
+    }
+
+    #[gpui_kit::test]
+    fn a_pick_never_starts_from_the_set_before_the_last(cx: &mut TestAppContext) {
+        let (view, window, _data) = open(cx);
+        cx.update_window(window.into(), |_, window, app| {
+            view.update(app, |view, cx| {
+                view.show_issue(None, 1, window, cx);
+                view.issue.as_mut().unwrap().detail = Some(perihelion_git::IssueDetail {
+                    info: perihelion_git::IssueInfo {
+                        host: perihelion_git::PrHost::GitHub,
+                        number: 1,
+                        title: "Slow".into(),
+                        url: String::new(),
+                        body: String::new(),
+                        labels: vec!["old".into()],
+                        closed: false,
+                        facts: Default::default(),
+                    },
+                    closed: false,
+                    author: "Kim".into(),
+                    comments: Vec::new(),
+                });
+                answer(view, IssueAction::SetLabels(vec!["new".into()]), cx);
+                assert!(view.issue.as_ref().unwrap().detail.is_none());
+            });
+        })
+        .unwrap();
     }
 
     #[gpui_kit::test]

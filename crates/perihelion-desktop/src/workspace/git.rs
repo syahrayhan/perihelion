@@ -303,7 +303,7 @@ impl Workspace {
                     cx.background_spawn(async move {
                         let named = |wanted: bool| wanted.then_some(title.as_str());
                         if new_branch {
-                            engine.publish_on_new_branch(&id, &title, open_pr)
+                            engine.publish_on_new_branch(&id, &branch, &title, open_pr)
                         } else {
                             engine.publish(&id, &branch, named(commit), named(open_pr))
                         }

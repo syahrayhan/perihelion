@@ -156,10 +156,22 @@ fn current_branch(worktree: &Path) -> Option<String> {
     repo.current_branch().ok().flatten()
 }
 
+/// Refuses once the folder left `expected`, the branch the user agreed to act
+/// on; `done` says what was not done.
+fn still_on(worktree: &Path, expected: Option<&str>, done: &str) -> Result<(), String> {
+    match expected {
+        Some(branch) if current_branch(worktree).as_deref() != Some(branch) => {
+            Err(format!("`{branch}` is no longer checked out. {done}"))
+        }
+        _ => Ok(()),
+    }
+}
+
 /// Checks out a feature branch for a commit with `message`, named by `writer`
-/// or after the message's subject.
+/// or after the message's subject. `asked` is the branch it was offered on.
 fn new_feature_branch(
     worktree: &Path,
+    asked: Option<&str>,
     message: &str,
     writer: Option<Writer>,
 ) -> Result<String, String> {
@@ -175,24 +187,29 @@ fn new_feature_branch(
     if current_branch(worktree) != started {
         return Err(format!("{MOVED_BRANCH} Nothing was changed."));
     }
+    still_on(worktree, asked, "Nothing was changed.")?;
     let subject = message.lines().next().unwrap_or_default();
     perihelion_git::create_feature_branch(worktree, written.as_deref().unwrap_or(subject))
         .map_err(text)
 }
 
 /// Runs `action` and says whether it left a new commit behind; `None` when a commit is there
-/// that may not be this one.
+/// that may not be this one. With `expected`, every step first makes sure that branch is still
+/// checked out.
 fn run_git_action(
     worktree: &Path,
     action: GitAction,
+    expected: Option<&str>,
     message: impl FnOnce() -> Result<String, String>,
 ) -> (Option<bool>, Result<String, String>) {
     let text = |error: perihelion_git::Error| error.to_string();
     if action == GitAction::Push {
-        return (
-            Some(false),
-            perihelion_git::push_branch(worktree).map_err(text),
-        );
+        let pushed = still_on(worktree, expected, "Nothing was pushed.")
+            .and_then(|()| perihelion_git::push_branch(worktree).map_err(text));
+        return (Some(false), pushed);
+    }
+    if let Err(error) = still_on(worktree, expected, "Nothing was committed.") {
+        return (Some(false), Err(error));
     }
     let started = current_branch(worktree);
     if let Some(branch) = &started
@@ -222,10 +239,11 @@ fn run_git_action(
         perihelion_git::commit_all(worktree, &message)
     };
     match commit {
-        Ok(_) if action == GitAction::CommitAndPush => (
-            Some(true),
-            perihelion_git::push_branch(worktree).map_err(text),
-        ),
+        Ok(_) if action == GitAction::CommitAndPush => {
+            let pushed = still_on(worktree, started.as_deref(), "Nothing was pushed.")
+                .and_then(|()| perihelion_git::push_branch(worktree).map_err(text));
+            (Some(true), pushed)
+        }
         Ok(sha) => (Some(true), Ok(sha)),
         Err(error @ perihelion_git::Error::UnprovenCommit { .. }) => (None, Err(text(error))),
         Err(error) => (Some(false), Err(text(error))),
@@ -1130,7 +1148,6 @@ impl ReviewView {
         });
     }
 
-    /// Shows what one commit changed.
     /// Shows the edit one tool call recorded, whatever the files hold now.
     pub(crate) fn show_tool_call(
         &mut self,
@@ -1156,6 +1173,7 @@ impl ReviewView {
         self.reveal = Some(shown);
     }
 
+    /// Shows what one commit changed.
     pub(crate) fn show_commit(&mut self, id: String, subject: String, cx: &mut Context<Self>) {
         self.set_scope(DiffScope::Commit { id, subject }, cx);
     }
@@ -1188,7 +1206,7 @@ impl ReviewView {
     /// Commits everything or only the staged changes, or pushes the current branch, off the UI
     /// thread. Both commits refuse to run on a protected branch.
     fn run_git(&mut self, action: GitAction, window: &mut Window, cx: &mut Context<Self>) {
-        self.run_git_on(action, false, window, cx);
+        self.run_git_on(action, false, None, window, cx);
     }
 
     /// [`Self::run_git`], after asking when the branch is the default one.
@@ -1217,10 +1235,12 @@ impl ReviewView {
                     return;
                 };
                 let owner = cx.entity().downgrade();
+                let asked = question.branch.clone();
                 default_branch::ask(window, cx, question, move |feature, window, cx| {
+                    let asked = Some(asked.clone());
                     let _ = owner.update(cx, |this, cx| {
                         if this.worktree == worktree {
-                            this.run_git_on(action, feature, window, cx);
+                            this.run_git_on(action, feature, asked, window, cx);
                         }
                     });
                 });
@@ -1229,11 +1249,13 @@ impl ReviewView {
         .detach();
     }
 
-    /// With `new_branch`, a feature branch is made for the commit first.
+    /// With `new_branch`, a feature branch is made for the commit first. `asked` is the branch
+    /// the user was asked about; the step is refused once another one is checked out.
     fn run_git_on(
         &mut self,
         action: GitAction,
         new_branch: bool,
+        asked: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1294,17 +1316,23 @@ impl ReviewView {
                             let mut branch = None;
                             let (committed, result) = if new_branch {
                                 match write().and_then(|message| {
-                                    let name = new_feature_branch(&worktree, &message, namer)?;
+                                    let asked = asked.as_deref();
+                                    let name =
+                                        new_feature_branch(&worktree, asked, &message, namer)?;
                                     Ok((name, message))
                                 }) {
                                     Ok((name, message)) => {
+                                        let ran =
+                                            run_git_action(&worktree, action, Some(&name), || {
+                                                Ok(message)
+                                            });
                                         branch = Some(name);
-                                        run_git_action(&worktree, action, || Ok(message))
+                                        ran
                                     }
                                     Err(error) => (Some(false), Err(error)),
                                 }
                             } else {
-                                run_git_action(&worktree, action, write)
+                                run_git_action(&worktree, action, asked.as_deref(), write)
                             };
                             (committed, result, subject, branch)
                         })
@@ -2737,7 +2765,7 @@ mod tests {
     fn a_branch_that_changes_while_the_message_is_written_stops_the_commit() {
         let repo = feature_repo();
         std::fs::write(repo.path().join("a.txt"), "changed\n").unwrap();
-        let (committed, result) = run_git_action(repo.path(), GitAction::CommitAll, || {
+        let (committed, result) = run_git_action(repo.path(), GitAction::CommitAll, None, || {
             let moved = std::process::Command::new("git")
                 .arg("-C")
                 .arg(repo.path())
@@ -2903,8 +2931,6 @@ mod tests {
         use gpui_kit::test::TestWindowExt as _;
         let repo = feature_repo();
         git_out(repo.path(), &["checkout", "-q", "-B", "main"]);
-        // A branch of this name would keep `feature/…` from being made.
-        git_out(repo.path(), &["branch", "-D", "feature"]);
         std::fs::write(repo.path().join("new.txt"), "work").unwrap();
         let (window, view) = open_review(repo.path(), cx);
         cx.update_window(window, |_, w, app| {
@@ -2935,13 +2961,70 @@ mod tests {
         }
         assert_eq!(
             current_branch(repo.path()).as_deref(),
-            Some("feature/add-work")
+            // `feature` is a branch here, so the folder takes a suffix.
+            Some("feature-2/add-work")
         );
         assert_eq!(
             git_out(repo.path(), &["log", "-1", "--format=%s"]),
             "Add work\n"
         );
         assert_eq!(git_out(repo.path(), &["status", "--porcelain"]), "");
+    }
+
+    #[gpui_kit::test]
+    fn a_step_confirmed_after_the_branch_changed_does_nothing(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::test::TestWindowExt as _;
+        for (action, button) in [
+            (GitAction::Push, "default-branch-continue"),
+            (GitAction::CommitAll, "default-branch-feature"),
+        ] {
+            let repo = feature_repo();
+            git_out(repo.path(), &["checkout", "-q", "-B", "main"]);
+            let remote = tempfile::tempdir().unwrap();
+            git_out(remote.path(), &["init", "-q", "--bare"]);
+            let url = remote.path().to_str().unwrap();
+            git_out(repo.path(), &["remote", "add", "origin", url]);
+            if action == GitAction::CommitAll {
+                std::fs::write(repo.path().join("new.txt"), "work").unwrap();
+            }
+            let (window, view) = open_review(repo.path(), cx);
+            cx.update_window(window, |_, w, app| {
+                view.update(app, |review, cx| {
+                    review
+                        .commit_message
+                        .update(cx, |input, cx| input.set_value("Add work", w, cx));
+                    review.ask_then_run(action, w, cx);
+                });
+            })
+            .unwrap();
+            cx.run_until_parked();
+            // A terminal moves on while the question is open.
+            git_out(repo.path(), &["checkout", "-q", "-b", "private"]);
+            cx.update_window(window, |_, w, app| {
+                w.render_frame(app);
+                w.click(button, app);
+            })
+            .unwrap();
+            for _ in 0..5 {
+                cx.run_until_parked();
+                cx.executor()
+                    .advance_clock(std::time::Duration::from_millis(20));
+            }
+            assert_eq!(
+                git_out(remote.path(), &["branch", "--list"]),
+                "",
+                "{button}"
+            );
+            assert_eq!(current_branch(repo.path()).as_deref(), Some("private"));
+            assert_eq!(
+                git_out(repo.path(), &["rev-list", "--count", "main..HEAD"]),
+                "0\n"
+            );
+            view.read_with(cx, |review, _| {
+                let said = &review.commit_status.as_ref().unwrap().1;
+                assert!(said.contains("`main` is no longer checked out"), "{said}");
+            });
+        }
     }
 
     fn git_out(dir: &Path, args: &[&str]) -> String {

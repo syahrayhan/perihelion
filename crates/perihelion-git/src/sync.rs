@@ -63,7 +63,8 @@ pub fn pull(dir: &Path) -> Result<Pulled> {
     };
     let before = head_sha(&dir)?;
     let run = |args: &[&str]| {
-        Git::new(&dir, ["pull", "--ff-only"])
+        // With `merge.autoStash` a pull "succeeds" over changes it could not put back.
+        Git::new(&dir, ["pull", "--ff-only", "--no-autostash"])
             .args(args)
             .timeout(PULL_TIMEOUT)
             .run()
@@ -118,7 +119,18 @@ fn pull_refusal(stderr: &str) -> String {
         let line = stderr
             .lines()
             .find(|line| line.starts_with("fatal:") || line.starts_with("error:"));
-        line.unwrap_or("git pull failed").to_owned()
+        if let Some(line) = line {
+            return line.to_owned();
+        }
+        // Without either, such as for a deleted upstream branch, git says it in plain
+        // sentences between what the fetch reported.
+        let said: Vec<&str> = (stderr.lines())
+            .filter(|line| !line.starts_with(' ') && !line.starts_with("From "))
+            .collect();
+        match said.join(" ").trim() {
+            "" => "git pull failed".to_owned(),
+            said => said.to_owned(),
+        }
     }
 }
 
@@ -369,5 +381,26 @@ mod tests {
         assert!(refusal(&clone).contains("no upstream"));
         git(&clone, &["checkout", "-q", "--detach"]);
         assert_eq!(refusal(&clone), "Cannot pull from detached HEAD.");
+    }
+
+    #[test]
+    fn a_pull_never_stashes_what_is_in_the_way() {
+        let (_dir, _, clone) = behind();
+        git(&clone, &["config", "merge.autoStash", "true"]);
+        std::fs::write(clone.join("a.txt"), "mine").unwrap();
+        assert!(refusal(&clone).contains("in the way: a.txt"));
+        assert_eq!(
+            std::fs::read_to_string(clone.join("a.txt")).unwrap(),
+            "mine"
+        );
+    }
+
+    #[test]
+    fn a_pull_from_a_deleted_branch_says_so_in_gits_words() {
+        let (_dir, remote, clone) = behind();
+        git(&remote, &["branch", "-m", "trunk"]);
+        let why = refusal(&clone);
+        assert!(why.contains("refs/heads/main"), "{why}");
+        assert!(why.contains("no such ref was fetched"), "{why}");
     }
 }
