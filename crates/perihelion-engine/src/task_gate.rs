@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use crate::check::run_shell;
+use crate::check::{run_shell, scripts_ended};
 use crate::engine::Engine;
 use crate::error::Result;
 use crate::scheduled_tasks::{RunState, ScheduledTask, TaskWorkspace};
@@ -34,6 +34,11 @@ impl Engine {
                 Gate::Broke(why) => Some(why),
             },
         };
+        // A quit ended the gate, so it said nothing: the claim is left for the
+        // next start to take again.
+        if scripts_ended() {
+            return Ok(false);
+        }
         let claimed = dispatch.claimed_at();
         let mut unused = None;
         self.change_task(&dispatch.task.id, |task| {

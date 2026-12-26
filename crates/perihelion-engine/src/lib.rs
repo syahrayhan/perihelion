@@ -306,7 +306,9 @@ pub use browser_profiles::{
     MAX_BROWSER_PROFILES, profile_store_id,
 };
 pub use chat_tools::MergedFork;
-pub use check::{CHECK_TIMEOUT, CheckOutcome, CheckProblem, Severity, run_check_script};
+pub use check::{
+    CHECK_TIMEOUT, CheckOutcome, CheckProblem, Severity, end_scripts, run_check_script,
+};
 pub use ci_fix::{CiFix, CiWatch, MAX_CI_FIX_ATTEMPTS, ci_fix_prompt, issue_prompt};
 pub use cleanup::{
     CleanupCandidate, CleanupEntry, CleanupOutcome, CleanupPlan, CleanupReport, CleanupRules,

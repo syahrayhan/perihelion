@@ -8,6 +8,7 @@ pub use problems::{CheckProblem, Severity};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use perihelion_core::{ItemKind, ThreadId};
@@ -20,6 +21,34 @@ pub const CHECK_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 
 /// Characters of output kept from the end of a check's output.
 const OUTPUT_TAIL: usize = 12_000;
+
+/// The process groups of the scripts that run, for [`end_scripts`].
+struct Running {
+    quitting: bool,
+    groups: Vec<u32>,
+}
+
+static RUNNING: Mutex<Running> = Mutex::new(Running {
+    quitting: false,
+    groups: Vec::new(),
+});
+
+fn running() -> MutexGuard<'static, Running> {
+    RUNNING.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Ends every script that runs, with all it started, and starts none from now
+/// on: for the moment the app quits.
+pub fn end_scripts() {
+    let mut running = running();
+    running.quitting = true;
+    running.groups.drain(..).for_each(kill_group);
+}
+
+/// Whether [`end_scripts`] has been called.
+pub(crate) fn scripts_ended() -> bool {
+    running().quitting
+}
 
 /// How a run of the check script went.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -154,7 +183,17 @@ pub(crate) fn run_shell(
         use std::os::unix::process::CommandExt;
         command.process_group(0);
     }
-    let mut child = match command.spawn() {
+    let spawned = {
+        // Held over the start: a quit finds the group, or nothing starts.
+        let mut running = running();
+        if running.quitting {
+            return failed("Perihelion is quitting.".into());
+        }
+        command
+            .spawn()
+            .inspect(|child| running.groups.push(child.id()))
+    };
+    let mut child = match spawned {
         Ok(child) => child,
         Err(error) => return failed(format!("could not start {shell}: {error}")),
     };
@@ -183,28 +222,31 @@ pub(crate) fn run_shell(
     );
     let mut timed_out = false;
     let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break Some(status),
-            Ok(None) if started.elapsed() >= timeout => {
-                timed_out = true;
-                kill_group(child.id());
+        // Held over the reap: a group is listed only while its id is its own.
+        let mut running = running();
+        let polled = child.try_wait();
+        let over = match polled {
+            Ok(None) => {
+                timed_out = started.elapsed() >= timeout;
+                timed_out || perihelion_git::cancelled()
+            }
+            _ => true,
+        };
+        if over {
+            // Also what a finished script left running in the background: it is
+            // part of the run, and would hold the pipes open.
+            kill_group(child.id());
+            let status = polled.ok().flatten();
+            if status.is_none() {
                 let _ = child.kill();
                 let _ = child.wait();
-                break None;
             }
-            Ok(None) if perihelion_git::cancelled() => {
-                kill_group(child.id());
-                let _ = child.kill();
-                let _ = child.wait();
-                break None;
-            }
-            Ok(None) => std::thread::sleep(Duration::from_millis(50)),
-            Err(_) => break None,
+            running.groups.retain(|group| *group != child.id());
+            break status;
         }
+        drop(running);
+        std::thread::sleep(Duration::from_millis(50));
     };
-    // Whatever the script left running in the background is part of the
-    // check, and would otherwise hold the pipes open.
-    kill_group(child.id());
     let grace = Instant::now() + PIPE_GRACE;
     let collect = |rx: std::sync::mpsc::Receiver<String>| {
         rx.recv_timeout(grace.saturating_duration_since(Instant::now()))
