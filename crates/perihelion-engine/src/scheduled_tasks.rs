@@ -150,6 +150,9 @@ pub struct ScheduledTask {
     /// Newest first.
     pub runs: Vec<TaskRun>,
     pub run_count: u32,
+    /// The last run the gate held back. It is not listed, but its slot was
+    /// taken, so a clock that steps back does not ask again.
+    pub held_run: Option<TaskRun>,
 }
 
 impl Default for ScheduledTask {
@@ -179,6 +182,7 @@ impl Default for ScheduledTask {
             created_at: 0,
             runs: Vec::new(),
             run_count: 0,
+            held_run: None,
         }
     }
 }
@@ -327,6 +331,7 @@ impl Engine {
             task.created_at = millis(now);
             task.runs.clear();
             task.run_count = 0;
+            task.held_run = None;
             task.next_run_at = next(&task);
             self.store()
                 .insert_scheduled_task(&task.id, &encode(&task)?)?;
@@ -341,6 +346,7 @@ impl Engine {
             edited.created_at = stored.created_at;
             edited.run_count = stored.run_count;
             edited.runs = std::mem::take(&mut stored.runs);
+            edited.held_run = stored.held_run.take();
             edited.next_run_at = if same_slot {
                 stored.next_run_at
             } else {

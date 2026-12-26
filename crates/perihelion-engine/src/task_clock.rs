@@ -276,6 +276,10 @@ impl Engine {
             })?;
         }
         let last = task.runs.iter().find(|run| run.slot.is_some());
+        let last = last
+            .into_iter()
+            .chain(&task.held_run)
+            .max_by_key(|run| run.slot);
         let ran_on = last.and_then(|run| run.date.as_deref()?.parse().ok());
         let last = last.and_then(|run| run.slot);
         if task.enabled

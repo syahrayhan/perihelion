@@ -56,7 +56,11 @@ impl Engine {
                     task.runs[at].state = RunState::Failed;
                     task.runs[at].error = Some(why.clone());
                 }
-                None => unused = task.runs.remove(at).thread_id,
+                None => {
+                    let run = task.runs.remove(at);
+                    unused = run.thread_id.clone();
+                    task.held_run = Some(run);
+                }
             }
             true
         })?;
@@ -125,6 +129,7 @@ fn run_gate(script: &str, folder: &Path, timeout: Duration) -> Gate {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::schedule::Schedule;
     use crate::scheduled_tasks::tests::{at, fixture, task};
 
     #[test]
@@ -161,6 +166,26 @@ mod tests {
         assert_eq!(again[0].run_id, due[0].run_id);
         assert!(!f.engine.pass_task_gate(&again[0]).unwrap());
         assert!(task().runs.iter().all(|run| run.id != due[0].run_id));
+    }
+
+    #[test]
+    fn a_clock_that_steps_back_does_not_ask_a_gate_twice_a_day() {
+        let f = fixture();
+        let daily = ScheduledTask {
+            gate_script: Some("exit 1".into()),
+            schedule: Schedule::At {
+                hour: 9,
+                minute: 0,
+                weekdays: Vec::new(),
+            },
+            ..task(&f.project)
+        };
+        f.engine.save_scheduled_task(daily, &at(8, 0)).unwrap();
+        let tick = |h, m| f.engine.tick_scheduled_tasks(&at(h, m)).unwrap();
+        let due = tick(9, 0);
+        assert!(!f.engine.pass_task_gate(&due[0]).unwrap());
+        assert!(tick(8, 50).is_empty());
+        assert!(tick(9, 1).is_empty());
     }
 
     #[test]
