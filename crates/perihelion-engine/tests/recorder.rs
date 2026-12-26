@@ -2,13 +2,13 @@
 
 mod common;
 
-use common::Fixture;
+use common::{Fixture, of_kind};
 use perihelion_acp::{
     AgentEvent, PermissionKind, PermissionOption, PlanEntry, PlanStatus, ToolDiff, ToolKind,
     ToolStatus,
 };
 use perihelion_core::{DeliveryStatus, ItemKind, ItemStatus, RunStatus, Thread, ThreadStatus};
-use perihelion_engine::{Isolation, TurnPlan, TurnRecorder};
+use perihelion_engine::{Isolation, TurnPlan, TurnRecorder, Unsent};
 
 struct Setup {
     fx: Fixture,
@@ -543,4 +543,29 @@ fn pruned_tool_output_is_gone_from_the_row_and_from_search() {
     for line in ["print the list", "cat <<'END'", "read the notes"] {
         assert!(left.contains(line), "{line}");
     }
+}
+
+#[test]
+fn a_message_that_never_reached_the_agent_says_so() {
+    let delivery = |s: &Setup| {
+        let items = s.fx.engine.store().list_items(&s.thread.id).unwrap();
+        perihelion_engine::delivery_of(of_kind(&items, ItemKind::UserMessage)[0]).1
+    };
+
+    // The turn ended with the prompt still waiting for its session.
+    let mut s = setup();
+    s.recorder.finish_if_needed();
+    assert_eq!(delivery(&s), Some(Unsent::NotSent));
+
+    // Stopped before it was sent.
+    let mut s = setup();
+    s.recorder.stop_requested(true);
+    s.recorder.finish_if_needed();
+    assert_eq!(delivery(&s), Some(Unsent::Cancelled));
+
+    // Once sent, how the turn ends says nothing about delivery.
+    let mut s = setup();
+    s.recorder.prompt_dispatched("s");
+    s.recorder.finish_if_needed();
+    assert_eq!(delivery(&s), None);
 }

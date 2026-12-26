@@ -13,6 +13,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A changed file's link menu has Open diff.
 - Pointing at a pull request or issue link in a reply shows a card with its title and state.
 - A sound file in a reply plays in place (macOS).
+- Long sent messages fold behind Show full message.
+- The queue has Move down and folds past three rows.
+- Sent messages say Steer, Not sent or Cancelled.
+- More than four sent files fold behind Show N more.
+- A scheduled task's message folds under Automation, with Open automation.
+- Finished agents fold under Previous agents in the thread details, and headings say how many run.
+- Empty replies say so, a chat's chip has a hover card, and an agent reading another chat shows as a row with a link.
 - The browser pane's empty tab lists recently used addresses and the chat's running local servers.
 - A page that does not load says why, with Details and Reload.
 - An untrusted certificate can be trusted and remembered per browser profile.

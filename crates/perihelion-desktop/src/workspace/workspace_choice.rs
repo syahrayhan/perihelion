@@ -151,7 +151,7 @@ impl Workspace {
                         let stopped = stop.load(Ordering::Relaxed);
                         if let Some((made, workdir, scripts, warning)) = made {
                             target.workdir = workdir.clone();
-                            if let TurnMessage::Composer(draft) | TurnMessage::Queued(draft, _) =
+                            if let TurnMessage::Composer(draft) | TurnMessage::Queued(draft, ..) =
                                 &mut message
                             {
                                 multi_model::rebase_attachments(draft, &root, &workdir);
@@ -369,7 +369,7 @@ pub(super) fn task_of(message: &TurnMessage) -> Option<Box<perihelion_engine::Ta
 
 pub(super) fn draft_of(message: &TurnMessage) -> ComposerDraft {
     match message {
-        TurnMessage::Composer(draft) | TurnMessage::Queued(draft, _) => draft.clone(),
+        TurnMessage::Composer(draft) | TurnMessage::Queued(draft, ..) => draft.clone(),
         TurnMessage::Text(text)
         | TurnMessage::Typed(text)
         | TurnMessage::CarryOn(text)

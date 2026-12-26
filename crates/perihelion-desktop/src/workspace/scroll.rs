@@ -330,6 +330,11 @@ impl Workspace {
             open.expanded_runs.insert(open.items[reply].id.clone());
             open.transcript.changed(item);
         }
+        // A jump into a long sent message shows all of it.
+        if !matches!(target, Destination::Prompt { .. }) {
+            let id = open.items[item].id.clone();
+            self.unfold_message(&id);
+        }
     }
 
     fn scroll_frame(&self, target: &Destination, part: f32, padding: Pixels) -> bool {
