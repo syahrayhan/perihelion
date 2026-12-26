@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Preview spreadsheets (`.xlsx`, `.ods`), presentations (`.pptx`, `.odp`), SQLite databases, TAR archives, WOFF fonts, and TIFF and HEIC pictures.
+- HEIC pictures are attached as JPEG or PNG.
+- Open a terminal from the Welcome page for an agent Perihelion can't install.
+- When Perihelion can't start, copy the details or open the releases page.
+- Right-click a misspelled word in the message box for suggestions.
 - `perihelion thread` gains `configure`, `unsettle`, `send --fresh`, answering a waiting question, `--option` and `--worktree BASE`. Unknown commands print the usage instead of opening the app.
 - `perihelion triage`, `perihelion doctor --dry-run` and `perihelion trace summary --since`.
 - `perihelion policy check`, `show`, `settings`, `sign` and `templates`. A managed policy can come from a macOS device profile, or be hosted on the web and signed.
