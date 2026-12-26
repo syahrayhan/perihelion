@@ -8,6 +8,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Double-click a chat's row to rename it; clicking elsewhere saves.
+- Pointing at a chat's row shows a card with its project, branch, worktree, agent, terminals and problems.
+- A chat's row can show its pull request and issue (Settings → Appearance).
+- Pull request groups say how many there are, and snoozed groups when they wake.
+- Folders dropped on the sidebar become projects.
+- Projects can be put in an order of your own by dragging.
+- The sidebar says when an agent was updated or still needs an update, and asks before it updates everything.
+- The command palette links a pull request or issue to the chat, shows its linked items, opens the settings of connected apps, and adds a local folder by typing its path.
 - The browser pane's empty tab lists recently used addresses and the chat's running local servers.
 - A page that does not load says why, with Details and Reload.
 - An untrusted certificate can be trusted and remembered per browser profile.
@@ -340,6 +348,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `/side`, "Ask in side chat" for text selected in a reply, "Add to chat" on a side chat answer, and "Fork from this response".
 
 ### Changed
+- Pointing at a pinned chat's pin turns it into Unpin.
 - Committing or pushing on the default branch asks first and can go on a new branch.
 - Agents and the command line can only set the options of an agent that the composer offers; the permission mode follows the chat's own.
 - Read aloud and dictation share the saved keys. Removing one asks first.
