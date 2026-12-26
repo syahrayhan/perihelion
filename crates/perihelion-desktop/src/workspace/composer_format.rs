@@ -1,6 +1,8 @@
 //! The formatting keys of the message box and wrapping a selection by typing, as in T3 Code.
 
 use super::*;
+use crate::keybindings::{self, Place};
+use crate::keybindings_file;
 use gpui_kit::KeyDownEvent;
 use perihelion_engine::{FormatMark, composer_surround, toggle_format};
 
@@ -36,8 +38,13 @@ impl Workspace {
 
     fn format_composer(&mut self, format: FormatMark, window: &mut Window, cx: &mut Context<Self>) {
         let composer = self.composer.read(cx);
-        // Without rich text the key stays the window's, as `Cmd+B` for the sidebar.
-        if !self.settings.rich_text_composer || !composer.focus_handle(cx).is_focused(window) {
+        // As in T3 Code, a command of the window on the same key wins, `Cmd+B` for the
+        // sidebar and `Cmd+Shift+S` to settle. Only bold over a selection goes first.
+        let bold_selection = format == FormatMark::Bold && !composer.selected_range().is_empty();
+        if !self.settings.rich_text_composer
+            || !composer.focus_handle(cx).is_focused(window)
+            || (!bold_selection && window_has_key(format, cx))
+        {
             return cx.propagate();
         }
         if composer.is_composing() {
@@ -72,6 +79,24 @@ impl Workspace {
     }
 }
 
+fn window_has_key(format: FormatMark, cx: &App) -> bool {
+    let id = match format {
+        FormatMark::Bold => "composer.bold",
+        FormatMark::Italic => "composer.italic",
+        FormatMark::Strike => "composer.strikethrough",
+        FormatMark::Code => "composer.inlineCode",
+    };
+    let keys = keybindings::effective(keybindings_file::rules(cx));
+    let Some(chord) = &keys[id] else {
+        return false;
+    };
+    keybindings::SHORTCUTS.iter().any(|item| {
+        !matches!(item.place, Place::MessageBox | Place::ModelPicker)
+            && item.place.overlaps(Place::Composer)
+            && keys[item.id].as_ref() == Some(chord)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::shortcuts::tests::window_with_chats;
@@ -104,8 +129,17 @@ mod tests {
             assert_eq!(press(format!("{main}-z"), w, app), "say word now");
             assert_eq!(press(format!("{main}-i"), w, app), "say *word* now");
             assert_eq!(press(format!("{main}-i"), w, app), "say word now");
-            assert_eq!(press(format!("{main}-shift-s"), w, app), "say ~~word~~ now");
+            // The window's command on the same key wins: the thread is settled.
+            let settled = |app: &gpui_kit::App| {
+                let view = owner.read(app);
+                let mut threads = view.projects.iter().flat_map(|entry| &entry.threads);
+                view.thread_flags(threads.find(|t| t.id == ids[0]).unwrap())
+                    .settled
+            };
             assert_eq!(press(format!("{main}-shift-s"), w, app), "say word now");
+            assert!(settled(app));
+            assert_eq!(press(format!("{main}-shift-s"), w, app), "say word now");
+            assert!(!settled(app));
             assert_eq!(press(format!("{main}-e"), w, app), "say `word` now");
             assert_eq!(press(format!("{main}-e"), w, app), "say word now");
             assert_eq!(press("(".into(), w, app), "say (word) now");
@@ -113,6 +147,9 @@ mod tests {
             // With nothing selected a character is only typed.
             composer.update(app, |state, cx| state.set_selected_range(0..0, cx));
             assert_eq!(press("(".into(), w, app), "(say (\"word\") now");
+            // Bold with nothing selected is the sidebar's.
+            composer.update(app, |state, cx| state.set_selected_range(0..0, cx));
+            assert_eq!(press(format!("{main}-b"), w, app), "(say (\"word\") now");
             // With rich text off the keys and characters are what they were.
             owner.update(app, |this, _| this.settings.rich_text_composer = false);
             composer.update(app, |state, cx| {
