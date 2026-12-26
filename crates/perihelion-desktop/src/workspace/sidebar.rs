@@ -13,7 +13,9 @@ use super::header::icon_button;
 use super::run_actions::Actions;
 use super::settle_sweep::{SweepAction, SweepFrom};
 use super::thread_groups::{GroupHead, GroupList};
+use super::row_card;
 use super::thread_row::{ChatRow, RowKind, RowStatus};
+use gpui_kit::component::tooltip::Tooltip;
 use super::*;
 use crate::menus;
 
@@ -1297,6 +1299,9 @@ impl Workspace {
         let focus = self.areas.row(&key, at, cx);
         let ring = cx.theme().ring;
         let swept_id = thread.id.clone();
+        // No card over the open snooze menu, and a draft has none.
+        let carded = !snoozing && kind != RowKind::Draft;
+        let (card_owner, card_id) = (cx.weak_entity(), thread.id.clone());
         // The border that shows the focus is part of the padding.
         let row = div()
             .id(row_id("drag"))
@@ -1362,6 +1367,16 @@ impl Workspace {
                         cx.notify();
                     }))
                     .child(body)
+                    .when(carded, |this| {
+                        this.tooltip(move |window, cx| {
+                            let card = card_owner
+                                .upgrade()
+                                .and_then(|owner| owner.read(cx).row_card(&card_id, cx));
+                            let (title, facts) = card.unwrap_or_default();
+                            Tooltip::element(move |_, cx| row_card::card(&title, &facts, cx))
+                                .build(window, cx)
+                        })
+                    })
                     .context_menu(move |menu, window, cx| match kind {
                         RowKind::Draft => Self::draft_menu(
                             menu,
@@ -2242,5 +2257,29 @@ mod tests {
             assert_eq!(view.open.as_ref().unwrap().thread.id, ids[1]);
         })
         .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn the_card_of_a_row_says_where_the_chat_works(cx: &mut gpui_kit::TestAppContext) {
+        use super::super::row_card::Fact;
+        use super::super::shortcuts::tests::window_with_chats;
+        let (owner, _window, ids, _dirs) = window_with_chats(cx, &["One"]);
+        cx.update(|app| {
+            owner.update(app, |this, cx| {
+                for thread in this
+                    .projects
+                    .iter_mut()
+                    .flat_map(|entry| &mut entry.threads)
+                {
+                    thread.branch = Some("topic".into());
+                    thread.status = ThreadStatus::Failed;
+                }
+                let (title, facts) = this.row_card(&ids[0], cx).unwrap();
+                assert_eq!(title, "One");
+                assert!(matches!(facts.first(), Some(Fact::Project(_))));
+                assert!(facts.contains(&Fact::Branch("topic".into())));
+                assert_eq!(facts.last(), Some(&Fact::Error));
+            })
+        });
     }
 }

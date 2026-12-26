@@ -1013,6 +1013,7 @@ mod thread_menu;
 mod thread_repos;
 pub(crate) mod thread_row;
 mod threads;
+mod row_card;
 mod toasts;
 mod tool_pruning;
 mod transcript;
