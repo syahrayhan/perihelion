@@ -1077,6 +1077,35 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn enter_waits_for_the_folders_before_it_adds_one(cx: &mut TestAppContext) {
+        let tree = tempfile::tempdir().unwrap();
+        let (_palette, window, events, _keep) = opened(cx);
+        let path = format!("{}/new", tree.path().display());
+        // Nothing in the background has run yet.
+        cx.update_window(window, |_, window, app| {
+            window.render_frame(app);
+            window.input(&path, app);
+        })
+        .unwrap();
+        enter(cx, window, true);
+        enter(cx, window, false);
+        cx.update_window(window, |_, window, app| {
+            window.render_frame(app);
+            window.press(super::ADD_FOLDER_KEYS, app);
+        })
+        .unwrap();
+        assert!(events.borrow().is_empty());
+        cx.run_until_parked();
+        enter(cx, window, true);
+        enter(cx, window, false);
+        cx.run_until_parked();
+        assert!(matches!(
+            events.borrow().as_slice(),
+            [PaletteEvent::AddFolder(_)]
+        ));
+    }
+
+    #[gpui_kit::test]
     fn the_secondary_enter_adds_the_typed_folder_over_a_highlighted_one(cx: &mut TestAppContext) {
         let tree = tempfile::tempdir().unwrap();
         std::fs::create_dir(tree.path().join("apps")).unwrap();

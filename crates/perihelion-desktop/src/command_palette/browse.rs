@@ -229,13 +229,27 @@ impl CommandPaletteView {
         }
     }
 
+    /// Whether the disk has yet to answer, or did not: Enter then adds nothing,
+    /// as it could make a folder without saying so.
+    fn holds_enter(&self, typed: &str) -> bool {
+        let (_, name) = split_folder_path(typed);
+        self.browse.as_ref().is_none_or(|browse| {
+            browse.loading
+                || browse.refused.is_some()
+                || browse
+                    .asked
+                    .as_ref()
+                    .is_some_and(|(asked, taken)| asked == name && taken.is_none())
+        })
+    }
+
     /// Adds the typed folder as a project, made first when it is not there.
     pub(super) fn submit_folder(&mut self, cx: &mut Context<Self>) {
         let Some(typed) = self.folder_path(cx) else {
             return;
         };
         // A path that is refused already says why.
-        if self.browse.as_ref().is_some_and(|b| b.refused.is_some()) {
+        if self.holds_enter(&typed) {
             return;
         }
         if let Ok(folder) = resolve_folder_path(&typed, self.browse_base().as_deref()) {
