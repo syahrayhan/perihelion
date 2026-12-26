@@ -117,7 +117,7 @@ mod tests {
             workspace.update(cx, |workspace, cx| {
                 workspace.open_thread(&first, window, cx);
                 workspace.show_browser(window, cx);
-                let (browser, _) = workspace.browser.as_ref().unwrap();
+                let browser = workspace.browser_view(0).unwrap();
                 browser.update(cx, |_, cx| {
                     cx.emit(BrowserEvent::RecordingStarted(to_here));
                     cx.emit(BrowserEvent::RecordingStarted(to_there));
@@ -179,12 +179,12 @@ mod tests {
         let workspace = owner.unwrap();
         cx.update_window(frame.into(), |_, window, cx| {
             workspace.update(cx, |workspace, cx| {
-                let full = |w: &Workspace| w.full_pane_for(Surface::Browser, &first, false);
+                let full = |w: &Workspace| w.full_pane_for(Surface::Browser(0), &first, false);
                 workspace.open_thread(&first, window, cx);
                 workspace.show_browser(window, cx);
                 assert_eq!(full(workspace), Some(first.clone()));
                 assert_eq!(
-                    workspace.full_pane_for(Surface::Browser, &first, true),
+                    workspace.full_pane_for(Surface::Browser(0), &first, true),
                     None
                 );
                 workspace.panel = Panel::Settings;

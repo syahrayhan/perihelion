@@ -2,6 +2,7 @@
 //! surface on show. Every chat keeps its own tabs while Perihelion runs.
 
 use super::focus::Area;
+use super::shortcuts::Reopen;
 use super::*;
 use crate::menus::{self, Entry};
 use crate::motion::FadeIn as _;
@@ -22,11 +23,13 @@ const SHEET_MARGIN_W: f32 = 48.;
 /// The most Device tabs one chat can have.
 pub(super) const MAX_DEVICE_TABS: u8 = 8;
 
-/// What a tab of the panel can show. Each has at most one tab, files and
-/// devices apart.
+/// What a tab of the panel can show. Each has at most one tab; files, browsers
+/// and devices apart.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Surface {
-    Browser,
+    /// One of the user's browser tabs, by its slot. Slot 0 follows the
+    /// worktree's app.
+    Browser(u8),
     Terminal,
     Files,
     /// One file, opened from the files or a link: a tab of [`Tabs::files`].
@@ -50,7 +53,7 @@ impl Surface {
     pub(super) fn is_native(self) -> bool {
         matches!(
             self,
-            Self::Browser | Self::Device(_) | Self::AgentBrowser(_)
+            Self::Browser(_) | Self::Device(_) | Self::AgentBrowser(_)
         )
     }
 }
@@ -58,7 +61,7 @@ impl Surface {
 impl Surface {
     /// The surfaces a new tab can open, in the order they are offered.
     const OFFERED: [Self; 9] = [
-        Self::Browser,
+        Self::Browser(0),
         Self::Terminal,
         Self::Files,
         Self::Diff,
@@ -71,7 +74,7 @@ impl Surface {
 
     fn label(self) -> &'static str {
         match self {
-            Self::Browser => "Browser",
+            Self::Browser(_) => "Browser",
             Self::Terminal => "Terminal",
             Self::Files => "Files",
             Self::File(_) => "File",
@@ -88,7 +91,7 @@ impl Surface {
 
     fn icon(self) -> IconName {
         match self {
-            Self::Browser => IconName::Globe,
+            Self::Browser(_) => IconName::Globe,
             Self::Terminal => IconName::SquareTerminal,
             Self::Files => IconName::Files,
             Self::File(_) => IconName::FileText,
@@ -105,7 +108,7 @@ impl Surface {
     /// The letter that opens it from the list of surfaces.
     fn letter(self) -> &'static str {
         match self {
-            Self::Browser => "B",
+            Self::Browser(_) => "B",
             Self::Terminal => "T",
             Self::Files => "F",
             Self::File(_) | Self::AgentBrowser(_) | Self::Thread(_) => "",
@@ -124,13 +127,18 @@ impl Surface {
             Self::Thread(id) => format!("thread-{id}").into(),
             Self::AgentBrowser(slot) => format!("agent-browser-{slot}").into(),
             Self::Device(slot) if slot > 1 => format!("device-{slot}").into(),
+            Self::Browser(slot) if slot > 0 => format!("browser-{slot}").into(),
             _ => self.label().to_lowercase().replace(' ', "-").into(),
         }
     }
 
     /// Whether this tab is what `asked` asks for.
     fn answers(self, asked: Self) -> bool {
-        self == asked || matches!((self, asked), (Self::Device(_), Self::Device(0)))
+        self == asked
+            || matches!(
+                (self, asked),
+                (Self::Device(_), Self::Device(0)) | (Self::Browser(_), Self::Browser(0))
+            )
     }
 }
 
@@ -147,6 +155,8 @@ pub(super) struct Tabs {
     /// The chat of each [`Surface::Thread`] tab.
     pub(super) threads: HashMap<u32, ThreadId>,
     next_thread: u32,
+    /// The name the user gave a Device tab, by its slot, with the device it was given for.
+    pub(super) device_names: HashMap<u8, (String, SharedString)>,
     /// What was on show when the chat was opened or its turn began.
     seen: (bool, Option<Surface>),
     /// The user changed the panel since then, and the agent after them.
@@ -222,13 +232,27 @@ impl Tabs {
         }
     }
 
-    /// Puts `moved` where `target` is.
-    fn move_to(&mut self, moved: Surface, target: Surface) {
-        let place = |tab| self.all.iter().position(|other| *other == tab);
-        if let (Some(from), Some(to)) = (place(moved), place(target)) {
-            let tab = self.all.remove(from);
-            self.all.insert(to, tab);
+    /// Puts the tabs `moving`, in their order, where `target` is.
+    pub(super) fn move_to(&mut self, moving: &[Surface], target: Surface) {
+        let first = self.all.iter().position(|tab| moving.contains(tab));
+        let to = self.all.iter().position(|tab| *tab == target);
+        let (Some(first), Some(to)) = (first, to) else {
+            return;
+        };
+        if moving.contains(&target) {
+            return;
         }
+        let (moved, mut rest): (Vec<_>, Vec<_>) =
+            self.all.drain(..).partition(|tab| moving.contains(tab));
+        let at = rest
+            .iter()
+            .position(|tab| *tab == target)
+            .unwrap_or_default();
+        rest.splice(
+            at + usize::from(first < to)..at + usize::from(first < to),
+            moved,
+        );
+        self.all = rest;
     }
 }
 
@@ -258,6 +282,9 @@ pub(super) struct RightPanel {
     tab_focus: HashMap<Surface, FocusHandle>,
     /// A dialog is open, as of the last frame.
     dialog: bool,
+    /// The chat, the tab on show and the other end of a selection of tabs.
+    pub(super) selection: Option<(ThreadId, Surface, Surface)>,
+    pub(super) renaming: Option<super::device_names::Renaming>,
 }
 
 impl RightPanel {
@@ -295,6 +322,8 @@ impl RightPanel {
             highlighted: None,
             tab_focus: HashMap::new(),
             dialog: false,
+            selection: None,
+            renaming: None,
         }
     }
 
@@ -439,8 +468,12 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Opens `surface` from the menu of new tabs: a device gets one more tab.
+    /// Opens `surface` as a new tab: a device or a browser gets one more.
     fn add_surface(&mut self, surface: Surface, window: &mut Window, cx: &mut Context<Self>) {
+        if let Surface::Browser(_) = surface {
+            self.open_new_browser_tab(None, None, window, cx);
+            return;
+        }
         let surface = match (surface, self.tabs_mut()) {
             (Surface::Device(_), Some(tabs)) => tabs.new_device(),
             _ => surface,
@@ -489,7 +522,7 @@ impl Workspace {
             }
         }
         for (thread, _, file) in &mut self.keys.closed {
-            if let Some(file) = file
+            if let Some(Reopen::File(file)) = file
                 && chats.contains(thread)
             {
                 file_tabs::moved(file, root, from, to);
@@ -547,8 +580,8 @@ impl Workspace {
     /// Views belong to the open chat, so a visit to another one drops them.
     pub(super) fn ensure_surface(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.surface() {
-            Some(Surface::Browser) => {
-                self.ensure_browser(window, cx);
+            Some(Surface::Browser(slot)) => {
+                self.ensure_browser(slot, window, cx);
                 self.sync_browser(cx);
             }
             Some(Surface::Terminal) => {
@@ -567,7 +600,10 @@ impl Workspace {
             Some(Surface::PullRequest) => self.ensure_prs(window, cx),
             Some(Surface::Device(slot)) => self.ensure_devices(slot, window, cx),
             Some(Surface::Subagents) => self.refresh_subagent_list(),
-            Some(Surface::Thread(slot)) => self.ensure_thread_tab(slot),
+            Some(Surface::Thread(slot)) => {
+                self.ensure_thread_tab(slot);
+                self.refresh_subagent_list();
+            }
             Some(Surface::Linked | Surface::SideChat | Surface::AgentBrowser(_)) | None => {}
         }
         self.sync_browser_visibility(cx);
@@ -581,7 +617,14 @@ impl Workspace {
     ) {
         if self.surface().is_some_and(|tab| tab.answers(surface)) {
             self.close_right_panel(window, cx);
-        } else if self.offer_surface(surface, cx) {
+            return;
+        }
+        // The browser's shortcut goes to the tab there already is.
+        let surface = match surface {
+            Surface::Browser(0) => self.first_browser_tab().unwrap_or(surface),
+            _ => surface,
+        };
+        if self.offer_surface(surface, cx) {
             self.open_surface(surface, window, cx);
         }
     }
@@ -618,7 +661,7 @@ impl Workspace {
     }
 
     /// Closes the tabs `keep` turns down, and remembers them for reopening.
-    fn close_surfaces(
+    pub(super) fn close_surfaces(
         &mut self,
         keep: impl Fn(Surface) -> bool,
         window: &mut Window,
@@ -642,15 +685,37 @@ impl Workspace {
             return;
         }
         tabs.retain(keep);
+        // A closed browser tab gives way to the one whose page opened it.
+        if let Some(Surface::Browser(slot)) = was.filter(|was| closed.contains(was))
+            && let Some(opener) = self.browsers.opener(&(thread.clone(), slot))
+            && tabs.all.contains(&Surface::Browser(opener))
+        {
+            tabs.active = Some(Surface::Browser(opener));
+        }
         let now = tabs.active;
         let closed: Vec<_> = closed
             .into_iter()
             .map(|tab| {
                 let file = match tab {
-                    Surface::File(id) => tabs.files.remove(&id).map(|file| file.path),
+                    Surface::File(id) => {
+                        (tabs.files.remove(&id)).map(|file| Reopen::File(file.path))
+                    }
+                    Surface::Browser(slot) => {
+                        self.browsers.view(&(thread.clone(), slot)).map(|view| {
+                            let view = view.read(cx);
+                            Reopen::Page {
+                                url: view.url().map(str::to_owned),
+                                profile: view.profile().to_owned(),
+                            }
+                        })
+                    }
                     // Nothing to reopen: the chat stays where it is listed.
                     Surface::Thread(id) => {
                         tabs.threads.remove(&id);
+                        None
+                    }
+                    Surface::Device(slot) => {
+                        tabs.device_names.remove(&slot);
                         None
                     }
                     _ => None,
@@ -659,8 +724,10 @@ impl Workspace {
             })
             .collect();
         if let Some((explorer, _)) = &self.file_explorer {
-            for path in closed.iter().filter_map(|(_, file)| file.as_deref()) {
-                explorer.update(cx, |files, cx| files.forget(path, cx));
+            for (_, record) in &closed {
+                if let Some(Reopen::File(path)) = record {
+                    explorer.update(cx, |files, cx| files.forget(path, cx));
+                }
             }
         }
         if now.is_none() {
@@ -673,6 +740,13 @@ impl Workspace {
             match tab {
                 Surface::Diff => self.review = None,
                 Surface::PullRequest => self.pr_view = None,
+                Surface::Browser(slot) => {
+                    self.browsers.close(&(thread.clone(), *slot), cx);
+                    if *slot == 0 {
+                        self.browser_urls.retain(|(chat, _), _| *chat != thread);
+                    }
+                    self.agent_browsers.unfloat_pane(&thread, *slot);
+                }
                 Surface::Device(slot) => self.drop_device_view(&(thread.clone(), *slot), cx),
                 Surface::AgentBrowser(slot) => {
                     self.agent_browsers.close(&(thread.clone(), *slot));
@@ -792,6 +866,9 @@ impl Workspace {
             }
             return;
         }
+        if self.close_selected_tabs(window, cx) {
+            return;
+        }
         match self.surface() {
             Some(surface) => self.close_surface(surface, window, cx),
             None if self.right_panel_shown() => self.close_right_panel(window, cx),
@@ -803,6 +880,8 @@ impl Workspace {
     pub(super) fn drop_right_panels(&mut self, gone: impl Fn(&ThreadId) -> bool) {
         self.right.tabs.retain(|thread, _| !gone(thread));
         self.agent_browsers.drop_chats(&gone);
+        self.browsers.drop_chats(&gone);
+        self.browser_urls.retain(|(thread, _), _| !gone(thread));
         self.devices.drop_chats(gone);
     }
 
@@ -835,6 +914,10 @@ impl Workspace {
         if stale {
             self.right.menu = None;
         }
+        // A selection of tabs ends once another tab or chat is on show.
+        if self.selected_tabs().is_empty() {
+            self.right.selection = None;
+        }
         self.right.dialog = window.has_active_dialog(cx);
         // The panel's own shell was in the drawer's area until this frame.
         let drawer = self.terminal_open.then_some(Area::Terminal);
@@ -850,21 +933,26 @@ impl Workspace {
 
     fn surface_title(&self, surface: Surface, cx: &App) -> SharedString {
         let named = match surface {
-            Surface::Browser => self
-                .browser_target(cx)
-                .and_then(|url| crate::browser_view::host(&url)),
+            // The page's title, else its site; an untouched tab 0 is named for the app.
+            Surface::Browser(slot) => {
+                let view = self.browser_view(slot);
+                let view = view.as_ref().map(|view| view.read(cx));
+                view.and_then(|view| view.title())
+                    .map(|title| title.to_owned().into())
+                    .or_else(|| view?.url().and_then(crate::browser_view::host))
+                    .or_else(|| {
+                        let app = (slot == 0).then(|| self.browser_target(cx)).flatten()?;
+                        crate::browser_view::host(&app)
+                    })
+            }
             Surface::File(id) => self.file_tab(id).and_then(|tab| {
                 let name = tab.path.file_name()?.to_string_lossy();
                 Some(name.into_owned().into())
             }),
             Surface::PullRequest => self
-                .open
-                .as_ref()
-                .and_then(|open| open.current_pr.as_ref())
-                .map(|pr| format!("#{}", pr.number).into()),
-            Surface::Device(slot) => self
-                .device_view(slot)
-                .and_then(|view| view.read(cx).title()),
+                .tab_pull_request(cx)
+                .map(|(number, _)| format!("#{number}").into()),
+            Surface::Device(slot) => self.device_tab_title(slot, cx),
             Surface::AgentBrowser(slot) => self
                 .open
                 .as_ref()
@@ -906,7 +994,7 @@ impl Workspace {
             || matches!(
                 tabs.active,
                 Some(
-                    Surface::Browser
+                    Surface::Browser(_)
                         | Surface::Terminal
                         | Surface::Device(_)
                         | Surface::AgentBrowser(_)
@@ -935,11 +1023,9 @@ impl Workspace {
         let view = |view: Option<AnyElement>| view.unwrap_or_else(|| div().into_any_element());
         let content = match tabs.active {
             None => self.render_launcher(cx),
-            Some(Surface::Browser) => view(
-                self.browser
-                    .as_ref()
-                    .map(|(view, _)| view.clone().into_any_element()),
-            ),
+            Some(Surface::Browser(slot)) => {
+                view(self.browser_view(slot).map(|view| view.into_any_element()))
+            }
             Some(Surface::Terminal) => view(self.render_terminal(cx)),
             Some(Surface::Files | Surface::File(_)) => view(
                 self.file_explorer
@@ -1118,14 +1204,20 @@ impl Workspace {
     ) -> impl IntoElement + use<> {
         let theme = cx.theme();
         let title = self.surface_title(tab, cx);
-        let active = tabs.active == Some(tab);
+        let selected = self.selected_tabs().contains(&tab);
+        let active = selected || tabs.active == Some(tab);
+        let state = (tab == Surface::PullRequest)
+            .then(|| self.tab_pull_request(cx))
+            .flatten()
+            .map(|(_, state)| state);
+        let mark = state.map(|state| crate::pr_view::state_mark(state, cx));
         let (icon, preview, unsaved) = match tab {
             Surface::File(id) => (
                 crate::file_explorer::file_icon(&title),
                 tabs.files.get(&id).is_some_and(|file| file.preview),
                 self.file_tab_unsaved(id, cx),
             ),
-            _ => (tab.icon(), false, false),
+            _ => (mark.map_or(tab.icon(), |(icon, _)| icon), false, false),
         };
         let hover = SharedString::from(format!("panel-tab-group-{}", tab.id()));
         let (line, ring) = (theme.primary, theme.ring);
@@ -1134,12 +1226,26 @@ impl Workspace {
             surface: tab,
             title: title.clone(),
         };
+        let speaker = self.tab_speaker(tab, &title, cx);
+        let field = self.rename_field(tab, cx);
+        let renaming = field.is_some();
+        let detail = self.device_tab_detail(tab, cx);
+        let activity = self.tab_activity(tab);
+        let said = activity
+            .map(|activity| activity.words())
+            .or_else(|| state.map(super::tab_state::state_words));
+        let name: SharedString = match said {
+            Some(words) => format!("{title}, {words}").into(),
+            None => title.clone(),
+        };
+        let dot = activity.map(|activity| activity.color(cx));
+        let theme = cx.theme();
         h_flex()
             .id(SharedString::from(format!("panel-tab-{}", tab.id())))
             .test_support()
             .group(hover.clone())
             .role(gpui_kit::Role::Tab)
-            .aria_label(title.clone())
+            .aria_label(name)
             .aria_selected(active)
             .when_some(self.right.tab_focus.get(&tab), |this, focus| {
                 this.track_focus(focus)
@@ -1180,7 +1286,11 @@ impl Workspace {
                             .items_center()
                             .justify_center()
                             .group_hover(hover.clone(), |style| style.invisible())
-                            .child(Icon::new(icon).size(px(12.))),
+                            .child(
+                                Icon::new(icon)
+                                    .size(px(12.))
+                                    .when_some(mark, |icon, (_, color)| icon.text_color(color)),
+                            ),
                     )
                     .child(
                         div()
@@ -1205,15 +1315,44 @@ impl Workspace {
                                     },
                                 )),
                             ),
-                    ),
+                    )
+                    .when_some(dot, |this, color| {
+                        this.child(
+                            div()
+                                .absolute()
+                                .top_0()
+                                .right_0()
+                                .size(px(6.))
+                                .rounded_full()
+                                .bg(color),
+                        )
+                    }),
             )
-            .child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .when(preview, |this| this.italic())
-                    .child(title),
-            )
+            .children(speaker)
+            .children(field)
+            .when(!renaming, |this| {
+                this.child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .when(preview, |this| this.italic())
+                        .child(title.clone()),
+                )
+            })
+            .when_some(detail.filter(|_| !renaming), |this, detail| {
+                let title = title.clone();
+                this.tooltip(move |window, cx| {
+                    let (title, detail) = (title.clone(), detail.clone());
+                    Tooltip::element(move |_, cx| {
+                        v_flex().child(title.clone()).child(
+                            div()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(detail.clone()),
+                        )
+                    })
+                    .build(window, cx)
+                })
+            })
             .when(unsaved, |this| {
                 this.child(
                     div()
@@ -1230,6 +1369,13 @@ impl Workspace {
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 cx.stop_propagation();
+                if event.modifiers().shift {
+                    return this.select_tabs_to(tab, window, cx);
+                }
+                this.right.selection = None;
+                if let (Surface::Device(slot), true) = (tab, event.click_count() > 1) {
+                    return this.rename_device_tab(slot, window, cx);
+                }
                 if let (Surface::File(id), true) = (tab, event.click_count() > 1)
                     && let Some(tabs) = this.tabs_mut()
                 {
@@ -1248,17 +1394,16 @@ impl Workspace {
                     this.open_tab_menu(tab, event.position, window, cx)
                 }),
             )
-            .on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
+            .when(!renaming, |this| {
+                this.on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
+            })
             .drag_over::<DraggedTab>(move |style, _, _, _| style.border_l_2().border_color(line))
             .on_drop(cx.listener(move |this, dragged: &DraggedTab, _, cx| {
-                if let Some(tabs) = this.tabs_mut() {
-                    tabs.move_to(dragged.surface, tab);
-                }
-                cx.notify();
+                this.drop_tab(dragged.surface, tab, cx)
             }))
     }
 
-    fn focus_tab(&self, tab: Surface, window: &mut Window, cx: &mut App) {
+    pub(super) fn focus_tab(&self, tab: Surface, window: &mut Window, cx: &mut App) {
         if let Some(focus) = self.right.tab_focus.get(&tab) {
             focus.focus(window, cx);
         }
@@ -1273,6 +1418,10 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // The keys of a field in the tab are the field's.
+        if self.renaming_has_focus(window, cx) {
+            return;
+        }
         let Some(all) = self.shown_tabs().map(|tabs| tabs.all.clone()) else {
             return;
         };
@@ -1281,6 +1430,11 @@ impl Workspace {
         };
         let (key, len) = (&event.keystroke, all.len());
         let to = match key.key.as_str() {
+            "escape" if !self.selected_tabs().is_empty() => {
+                self.right.selection = None;
+                cx.notify();
+                return cx.stop_propagation();
+            }
             "f10" if key.modifiers.shift => {
                 let strip = &self.right.strip;
                 let at = strip.bounds_for_item(ix).unwrap_or_default().bottom_left();
@@ -1362,6 +1516,11 @@ impl Workspace {
                             .text_sm()
                             .child(Icon::new(surface.icon()).size(px(16.)))
                             .child(div().flex_1().min_w_0().truncate().child(surface.label()))
+                            .children(
+                                (surface == Surface::Browser(0))
+                                    .then(|| self.profile_chevron(cx))
+                                    .flatten(),
+                            )
                             .child(Kbd::label(surface.letter()));
                         match reason {
                             Some(reason) => row
@@ -1373,7 +1532,7 @@ impl Workspace {
                                 .when(highlighted == Some(surface), |row| row.bg(accent))
                                 .hover(move |style| style.bg(accent))
                                 .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.open_surface(surface, window, cx)
+                                    this.add_surface(surface, window, cx)
                                 })),
                         }
                     })),
@@ -1422,25 +1581,25 @@ impl Workspace {
         };
         cx.stop_propagation();
         if let Some(surface) = surface {
-            self.open_surface(surface, window, cx);
+            self.add_surface(surface, window, cx);
         }
         cx.notify();
     }
 
     /// Shows `build`'s menu at `at` until it is dismissed.
-    fn open_panel_menu(
+    pub(super) fn open_panel_menu(
         &mut self,
         letters: bool,
         at: gpui_kit::Point<Pixels>,
         window: &mut Window,
         cx: &mut Context<Self>,
-        build: impl FnOnce(PopupMenu) -> PopupMenu + 'static,
+        build: impl FnOnce(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static,
     ) {
         let Some(thread) = self.open.as_ref().map(|open| open.thread.id.clone()) else {
             return;
         };
         let before = window.focused(cx);
-        let menu = PopupMenu::build(window, cx, |menu, _, _| build(menu));
+        let menu = PopupMenu::build(window, cx, build);
         menu.focus_handle(cx).focus(window, cx);
         let dismissed = cx.subscribe_in(
             &menu,
@@ -1473,10 +1632,11 @@ impl Workspace {
         let at = self.right.add_menu_at.get();
         let owner = cx.entity().downgrade();
         let items = Surface::OFFERED.map(|surface| (surface, self.surface_unavailable(surface)));
-        self.open_panel_menu(true, at, window, cx, move |menu| {
+        let profiles = self.profile_entry(cx);
+        self.open_panel_menu(true, at, window, cx, move |menu, window, cx| {
             items.into_iter().fold(menu, |menu, (surface, reason)| {
                 let owner = owner.clone();
-                menu.item(
+                let menu = menu.item(
                     PopupMenuItem::element(move |_, cx| {
                         let muted = cx.theme().muted_foreground;
                         h_flex()
@@ -1503,7 +1663,13 @@ impl Workspace {
                     .on_click(move |_, window, cx| {
                         let _ = owner.update(cx, |this, cx| this.add_surface(surface, window, cx));
                     }),
-                )
+                );
+                match &profiles {
+                    Some(entry) if surface == Surface::Browser(0) => {
+                        menus::fill(menu, std::slice::from_ref(entry), window, cx)
+                    }
+                    _ => menu,
+                }
             })
         });
     }
@@ -1521,7 +1687,12 @@ impl Workspace {
     }
 
     /// The rows of a tab's menu, as T3 Code orders them.
-    fn tab_entries(&self, tab: Surface, owner: &WeakEntity<Self>) -> Vec<Entry> {
+    pub(super) fn tab_entries(
+        &self,
+        tab: Surface,
+        owner: &WeakEntity<Self>,
+        cx: &App,
+    ) -> Vec<Entry> {
         let Some(tabs) = self.shown_tabs() else {
             return Vec::new();
         };
@@ -1540,6 +1711,14 @@ impl Workspace {
             })
         };
         let mut rows = Vec::new();
+        if let Surface::Device(slot) = tab
+            && self.can_rename_tab(slot, cx)
+        {
+            let owner = owner.clone();
+            rows.push(Entry::new("Rename").run(move |window, cx| {
+                let _ = owner.update(cx, |this, cx| this.rename_device_tab(slot, window, cx));
+            }));
+        }
         if let Surface::File(id) = tab
             && let Some(file) = tabs.files.get(&id)
         {
@@ -1559,8 +1738,28 @@ impl Workspace {
             let path = root.unwrap_or_default().join(&file.path);
             rows.push(Entry::copy("Copy path", path.display().to_string()));
         }
+        if let Surface::Browser(slot) = tab {
+            let owner = owner.clone();
+            let page = self.browser_view(slot);
+            let empty = page.is_none_or(|page| page.read(cx).url().is_none());
+            let duplicate = Entry::new("Duplicate").run(move |window, cx| {
+                let _ = owner.update(cx, |this, cx| this.duplicate_browser_tab(slot, window, cx));
+            });
+            rows.push(duplicate.disabled(empty));
+        }
+        rows.extend(self.mute_entry(tab, cx));
+        let selected = self.selected_tabs();
+        let first = if selected.contains(&tab) {
+            let selected = Rc::new(selected);
+            close(
+                "Close selected tabs",
+                Rc::new(move |other| !selected.contains(&other)),
+            )
+        } else {
+            close("Close", Rc::new(move |other| other != tab))
+        };
         rows.extend([
-            close("Close", Rc::new(move |other| other != tab)),
+            first,
             close("Close others", Rc::new(move |other| other == tab)).disabled(alone),
             close(
                 "Close to the right",
@@ -1579,11 +1778,11 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let rows = self.tab_entries(tab, &cx.entity().downgrade());
+        let rows = self.tab_entries(tab, &cx.entity().downgrade(), cx);
         if rows.is_empty() {
             return;
         }
-        self.open_panel_menu(false, at, window, cx, move |menu| {
+        self.open_panel_menu(false, at, window, cx, move |menu, _, _| {
             rows.iter()
                 .fold(menu, |menu, row| menu.item(menus::row(row)))
         });
@@ -1701,32 +1900,34 @@ mod tests {
     #[test]
     fn closing_a_tab_shows_its_neighbour_and_the_last_one_closes_the_panel() {
         use Surface::*;
-        let mut open = tabs(&[Browser, Files, Diff], Files);
+        const PAGE: Surface = Browser(0);
+        let mut open = tabs(&[PAGE, Files, Diff], Files);
         open.retain(|tab| tab != Files);
         assert_eq!(open.active, Some(Diff));
         open.retain(|tab| tab != Diff);
-        assert_eq!(open.active, Some(Browser));
+        assert_eq!(open.active, Some(PAGE));
         assert!(open.open && open.maximized);
         open.retain(|_| false);
         assert_eq!(open.active, None);
         assert!(!open.open && !open.maximized);
 
         // A tab in the background goes without moving the one on show.
-        let mut open = tabs(&[Browser, Files, Diff], Diff);
-        open.retain(|tab| tab != Browser);
+        let mut open = tabs(&[PAGE, Files, Diff], Diff);
+        open.retain(|tab| tab != PAGE);
         assert_eq!(open.active, Some(Diff));
     }
 
     #[test]
     fn a_dragged_tab_takes_the_place_of_the_one_it_lands_on() {
         use Surface::*;
-        let mut open = tabs(&[Browser, Files, Diff], Files);
-        open.move_to(Browser, Diff);
-        assert_eq!(open.all, [Files, Diff, Browser]);
-        open.move_to(Browser, Files);
-        assert_eq!(open.all, [Browser, Files, Diff]);
-        open.move_to(Device(1), Files);
-        assert_eq!(open.all, [Browser, Files, Diff]);
+        const PAGE: Surface = Browser(0);
+        let mut open = tabs(&[PAGE, Files, Diff], Files);
+        open.move_to(&[PAGE], Diff);
+        assert_eq!(open.all, [Files, Diff, PAGE]);
+        open.move_to(&[PAGE], Files);
+        assert_eq!(open.all, [PAGE, Files, Diff]);
+        open.move_to(&[Device(1)], Files);
+        assert_eq!(open.all, [PAGE, Files, Diff]);
     }
 
     #[gpui_kit::test]
@@ -2098,7 +2299,7 @@ mod tests {
             let entity = owner.downgrade();
             let view = owner.read(app);
             let tab = view.surface().unwrap();
-            let rows = view.tab_entries(tab, &entity);
+            let rows = view.tab_entries(tab, &entity, app);
             let file = view.open.as_ref().unwrap().workdir.join("a.txt");
             assert_eq!(
                 crate::menus::outline(&rows),

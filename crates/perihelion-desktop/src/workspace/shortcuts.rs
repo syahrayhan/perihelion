@@ -40,6 +40,15 @@ gpui_kit::actions!(
     ]
 );
 
+/// What reopening a closed tab needs besides its surface.
+pub(super) enum Reopen {
+    File(PathBuf),
+    Page {
+        url: Option<String>,
+        profile: String,
+    },
+}
+
 /// What the shortcuts remember between frames.
 #[derive(Default)]
 pub(super) struct KeyState {
@@ -47,7 +56,7 @@ pub(super) struct KeyState {
     pub(super) jump_hints: bool,
     /// Closed panel tabs, newest last, with the chat they were open beside
     /// and the file of a file's tab.
-    pub(super) closed: Vec<(ThreadId, Surface, Option<PathBuf>)>,
+    pub(super) closed: Vec<(ThreadId, Surface, Option<Reopen>)>,
 }
 
 /// The next or previous item of `len`, wrapping around; `None` when empty.
@@ -486,15 +495,16 @@ impl Workspace {
         let Some(open) = &self.open else { return };
         let thread = open.thread.id.clone();
         while let Some(ix) = self.keys.closed.iter().rposition(|(id, ..)| *id == thread) {
-            let (_, tab, file) = self.keys.closed.remove(ix);
-            // Already on screen again; try the one closed before it.
-            if self.surface() == Some(tab) {
-                continue;
-            }
-            if let Some(file) = file {
-                self.open_file_tab(&file, true, window, cx);
-            } else if self.offer_surface(tab, cx) {
-                self.open_surface(tab, window, cx);
+            let (_, tab, record) = self.keys.closed.remove(ix);
+            match (tab, record) {
+                (Surface::Browser(slot), Some(Reopen::Page { url, profile })) => {
+                    self.reopen_browser_tab(slot, url, profile, window, cx)
+                }
+                // Already on screen again; try the one closed before it.
+                (tab, _) if self.surface() == Some(tab) => continue,
+                (_, Some(Reopen::File(file))) => self.open_file_tab(&file, true, window, cx),
+                (tab, _) if self.offer_surface(tab, cx) => self.open_surface(tab, window, cx),
+                _ => {}
             }
             break;
         }
