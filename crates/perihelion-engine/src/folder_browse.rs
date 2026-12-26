@@ -131,6 +131,13 @@ pub fn list_folders(folder: &Path) -> FolderListing {
     list_with(folder.to_path_buf(), lookup)
 }
 
+/// Whether something is at `path`, which the disk may spell in another case;
+/// `None` when it does not say in time. Blocks.
+pub fn path_is_taken(path: &Path) -> Option<bool> {
+    let path = path.to_path_buf();
+    within(LISTING_WAIT, move || path.try_exists().unwrap_or(true))
+}
+
 fn list_with(folder: PathBuf, lookup: Lookup) -> FolderListing {
     within(lookup.listing_wait, move || read_folders(&folder, lookup))
         .unwrap_or(FolderListing::NoAnswer)

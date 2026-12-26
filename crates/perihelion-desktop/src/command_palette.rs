@@ -1060,6 +1060,23 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn a_folder_typed_in_another_case_is_said_to_be_made_only_when_it_is_not_there(
+        cx: &mut TestAppContext,
+    ) {
+        let tree = tempfile::tempdir().unwrap();
+        std::fs::create_dir(tree.path().join("Code")).unwrap();
+        let (palette, window, _events, _keep) = opened(cx);
+        typed(cx, window, &format!("{}/code", tree.path().display()));
+        cx.run_until_parked();
+        // A disk that ignores case has it already.
+        let there = tree.path().join("code").exists();
+        palette.read_with(cx, |palette, cx| {
+            let typed = palette.typed(cx);
+            assert_eq!(palette.makes_folder(&typed), !there);
+        });
+    }
+
+    #[gpui_kit::test]
     fn the_secondary_enter_adds_the_typed_folder_over_a_highlighted_one(cx: &mut TestAppContext) {
         let tree = tempfile::tempdir().unwrap();
         std::fs::create_dir(tree.path().join("apps")).unwrap();

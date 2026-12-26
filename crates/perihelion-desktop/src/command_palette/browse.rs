@@ -7,7 +7,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::{AppContext as _, Context, SharedString, Task, Window};
 use perihelion_engine::{
     FolderListing, complete_folder_name, is_folder_path, list_folders, matching_folders,
-    parent_folder_path, resolve_folder_path, split_folder_path,
+    parent_folder_path, path_is_taken, resolve_folder_path, split_folder_path,
 };
 
 use super::catalog::{List, Row, Run};
@@ -37,6 +37,10 @@ pub(super) struct Browse {
     /// Why it can't be listed.
     refused: Option<SharedString>,
     _listing: Task<()>,
+    /// A name the list does not have, and whether something is there all the
+    /// same, on a disk that ignores case; `None` while asked.
+    asked: Option<(String, Option<bool>)>,
+    _asking: Task<()>,
 }
 
 impl CommandPaletteView {
@@ -94,6 +98,44 @@ impl CommandPaletteView {
             loading,
             refused,
             _listing: listing,
+            asked: None,
+            _asking: Task::ready(()),
+        });
+    }
+
+    /// Asks the disk about a typed name the list does not have.
+    fn ask_whether_taken(&mut self, typed: &str, cx: &mut Context<Self>) {
+        let (_, name) = split_folder_path(typed);
+        let Ok(path) = resolve_folder_path(typed, self.browse_base().as_deref()) else {
+            return;
+        };
+        let Some(browse) = &mut self.browse else {
+            return;
+        };
+        let unlisted = !matches!(name, "" | "." | "..")
+            && browse
+                .names
+                .as_ref()
+                .is_some_and(|names| !names.iter().any(|n| n == name));
+        if !unlisted || browse.asked.as_ref().is_some_and(|(n, _)| n == name) {
+            return;
+        }
+        let name = name.to_owned();
+        browse.asked = Some((name.clone(), None));
+        browse._asking = cx.spawn(async move |this, cx| {
+            let taken = cx
+                .background_spawn(async move { path_is_taken(&path) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if let Some(browse) = &mut this.browse {
+                    match taken {
+                        Some(taken) => browse.asked = Some((name, Some(taken))),
+                        None => browse.refused = Some(NOT_ANSWERING.into()),
+                    }
+                }
+                this.rebuild(cx);
+                cx.notify();
+            });
         });
     }
 
@@ -106,6 +148,7 @@ impl CommandPaletteView {
         {
             self.read_folder(directory.to_string(), cx);
         }
+        self.ask_whether_taken(typed, cx);
         let Some(browse) = &self.browse else {
             return;
         };
@@ -139,9 +182,10 @@ impl CommandPaletteView {
                 && browse.refused.is_none()
                 && match &browse.names {
                     None => true,
-                    Some(names) => {
-                        !matches!(name, "" | "." | "..") && !names.iter().any(|n| n == name)
-                    }
+                    Some(_) => browse
+                        .asked
+                        .as_ref()
+                        .is_some_and(|(asked, taken)| asked == name && *taken == Some(false)),
                 }
         })
     }
