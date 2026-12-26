@@ -58,6 +58,8 @@ pub(super) struct DetailsRows {
     servers: (Option<ThreadId>, Vec<Server>),
     more_servers: usize,
     more_lineage: usize,
+    /// The chat whose finished agents are shown.
+    previous_of: Option<ThreadId>,
 }
 
 impl Workspace {
@@ -242,23 +244,45 @@ impl Workspace {
             .collect()
     }
 
-    /// The chats above this one, then the subagents and helpers it started.
+    /// The chats above this one, then the subagents and helpers it started:
+    /// those at work, and the finished ones behind "Previous agents", as in T3 Code.
     pub(super) fn lineage_rows(
         &self,
         open: &OpenThread,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let (above, below) = self.subagent_list.family(&open.thread.id);
-        let total = above.len() + below.len();
-        let shown = LINEAGE_FIRST + self.details_rows.more_lineage;
-        let family = above
+        if above.is_empty() && below.is_empty() {
+            return Vec::new();
+        }
+        let running = below.iter().filter(|(_, _, state)| *state == "Running");
+        let heading = match running.count() {
+            0 => "Lineage".to_owned(),
+            n => format!("Lineage · {n} running"),
+        };
+        let failed = below.iter().filter(|(_, _, state)| *state == "Failed");
+        let failed = failed.count();
+        let (active, previous): (Vec<_>, Vec<_>) = below
+            .into_iter()
+            .partition(|(_, _, state)| matches!(*state, "Running" | "Waiting"));
+        let expanded = self.details_rows.previous_of.as_ref() == Some(&open.thread.id);
+        let helper = |(id, title, state): (ThreadId, SharedString, &str)| {
+            let label = SharedString::from(format!("{title} · {state}"));
+            (id, label, IconName::Bot, true)
+        };
+        let family: Vec<_> = above
             .into_iter()
             .map(|(id, title)| (id, title, IconName::ArrowUp, false))
-            .chain(below.into_iter().map(|(id, title, state)| {
-                let label = SharedString::from(format!("{title} · {state}"));
-                (id, label, IconName::Bot, true)
-            }));
+            .chain(active.into_iter().map(helper))
+            .collect();
+        let at_work = family.len();
+        let folded = previous.len();
+        let listed = previous.into_iter().map(helper).filter(|_| expanded);
+        let family: Vec<_> = family.into_iter().chain(listed).collect();
+        let shown = LINEAGE_FIRST + self.details_rows.more_lineage;
+        let hidden = family.len().saturating_sub(shown);
         let mut rows: Vec<AnyElement> = family
+            .into_iter()
             .take(shown)
             .map(|(id, label, icon, below)| {
                 row(
@@ -281,7 +305,30 @@ impl Workspace {
                 .into_any_element()
             })
             .collect();
-        let hidden = total.saturating_sub(shown);
+        if folded > 0 {
+            let mut label = "Previous agents".to_owned();
+            if failed > 0 {
+                label.push_str(&format!(" · {failed} failed"));
+            }
+            if !expanded {
+                label.push_str(&format!(" · {folded}"));
+            }
+            let chat = open.thread.id.clone();
+            let icon = if expanded {
+                IconName::ChevronDown
+            } else {
+                IconName::ChevronRight
+            };
+            let previous = row("lineage-previous", icon, &label, cx)
+                .w_full()
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let of = &mut this.details_rows.previous_of;
+                    *of = (of.as_ref() != Some(&chat)).then(|| chat.clone());
+                    cx.notify();
+                }))
+                .into_any_element();
+            rows.insert(at_work.min(rows.len()), previous);
+        }
         if hidden > 0 {
             let label = format!("Show {} more", hidden.min(LINEAGE_MORE));
             rows.push(
@@ -294,6 +341,16 @@ impl Workspace {
                     .into_any_element(),
             );
         }
+        rows.insert(
+            0,
+            div()
+                .px_4()
+                .py_1()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child(heading)
+                .into_any_element(),
+        );
         rows
     }
 }
