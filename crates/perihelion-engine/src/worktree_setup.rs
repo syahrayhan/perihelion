@@ -357,7 +357,7 @@ impl Engine {
     /// - `PERIHELION_ROOT_PATH`: the project's main checkout.
     /// - `PERIHELION_WORKSPACE_PATH`: the thread's working directory.
     /// - `PERIHELION_WORKSPACE_NAME`: that directory's name.
-    /// - `PERIHELION_BRANCH`: the thread's branch, when it has one.
+    /// - `PERIHELION_BRANCH`: the branch checked out there, when there is one.
     ///
     /// Each also under `TEMPA_`, for scripts from when the app was called Tempa.
     pub fn worktree_env(&self, thread: &Thread) -> Result<Vec<(String, String)>> {
@@ -378,8 +378,15 @@ impl Engine {
             ),
             ("PERIHELION_WORKSPACE_NAME".to_owned(), name),
         ];
-        if let Some(branch) = &thread.branch {
-            env.push(("PERIHELION_BRANCH".to_owned(), branch.clone()));
+        // The project's own checkout may have moved on from the stored branch.
+        let branch = match thread.worktree_path {
+            Some(_) => thread.branch.clone(),
+            None => perihelion_git::Repo::discover(&workdir)
+                .ok()
+                .and_then(|repo| repo.current_branch().ok().flatten()),
+        };
+        if let Some(branch) = branch {
+            env.push(("PERIHELION_BRANCH".to_owned(), branch));
         }
         let old: Vec<_> = env
             .iter()
@@ -798,6 +805,16 @@ mod tests {
         assert_eq!(
             var(&scripts.env, "PERIHELION_BRANCH"),
             a.branch.clone().unwrap()
+        );
+        // In the project's own checkout it is what is there now.
+        let mut local = engine
+            .create_thread(&project.id, "c", Isolation::ProjectRoot)
+            .unwrap();
+        local.branch = Some("gone-by".into());
+        let there = perihelion_git::Repo::discover(root).unwrap();
+        assert_eq!(
+            var(&engine.worktree_env(&local).unwrap(), "PERIHELION_BRANCH"),
+            there.current_branch().unwrap().unwrap()
         );
 
         // A script from when the app was called Tempa asks by the old names.

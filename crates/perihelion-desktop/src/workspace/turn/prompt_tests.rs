@@ -34,12 +34,15 @@ case "$line" in
 *'"method":"session/prompt"'*) said=
   case "$how" in
     limit) said='Claude AI usage limit reached' ;;
+    half) said='Half done' ;;
     soon) said='usage limit reached, try again in 20 seconds' ;;
     later) said='usage limit reached, try again in 5 minutes' ;;
     say) said='Done.' ;;
   esac
   [ -n "$said" ] && printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"%s"}}}}\n' "$said"
-  [ "$how" = hang ] || reply '"result":{"stopReason":"end_turn"}' ;;
+  asked=$id
+  [ "$how" = hang ] || [ "$how" = half ] || [ "$how" = slow ] || reply '"result":{"stopReason":"end_turn"}' ;;
+*'"method":"session/cancel"'*) if [ "$how" = slow ]; then sleep 1; id=$asked; reply '"result":{"stopReason":"cancelled"}'; fi ;;
 esac
 done"#;
 
@@ -148,6 +151,11 @@ impl Fake {
         self.file("hold")
     }
 
+    /// A file beside the request log that the agent wrote.
+    pub(super) fn file_path(&self, extension: &str) -> PathBuf {
+        self.log.with_extension(extension)
+    }
+
     /// An empty file beside the request log, which the agent looks for.
     pub(super) fn file(&self, extension: &str) -> PathBuf {
         let path = self.log.with_extension(extension);
@@ -155,7 +163,7 @@ impl Fake {
         path
     }
 
-    fn send(&self, cx: &mut gpui_kit::TestAppContext, message: TurnMessage) {
+    pub(super) fn send(&self, cx: &mut gpui_kit::TestAppContext, message: TurnMessage) {
         let target = TurnTarget {
             thread_id: self.thread.clone(),
             workdir: self.folder.path().into(),

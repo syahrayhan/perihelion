@@ -8,6 +8,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Force stop an agent that does not respond to Stop.
+- Perihelion warns when this computer is short on memory, CPU or disk space, names the chats that use most, and can force stop them. Thread details can show the computer's load.
+- Agents can group chats, change environment preferences and set a project's default model. Outside clients can force stop a chat.
+- Copy a table in a reply as Markdown, CSV, HTML or aligned text for chat apps.
+- Copy a proposed plan, download it as Markdown or save it to the workspace. Long plans fold.
+- A notice says when the checkout moved off a chat's branch and offers to restore it.
+- When a chat's worktree can't be made or is stopped, Work locally sends the message in the project folder.
+- Usage limits show whether use is ahead of, on or under pace, with a mark for even use.
+- `perihelion thread` gains `configure`, `unsettle`, `send --fresh`, answering a waiting question, `--option` and `--worktree BASE`. Unknown commands print the usage instead of opening the app.
+- `perihelion triage`, `perihelion doctor --dry-run` and `perihelion trace summary --since`.
+- `perihelion policy check`, `show`, `settings`, `sign` and `templates`. A managed policy can come from a macOS device profile, or be hosted on the web and signed.
+- Settings → Diagnostics shows the app's log and its recent failures.
+- A pull request link in a chat offers Link to thread and Unlink from thread.
 - Muse Code is available as an agent, with streaming, tool calls, approvals, questions, models and reasoning levels.
 - Settings shows Muse Code's version and can update it when its own launcher installed it.
 - Read aloud can use ElevenLabs, Grok TTS or OpenRouter voices, with a model, voice and preview for each. The reply is sent to the provider you pick, which bills your API key.
@@ -313,6 +326,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `/side`, "Ask in side chat" for text selected in a reply, "Add to chat" on a side chat answer, and "Fork from this response".
 
 ### Changed
+- Agents and the command line can only set the options of an agent that the composer offers; the permission mode follows the chat's own.
 - Read aloud and dictation share the saved keys. Removing one asks first.
 - Stop on a question card ends the whole turn, with the tasks it handed out.
 - A chat with tasks still running at other agents can't be archived.

@@ -1,14 +1,14 @@
 //! Appearance, "Thread details": which rows the thread details card shows.
 
 use super::*;
-use crate::workspace::details_rows::ITEMS;
+use crate::workspace::details_rows::{ITEMS, listed_item_shown, toggle_item};
 
 impl SettingsView {
     /// Whether the card shows the row `id`. Git actions are their own setting.
     fn detail_shown(&self, id: &str) -> bool {
         match id {
             "git" => self.settings.show_git_actions,
-            _ => !self.settings.hidden_details.iter().any(|item| item == id),
+            _ => listed_item_shown(&self.settings.hidden_details, id),
         }
     }
 
@@ -45,10 +45,7 @@ impl SettingsView {
                                             s.show_git_actions = !on;
                                             return;
                                         }
-                                        s.hidden_details.retain(|item| item != id);
-                                        if on {
-                                            s.hidden_details.push(id.to_owned());
-                                        }
+                                        toggle_item(&mut s.hidden_details, id);
                                     })
                                 });
                             },

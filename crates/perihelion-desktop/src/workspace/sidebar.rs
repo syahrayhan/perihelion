@@ -966,6 +966,7 @@ impl Workspace {
                     }),
             )
             .children(self.undo_notice(cx))
+            .children(self.pressure_button(cx))
             .children(self.update_button(cx))
             .into_any_element()
     }
@@ -1153,6 +1154,7 @@ impl Workspace {
             })
             .count();
         ChatRow {
+            strain: self.strain_note(&thread.id),
             title: thread.title.clone().into(),
             project: project.name.clone().into(),
             icon: self.project_icon(&project.id).cloned(),

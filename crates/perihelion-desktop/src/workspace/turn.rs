@@ -34,6 +34,8 @@ use plan_hold::{mode_switch, request_mode};
 #[cfg(test)]
 mod account_tests;
 #[cfg(test)]
+mod force_stop_tests;
+#[cfg(test)]
 mod option_tests;
 #[cfg(test)]
 mod prompt_tests;
@@ -434,7 +436,7 @@ impl Workspace {
         let key = live_key(&thread_id, &choice);
         let fresh = match &message {
             TurnMessage::Composer(_) => self.fresh_session_due(&thread_id),
-            TurnMessage::Queued(_, fresh) => *fresh,
+            TurnMessage::Queued(_, fresh) | TurnMessage::Request { fresh, .. } => *fresh,
             TurnMessage::Task(dispatch) => {
                 dispatch.task.destination == perihelion_engine::TaskDestination::FreshSession
             }
@@ -831,6 +833,18 @@ impl Workspace {
                 let ix = upsert(&mut open.items, item.clone());
                 open.transcript.changed(ix);
             }
+            // The turn stores the branch it starts on. A new one was read from
+            // the checkout, which may have moved since the branches were listed.
+            if let Ok(Some(thread)) = self.engine.store().get_thread(&plan.thread_id)
+                && thread.branch != open.thread.branch
+            {
+                if let Some(branch) = &thread.branch
+                    && thread.worktree_path.is_none()
+                {
+                    open.mark_current(branch);
+                }
+                open.thread.branch = thread.branch;
+            }
         }
 
         let late = self.late_picks.remove(&key);
@@ -855,6 +869,7 @@ impl Workspace {
                         native: None,
                         recorder: None,
                         stop_requested: false,
+                        stop_asked: None,
                         pending_prompt: None,
                         picking: None,
                         held_for_plan: false,
@@ -1735,6 +1750,7 @@ impl Workspace {
                 }
             }
         }
+        self.note_stops(cx);
         cx.notify();
     }
 

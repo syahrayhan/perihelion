@@ -709,6 +709,26 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Takes the side agent of `chat`, for a force stop to end; its question
+    /// is no longer being answered.
+    pub(super) fn drop_side_agent(
+        &mut self,
+        chat: &ThreadId,
+        cx: &mut Context<Self>,
+    ) -> Option<AgentConnection> {
+        let side = self.side_chats.get_mut(chat)?;
+        let connection = side.connection.take()?;
+        side.generation = side.generation.wrapping_add(1);
+        side.native = None;
+        side.pending = None;
+        side.busy = false;
+        side.profile_use = None;
+        let cards = std::mem::take(&mut side.cards);
+        side.note("Force stopped. Ask again to restart it.");
+        self.keep_drafts(chat, &cards, cx);
+        Some(connection)
+    }
+
     /// Ends the side chats of threads that are gone.
     pub(super) fn drop_side_chats(&mut self, gone: impl Fn(&ThreadId) -> bool) {
         self.side_quotes.retain(|thread_id, _| !gone(thread_id));
@@ -1055,6 +1075,38 @@ mod tests {
             PermissionDecision::Selected("no".into())
         );
         chat.connection.take().unwrap().shutdown();
+    }
+
+    #[gpui_kit::test]
+    fn force_stop_without_a_run_ends_the_side_agent_too(cx: &mut gpui_kit::TestAppContext) {
+        let (view, window, ids, _dirs) =
+            crate::workspace::shortcuts::tests::window_with_chats(cx, &["One"]);
+        let dir = tempfile::tempdir().unwrap();
+        let mut chat = listening(dir.path());
+        chat.busy = true;
+        let pid = chat.pid().unwrap();
+        cx.update_window(window, |_, _, app| {
+            view.update(app, |ws, cx| {
+                ws.side_chats.insert(ids[0].clone(), chat);
+                ws.force_stop(&ids[0], None, cx).unwrap();
+                let side = &ws.side_chats[&ids[0]];
+                assert!(!side.busy && side.pid().is_none());
+                let error = ws.force_stop(&ids[0], None, cx).unwrap_err();
+                assert!(
+                    error.contains("No agent of this chat is running"),
+                    "{error}"
+                );
+                // A quit waits for it.
+                assert_eq!(std::sync::Arc::strong_count(&ws.running_kills), 2);
+            })
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let started = std::time::Instant::now();
+        while perihelion_acp::processes::started_at(pid).is_some() {
+            assert!(started.elapsed().as_secs() < 10, "the side agent lives on");
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
     }
 
     #[gpui_kit::test]

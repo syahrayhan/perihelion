@@ -152,7 +152,7 @@ fn thread_key(id: &ThreadId) -> String {
     format!("new_chat_project_default:{id}")
 }
 
-fn valid_model_id(id: &str) -> bool {
+pub(crate) fn valid_model_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 256 && id.trim() == id && !id.chars().any(char::is_control)
 }
 

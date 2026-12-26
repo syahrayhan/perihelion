@@ -9,6 +9,7 @@ use crate::delegation::{AgentCatalog, AgentEntry, ENDED, MAX_ACTIVE_TASKS, MAX_T
 use crate::engine::Engine;
 use crate::settings::RuntimeMode;
 use crate::task_clock::TaskDispatch;
+use crate::thread_groups::GROUPS_OFF;
 
 /// Who a tool is for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -29,6 +30,7 @@ pub(crate) fn tool_kind(name: &str) -> Option<ToolKind> {
         | "configure_chat"
         | "organize_chat"
         | "rename_chat"
+        | "thread_group"
         | "chat_queue"
         | "pending_request"
         | "chat_transfer"
@@ -40,7 +42,10 @@ pub(crate) fn tool_kind(name: &str) -> Option<ToolKind> {
         "project_list" | "project_read" | "project_create" | "project_clone" | "project_update"
         | "project_delete" => Some(ToolKind::Manage),
         "theme_read" | "theme_set" => Some(ToolKind::Manage),
-        "environment_read" | "mcp_servers_read" | "mcp_server_update" => Some(ToolKind::Manage),
+        "environment_read"
+        | "environment_preferences_update"
+        | "mcp_servers_read"
+        | "mcp_server_update" => Some(ToolKind::Manage),
         // These touch only the calling chat, so no switch, as in T3 Code.
         "worktree_status" | "worktree_list" | "worktree_handoff" | "send_to_user"
         | "submit_output" | "html_preview" => Some(ToolKind::Own),
@@ -111,10 +116,11 @@ impl Engine {
     /// Why `caller` may not call `tool` now.
     pub fn check_agent_call(&self, caller: &ThreadId, tool: &str) -> Result<(), String> {
         let kind = tool_kind(tool).ok_or_else(|| format!("unknown tool: {tool}"))?;
-        let manages = self
-            .settings()
-            .is_ok_and(|settings| settings.agents_manage_chats);
-        if kind == ToolKind::Manage && !manages {
+        let settings = self.settings().map_err(|e| e.to_string())?;
+        if tool == "thread_group" && !settings.thread_groups_enabled {
+            return Err(GROUPS_OFF.into());
+        }
+        if kind == ToolKind::Manage && !settings.agents_manage_chats {
             return Err(format!(
                 "{tool} is turned off in Perihelion's settings. Ask the user to turn it on."
             ));
@@ -159,10 +165,11 @@ impl Engine {
             | "delete_scheduled_task" => self.schedule_tool(caller, tool, args),
             "send_to_user" | "submit_output" => self.output_tool(caller, tool, args),
             "project_list" | "project_read" | "project_create" | "project_update"
-            | "project_delete" => self.project_tool(caller, tool, args),
-            "environment_read" | "mcp_servers_read" | "mcp_server_update" => {
-                self.environment_tool(caller, tool, args)
-            }
+            | "project_delete" => self.project_tool(caller, tool, args, catalog),
+            "environment_read"
+            | "environment_preferences_update"
+            | "mcp_servers_read"
+            | "mcp_server_update" => self.environment_tool(caller, tool, args),
             "theme_read" | "theme_set" => {
                 if tool == "theme_set" {
                     self.require_full_access(caller)?;
@@ -180,6 +187,7 @@ impl Engine {
             | "configure_chat"
             | "organize_chat"
             | "rename_chat"
+            | "thread_group"
             | "chat_queue"
             | "pending_request"
             | "chat_transfer"

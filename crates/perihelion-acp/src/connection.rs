@@ -2083,6 +2083,31 @@ impl AgentConnection {
     pub fn shutdown(&self) {
         self.core.shutdown();
     }
+
+    /// Kills the agent and everything it started, unasked. Blocking.
+    pub fn kill_tree(&self) -> std::result::Result<(), String> {
+        let pid = self.pid();
+        // Not collected yet, so its number is still its own.
+        let running = matches!(lock(&self.core.child).try_wait(), Ok(None));
+        let mut ended = if running {
+            crate::processes::stop_child(pid, Duration::ZERO)
+        } else {
+            Ok(())
+        };
+        // It exited by itself in between.
+        if ended
+            .as_ref()
+            .is_err_and(|error| error == crate::processes::ALREADY_ENDED)
+            && !matches!(lock(&self.core.child).try_wait(), Ok(None))
+        {
+            ended = Ok(());
+        }
+        if ended.is_err() {
+            let _ = lock(&self.core.child).kill();
+        }
+        self.core.shutdown();
+        ended
+    }
 }
 
 fn start_threads(

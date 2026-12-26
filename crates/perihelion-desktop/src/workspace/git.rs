@@ -107,6 +107,12 @@ impl Workspace {
                         this.succeed(format!("Switched to {branch}."));
                         if this.revision == revision {
                             this.reload_open_thread();
+                            // Listing the branches waits for the pull request.
+                            if let Some(open) = &mut this.open {
+                                open.mark_current(
+                                    branch.strip_prefix("origin/").unwrap_or(&branch),
+                                );
+                            }
                             this.refresh_side_data(cx);
                         }
                         this.reload_projects();
@@ -185,6 +191,9 @@ impl Workspace {
                         this.succeed(format!("Created and switched to {name}."));
                         if this.revision == revision {
                             this.reload_open_thread();
+                            if let Some(open) = &mut this.open {
+                                open.mark_current(&name);
+                            }
                             this.refresh_side_data(cx);
                         }
                         this.reload_projects();

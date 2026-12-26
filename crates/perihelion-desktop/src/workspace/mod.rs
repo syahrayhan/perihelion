@@ -129,22 +129,6 @@ const REVEAL_LABEL: &str = "Reveal in Finder";
 const REVEAL_LABEL: &str = "Reveal in file manager";
 /// Prepended to a prompt sent in plan mode.
 const PLAN_PREFIX: &str = perihelion_core::COMPOSER_PLAN_PREFIX;
-/// Config option ids or categories shown as the effort / thinking selector.
-/// Ids and categories of the agent's options the model picker offers.
-const TUNING_OPTIONS: [&str; 10] = [
-    "thought_level",
-    "effort",
-    "variant",
-    "agent",
-    // Speed: Codex and Claude by category, Fx by id.
-    "speed",
-    "fast",
-    "ultrafast",
-    // Claude's Ultracode, Kiro's reasoning level and Fx's backend.
-    "model_config",
-    "effortLevel",
-    "provider",
-];
 
 /// Registers the default shortcuts (used by the native workspace tests).
 pub fn init(cx: &mut App) {
@@ -214,6 +198,7 @@ struct Live {
     recorder: Option<TurnRecorder>,
     /// A cancellation was sent, but the agent has not reported its outcome yet.
     stop_requested: bool,
+    stop_asked: Option<force_stop::StopAsked>,
     /// The prompt to send as soon as the native session exists.
     pending_prompt: Option<String>,
     /// The pending prompt is a command that waits for plan mode to be confirmed.
@@ -653,6 +638,7 @@ pub struct Workspace {
     terminal_shown: std::cell::Cell<Option<gpui_kit::EntityId>>,
     terminal_open: bool,
     memories: Vec<Memory>,
+    pressure: host_pressure::PressureState,
     live: HashMap<String, Live>,
     generation: u64,
     quota_profile_revision: u64,
@@ -797,6 +783,9 @@ pub struct Workspace {
     /// Threads in goal mode.
     goals: HashMap<ThreadId, checks::Goal>,
     rename_input: Entity<InputState>,
+    branch_notice: branch_notice::BranchNotice,
+    /// Chats whose worktree was not made, with why; `None` after Stop.
+    setup_failed: HashMap<ThreadId, Option<String>>,
     /// The new-branch bar above the composer is open.
     branch_bar_open: bool,
     branch_input: Entity<InputState>,
@@ -815,6 +804,8 @@ pub struct Workspace {
     quit_keys: quit::QuitKeys,
     /// Side chats (`/btw`) per thread; each has its own read-only agent.
     side_chats: HashMap<ThreadId, side_chat::SideChat>,
+    /// Each running force stop holds one; see [`Workspace::end_kills_for_quit`].
+    running_kills: std::sync::Arc<()>,
     /// What running turns ask, the oldest first.
     cards: Vec<asking::Card>,
     /// A passage quoted into a chat's side chat and not asked yet.
@@ -850,6 +841,7 @@ mod background;
 mod background_activity;
 pub(crate) use background_activity::background_work;
 mod board;
+mod branch_notice;
 mod browser;
 #[cfg(target_os = "macos")]
 mod browser_cleanup;
@@ -857,6 +849,7 @@ mod browser_cleanup;
 mod browser_recording;
 mod checks;
 mod ci;
+mod cli_calls;
 mod clone_jobs;
 mod close_guard;
 mod code_block;
@@ -886,10 +879,12 @@ mod file_links;
 mod file_tabs;
 mod focus;
 mod folders;
+mod force_stop;
 mod fresh_session;
 mod git;
 mod header;
 mod history_swipe;
+mod host_pressure;
 mod html_preview;
 mod idle_compaction;
 mod settle_sweep;
@@ -934,6 +929,7 @@ mod opened_pages;
 mod palette_extras;
 mod panels;
 mod plan;
+mod plan_actions;
 mod proactive;
 mod question_card;
 pub(crate) use app_menu::{
@@ -986,6 +982,7 @@ mod send_keys;
 use send_keys::SendKey;
 #[cfg(test)]
 mod settings_tests;
+mod setup_failed;
 mod ship;
 mod shortcuts;
 mod side_actions;
@@ -1003,6 +1000,7 @@ mod storage_cleanup;
 mod subagent_view;
 mod subagents_panel;
 mod suggestions;
+mod table_copy;
 mod terminal_context;
 mod terminal_groups;
 mod terminal_panes;
@@ -1165,7 +1163,12 @@ impl Workspace {
                 this.flush_composer_draft(cx);
                 // Time for a stopped request to remove its file.
                 let wait = Duration::from_millis(if busy { 90 } else { 0 });
-                cx.background_executor().timer(wait)
+                let wait = cx.background_executor().timer(wait);
+                let kills = this.end_kills_for_quit(cx);
+                async move {
+                    wait.await;
+                    kills.await;
+                }
             }),
             // macOS can close its only window without quitting.
             cx.on_release(|this, cx| this.flush_composer_draft(cx)),
@@ -1430,6 +1433,7 @@ impl Workspace {
             terminal_shown: Default::default(),
             terminal_open: false,
             memories: Vec::new(),
+            pressure: Default::default(),
             live: HashMap::new(),
             generation: 0,
             quota_profile_revision: 0,
@@ -1518,6 +1522,8 @@ impl Workspace {
             checks: HashMap::new(),
             goals: HashMap::new(),
             rename_input,
+            branch_notice: Default::default(),
+            setup_failed: HashMap::new(),
             branch_bar_open: false,
             branch_input,
             delegate_bar_open: false,
@@ -1528,6 +1534,7 @@ impl Workspace {
             open_comparison: None,
             quit_keys: Default::default(),
             side_chats: HashMap::new(),
+            running_kills: Default::default(),
             cards: Vec::new(),
             side_quotes: HashMap::new(),
             side_sources: HashMap::new(),

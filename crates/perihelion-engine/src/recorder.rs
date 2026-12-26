@@ -150,6 +150,7 @@ pub struct TurnRecorder {
     diagnostic_approval: Option<Stopwatch>,
     last_stamp: i64,
     stop_requested: bool,
+    forced: bool,
     finished: bool,
 }
 
@@ -228,6 +229,7 @@ impl TurnRecorder {
             diagnostic_approval: None,
             last_stamp,
             stop_requested: false,
+            forced: false,
             finished: false,
         }
     }
@@ -243,6 +245,13 @@ impl TurnRecorder {
     /// from here, by its answer or by going away, it counts as interrupted.
     pub fn stop_requested(&mut self, stopped: bool) {
         self.stop_requested = stopped;
+    }
+
+    /// Force stop ends the agent: the turn ends as stopped once it has
+    /// exited, and its session is kept for the next agent to resume.
+    pub fn force_stop(&mut self) {
+        self.forced = true;
+        self.stop_requested = true;
     }
 
     /// Stable identity of this turn, even if a provider reuses a request ID.
@@ -1112,7 +1121,9 @@ impl TurnRecorder {
         self.end_subagents(run, changes);
         self.settle_items(run, changes);
         // The provider remembers nothing once its process is gone.
-        self.update_session(|s| s.drop_native());
+        if !self.forced {
+            self.update_session(|s| s.drop_native());
+        }
         self.end_run(run);
         self.set_thread_status(thread);
     }
