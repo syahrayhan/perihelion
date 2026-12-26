@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::menus::{self, Entry};
+use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::{ClickEvent, ElementId};
 
@@ -247,6 +248,15 @@ impl Workspace {
             entries.len()
         };
         let mut seen = 0;
+        // A plan that came with no steps is its text.
+        let body = entries.is_empty().then(|| {
+            div()
+                .id("plan-text")
+                .test_support()
+                .text_sm()
+                .text_color(palette.text_secondary)
+                .child(self.found_text(item, &item.text, 0, &mut 0, cx))
+        });
         v_flex()
             .gap_1()
             .child(
@@ -265,6 +275,7 @@ impl Workspace {
                         cx,
                     )),
             )
+            .children(body)
             .children(entries.into_iter().take(shown).enumerate().map(
                 |(part, (content, status))| {
                     let content = self.found_text(item, &content, part, &mut seen, cx);
@@ -314,6 +325,44 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::workspace::shortcuts::tests::window_with_chats;
+    use gpui_kit::{TestAppContext, test::TestWindowExt as _};
+
+    #[gpui_kit::test]
+    fn a_plan_with_no_steps_shows_its_text(cx: &mut TestAppContext) {
+        let (owner, window, ids, _dirs) = window_with_chats(cx, &["One"]);
+        let mut frame = |act: &dyn Fn(&mut gpui_kit::Window, &mut App)| {
+            cx.update_window(window, |_, window, app| {
+                act(window, app);
+                window.render_frame(app);
+            })
+            .unwrap();
+            cx.run_until_parked();
+        };
+        frame(&|window, app| owner.update(app, |view, cx| view.open_thread(&ids[0], window, cx)));
+        frame(&|_, app| {
+            owner.update(app, |view, cx| {
+                let open = view.open.as_mut().unwrap();
+                open.items.push(Item {
+                    id: ItemId::generate(),
+                    thread_id: open.thread.id.clone(),
+                    run_id: None,
+                    run_ordinal: 1,
+                    session_id: None,
+                    kind: ItemKind::ProposedPlan,
+                    text: "Add a form".into(),
+                    detail: None,
+                    status: perihelion_core::ItemStatus::Completed,
+                    run_status: None,
+                    created_at: 1,
+                });
+                open.transcript.changed(0);
+                cx.notify();
+            })
+        });
+        frame(&|_, _| {});
+        frame(&|window, _| assert!(window.try_find("plan-text").is_some()));
+    }
 
     #[test]
     fn a_plans_file_is_named_after_its_heading() {
