@@ -613,7 +613,7 @@ impl Engine {
         if let Some(refusal) = self.task_turn_refusal(run, thread_id, &choice.provider)? {
             return Err(Error::Invalid(refusal));
         }
-        let context = context.from_automation(&dispatch.task.id, &dispatch.task.name);
+        let context = context.sent_by_task(&dispatch.task.id, &dispatch.task.name);
         let plan =
             self.begin_turn_with_context(thread_id, choice, user_text, native_alive, context)?;
         self.record_task_turn(dispatch, &plan)?;

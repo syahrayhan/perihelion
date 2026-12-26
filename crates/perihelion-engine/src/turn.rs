@@ -103,7 +103,7 @@ impl UserMessageContext {
     }
 
     /// The message is the prompt of a scheduled task.
-    pub(crate) fn from_automation(mut self, id: &str, title: &str) -> Self {
+    pub(crate) fn sent_by_task(mut self, id: &str, title: &str) -> Self {
         self.automation = Some(Automation {
             id: id.to_owned(),
             title: title.to_owned(),
