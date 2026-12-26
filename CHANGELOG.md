@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Force stop an agent that does not respond to Stop.
+- Perihelion warns when this computer is short on memory, CPU or disk space, names the chats that use most, and can force stop them. Thread details can show the computer's load.
+- Agents can group chats, change environment preferences and set a project's default model. Outside clients can force stop a chat.
 - `perihelion thread` gains `configure`, `unsettle`, `send --fresh`, answering a waiting question, `--option` and `--worktree BASE`. Unknown commands print the usage instead of opening the app.
 - `perihelion triage`, `perihelion doctor --dry-run` and `perihelion trace summary --since`.
 - `perihelion policy check`, `show`, `settings`, `sign` and `templates`. A managed policy can come from a macOS device profile, or be hosted on the web and signed.
