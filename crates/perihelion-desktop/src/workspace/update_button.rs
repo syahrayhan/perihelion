@@ -271,7 +271,7 @@ impl Workspace {
         crate::dialogs::alert(window, cx, move |alert, _, _| {
             let updates = updates.clone();
             alert
-                .title("Update 1 machine?")
+                .title("Update all agents?")
                 .description(said.clone())
                 .ok_text("Update")
                 .confirm()
