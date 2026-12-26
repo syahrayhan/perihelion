@@ -36,6 +36,8 @@ pub(crate) struct Inner {
     /// Serialize secret-store changes with the settings that name them. Taken
     /// before `settings_writes`, never after.
     pub(crate) secret_writes: Mutex<()>,
+    /// OpenRouter's public list of speech models, and when it came.
+    pub(crate) speech_models: Mutex<Option<(std::time::Instant, crate::voice::SpeechCatalog)>>,
     pub(crate) account_runtime: Mutex<HashMap<String, crate::accounts::AccountRuntime>>,
     /// Per Antigravity account: whether its `agy` last said that Enterprise is
     /// a Google sign-in.
@@ -184,7 +186,11 @@ pub(crate) fn apply_override(
     if let Some(bin) = over.binary_path.as_deref().map(str::trim)
         && !bin.is_empty()
     {
-        preset.launch.program = bin.to_owned();
+        // For an agent behind Perihelion's own adapter, the chosen program is
+        // the agent's, not the adapter's.
+        if !perihelion_acp::muse::set_program(&mut preset.launch, bin) {
+            preset.launch.program = bin.to_owned();
+        }
     }
     preset.launch.args.extend(over.extra_args.iter().cloned());
 }
@@ -217,7 +223,7 @@ impl Engine {
             .map_err(|e| Error::io(format!("creating {}", data_dir.display()), e))?;
         let store = Store::open(database_path(data_dir))?;
         let engine = Engine::with_store(store, data_dir, Secrets::for_data(data_dir));
-        engine.load_managed_policy(Path::new(crate::POLICY_PATH), 0)?;
+        engine.load_installed_policy(false)?;
         engine.recover_interrupted_runs()?;
         if let Err(error) = engine.settle_lost_turns() {
             log::warn!("couldn't settle the messages that never started: {error}");
@@ -341,7 +347,7 @@ impl Engine {
     pub fn open_for_helper(data_dir: &Path) -> Result<Engine> {
         let store = Store::open(database_path(data_dir))?;
         let engine = Engine::with_store(store, data_dir, Secrets::for_data(data_dir));
-        engine.load_managed_policy(Path::new(crate::POLICY_PATH), 0)?;
+        engine.load_installed_policy(true)?;
         Ok(engine)
     }
 
@@ -394,6 +400,7 @@ impl Engine {
                 account_writes: Mutex::new(()),
                 settings_writes: Mutex::new(()),
                 secret_writes: Mutex::new(()),
+                speech_models: Mutex::default(),
                 account_runtime: Mutex::default(),
                 enterprise_google: Mutex::default(),
                 antigravity_starts: Mutex::default(),

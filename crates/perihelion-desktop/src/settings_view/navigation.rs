@@ -156,7 +156,7 @@ impl Group {
             Self::ReadAloud => (
                 SettingsTab::Voice,
                 "Read aloud",
-                "text to speech tts system voice speak replies speed code",
+                "text to speech tts system voice speak replies speed code elevenlabs grok openrouter",
             ),
             Self::Theme => (
                 SettingsTab::Appearance,
@@ -467,7 +467,7 @@ impl Group {
             Self::Diagnostics => (
                 SettingsTab::Maintenance,
                 "Diagnostics & Privacy",
-                "local diagnostics operations performance copy export privacy retention clear upload report clipboard opentelemetry otlp receiver collector metrics",
+                "local diagnostics operations performance logs failures errors warnings copy export privacy retention clear upload report clipboard opentelemetry otlp receiver collector metrics",
             ),
             Self::Labs => (
                 SettingsTab::Labs,
@@ -577,7 +577,14 @@ impl Group {
                 "Correction cue",
             ],
             Self::Microphone => &["Microphone", "Test microphone"],
-            Self::ReadAloud => &["Speech provider", "Reading speed", "Read code blocks"],
+            Self::ReadAloud => &[
+                "Speech provider",
+                "Model",
+                "Voice",
+                "Reading speed",
+                "Read code blocks",
+                "Preview",
+            ],
             Self::Composer => &[
                 "Send shortcut",
                 "Show / menu",
@@ -747,6 +754,8 @@ impl Group {
                 "Receiver endpoint",
                 "Receiver headers",
                 "Collect local operation diagnostics",
+                "Recent failures",
+                "Live logs",
             ],
             Self::OutsideAgents => &["Add an outside agent"],
             Self::AppUpdates => &[
@@ -1007,9 +1016,20 @@ impl Group {
                 }
             }
             Self::ReadAloud => {
-                if current.voice.read_aloud != default.voice.read_aloud {
+                if current.voice.read_aloud != default.voice.read_aloud
+                    || current.voice.read_cloud != default.voice.read_cloud
+                {
                     current.voice.read_aloud = default.voice.read_aloud;
+                    current.voice.read_cloud = default.voice.read_cloud;
                     labels.push("Speech provider");
+                }
+                if current.voice.read_model != default.voice.read_model {
+                    current.voice.read_model.clear();
+                    labels.push("Model");
+                }
+                if current.voice.read_voice != default.voice.read_voice {
+                    current.voice.read_voice.clear();
+                    labels.push("Voice");
                 }
                 if current.voice.read_speed != default.voice.read_speed {
                     current.voice.read_speed = default.voice.read_speed;
