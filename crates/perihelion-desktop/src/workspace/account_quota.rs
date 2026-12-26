@@ -423,6 +423,7 @@ while IFS= read -r more; do exit 1; done"#;
                         mode: Default::default(),
                         model: None,
                         options: vec![],
+                        declared: vec![],
                     },
                 );
                 cx.notify();

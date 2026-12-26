@@ -5,7 +5,9 @@
 
 use super::*;
 use gpui_kit::base::TestSupportExt as _;
-use perihelion_engine::{PastedKey, key_name_problem, pasted_key_reference, pasted_keys};
+use perihelion_engine::{
+    PastedKey, key_name_problem, pasted_key_reference, pasted_keys, saved_key_references,
+};
 
 #[derive(Default)]
 pub(super) struct KeyChips {
@@ -26,6 +28,16 @@ struct OpenChip {
     name: Entity<InputState>,
     revealed: bool,
     confirming: bool,
+}
+
+/// Whether the chip at `ix` has the name of an earlier one, or of a key `text`
+/// already names as saved.
+fn duplicate(chips: &[Chip], ix: usize, text: &str) -> bool {
+    let name = &chips[ix].key.name;
+    chips[..ix].iter().any(|c| c.key.name == *name)
+        || saved_key_references(text)
+            .iter()
+            .any(|(saved, _)| saved == name)
 }
 
 fn last_four(value: &str) -> String {
@@ -57,10 +69,7 @@ impl Workspace {
             return true;
         }
         for key in keys {
-            self.key_chips.next += 1;
-            let id = self.key_chips.next;
-            let chips = self.key_chips.chats.entry(thread.clone()).or_default();
-            chips.push(Chip { id, key });
+            self.hold_key(&thread, key);
         }
         if !rest.is_empty() {
             let composer = self.composer.clone();
@@ -73,11 +82,77 @@ impl Workspace {
         true
     }
 
+    fn hold_key(&mut self, thread: &ThreadId, key: PastedKey) {
+        self.key_chips.next += 1;
+        let id = self.key_chips.next;
+        let chips = self.key_chips.chats.entry(thread.clone()).or_default();
+        chips.push(Chip { id, key });
+    }
+
+    /// The keys beside the message of the chat `from` go with it to `to`.
+    pub(super) fn move_keys(&mut self, from: &ThreadId, to: &ThreadId) {
+        if let Some(chips) = self.key_chips.chats.remove(from) {
+            let there = self.key_chips.chats.entry(to.clone()).or_default();
+            there.extend(chips);
+        }
+    }
+
+    pub(super) fn pending_key_names(&self) -> impl Iterator<Item = String> + '_ {
+        self.chips().iter().map(|chip| chip.key.name.clone())
+    }
+
+    /// A key from the "Add a secret" dialog: held as a pasted one and secured at once, to
+    /// go where the dialog opened.
+    pub(super) fn add_secret(
+        &mut self,
+        thread: ThreadId,
+        key: PastedKey,
+        at: (SharedString, usize),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.hold_key(&thread, key);
+        cx.notify();
+        if self.open.as_ref().is_none_or(|o| o.thread.id != thread) {
+            return;
+        }
+        // Keys under one name are sorted out before any is written.
+        let text = self.composer.read(cx).value();
+        let chips = self.chips();
+        if (0..chips.len()).all(|ix| !duplicate(chips, ix, &text)) {
+            self.secure_keys(Some(at), window, cx);
+        }
+    }
+
     fn chips(&self) -> &[Chip] {
         self.open
             .as_ref()
             .and_then(|open| self.key_chips.chats.get(&open.thread.id))
             .map_or(&[], Vec::as_slice)
+    }
+
+    /// Why the message may not leave: keys still beside it, as in T3 Code.
+    pub(super) fn pending_key_reason(&self, cx: &App) -> Option<&'static str> {
+        let chips = self.chips();
+        if chips.is_empty() {
+            return None;
+        }
+        let text = self.composer.read(cx).value();
+        Some(if (0..chips.len()).any(|ix| duplicate(chips, ix, &text)) {
+            "Resolve duplicate key names before sending."
+        } else {
+            "Secure or remove pending keys before sending."
+        })
+    }
+
+    /// Says so and keeps the message while keys wait.
+    pub(super) fn held_by_keys(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(why) = self.pending_key_reason(cx) else {
+            return false;
+        };
+        self.notice = Some(why.into());
+        cx.notify();
+        true
     }
 
     fn drop_key(&mut self, thread: &ThreadId, id: u64, cx: &mut Context<Self>) {
@@ -149,8 +224,14 @@ impl Workspace {
         self.schedule_composer_draft_save(cx);
     }
 
-    /// Writes each key to a private file and puts the paths in the message.
-    fn secure_keys(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Writes each key to a private file and puts the paths in the message, at `at` while
+    /// the message is still as it was there, else at its end.
+    fn secure_keys(
+        &mut self,
+        at: Option<(SharedString, usize)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(thread) = self.open.as_ref().map(|open| open.thread.id.clone()) else {
             return;
         };
@@ -180,6 +261,12 @@ impl Workspace {
             let _ = window_handle.update(cx, |_, window, cx| {
                 this.update(cx, |this, cx| {
                     this.key_chips.saving = false;
+                    // The message may have moved to another chat meanwhile, its keys with it.
+                    let ids: Vec<u64> = (saved.iter().flatten()).map(|(id, _)| *id).collect();
+                    let moved = this.key_chips.chats.iter().find_map(|(chat, chips)| {
+                        (chips.iter().any(|chip| ids.contains(&chip.id))).then(|| chat.clone())
+                    });
+                    let thread = moved.unwrap_or(thread);
                     let mut references = Vec::new();
                     for one in saved {
                         match one {
@@ -191,7 +278,7 @@ impl Workspace {
                         }
                     }
                     if !references.is_empty() {
-                        this.add_references(&thread, references.join(" "), window, cx);
+                        this.add_references(&thread, references.join(" "), at, window, cx);
                     }
                     cx.notify();
                 })
@@ -205,6 +292,7 @@ impl Workspace {
         &mut self,
         thread: &ThreadId,
         references: String,
+        at: Option<(SharedString, usize)>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -214,8 +302,24 @@ impl Workspace {
         };
         // The chat may have been left while the files were written.
         if self.open.as_ref().is_some_and(|o| o.thread.id == *thread) {
-            let text = joined(&self.composer.read(cx).value());
-            self.write_draft_text(text, window, cx);
+            let now = self.composer.read(cx).value();
+            let at = at.filter(|(then, at)| *then == now && now.is_char_boundary(*at));
+            match at {
+                Some((_, at)) => {
+                    let before = &now[..at];
+                    let space = if before.is_empty() || before.ends_with(char::is_whitespace) {
+                        ""
+                    } else {
+                        " "
+                    };
+                    let with = format!("{space}{references} ");
+                    self.composer.update(cx, |state, cx| {
+                        state.set_selected_range(at..at, cx);
+                        state.replace(with, window, cx);
+                    });
+                }
+                None => self.write_draft_text(joined(&now), window, cx),
+            }
             self.schedule_composer_draft_save(cx);
         } else {
             let draft = self.drafts.entry(thread.clone()).or_default();
@@ -230,7 +334,8 @@ impl Workspace {
             return None;
         }
         let palette = theme::palette(cx);
-        let duplicate = |ix: usize| chips[..ix].iter().any(|c| c.key.name == chips[ix].key.name);
+        let text = self.composer.read(cx).value();
+        let duplicate = |ix: usize| duplicate(chips, ix, &text);
         let any_duplicate = (0..chips.len()).any(duplicate);
         let mut buttons = Vec::new();
         for (ix, chip) in chips.iter().enumerate() {
@@ -255,7 +360,7 @@ impl Workspace {
                 count => format!("Secure all ({count})"),
             })
             .disabled(any_duplicate || self.key_chips.saving)
-            .on_click(cx.listener(|this, _, window, cx| this.secure_keys(window, cx)));
+            .on_click(cx.listener(|this, _, window, cx| this.secure_keys(None, window, cx)));
         let details = self.key_chips.open.as_ref().and_then(|open| {
             let ix = chips.iter().position(|chip| chip.id == open.id)?;
             Some(self.render_key_details(&chips[ix], open, duplicate(ix), cx))
@@ -383,7 +488,9 @@ impl Workspace {
                             .outline()
                             .xsmall()
                             .label("Replace existing")
-                            .on_click(cx.listener(move |this, _, _, cx| this.replace_key(id, cx))),
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.replace_key(id, window, cx)
+                            })),
                     ),
             )
         })
@@ -420,8 +527,9 @@ impl Workspace {
         .into_any_element()
     }
 
-    /// This duplicate takes the place of the earlier key of its name.
-    fn replace_key(&mut self, id: u64, cx: &mut Context<Self>) {
+    /// This duplicate takes the place of the earlier key of its name: the
+    /// reference already in the message, else the chip before it.
+    fn replace_key(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
         let Some(thread) = self.open.as_ref().map(|open| open.thread.id.clone()) else {
             return;
         };
@@ -437,7 +545,16 @@ impl Workspace {
             .iter()
             .find(|c| c.id != id && c.key.name == name)
             .map(|c| c.id);
-        if let Some(earlier) = earlier {
+        let mut text = self.composer.read(cx).value().to_string();
+        let saved = saved_key_references(&text)
+            .into_iter()
+            .find(|(saved, _)| *saved == name)
+            .map(|(_, at)| at);
+        if let Some(saved) = saved {
+            text.replace_range(saved, "");
+            self.write_draft_text(text, window, cx);
+            self.schedule_composer_draft_save(cx);
+        } else if let Some(earlier) = earlier {
             self.drop_key(&thread, earlier, cx);
         }
     }
@@ -476,7 +593,7 @@ mod tests {
                     "{text}"
                 );
                 assert_eq!(this.chips()[0].key.name, "GITHUB_TOKEN");
-                this.secure_keys(window, cx);
+                this.secure_keys(None, window, cx);
             });
         })
         .unwrap();
@@ -493,5 +610,139 @@ mod tests {
         let file = text.split('`').nth(1).unwrap();
         assert_eq!(std::fs::read_to_string(file).unwrap(), value);
         drop(dirs);
+    }
+
+    #[gpui_kit::test]
+    fn keys_go_with_a_message_that_moves_to_another_chat(cx: &mut TestAppContext) {
+        let (owner, window, ids, _dirs) = window_with_chats(cx, &["One", "Two"]);
+        cx.executor().allow_parking();
+        cx.update_window(window, |_, window, cx| {
+            owner.update(cx, |this, cx| {
+                this.open_thread(&ids[0], window, cx);
+                let composer = this.composer.clone();
+                composer.update(cx, |state, cx| state.set_value("deploy it", window, cx));
+                assert!(this.paste_secret_keys(&key(), window, cx));
+                this.open_thread(&ids[1], window, cx);
+                this.hand_draft_on(&ids[0], &ids[1], window, cx);
+                assert_eq!(this.composer.read(cx).value(), "deploy it");
+                assert!(this.held_by_keys(cx));
+                // The stash would lose the key.
+                this.stash_key(window, cx);
+                assert_eq!(this.composer.read(cx).value(), "deploy it");
+                // It moves back while its key is being written.
+                this.secure_keys(None, window, cx);
+                this.open_thread(&ids[0], window, cx);
+                this.hand_draft_on(&ids[1], &ids[0], window, cx);
+                assert!(this.held_by_keys(cx));
+            });
+        })
+        .unwrap();
+        for _ in 0..600 {
+            cx.run_until_parked();
+            if cx.update(|cx| owner.read(cx).chips().is_empty()) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        cx.update(|cx| {
+            let this = owner.read(cx);
+            let text = this.composer.read(cx).value();
+            assert!(
+                text.starts_with("deploy it GITHUB_TOKEN (saved in `"),
+                "{text}"
+            );
+            assert!(!this.drafts.contains_key(&ids[1]));
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_message_waits_for_keys_that_are_not_secured(cx: &mut TestAppContext) {
+        let (owner, window, ids, _dirs) = window_with_chats(cx, &["One"]);
+        cx.update_window(window, |_, window, cx| {
+            owner.update(cx, |this, cx| {
+                this.open_thread(&ids[0], window, cx);
+                let composer = this.composer.clone();
+                composer.update(cx, |state, cx| state.set_value("deploy it", window, cx));
+                assert!(this.paste_secret_keys(&key(), window, cx));
+                let waits = Some("Secure or remove pending keys before sending.".into());
+                // Enter, the queue, a steer and a command that sends all stay.
+                this.submit(window, cx);
+                assert_eq!(this.notice.take(), waits);
+                this.open.as_mut().unwrap().running = Some("turn".into());
+                assert!(!this.send(window, cx));
+                this.notice = None;
+                this.steer(window, cx);
+                assert_eq!(this.notice.take(), waits);
+                assert!(!this.queue.has(&ids[0]));
+                this.open.as_mut().unwrap().running = None;
+                composer.update(cx, |state, cx| state.set_value("/plan go", window, cx));
+                this.submit(window, cx);
+                assert_eq!(this.notice.take(), waits);
+                this.run_workflow_here("a workflow".into(), window, cx);
+                assert_eq!(composer.read(cx).value(), "/plan go");
+                assert!(this.open.as_ref().unwrap().items.is_empty());
+                // A workflow that stays is not listed as run.
+                this.settings
+                    .workflows
+                    .push(perihelion_engine::WorkflowConfig {
+                        id: "w".into(),
+                        name: "Deploy".into(),
+                        trigger: "/shipit".into(),
+                        prompt: "deploy".into(),
+                        enabled: true,
+                        schedule: None,
+                        project_id: None,
+                    });
+                composer.update(cx, |state, cx| state.set_value("/shipit", window, cx));
+                this.submit(window, cx);
+                assert_eq!(this.notice.take(), waits);
+                assert!(this.engine.listed_runs().unwrap().is_empty());
+                // Comparing and remembering take the words along too.
+                for typed in ["/compare build it", "/remember the token is set"] {
+                    composer.update(cx, |state, cx| state.set_value(typed, window, cx));
+                    this.submit(window, cx);
+                    assert_eq!(this.notice.take(), waits, "{typed}");
+                    assert_eq!(composer.read(cx).value(), typed);
+                }
+                let item = |kind, text: String| Item {
+                    id: ItemId::generate(),
+                    thread_id: ids[0].clone(),
+                    run_id: None,
+                    run_ordinal: 1,
+                    session_id: None,
+                    kind,
+                    text,
+                    detail: None,
+                    status: ItemStatus::Completed,
+                    run_status: None,
+                    created_at: 0,
+                };
+                let asked = item(ItemKind::UserMessage, format!("{PLAN_PREFIX}plan it"));
+                let plan = item(ItemKind::ProposedPlan, "1. Do it".into());
+                this.open.as_mut().unwrap().items = vec![asked, plan];
+                composer.update(cx, |state, cx| state.set_value("with notes", window, cx));
+                this.compare_plan(window, cx);
+                assert_eq!(this.notice.take(), waits);
+                assert_eq!(composer.read(cx).value(), "with notes");
+                assert!(!this.compare_bar_open);
+                this.open.as_mut().unwrap().items.clear();
+
+                // A second key of the same name, or one the message already names.
+                assert!(this.paste_secret_keys(&key(), window, cx));
+                let twice = Some("Resolve duplicate key names before sending.");
+                assert_eq!(this.pending_key_reason(cx), twice);
+                let second = this.chips()[1].id;
+                this.replace_key(second, window, cx);
+                assert_eq!(this.chips().len(), 1);
+                let saved = pasted_key_reference("GITHUB_TOKEN", std::path::Path::new("/f"));
+                let text = format!("use {saved} now");
+                composer.update(cx, |state, cx| state.set_value(text, window, cx));
+                assert_eq!(this.pending_key_reason(cx), twice);
+                this.replace_key(second, window, cx);
+                assert_eq!(composer.read(cx).value(), "use  now");
+                assert_ne!(this.pending_key_reason(cx), twice);
+            });
+        })
+        .unwrap();
     }
 }

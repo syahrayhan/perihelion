@@ -83,6 +83,37 @@ pub fn encode_key(key: &str, modifiers: Modifiers, app_cursor_mode: bool) -> Opt
     Some(seq.into_bytes())
 }
 
+/// The line-editing bytes T3 Code sends to the shell's prompt, checked before
+/// [`encode_key`]: Option+Left/Right by the word and, on macOS, Cmd+Left/Right
+/// to either end and Cmd+Backspace to delete to the start. A full-screen
+/// program reads its own modified arrows.
+pub fn line_editing_key(
+    key: &str,
+    modifiers: Modifiers,
+    alternate_screen: bool,
+    mac: bool,
+) -> Option<&'static [u8]> {
+    let Modifiers {
+        ctrl,
+        alt,
+        shift,
+        cmd,
+    } = modifiers;
+    if ctrl || shift {
+        return None;
+    }
+    let command = mac && cmd && !alt;
+    let option = alt && !cmd;
+    Some(match key {
+        "backspace" if command => b"\x15",
+        "left" if command && !alternate_screen => b"\x01",
+        "right" if command && !alternate_screen => b"\x05",
+        "left" if option && !alternate_screen => b"\x1bb",
+        "right" if option && !alternate_screen => b"\x1bf",
+        _ => return None,
+    })
+}
+
 fn alt_prefixed(modifiers: Modifiers, bytes: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(bytes.len() + 1);
     if modifiers.alt {
@@ -200,6 +231,28 @@ mod tests {
         assert_eq!(enc("pagedown", NONE), Some(b"\x1b[6~".to_vec()));
         assert_eq!(enc("delete", NONE), Some(b"\x1b[3~".to_vec()));
         assert_eq!(enc("insert", NONE), Some(b"\x1b[2~".to_vec()));
+    }
+
+    #[test]
+    fn keys_that_edit_the_shells_line() {
+        let cmd = Modifiers { cmd: true, ..NONE };
+        let option = Modifiers { alt: true, ..NONE };
+        let send = |key, modifiers, full| line_editing_key(key, modifiers, full, true);
+        assert_eq!(send("backspace", cmd, false), Some(&b"\x15"[..]));
+        assert_eq!(send("backspace", cmd, true), Some(&b"\x15"[..]));
+        assert_eq!(send("left", cmd, false), Some(&b"\x01"[..]));
+        assert_eq!(send("right", cmd, false), Some(&b"\x05"[..]));
+        assert_eq!(send("left", option, false), Some(&b"\x1bb"[..]));
+        assert_eq!(send("right", option, false), Some(&b"\x1bf"[..]));
+        // A full-screen program gets its own arrows.
+        assert_eq!(send("left", cmd, true), None);
+        assert_eq!(send("right", option, true), None);
+        // Other keys and chords stay what they were.
+        assert_eq!(send("backspace", option, false), None);
+        assert_eq!(send("left", NONE, false), None);
+        assert_eq!(send("left", Modifiers { shift: true, ..cmd }, false), None);
+        assert_eq!(line_editing_key("left", cmd, false, false), None);
+        assert_eq!(line_editing_key("backspace", cmd, false, false), None);
     }
 
     #[test]

@@ -24,10 +24,28 @@ pub(super) fn icon_button(id: impl Into<gpui_kit::ElementId>, icon: IconName) ->
 
 /// One that shows or hides a panel, `shown` or not.
 pub(super) fn panel_toggle(id: &'static str, icon: IconName, shown: bool, cx: &App) -> Button {
+    let color = theme::palette(cx).toolbar_control_foreground;
     icon_button(id, icon)
-        .text_color(cx.theme().foreground.opacity(0.8))
+        .text_color(color.unwrap_or_else(|| cx.theme().foreground.opacity(0.8)))
         .toggled(shown)
         .selected(shown)
+}
+
+/// `header` in the toolbar colours of a theme that has its own.
+pub(super) fn toolbar(header: AnyElement, cx: &App) -> AnyElement {
+    let palette = theme::palette(cx);
+    if palette.toolbar.is_none() && palette.toolbar_foreground.is_none() {
+        return header;
+    }
+    div()
+        .flex_none()
+        .w_full()
+        .when_some(palette.toolbar, |this, color| this.bg(color))
+        .when_some(palette.toolbar_foreground, |this, color| {
+            this.text_color(color)
+        })
+        .child(header)
+        .into_any_element()
 }
 
 /// A column header that drags the window. `leftmost` keeps clear of the
@@ -211,13 +229,14 @@ impl Workspace {
             })
             // An open panel has them in its own header, at the same place.
             .when(rightmost, |this| this.children(self.panel_toggles(cx)));
-        column_header(
+        let header = column_header(
             "main-header",
             !self.sidebar_open,
             rightmost,
             content,
             window,
-        )
+        );
+        toolbar(header, cx)
     }
 
     /// The terminal and right panel buttons, at the window's top right.
@@ -294,6 +313,14 @@ impl Workspace {
                 .flex_1()
                 .min_w_0()
                 .gap_1()
+                .on_mouse_down_out(cx.listener(|this, _, _, cx| this.commit_rename(cx)))
+                // Escape closes the field and goes no further.
+                .capture_action(cx.listener(
+                    |this, _: &gpui_kit::component::input::Escape, _, cx| {
+                        this.cancel_rename(cx);
+                        cx.stop_propagation();
+                    },
+                ))
                 .child(
                     div()
                         .flex_1()
@@ -304,10 +331,7 @@ impl Workspace {
                     icon_button("header-rename-cancel", IconName::X)
                         .accessibility_label("Cancel rename")
                         .tooltip("Cancel")
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.renaming_thread = None;
-                            cx.notify();
-                        })),
+                        .on_click(cx.listener(|this, _, _, cx| this.cancel_rename(cx))),
                 )
                 .into_any_element();
         }
@@ -397,6 +421,9 @@ impl Workspace {
                             .h(px(28.))
                             .max_w_full()
                             .label(open.thread.title.clone())
+                            .when_some(theme::palette(cx).toolbar_foreground, |button, color| {
+                                button.text_color(color)
+                            })
                             .child(
                                 div()
                                     .flex_none()

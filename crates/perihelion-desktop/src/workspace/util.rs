@@ -365,6 +365,8 @@ pub(super) fn project_order(keys: &[ProjectKey], order: ProjectOrder) -> Vec<usi
         ProjectOrder::Oldest => ix.sort_by_key(|&i| keys[i].created_at),
         ProjectOrder::Name => ix.sort_by(|&a, &b| keys[a].name.cmp(&keys[b].name)),
         ProjectOrder::Recent => ix.sort_by_key(|&i| std::cmp::Reverse(keys[i].last_used)),
+        // What was never dragged follows, the oldest first.
+        ProjectOrder::Manual => ix.sort_by_key(|&i| (keys[i].place, keys[i].created_at)),
     }
     // Pinned folders stay above the others and archived ones go below.
     ix.sort_by_key(|&i| (keys[i].meta.archived, !keys[i].meta.pinned));
@@ -403,10 +405,11 @@ pub(super) enum SlashCommand {
     Update,
     Continue,
     UsageLimits,
+    Secret,
 }
 
 impl SlashCommand {
-    pub(super) const ALL: [SlashCommand; 29] = [
+    pub(super) const ALL: [SlashCommand; 30] = [
         SlashCommand::Plan,
         SlashCommand::Default,
         SlashCommand::Review,
@@ -436,6 +439,7 @@ impl SlashCommand {
         SlashCommand::Update,
         SlashCommand::Continue,
         SlashCommand::UsageLimits,
+        SlashCommand::Secret,
     ];
 
     pub(super) fn name(self) -> &'static str {
@@ -469,6 +473,7 @@ impl SlashCommand {
             SlashCommand::Update => "/update",
             SlashCommand::Continue => "/continue",
             SlashCommand::UsageLimits => "/usage-limits",
+            SlashCommand::Secret => "/secret",
         }
     }
 
@@ -483,6 +488,7 @@ impl SlashCommand {
             SlashCommand::Terminal => "Toggle the terminal",
             SlashCommand::Settings => "Open Settings",
             SlashCommand::UsageLimits => "Show the current model's usage limits",
+            SlashCommand::Secret => "Add a key or password, kept out of chat",
             SlashCommand::Fork => "Fork the current thread",
             SlashCommand::Push => "Push the current branch",
             SlashCommand::New => "Start a new chat",
@@ -1413,6 +1419,7 @@ mod tests {
             created_at,
             last_used,
             meta: Default::default(),
+            place: usize::MAX,
         };
         let mut keys = [key("beta", 1, 50), key("alpha", 3, 10), key("gamma", 2, 90)];
         assert_eq!(project_order(&keys, ProjectOrder::Oldest), [0, 2, 1]);

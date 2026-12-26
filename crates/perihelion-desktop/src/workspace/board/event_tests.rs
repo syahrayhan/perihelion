@@ -213,6 +213,7 @@ fn pending_approval_board_card_reveals_prompt_without_answering_it(
                     mode: Default::default(),
                     model: None,
                     options: vec![],
+                    declared: vec![],
                 },
             );
             ws.toggle_board(cx);
@@ -354,6 +355,7 @@ fn always_allow_is_offered_only_for_perihelions_tools_and_answers_before_the_car
                     mode: Default::default(),
                     model: None,
                     options: vec![],
+                    declared: vec![],
                 },
             );
             ws.open_thread(&t.id, w, cx);
@@ -457,6 +459,7 @@ fn listening(
         mode: Default::default(),
         model: None,
         options: vec![],
+        declared: vec![],
     }
 }
 
@@ -773,6 +776,7 @@ fn what_is_answered_without_the_user(cx: &mut gpui_kit::TestAppContext) {
                     mode: Default::default(),
                     model: None,
                     options: vec![],
+                    declared: vec![],
                 },
             );
             ws.open_thread(&t.id, w, cx);

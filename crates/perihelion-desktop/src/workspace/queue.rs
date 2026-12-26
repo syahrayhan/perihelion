@@ -285,7 +285,7 @@ impl Workspace {
         }
         let mut draft = self.current_draft(cx);
         draft.boxes.clear();
-        if self.holding_send() || !self.check_reply_draft(&draft, cx) {
+        if self.holding_send() || self.held_by_keys(cx) || !self.check_reply_draft(&draft, cx) {
             return;
         }
         let Some(open) = &self.open else { return };

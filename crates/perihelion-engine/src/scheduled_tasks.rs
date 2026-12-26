@@ -134,6 +134,8 @@ pub struct ScheduledTask {
     /// The permission mode of its runs. Set when the user saves the task.
     pub runtime_mode: RuntimeMode,
     pub schedule: Schedule,
+    /// A command that has to exit 0 before a run by the clock goes.
+    pub gate_script: Option<String>,
     pub destination: TaskDestination,
     /// The one chat of the other destinations; the first run makes it.
     pub thread_id: Option<ThreadId>,
@@ -148,6 +150,9 @@ pub struct ScheduledTask {
     /// Newest first.
     pub runs: Vec<TaskRun>,
     pub run_count: u32,
+    /// The last run the gate held back. It is not listed, but its slot was
+    /// taken, so a clock that steps back does not ask again.
+    pub held_run: Option<TaskRun>,
 }
 
 impl Default for ScheduledTask {
@@ -166,6 +171,7 @@ impl Default for ScheduledTask {
                 minute: 0,
                 weekdays: vec![1, 2, 3, 4, 5],
             },
+            gate_script: None,
             destination: TaskDestination::default(),
             thread_id: None,
             delivery: TaskDelivery::default(),
@@ -176,6 +182,7 @@ impl Default for ScheduledTask {
             created_at: 0,
             runs: Vec::new(),
             run_count: 0,
+            held_run: None,
         }
     }
 }
@@ -277,6 +284,10 @@ impl Engine {
         let invalid = |message: &str| Err(Error::Invalid(message.to_owned()));
         task.name = task.name.trim().to_owned();
         task.prompt = task.prompt.trim().to_owned();
+        task.gate_script = task
+            .gate_script
+            .map(|script| script.trim().to_owned())
+            .filter(|script| !script.is_empty());
         if task.name.is_empty() || task.prompt.is_empty() {
             return invalid("Add a name and a prompt.");
         }
@@ -320,6 +331,7 @@ impl Engine {
             task.created_at = millis(now);
             task.runs.clear();
             task.run_count = 0;
+            task.held_run = None;
             task.next_run_at = next(&task);
             self.store()
                 .insert_scheduled_task(&task.id, &encode(&task)?)?;
@@ -334,6 +346,7 @@ impl Engine {
             edited.created_at = stored.created_at;
             edited.run_count = stored.run_count;
             edited.runs = std::mem::take(&mut stored.runs);
+            edited.held_run = stored.held_run.take();
             edited.next_run_at = if same_slot {
                 stored.next_run_at
             } else {
@@ -356,6 +369,7 @@ impl Engine {
                     t.runtime_mode,
                     t.destination,
                     t.thread_id.clone(),
+                    t.gate_script.clone(),
                 )
             };
             let changed = goes(stored) != goes(&edited);

@@ -23,7 +23,7 @@ pub(super) struct LinkMenu {
 }
 
 /// `path` without `.` and `..`, by its text alone.
-fn tidy(path: &Path) -> PathBuf {
+pub(crate) fn tidy(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for part in path.components() {
         match part {

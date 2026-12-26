@@ -15,14 +15,14 @@ use gpui_kit::component::{
 use gpui_kit::{
     Action, AnyElement, App, Context, Focusable as _, FontWeight, HighlightStyle,
     InteractiveElement as _, IntoElement, KeyContext, KeyDownEvent, KeyUpEvent, Keystroke,
-    ParentElement as _, Render, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
-    StyledText, Window, div, prelude::FluentBuilder as _, px,
+    Modifiers, ParentElement as _, Render, Role, SharedString, StatefulInteractiveElement as _,
+    Styled as _, StyledText, Window, div, prelude::FluentBuilder as _, px,
 };
 use perihelion_core::ThreadStatus;
 
 use super::catalog::{Glyph, Row, Run};
 use super::files::Toggle;
-use super::{CommandPaletteView, PALETTE_CONTEXT, PaletteEvent, SearchMode};
+use super::{CommandPaletteView, PALETTE_CONTEXT, PaletteEvent, SearchMode, browse};
 use crate::theme;
 use crate::workspace::{KEY_CONTEXT, project_tile};
 
@@ -83,7 +83,7 @@ fn hint(keys: &[&str], label: &'static str, cx: &App) -> AnyElement {
 /// The footer's word for what Enter does to a row.
 fn action_word(run: &Run) -> &'static str {
     match run {
-        Run::Open(_) | Run::Search(_) | Run::Link(_) => "Open",
+        Run::Open(_) | Run::Search(_) | Run::Link(_) | Run::Browse(_) => "Open",
         Run::Emit(event) => match event {
             PaletteEvent::OpenThread(_)
             | PaletteEvent::OpenThreadAt { .. }
@@ -281,6 +281,9 @@ impl CommandPaletteView {
             && !modifiers.platform
             && !modifiers.function
         {
+            if self.folder_path(cx).is_some() && !modifiers.shift {
+                self.complete_folder(window, cx);
+            }
             // Only a content search has more than the field to tab to: its options.
             if self.search_mode() == Some(SearchMode::Contents) {
                 if modifiers.shift {
@@ -306,6 +309,23 @@ impl CommandPaletteView {
             self.toggle_pin(self.selected, cx);
             cx.stop_propagation();
             return;
+        }
+        if event.keystroke.key == "enter" && self.folder_path(cx).is_some() {
+            // macOS sends no key-up while Command is held, so it adds now.
+            if modifiers == Modifiers::secondary_key(cx) {
+                if !event.is_held {
+                    self.submit_folder(cx);
+                }
+                cx.stop_propagation();
+                return;
+            }
+            if !modifiers.modified() && self.row(self.selected).is_none() {
+                if !event.is_held {
+                    self.enter_armed = Some(browse::NONE);
+                }
+                cx.stop_propagation();
+                return;
+            }
         }
         if modifiers.modified() {
             return;
@@ -344,6 +364,11 @@ impl CommandPaletteView {
         if event.keystroke.modifiers.modified() || self.query.read(cx).is_composing() {
             return;
         }
+        if armed == Some(browse::NONE) {
+            self.submit_folder(cx);
+            cx.stop_propagation();
+            return;
+        }
         if let Some(row) = armed.and_then(|index| self.row(index)).cloned() {
             self.activate(row, window, cx);
             cx.stop_propagation();
@@ -357,10 +382,11 @@ impl Render for CommandPaletteView {
         let searching = self.search.is_some();
         let status = match &self.search {
             Some(search) => search.status.clone(),
-            None => self
-                .search_state
-                .message(count > 0, self.actions_only(cx))
-                .into(),
+            None => self.browse_status(cx).unwrap_or_else(|| {
+                self.search_state
+                    .message(count > 0, self.actions_only(cx))
+                    .into()
+            }),
         };
         let toggles = (self.search_mode() == Some(SearchMode::Contents)).then(|| {
             let search = self.search.as_ref();
@@ -413,6 +439,15 @@ impl Render for CommandPaletteView {
             .row(self.selected)
             .filter(|_| !self.stale())
             .map(|row| action_word(&row.run));
+        // Browsing, Enter adds the typed folder unless a row is highlighted.
+        let browsing = self.folder_path(cx).map(|typed| {
+            let add = if self.makes_folder(&typed) {
+                "Create & Add"
+            } else {
+                "Add"
+            };
+            (add, self.row(self.selected).is_some())
+        });
         let prefix = if self.list.is_some() || searching {
             Button::new("palette-back")
                 .ghost()
@@ -535,6 +570,16 @@ impl Render for CommandPaletteView {
                     .text_color(muted)
                     .child(hint(&["↑", "↓"], "Navigate", cx))
                     .children(footer_word.map(|word| hint(&["Enter"], word, cx)))
+                    .when_some(browsing, |footer, (add, highlighted)| {
+                        let keys: &[&str] = match (highlighted, cfg!(target_os = "macos")) {
+                            (false, _) => &["Enter"],
+                            (true, true) => &["⌘", "Enter"],
+                            (true, false) => &["Ctrl", "Enter"],
+                        };
+                        footer
+                            .child(hint(keys, add, cx))
+                            .child(hint(&["Tab"], "Complete", cx))
+                    })
                     .when(self.list.is_some(), |footer| {
                         footer.child(hint(&["Backspace"], "Back", cx))
                     })

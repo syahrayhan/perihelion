@@ -276,7 +276,8 @@ impl Workspace {
             ),
             None => TerminalView::with_env(cwd.clone(), env, window, cx),
         });
-        let open = Workspace::link_opener(cx);
+        // Files named in the output open as those named in chat do.
+        let open = Workspace::chat_link_opener(cx);
         view.update(cx, |view, _| view.set_link_opener(open));
         self.offer_to_chat(&view, window, cx);
         let tabs = self.terminals.entry(cwd.clone()).or_default();
@@ -532,10 +533,7 @@ impl Workspace {
                         .write_to_clipboard(gpui_kit::ClipboardItem::new_string(mention_ref(path))),
                     FileExplorerEvent::OpenInBrowser(path) => {
                         if let Ok(url) = url::Url::from_file_path(path) {
-                            this.browser_urls
-                                .insert(this.terminal_dir(), url.to_string());
-                            this.show_browser(window, cx);
-                            this.sync_browser(cx);
+                            this.open_in_app_browser(url.as_str(), window, cx);
                         }
                     }
                     FileExplorerEvent::PrefsChanged(prefs) => {
@@ -876,7 +874,7 @@ impl Workspace {
         if self
             .onboarding
             .as_ref()
-            .is_some_and(|(view, _)| !view.read(cx).has_work())
+            .is_some_and(|(view, _)| !view.read(cx).has_work(cx))
         {
             self.onboarding = None;
         }
@@ -887,13 +885,13 @@ impl Workspace {
         if self.panel != Panel::Onboarding
             && let Some((view, _)) = &self.onboarding
         {
-            view.update(cx, |view, _| view.left());
+            view.update(cx, |view, cx| view.left(cx));
         }
     }
 
     pub(super) fn open_onboarding(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some((view, _)) = &self.onboarding
-            && view.read(cx).has_work()
+            && view.read(cx).has_work(cx)
         {
             view.clone().update(cx, |view, cx| view.reopened(cx));
             self.panel = Panel::Onboarding;
@@ -1083,7 +1081,7 @@ impl Workspace {
                     })
             }),
             unread: thread.and_then(|thread| self.unread(&thread.id)),
-            browser: self.browser.is_some(),
+            browser: self.first_browser_tab().is_some(),
             popout: self.settings.thread_popout_windows,
             settings: self.panel == Panel::Settings,
             written: self.open.is_some() && !self.composer.read(cx).value().trim().is_empty(),
@@ -1165,6 +1163,17 @@ impl Workspace {
                 }
             }
             PaletteEvent::AddProjectFrom(source) => self.add_project_from(*source, window, cx),
+            PaletteEvent::AddFolder(folder) => self.add_folder(folder.clone(), window, cx),
+            PaletteEvent::LinkItem(id) => {
+                if open.as_ref() == Some(id) {
+                    self.open_link_dialog(id.clone(), window, cx);
+                }
+            }
+            PaletteEvent::ShowLinked(id) => {
+                if open.as_ref() == Some(id) {
+                    self.open_surface(Surface::Linked, window, cx);
+                }
+            }
             PaletteEvent::PublishRepository => self.publish_open_project(window, cx),
             PaletteEvent::ProjectSettings(project) => {
                 let project = self
@@ -1178,8 +1187,9 @@ impl Workspace {
             }
             PaletteEvent::FindInThread => self.open_thread_find(window, cx),
             PaletteEvent::FindOnPage => {
-                self.open_surface(Surface::Browser, window, cx);
-                if let Some((browser, _)) = &self.browser {
+                let tab = self.first_browser_tab().unwrap_or(Surface::Browser(0));
+                self.open_surface(tab, window, cx);
+                if let Some((_, browser)) = self.current_browser() {
                     browser.update(cx, |browser, cx| browser.request_find(cx));
                 }
             }

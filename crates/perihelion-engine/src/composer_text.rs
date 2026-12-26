@@ -209,6 +209,191 @@ pub fn indent(text: &str, selection: Range<usize>, out: bool) -> Option<Composer
     })
 }
 
+/// A Markdown style one of the formatting keys turns on and off.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FormatMark {
+    Bold,
+    Italic,
+    Strike,
+    Code,
+}
+
+impl FormatMark {
+    /// What T3 Code writes first, then what else says the same.
+    fn marks(self) -> &'static [&'static str] {
+        match self {
+            Self::Bold => &["**", "__"],
+            Self::Italic => &["*", "_"],
+            Self::Strike => &["~~"],
+            Self::Code => &["`"],
+        }
+    }
+}
+
+/// Whether a run of `run` mark characters holds `mark`: `**` is bold and not italic.
+fn holds(run: usize, mark: &str) -> bool {
+    match mark {
+        "*" | "_" => run % 2 == 1,
+        _ => run >= mark.len(),
+    }
+}
+
+/// How many of `c` stand directly before and after `words`.
+fn runs(text: &str, words: &Range<usize>, c: char) -> (usize, usize) {
+    let before = text[..words.start].chars().rev().take_while(|x| *x == c);
+    let after = text[words.end..].chars().take_while(|x| *x == c);
+    (before.count(), after.count())
+}
+
+/// Selected words of one line, with the marks of a format around them.
+struct Part {
+    /// The words, without the marks and the outer spaces.
+    words: Range<usize>,
+    /// The mark characters before and after them.
+    left: usize,
+    right: usize,
+    /// The mark of the format they already have.
+    has: Option<&'static str>,
+}
+
+impl Part {
+    fn outer(&self) -> Range<usize> {
+        self.words.start - self.left..self.words.end + self.right
+    }
+}
+
+/// The part of `selected` text of a line that `format` can mark: marks selected along
+/// with the words count as the words' own.
+fn part(text: &str, selected: Range<usize>, format: FormatMark) -> Option<Part> {
+    let of = |mark: &'static str| {
+        let c = mark.chars().next()?;
+        let slice = &text[selected.clone()];
+        let bare = slice.trim_matches(|x: char| x == c || x.is_whitespace());
+        let lead = slice.len()
+            - slice
+                .trim_start_matches(|x: char| x == c || x.is_whitespace())
+                .len();
+        let words = selected.start + lead..selected.start + lead + bare.len();
+        if bare.is_empty() {
+            return None;
+        }
+        let (left, right) = runs(text, &words, c);
+        let has = (holds(left, mark) && holds(right, mark)).then_some(mark);
+        Some(Part {
+            words,
+            left,
+            right,
+            has,
+        })
+    };
+    let mut all = format.marks().iter().filter_map(|mark| of(mark));
+    let first = all.next()?;
+    Some(match first.has {
+        Some(_) => first,
+        None => all.find(|part| part.has.is_some()).unwrap_or(first),
+    })
+}
+
+/// The words of each selected line, after its list or quote mark.
+fn parts(text: &str, selection: &Range<usize>, format: FormatMark) -> Vec<Part> {
+    let mut found = Vec::new();
+    let mut start = line_start(text, selection.start);
+    while start < selection.end {
+        let end = line_end(text, start);
+        let body = start + mark(&text[start..end]).map_or(0, |mark| mark.len);
+        let (from, to) = (body.max(selection.start), end.min(selection.end));
+        if from < to {
+            found.extend(part(text, from..to, format));
+        }
+        start = end + 1;
+    }
+    found
+}
+
+/// A formatting key, as in T3 Code: the selection gets the mark of `format`, or loses it
+/// when all of it has it. With nothing selected the pair is written around the cursor.
+pub fn toggle_format(text: &str, selection: Range<usize>, format: FormatMark) -> ComposerEdit {
+    let written = format.marks()[0];
+    let parts = parts(text, &selection, format);
+    let (Some(first), Some(last)) = (parts.first(), parts.last()) else {
+        let at = selection.start;
+        let edit = |range: Range<usize>, with: String, cursor: usize| ComposerEdit {
+            range,
+            text: with,
+            selection: cursor..cursor,
+        };
+        let pair = format.marks().iter().find(|mark| {
+            let (left, right) = runs(text, &(at..at), mark.chars().next().unwrap_or_default());
+            holds(left, mark) && holds(right, mark)
+        });
+        if let Some(mark) = pair {
+            return edit(
+                at - mark.len()..at + mark.len(),
+                String::new(),
+                at - mark.len(),
+            );
+        }
+        // Just inside the closing mark: typing is to go on after it.
+        let line = &text[line_start(text, at)..at];
+        if let Some(mark) = format
+            .marks()
+            .iter()
+            .find(|mark| text[at..].starts_with(**mark) && line.matches(**mark).count() % 2 == 1)
+        {
+            return edit(at..at, String::new(), at + mark.len());
+        }
+        return edit(at..at, format!("{written}{written}"), at + written.len());
+    };
+    let remove = parts.iter().all(|part| part.has.is_some());
+    let range = first.outer().start..last.outer().end;
+    let mut out = String::new();
+    let (mut at, mut from, mut to) = (range.start, 0, 0);
+    for (ix, part) in parts.iter().enumerate() {
+        let outer = part.outer();
+        let width = part.has.filter(|_| remove).map_or(0, str::len);
+        let add = if part.has.is_none() { written } else { "" };
+        out.push_str(&text[at..outer.start]);
+        out.push_str(add);
+        out.push_str(&text[outer.start..part.words.start - width]);
+        if ix == 0 {
+            from = out.len();
+        }
+        out.push_str(&text[part.words.clone()]);
+        to = out.len();
+        out.push_str(&text[part.words.end + width..outer.end]);
+        out.push_str(add);
+        at = outer.end;
+    }
+    ComposerEdit {
+        selection: range.start + from..range.start + to,
+        range,
+        text: out,
+    }
+}
+
+/// A character typed over a selection that wraps it instead, as in T3 Code.
+pub fn surround(text: &str, selection: Range<usize>, typed: char) -> Option<ComposerEdit> {
+    let close = match typed {
+        '(' => ')',
+        '[' => ']',
+        '{' => '}',
+        '<' => '>',
+        '\u{201c}' => '\u{201d}',
+        '\u{ab}' => '\u{bb}',
+        '\'' | '"' | '`' | '*' | '_' => typed,
+        _ => return None,
+    };
+    let inner = text
+        .get(selection.clone())
+        .filter(|words| !words.is_empty())?;
+    let from = selection.start + typed.len_utf8();
+    Some(ComposerEdit {
+        text: format!("{typed}{inner}{close}"),
+        selection: from..from + inner.len(),
+        range: selection,
+    })
+}
+
 /// How a stretch of the message is drawn.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Style {
@@ -300,6 +485,79 @@ fn inline(line: &str, offset: usize, found: &mut Vec<(Range<usize>, Style)>) {
         found.push((open + mark..open + mark + len, style));
         found.push((open + mark + len..open + 2 * mark + len, Style::Mark));
         at += 2 * mark + len;
+    }
+}
+
+#[cfg(test)]
+mod format_tests {
+    use super::*;
+
+    /// `[` and `]` mark the selection, `|` the cursor.
+    fn marked(text: &str) -> (String, Range<usize>) {
+        if let Some(at) = text.find('|') {
+            return (text.replace('|', ""), at..at);
+        }
+        let from = text.find('[').unwrap();
+        let to = text.find(']').unwrap() - 1;
+        (text.replace(['[', ']'], ""), from..to)
+    }
+
+    fn applied(text: &str, edit: ComposerEdit) -> String {
+        let mut out = text.to_owned();
+        out.replace_range(edit.range.clone(), &edit.text);
+        if edit.selection.is_empty() {
+            out.insert(edit.selection.start, '|');
+        } else {
+            out.insert(edit.selection.end, ']');
+            out.insert(edit.selection.start, '[');
+        }
+        out
+    }
+
+    #[test]
+    fn a_formatting_key_wraps_and_unwraps_the_selection() {
+        use FormatMark::*;
+        for (before, format, after) in [
+            ("a [word] b", Bold, "a **[word]** b"),
+            ("a **[word]** b", Bold, "a [word] b"),
+            ("a [**word**] b", Bold, "a [word] b"),
+            ("a __[word]__ b", Bold, "a [word] b"),
+            // Bold is not italic, and both can be on.
+            ("**[word]**", Italic, "***[word]***"),
+            ("***[word]***", Italic, "**[word]**"),
+            ("***[word]***", Bold, "*[word]*"),
+            ("_[word]_", Italic, "[word]"),
+            ("x[ y ]z", Strike, "x ~~[y]~~ z"),
+            ("[é]", Code, "`[é]`"),
+            // Each line on its own, after its list mark.
+            ("[- one\n- two]", Bold, "- **[one**\n- **two]**"),
+            ("- **[one**\n- **two]**", Bold, "- [one\n- two]"),
+            ("**[one**\ntwo]", Bold, "**[one**\n**two]**"),
+            // Nothing selected.
+            ("a |", Bold, "a **|**"),
+            ("a **|**", Bold, "a |"),
+            ("**bold|** x", Bold, "**bold**| x"),
+            ("|", Code, "`|`"),
+        ] {
+            let (text, selection) = marked(before);
+            let edit = toggle_format(&text, selection, format);
+            assert_eq!(applied(&text, edit), after, "{before} {format:?}");
+        }
+    }
+
+    #[test]
+    fn an_opening_character_wraps_the_selection() {
+        let (text, selection) = marked("see [this] now");
+        for (typed, after) in [
+            ('(', "see ([this]) now"),
+            ('\u{ab}', "see \u{ab}[this]\u{bb} now"),
+            ('*', "see *[this]* now"),
+        ] {
+            let edit = surround(&text, selection.clone(), typed).unwrap();
+            assert_eq!(applied(&text, edit), after);
+        }
+        assert_eq!(surround(&text, selection, ')'), None);
+        assert_eq!(surround(&text, 4..4, '('), None);
     }
 }
 

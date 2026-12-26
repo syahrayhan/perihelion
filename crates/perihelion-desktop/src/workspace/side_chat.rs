@@ -98,6 +98,11 @@ impl SideChat {
         self.connection.as_ref().map(AgentConnection::pid)
     }
 
+    /// The side agent asks something and waits.
+    pub(super) fn asks(&self) -> bool {
+        !self.cards.is_empty()
+    }
+
     /// A question is being answered.
     pub(super) fn busy(&self) -> bool {
         self.busy
