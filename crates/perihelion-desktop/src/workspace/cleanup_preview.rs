@@ -4,15 +4,15 @@
 use super::*;
 use crate::settings_view::format_bytes;
 use perihelion_core::now_ms;
-use perihelion_engine::{CleanupPlan, CleanupScope};
-use std::collections::HashSet;
+use perihelion_engine::{CleanupPlan, CleanupScope, CleanupShown};
 
 /// Worktrees named one by one in the question; the rest are counted.
 const NAMED: usize = 12;
 
 struct Preview {
     worktrees: Vec<String>,
-    dirs: HashSet<PathBuf>,
+    /// What may go once the user agrees.
+    shown: CleanupShown,
     /// How many of them go whole; the rest only lose what can be rebuilt.
     removes: usize,
     bytes: u64,
@@ -64,7 +64,7 @@ impl Workspace {
                         engine.plan_cleanup(scope, &in_use, now, &perihelion_git::current_pr)?;
                     let mut preview = Preview {
                         worktrees: Vec::new(),
-                        dirs: HashSet::new(),
+                        shown: CleanupShown::default(),
                         removes: 0,
                         bytes: 0,
                         files: match scope {
@@ -102,14 +102,15 @@ impl Workspace {
                             bytes,
                         ));
                         preview.bytes += bytes;
-                        preview.dirs.insert(candidate.dirs[0].clone());
+                        candidate.show_in(&mut preview.shown);
                     }
+                    preview.shown.files.extend(preview.files.0.iter().cloned());
                     Ok::<_, perihelion_engine::Error>(preview)
                 })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| match preview {
-                Ok(preview) if preview.dirs.is_empty() && preview.files.0.is_empty() => {
-                    this.run_cleanup(scope, Some(preview.dirs), cx);
+                Ok(preview) if preview.worktrees.is_empty() && preview.files.0.is_empty() => {
+                    this.run_cleanup(scope, Some(preview.shown), cx);
                 }
                 Ok(preview) => this.confirm_cleanup(scope, preview, window, cx),
                 Err(error) => this.show_cleanup(Err(error.to_string()), cx),
@@ -126,18 +127,17 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let bytes = format_bytes(preview.bytes + preview.files.1);
-        let title = if preview.removes == 0 && !preview.dirs.is_empty() {
+        let title = if preview.removes == 0 && !preview.worktrees.is_empty() {
             format!("Delete installed packages and caches, {bytes}?")
         } else {
             format!("Delete {} worktree(s), {bytes}?", preview.removes)
         };
         let text = preview.text();
         // Worktrees and files alike: nothing but what was shown goes.
-        let mut dirs = preview.dirs;
-        dirs.extend(preview.files.0);
+        let shown = preview.shown;
         let owner = cx.weak_entity();
         crate::dialogs::alert(window, cx, move |alert, _, _| {
-            let (ok, cancel, dirs) = (owner.clone(), owner.clone(), dirs.clone());
+            let (ok, cancel, shown) = (owner.clone(), owner.clone(), shown.clone());
             alert
                 .title(title.clone())
                 .description(text.clone())
@@ -146,7 +146,7 @@ impl Workspace {
                 .confirm()
                 .on_ok(move |_, _, cx| {
                     let _ = ok.update(cx, |this, cx| {
-                        this.run_cleanup(scope, Some(dirs.clone()), cx)
+                        this.run_cleanup(scope, Some(shown.clone()), cx)
                     });
                     true
                 })
@@ -185,7 +185,7 @@ mod tests {
     fn a_long_list_is_counted() {
         let preview = Preview {
             worktrees: (0..NAMED + 2).map(|n| format!("w{n}")).collect(),
-            dirs: HashSet::from([PathBuf::from("/w")]),
+            shown: CleanupShown::default(),
             removes: 1,
             bytes: 1,
             files: (vec![PathBuf::new(); 3], 2048),
@@ -238,5 +238,68 @@ mod tests {
             assert!(capture.exists());
         })
         .unwrap();
+    }
+
+    /// A worktree that turned clean while the question was open would now go
+    /// whole, with its ignored files: the user agreed to its packages only.
+    #[gpui_kit::test]
+    fn a_worktree_shown_losing_its_packages_is_not_removed_whole(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let tmp = tempfile::tempdir().unwrap();
+        let data = tmp.path().join("data");
+        let engine = Engine::open(&data).unwrap();
+        let project = engine
+            .create_demo_project(&tmp.path().join("demo"))
+            .unwrap();
+        let thread = engine
+            .create_thread(&project.id, "Fix it", Isolation::Worktree)
+            .unwrap();
+        let dir = PathBuf::from(thread.worktree_path.clone().unwrap());
+        engine.delete_thread(&thread.id, false).unwrap();
+        let mut settings = engine.settings().unwrap();
+        settings.cleanup.worktree_on_delete = true;
+        engine.save_settings(&settings).unwrap();
+        let past = std::time::SystemTime::now() - std::time::Duration::from_secs(3 * 86_400);
+        std::fs::File::open(&dir)
+            .unwrap()
+            .set_modified(past)
+            .unwrap();
+        cx.update(|app| {
+            gpui_kit::init(app);
+            super::super::init(app);
+        });
+        let mut owner = None;
+        cx.open_window(size(px(1200.), px(780.)), |window, app| {
+            let entity = app.new(|cx| Workspace::new(engine.clone(), data.clone(), window, cx));
+            owner = Some(entity.clone());
+            Root::new(entity, window, app)
+        });
+        let owner = owner.unwrap();
+        cx.run_until_parked();
+        let run = |cx: &mut TestAppContext, shown: CleanupShown| {
+            cx.update(|app| {
+                owner.update(app, |owner, cx| {
+                    owner.run_cleanup(CleanupScope::Rules, Some(shown), cx);
+                });
+            });
+            cx.run_until_parked();
+        };
+
+        let mut packages = CleanupShown::default();
+        packages
+            .folders
+            .insert(dir.canonicalize().unwrap().join("node_modules"));
+        run(cx, packages);
+        assert!(dir.exists(), "shown losing packages, so it stays");
+
+        let planned = engine
+            .plan_cleanup(CleanupScope::Rules, &[], perihelion_core::now_ms(), &|_| {
+                Ok(None)
+            })
+            .unwrap();
+        let mut whole = CleanupShown::default();
+        planned.candidates[0].show_in(&mut whole);
+        run(cx, whole);
+        assert!(!dir.exists(), "shown going whole, so it goes");
     }
 }

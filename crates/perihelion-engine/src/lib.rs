@@ -316,7 +316,8 @@ pub use check::{
 pub use ci_fix::{CiFix, CiWatch, MAX_CI_FIX_ATTEMPTS, ci_fix_prompt, issue_prompt};
 pub use cleanup::{
     CleanupCandidate, CleanupEntry, CleanupOutcome, CleanupPlan, CleanupReport, CleanupRules,
-    CleanupScope, FolderUse, KeepWhen, LocalCommits, PrOf, ProjectCleanup, RemovalClaim,
+    CleanupScope, CleanupShown, FolderUse, KeepWhen, LocalCommits, PrOf, ProjectCleanup,
+    RemovalClaim,
 };
 pub use cli_path::{CliCommand, CliPath};
 pub use clock::{format_time, set_system_twelve_hour, set_time_format, time_of_day, twelve_hour};

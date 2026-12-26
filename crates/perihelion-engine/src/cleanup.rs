@@ -171,6 +171,50 @@ impl CleanupCandidate {
     pub fn frees(&self) -> &[PathBuf] {
         &self.frees
     }
+
+    /// Notes in `shown` what this candidate would delete.
+    pub fn show_in(&self, shown: &mut CleanupShown) {
+        if self.frees.is_empty() {
+            shown.whole.extend(self.dirs.iter().cloned());
+        } else {
+            shown.folders.extend(self.frees.iter().cloned());
+        }
+    }
+
+    /// Whether `shown` speaks of this candidate's worktree at all.
+    pub fn was_shown(&self, shown: &CleanupShown) -> bool {
+        let below = |dir: &PathBuf| {
+            let real = canonical(dir);
+            shown.whole.contains(dir) || shown.folders.iter().any(|f| f.starts_with(&real))
+        };
+        self.dirs.iter().any(below)
+    }
+
+    /// What of this candidate, planned again since, `shown` allows: all of a
+    /// worktree only if it was shown going whole, else the folders shown. What
+    /// appeared since stays.
+    pub fn within(mut self, shown: &CleanupShown) -> Option<Self> {
+        if self.frees.is_empty() {
+            let all = self.dirs.iter().all(|dir| shown.whole.contains(dir));
+            return all.then_some(self);
+        }
+        let whole: Vec<PathBuf> = shown.whole.iter().map(|dir| canonical(dir)).collect();
+        self.frees.retain(|folder| {
+            shown.folders.contains(folder) || whole.iter().any(|dir| folder.starts_with(dir))
+        });
+        (!self.frees.is_empty()).then_some(self)
+    }
+}
+
+/// What a cleanup asked for by hand showed, and so all that it may delete.
+#[derive(Clone, Debug, Default)]
+pub struct CleanupShown {
+    /// Worktrees shown as going whole.
+    pub whole: HashSet<PathBuf>,
+    /// Folders shown as going from a worktree that stays.
+    pub folders: HashSet<PathBuf>,
+    /// Old captures and logs.
+    pub files: HashSet<PathBuf>,
 }
 
 /// The automatic worktree cleanup of one project, in place of the Settings one.
@@ -650,6 +694,17 @@ impl Engine {
             }
         }
         Ok(())
+    }
+
+    /// Records a candidate that is no longer what the user agreed to.
+    pub fn keep_changed(&self, candidate: &CleanupCandidate, report: &mut CleanupReport) {
+        report.add(CleanupEntry {
+            path: candidate.dirs[0].clone(),
+            thread_title: candidate.thread_title.clone(),
+            outcome: CleanupOutcome::Kept,
+            reason: "It changed since it was shown.".to_owned(),
+            bytes: 0,
+        });
     }
 
     /// Records a candidate something else holds.
@@ -1577,5 +1632,54 @@ mod tests {
             report.entries[0].reason.contains("Deleted node_modules"),
             "{report:?}"
         );
+    }
+
+    #[test]
+    fn only_the_folders_shown_go_and_one_that_appeared_since_stays() {
+        let tmp = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(&tmp.path().join("data")).unwrap();
+        let project = engine
+            .create_demo_project(&tmp.path().join("demo"))
+            .unwrap();
+        let thread = engine
+            .create_thread(&project.id, "Fix it", Isolation::Worktree)
+            .unwrap();
+        let dir = PathBuf::from(thread.worktree_path.clone().unwrap());
+        let mut settings = engine.settings().unwrap();
+        settings.cleanup.worktree_after_days = Some(1);
+        engine.save_settings(&settings).unwrap();
+        std::fs::write(dir.join(".gitignore"), "node_modules/\ntarget/\n").unwrap();
+        std::fs::write(dir.join("notes.txt"), "mine").unwrap();
+        let big = |folder: &str| {
+            std::fs::create_dir_all(dir.join(folder)).unwrap();
+            std::fs::write(dir.join(folder).join("big"), vec![1; 51 << 20]).unwrap();
+        };
+        big("node_modules");
+        let later = perihelion_core::now_ms() + 3 * DAY_MS;
+        let plan = || {
+            engine
+                .plan_cleanup(CleanupScope::Rules, &[], later, &|_| Ok(None))
+                .unwrap()
+                .candidates
+                .remove(0)
+        };
+        let mut shown = CleanupShown::default();
+        plan().show_in(&mut shown);
+
+        // A cache turns up while the question is open.
+        big("target");
+        std::fs::write(
+            dir.join("target/CACHEDIR.TAG"),
+            "Signature: 8a477f597d28d172789f06886806bc55",
+        )
+        .unwrap();
+        let again = plan();
+        assert_eq!(again.frees().len(), 2);
+        let agreed = again.within(&shown).unwrap();
+        engine
+            .remove_candidate(&agreed, &[], later, &mut CleanupReport::default())
+            .unwrap();
+        assert!(!dir.join("node_modules").exists());
+        assert!(dir.join("target/big").exists());
     }
 }
