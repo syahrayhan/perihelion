@@ -84,6 +84,9 @@ struct UsageBlock {
     lines: Vec<String>,
     /// The used share behind each line, for its bar.
     used: Vec<Option<f32>>,
+    /// Beside `used`: where even use would stand on the bar, and whether the
+    /// line's window runs out early.
+    marks: Vec<Option<(f32, bool)>>,
 }
 
 fn stamp(at: OffsetDateTime) -> String {
@@ -188,6 +191,7 @@ fn block(
 ) -> UsageBlock {
     let mut expired = false;
     let mut used = Vec::new();
+    let mut marks = Vec::new();
     let lines = match reading {
         ProviderUsage::Reported { windows, .. } if !windows.is_empty() => {
             let mut lines = Vec::new();
@@ -218,6 +222,28 @@ fn block(
                     UsageAmount::RemainingPercent(value) => Some(1. - value as f32 / 100.),
                     UsageAmount::RemainingCount(_) => None,
                 };
+                let pace = window
+                    .resets_at
+                    .zip(window.window_minutes)
+                    .zip(share)
+                    .and_then(|((reset, minutes), share)| {
+                        perihelion_engine::pace(
+                            f64::from(share) * 100.,
+                            minutes,
+                            reset,
+                            now.unix_timestamp(),
+                        )
+                    });
+                if let Some(pace) = pace {
+                    segments.push(format!(
+                        "{} · {}% of the window left",
+                        pace.label, pace.time_left
+                    ));
+                }
+                marks.push(pace.map(|pace| {
+                    let left = f32::from(pace.time_left) / 100.;
+                    (if consumed { 1. - left } else { left }, pace.ahead)
+                }));
                 // The bar fills with what is used, or drains with what is left.
                 used.push(share.map(|share| if consumed { share } else { 1. - share }));
                 lines.push(format!(
@@ -239,6 +265,7 @@ fn block(
         provenance: format!("{source} · {}", freshness(Some(at), now, expired)),
         lines,
         used,
+        marks,
     }
 }
 
@@ -404,6 +431,7 @@ impl Workspace {
                             provenance: "Codex official account rate limits".into(),
                             lines: vec!["Refreshing verified login…".into()],
                             used: Vec::new(),
+                            marks: Vec::new(),
                         });
                     }
                 }
@@ -427,6 +455,7 @@ impl Workspace {
                         provenance: "Account limits".into(),
                         lines: vec!["Refreshing…".into()],
                         used: Vec::new(),
+                        marks: Vec::new(),
                     });
                 }
                 if let Some(live) = live
@@ -447,6 +476,7 @@ impl Workspace {
                     };
                     blocks.push(UsageBlock {
                         used: Vec::new(),
+                        marks: Vec::new(),
                         provenance: format!(
                             "Connected ACP agent · {}",
                             freshness(
@@ -1040,6 +1070,7 @@ fn limits_row(
 ) -> impl IntoElement + use<> {
     let muted = cx.theme().muted_foreground;
     let (bar, track) = (cx.theme().chart_1, cx.theme().muted);
+    let (hot, mark) = (cx.theme().warning, cx.theme().foreground.opacity(0.5));
     let reset = row.reset.map(|section| {
         let held = |target: &_| engine.reset_held(target);
         reset::reset_lines(index, &row.title, section, held, owner, cx)
@@ -1057,22 +1088,47 @@ fn limits_row(
         .child(div().text_xs().text_color(muted).child(row.status))
         .children(row.blocks.into_iter().map(move |block| {
             let mut used = block.used.into_iter();
+            let mut marks = block.marks.into_iter();
             v_flex()
                 .text_xs()
                 .gap_1()
                 .py_1()
                 .child(div().text_color(muted).child(block.provenance))
                 .children(block.lines.into_iter().map(move |line| {
+                    let pace = marks.next().flatten();
+                    let ahead = pace.is_some_and(|(_, ahead)| ahead);
                     v_flex()
                         .gap_1()
-                        .child(line)
+                        .child(
+                            h_flex()
+                                .gap_1()
+                                .children(ahead.then(|| {
+                                    Icon::new(IconName::TrendingUp).xsmall().text_color(hot)
+                                }))
+                                .child(line),
+                        )
                         .children(used.next().flatten().map(|share| {
-                            div().h(px(4.)).w_full().bg(track).child(
-                                div()
-                                    .h_full()
-                                    .w(gpui_kit::relative(share.clamp(0., 1.)))
-                                    .bg(bar),
-                            )
+                            div()
+                                .relative()
+                                .h(px(4.))
+                                .w_full()
+                                .bg(track)
+                                .child(
+                                    div()
+                                        .h_full()
+                                        .w(gpui_kit::relative(share.clamp(0., 1.)))
+                                        .bg(if ahead { hot } else { bar }),
+                                )
+                                // Where even use would stand.
+                                .children(pace.map(|(at, _)| {
+                                    div()
+                                        .absolute()
+                                        .top(px(-2.))
+                                        .h(px(8.))
+                                        .w(px(1.))
+                                        .left(gpui_kit::relative(at.clamp(0., 0.995)))
+                                        .bg(mark)
+                                }))
                         }))
                 }))
         }))
