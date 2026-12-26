@@ -156,6 +156,8 @@ mod tests {
                     run_status: None,
                     created_at: 1,
                 });
+                // The card names what is checked out, not what the chat last ran on.
+                assert_eq!(open.branch(), Some("main"));
                 cx.notify();
             })
         });

@@ -24,12 +24,19 @@ impl OpenThread {
             })
     }
 
-    /// The branch of [`Self::worktree`], or of the chat itself.
+    /// The branch of [`Self::worktree`], or of the chat itself. A chat in the
+    /// project's own checkout shows what is checked out there, as in T3 Code.
     pub(super) fn branch(&self) -> Option<&str> {
-        self.thread.branch.as_deref().or(match &self.workspace {
-            WorkspaceChoice::Existing { branch, .. } => branch.as_deref(),
-            _ => None,
-        })
+        let checked_out = (self.worktree().is_none() && self.workspace == WorkspaceChoice::Current)
+            .then(|| self.branches.iter().find(|branch| branch.is_current))
+            .flatten();
+        checked_out
+            .map(|branch| branch.name.as_str())
+            .or(self.thread.branch.as_deref())
+            .or(match &self.workspace {
+                WorkspaceChoice::Existing { branch, .. } => branch.as_deref(),
+                _ => None,
+            })
     }
 }
 
