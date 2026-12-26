@@ -862,6 +862,7 @@ mod composer_rich;
 mod conflicts;
 mod cross_review;
 pub(crate) mod details_rows;
+mod device_names;
 mod devices;
 mod snapshot_card;
 pub use devices::stop_devices_on_quit;

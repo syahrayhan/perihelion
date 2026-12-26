@@ -147,6 +147,8 @@ pub(super) struct Tabs {
     /// The chat of each [`Surface::Thread`] tab.
     pub(super) threads: HashMap<u32, ThreadId>,
     next_thread: u32,
+    /// The name the user gave a Device tab, by its slot, with the device it was given for.
+    pub(super) device_names: HashMap<u8, (String, SharedString)>,
     /// What was on show when the chat was opened or its turn began.
     seen: (bool, Option<Surface>),
     /// The user changed the panel since then, and the agent after them.
@@ -274,6 +276,7 @@ pub(super) struct RightPanel {
     dialog: bool,
     /// The chat, the tab on show and the other end of a selection of tabs.
     pub(super) selection: Option<(ThreadId, Surface, Surface)>,
+    pub(super) renaming: Option<super::device_names::Renaming>,
 }
 
 impl RightPanel {
@@ -312,6 +315,7 @@ impl RightPanel {
             tab_focus: HashMap::new(),
             dialog: false,
             selection: None,
+            renaming: None,
         }
     }
 
@@ -678,6 +682,10 @@ impl Workspace {
                         tabs.threads.remove(&id);
                         None
                     }
+                    Surface::Device(slot) => {
+                        tabs.device_names.remove(&slot);
+                        None
+                    }
                     _ => None,
                 };
                 (tab, file)
@@ -894,9 +902,7 @@ impl Workspace {
                 .as_ref()
                 .and_then(|open| open.current_pr.as_ref())
                 .map(|pr| format!("#{}", pr.number).into()),
-            Surface::Device(slot) => self
-                .device_view(slot)
-                .and_then(|view| view.read(cx).title()),
+            Surface::Device(slot) => self.device_tab_title(slot, cx),
             Surface::AgentBrowser(slot) => self
                 .open
                 .as_ref()
@@ -1165,6 +1171,9 @@ impl Workspace {
             title: title.clone(),
         };
         let speaker = self.tab_speaker(tab, &title, cx);
+        let field = self.rename_field(tab, cx);
+        let renaming = field.is_some();
+        let detail = self.device_tab_detail(tab, cx);
         let theme = cx.theme();
         h_flex()
             .id(SharedString::from(format!("panel-tab-{}", tab.id())))
@@ -1240,13 +1249,30 @@ impl Workspace {
                     ),
             )
             .children(speaker)
-            .child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .when(preview, |this| this.italic())
-                    .child(title),
-            )
+            .children(field)
+            .when(!renaming, |this| {
+                this.child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .when(preview, |this| this.italic())
+                        .child(title.clone()),
+                )
+            })
+            .when_some(detail.filter(|_| !renaming), |this, detail| {
+                let title = title.clone();
+                this.tooltip(move |window, cx| {
+                    let (title, detail) = (title.clone(), detail.clone());
+                    Tooltip::element(move |_, cx| {
+                        v_flex().child(title.clone()).child(
+                            div()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(detail.clone()),
+                        )
+                    })
+                    .build(window, cx)
+                })
+            })
             .when(unsaved, |this| {
                 this.child(
                     div()
@@ -1267,6 +1293,9 @@ impl Workspace {
                     return this.select_tabs_to(tab, window, cx);
                 }
                 this.right.selection = None;
+                if let (Surface::Device(slot), true) = (tab, event.click_count() > 1) {
+                    return this.rename_device_tab(slot, window, cx);
+                }
                 if let (Surface::File(id), true) = (tab, event.click_count() > 1)
                     && let Some(tabs) = this.tabs_mut()
                 {
@@ -1285,7 +1314,9 @@ impl Workspace {
                     this.open_tab_menu(tab, event.position, window, cx)
                 }),
             )
-            .on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
+            .when(!renaming, |this| {
+                this.on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
+            })
             .drag_over::<DraggedTab>(move |style, _, _, _| style.border_l_2().border_color(line))
             .on_drop(cx.listener(move |this, dragged: &DraggedTab, _, cx| {
                 this.drop_tab(dragged.surface, tab, cx)
@@ -1307,6 +1338,10 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // The keys of a field in the tab are the field's.
+        if self.renaming_has_focus(window, cx) {
+            return;
+        }
         let Some(all) = self.shown_tabs().map(|tabs| tabs.all.clone()) else {
             return;
         };
@@ -1596,6 +1631,14 @@ impl Workspace {
             })
         };
         let mut rows = Vec::new();
+        if let Surface::Device(slot) = tab
+            && self.can_rename_tab(slot, cx)
+        {
+            let owner = owner.clone();
+            rows.push(Entry::new("Rename").run(move |window, cx| {
+                let _ = owner.update(cx, |this, cx| this.rename_device_tab(slot, window, cx));
+            }));
+        }
         if let Surface::File(id) = tab
             && let Some(file) = tabs.files.get(&id)
         {
