@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Shift-click selects a range of right panel tabs, to close or drag together.
+- A browser tab that plays sound shows a speaker and can be muted.
+- The panel's launcher and "+" menu can open the browser in a chosen profile.
+- Device tabs can be renamed, and their hover text shows the host and system version.
+- Side chat and subagent tabs show when they run or need you, and the pull request tab shows its state.
+- The terminal drawer keeps a height per chat, and says so when it has no shell.
 - Long sent messages fold behind Show full message.
 - The queue has Move down and folds past three rows.
 - Sent messages say Steer, Not sent or Cancelled.
