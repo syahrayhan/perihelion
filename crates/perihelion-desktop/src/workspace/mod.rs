@@ -1733,6 +1733,14 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self
+            .right
+            .renaming
+            .as_ref()
+            .is_some_and(|renaming| renaming.thread != *thread_id)
+        {
+            self.finish_rename(true, window, cx);
+        }
         self.unseen.remove(thread_id);
         self.recent.visit(thread_id);
         // A chat is never shown in both halves of the split.

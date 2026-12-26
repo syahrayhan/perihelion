@@ -11,6 +11,8 @@ use perihelion_engine::{LOCAL_DEVICE_SOURCE, Platform};
 pub(super) struct Renaming {
     pub(super) thread: ThreadId,
     pub(super) slot: u8,
+    /// The device being named, whichever chat is on screen when the field closes.
+    device: String,
     input: Entity<InputState>,
     _events: Subscription,
 }
@@ -38,9 +40,12 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.can_rename_tab(slot, cx) {
+        let device = self
+            .device_view(slot)
+            .and_then(|view| view.read(cx).device_id().map(str::to_owned));
+        let Some(device) = device else {
             return;
-        }
+        };
         let Some(thread) = self.open.as_ref().map(|open| open.thread.id.clone()) else {
             return;
         };
@@ -58,6 +63,7 @@ impl Workspace {
         self.right.renaming = Some(Renaming {
             thread,
             slot,
+            device,
             input,
             _events: events,
         });
@@ -65,16 +71,12 @@ impl Workspace {
     }
 
     /// Takes the field away; with `keep`, its text names the tab.
-    fn finish_rename(&mut self, keep: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn finish_rename(&mut self, keep: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(renaming) = self.right.renaming.take() else {
             return;
         };
         let name = renaming.input.read(cx).value().trim().to_owned();
-        let device = self
-            .device_view(renaming.slot)
-            .and_then(|view| view.read(cx).device_id().map(str::to_owned));
         if keep
-            && let Some(device) = device
             && let Some(tabs) = self.right.tabs.get_mut(&renaming.thread)
         {
             // An empty name goes back to the device's.
@@ -82,7 +84,7 @@ impl Workspace {
                 tabs.device_names.remove(&renaming.slot);
             } else {
                 tabs.device_names
-                    .insert(renaming.slot, (device, name.into()));
+                    .insert(renaming.slot, (renaming.device, name.into()));
             }
         }
         // A click elsewhere keeps the focus it moved.
@@ -225,8 +227,30 @@ mod tests {
                 view.open_thread(&ids[0], window, cx);
             });
         });
+        // Changing chats with the field open names the tab of the chat left behind.
+        step(cx, &|window, app| {
+            owner.update(app, |view, cx| view.rename_device_tab(1, window, cx));
+        });
+        step(cx, &|window, app| window.input("Left open", app));
         step(cx, &|window, app| {
             owner.update(app, |view, cx| {
+                view.open_thread(&ids[1], window, cx);
+                view.open_surface(tab, window, cx);
+                let other = view.device_view(1).unwrap().clone();
+                other.update(cx, |device, _| device.show_for_test("Pixel 8"));
+            });
+        });
+        step(cx, &|_, app| {
+            owner.update(app, |view, cx| {
+                assert_eq!(view.device_tab_title(1, cx).unwrap(), "Pixel 8");
+                let name = view.right.tabs[&ids[0]].device_names[&1].1.clone();
+                assert_eq!(name, "Left open");
+            });
+        });
+
+        step(cx, &|window, app| {
+            owner.update(app, |view, cx| {
+                view.open_thread(&ids[0], window, cx);
                 view.close_surface(tab, window, cx);
                 let tabs = &view.right.tabs[&ids[0]];
                 assert!(tabs.device_names.is_empty(), "the name goes with its tab");
