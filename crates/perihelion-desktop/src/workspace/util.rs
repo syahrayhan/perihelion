@@ -404,10 +404,11 @@ pub(super) enum SlashCommand {
     Continue,
     UsageLimits,
     Secret,
+    Wrapped,
 }
 
 impl SlashCommand {
-    pub(super) const ALL: [SlashCommand; 30] = [
+    pub(super) const ALL: [SlashCommand; 31] = [
         SlashCommand::Plan,
         SlashCommand::Default,
         SlashCommand::Review,
@@ -438,6 +439,7 @@ impl SlashCommand {
         SlashCommand::Continue,
         SlashCommand::UsageLimits,
         SlashCommand::Secret,
+        SlashCommand::Wrapped,
     ];
 
     pub(super) fn name(self) -> &'static str {
@@ -472,6 +474,7 @@ impl SlashCommand {
             SlashCommand::Continue => "/continue",
             SlashCommand::UsageLimits => "/usage-limits",
             SlashCommand::Secret => "/secret",
+            SlashCommand::Wrapped => "/wrapped",
         }
     }
 
@@ -487,6 +490,7 @@ impl SlashCommand {
             SlashCommand::Settings => "Open Settings",
             SlashCommand::UsageLimits => "Show the current model's usage limits",
             SlashCommand::Secret => "Add a key or password, kept out of chat",
+            SlashCommand::Wrapped => "Open Wrapped 2026, your year with your agents",
             SlashCommand::Fork => "Fork the current thread",
             SlashCommand::Push => "Push the current branch",
             SlashCommand::New => "Start a new chat",

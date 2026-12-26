@@ -1,0 +1,400 @@
+use perihelion_core::{
+    Item, ItemId, ItemKind, ItemStatus, ProviderSession, ProviderSessionId, Run, RunId, RunStatus,
+};
+use perihelion_store::WrappedSession;
+
+use super::*;
+use crate::threads::Isolation;
+use crate::usage::Tokens;
+use crate::wrapped_story::{Chart, SlideId, hour_label, wrapped_slides};
+
+fn at(time: &str) -> i64 {
+    time.parse::<Timestamp>().unwrap().as_millisecond()
+}
+
+fn sent(thread: &str, time: i64, model: &str) -> Sent {
+    let model = model_of("claude-code", model);
+    Sent {
+        thread: thread.to_owned(),
+        at: time,
+        typed: true,
+        family: model.as_ref().map_or(Family::Other, |m| m.family),
+        model,
+    }
+}
+
+fn utc(history: &History) -> WrappedReport {
+    build(history, TimeZone::UTC)
+}
+
+/// `per_day` prompts a minute apart from 10:00 on each of `days` days of November.
+fn month(thread: &str, days: std::ops::Range<u32>, per_day: u32, model: &str) -> Vec<Sent> {
+    days.flat_map(|day| {
+        (0..per_day).map(move |n| {
+            let time = at(&format!("2026-11-{day:02}T10:00:00Z")) + i64::from(n) * 60_000;
+            sent(thread, time, model)
+        })
+    })
+    .collect()
+}
+
+#[test]
+fn public_models_are_named_and_private_ones_are_not() {
+    let name = |driver, id| model_of(driver, id).map(|m| (m.name, m.family));
+    let named = |name: &str, family| Some((name.to_owned(), family));
+    assert_eq!(
+        name("claude-code", "claude-opus-5-5[1m]"),
+        named("Opus 5.5", Family::Claude)
+    );
+    assert_eq!(
+        name("claude-code", "claude-sonnet-4-5-20250929"),
+        named("Sonnet 4.5", Family::Claude)
+    );
+    assert_eq!(name("claude-code", "opus"), named("Opus", Family::Claude));
+    assert_eq!(
+        name("codex", "gpt-6.1-sol"),
+        named("GPT-6.1 Sol", Family::Codex)
+    );
+    assert_eq!(
+        name("antigravity", "gemini-4-neon"),
+        named("Gemini 4 Neon", Family::Gemini)
+    );
+    assert_eq!(name("kiro", "secret-preview"), named("Kiro", Family::Kiro));
+    assert_eq!(name("claude-code", "default"), None);
+    assert_eq!(name("codex", "gpt-99-internal"), None);
+}
+
+#[test]
+fn a_day_starts_at_six_and_quick_messages_count_once() {
+    let mut prompts = month("a", 1..11, 3, "claude-opus-5-5");
+    // Before six belongs to the evening before.
+    prompts.push(sent("a", at("2026-11-11T05:59:00Z"), "claude-opus-5-5"));
+    // Before six on the first of January stays there.
+    prompts.insert(0, sent("b", at("2026-01-01T02:00:00Z"), "claude-opus-5-5"));
+    let last = prompts.last().unwrap().at;
+    prompts.push(sent("a", last + 1_000, "claude-opus-5-5"));
+    let mut command = sent("a", last + 60_000, "claude-opus-5-5");
+    command.typed = false;
+    prompts.push(command);
+    let report = utc(&History {
+        prompts,
+        ..Default::default()
+    });
+    assert_eq!(report.prompts, 32);
+    assert_eq!(report.since, Some(Date::constant(2026, 1, 1)));
+    assert_eq!(report.daily.len(), 11);
+    assert_eq!(report.daily[10], (Date::constant(2026, 11, 10), 4));
+}
+
+#[test]
+fn an_empty_year_and_a_thin_one_have_little_to_tell() {
+    let empty = utc(&History::default());
+    assert_eq!(empty.prompts, 0);
+    let slides: Vec<SlideId> = wrapped_slides(&empty).iter().map(|s| s.id).collect();
+    assert_eq!(slides, [SlideId::Finale]);
+    let thin = utc(&History {
+        prompts: month("a", 1..4, 5, "claude-opus-5-5"),
+        ..Default::default()
+    });
+    assert_eq!(thin.prompts, 15);
+    assert_eq!((thin.main_model, thin.longest_thread), (None, None));
+}
+
+#[test]
+fn the_story_has_the_slides_a_year_is_long_enough_for() {
+    let mut prompts = month("long", 1..8, 8, "claude-opus-5-5");
+    prompts.extend(month("other", 8..11, 12, "claude-sonnet-5-5"));
+    // Agents go on alone overnight, three at a time.
+    let night = |start: &str, end: &str, thread: &str| Turn {
+        thread: thread.to_owned(),
+        start: at(start),
+        end: at(end),
+    };
+    let turns = ["x", "y", "z"]
+        .iter()
+        .flat_map(|thread| {
+            [
+                night("2026-11-23T22:00:00Z", "2026-11-24T00:00:00Z", thread),
+                night("2026-11-24T00:00:00Z", "2026-11-24T02:00:00Z", thread),
+            ]
+        })
+        .collect();
+    prompts.push(sent("long", at("2026-11-23T21:00:00Z"), "claude-opus-5-5"));
+    prompts.push(sent("long", at("2026-11-24T08:00:00Z"), "claude-opus-5-5"));
+    let report = utc(&History {
+        prompts,
+        turns,
+        ..Default::default()
+    });
+    assert_eq!(report.peak.len(), 3, "a run ending as another starts");
+    let away = report.away.as_ref().unwrap();
+    assert_eq!((away.agent_hours, away.spans.len()), (12., 6));
+    assert_eq!(report.longest_thread.as_ref().unwrap().prompts, 58);
+    let main = report.main_model.as_ref().unwrap();
+    assert_eq!(main.ranking[0].0.name, "Opus 5.5");
+    assert_eq!(main.ranking[0].1, 9);
+
+    let slides = wrapped_slides(&report);
+    let ids: Vec<SlideId> = slides.iter().map(|s| s.id).collect();
+    assert_eq!(
+        ids,
+        [
+            SlideId::Start,
+            SlideId::Families,
+            SlideId::MainModel,
+            SlideId::Away,
+            SlideId::LongestThread,
+            SlideId::Title,
+            SlideId::Finale,
+        ]
+    );
+    assert_eq!(slides[0].sentence(), "94 prompts since November 1.");
+    assert_eq!(slides[1].sentence(), "You stuck with Claude.");
+    assert_eq!(
+        slides[2].sentence(),
+        "Opus 5.5 was your main model for 9 days."
+    );
+    assert_eq!(
+        slides[3].sentence(),
+        "Your agents did 12 hours of work without you."
+    );
+    let Chart::Lanes { lanes, .. } = &slides[3].chart else {
+        panic!("lanes");
+    };
+    assert_eq!(lanes.len(), 3);
+    assert_eq!(slides[5].sentence(), "You’re the Regular");
+}
+
+#[test]
+fn a_quickly_tried_launch_and_fifty_handoffs_each_make_a_slide() {
+    let task = || Task {
+        thread: "a".into(),
+        from: model_of("claude-code", "claude-opus-5-5"),
+        to: model_of("codex", "gpt-6.1-sol"),
+    };
+    let mut history = History {
+        prompts: vec![
+            // A launch counts only when the history starts before it.
+            sent(
+                "a",
+                at("2026-09-01T10:00:00Z"),
+                "claude-sonnet-4-5-20250929",
+            ),
+            sent("a", at("2026-09-22T16:30:00Z"), "claude-opus-5-5"),
+            sent("a", at("2026-10-01T10:00:00Z"), "claude-sonnet-5-5"),
+        ],
+        tasks: (0..49).map(|_| task()).collect(),
+        ..Default::default()
+    };
+    // Enough prompts for the year to have something to tell.
+    history
+        .prompts
+        .extend(month("a", 1..3, 10, "claude-opus-5-5"));
+    let ids = |history: &History| -> Vec<SlideId> {
+        wrapped_slides(&utc(history)).iter().map(|s| s.id).collect()
+    };
+    assert!(ids(&history).contains(&SlideId::Launches));
+    assert!(
+        !ids(&history).contains(&SlideId::Handoffs),
+        "49 are too few"
+    );
+    history.tasks.push(task());
+    assert!(ids(&history).contains(&SlideId::Handoffs));
+}
+
+#[test]
+fn a_workday_longer_than_a_day_and_the_hours() {
+    let prompts = (0..5)
+        .flat_map(|day| month("a", day + 1..day + 2, 24, "claude-opus-5-5"))
+        .collect();
+    let turns = (0..10)
+        .map(|n| Turn {
+            thread: format!("t{}", n % 2),
+            start: at("2026-12-01T07:00:00Z"),
+            end: at("2026-12-01T10:00:00Z"),
+        })
+        .collect();
+    let report = utc(&History {
+        prompts,
+        turns,
+        ..Default::default()
+    });
+    let day = report.workday.as_ref().unwrap();
+    assert_eq!(
+        (day.day, day.agent_hours),
+        (Date::constant(2026, 12, 1), 30.)
+    );
+    assert_eq!(day.threads.len(), 2);
+    let hours = report.hours.as_ref().unwrap();
+    assert_eq!(hours.busiest, 10);
+    assert_eq!(hours.quiet, Some((11, 23)));
+    assert_eq!(hour_label(hours.busiest), "10 AM");
+    assert_eq!(hour_label(0), "12 AM");
+}
+
+#[test]
+fn spend_counts_what_ran_here_and_beside_it_what_other_tools_did() {
+    let session = WrappedSession {
+        id: "s".into(),
+        thread_id: "t".into(),
+        provider: "claude-code".into(),
+        model: "claude-opus-5-5".into(),
+        native_session_id: Some("native".into()),
+        cost_micros: Some(999_000_000),
+        created_at: at("2026-11-01T00:00:00Z"),
+    };
+    let record = |session: &str, cost| Record {
+        time: at("2026-11-02T12:00:00Z"),
+        model: "claude-opus-5-5".into(),
+        session: session.into(),
+        tokens: Tokens {
+            output: 1,
+            ..Default::default()
+        },
+        cost: Some(cost),
+        ..Default::default()
+    };
+    // Its own history is counted, and then not what the agent reported as well.
+    let records = [record("native", 30.), record("elsewhere", 70.)];
+    let mut settings = UsageSettings::default();
+    let spent = spent(std::slice::from_ref(&session), &records, &settings, true);
+    assert_eq!(spent.items.len(), 1);
+    assert_eq!((spent.items[0].1, spent.elsewhere), (30., 70.));
+    assert!(!spent.complete);
+    // With no history read, what the agent reported is all there is.
+    let alone = super::spent(&[session], &[], &settings, false);
+    assert_eq!(alone.items[0].1, 999.);
+    for provider in UsageProvider::ALL {
+        settings.access.insert(provider.id().into(), true);
+    }
+    let report = utc(&History {
+        prompts: month("t", 1..11, 3, "claude-opus-5-5"),
+        spent: Spent {
+            complete: true,
+            ..spent
+        },
+        ..Default::default()
+    });
+    assert_eq!(report.spend.as_ref().unwrap().total, 30.);
+    let slides = wrapped_slides(&report);
+    let machines = slides.iter().find(|s| s.id == SlideId::Machines).unwrap();
+    assert_eq!(
+        machines.sentence(),
+        "All your tools came to $100. 30% was in Perihelion."
+    );
+}
+
+#[test]
+fn the_database_tells_who_wrote_each_message() {
+    let data = tempfile::tempdir().unwrap();
+    let folder = tempfile::tempdir().unwrap();
+    let engine = Engine::in_memory(data.path()).unwrap();
+    let project = engine.add_project(folder.path()).unwrap();
+    let thread = engine
+        .create_thread(&project.id, "Year", Isolation::ProjectRoot)
+        .unwrap();
+    let store = engine.store();
+    let session = ProviderSession {
+        id: ProviderSessionId::generate(),
+        thread_id: thread.id.clone(),
+        provider: "claude-code".into(),
+        account_id: None,
+        model: "claude-opus-5-5".into(),
+        native_session_id: None,
+        last_completed_run_ordinal: 0,
+        context_window: None,
+        used_tokens: None,
+        created_at: at("2026-12-01T10:00:00Z"),
+        cost_micros: None,
+        native_cost_micros: None,
+        cost_currency: None,
+    };
+    store.upsert_session(&session).unwrap();
+    let run = Run {
+        id: RunId::generate(),
+        thread_id: thread.id.clone(),
+        ordinal: 1,
+        session_id: session.id.clone(),
+        status: RunStatus::Completed,
+        started_at: at("2026-12-01T10:00:00Z"),
+        finished_at: Some(at("2026-12-01T10:05:00Z")),
+    };
+    store.insert_run(&run).unwrap();
+    let message = |minute: i64, text: &str, detail: Option<serde_json::Value>, run_id| Item {
+        id: ItemId::generate(),
+        thread_id: thread.id.clone(),
+        run_id,
+        run_ordinal: 1,
+        session_id: Some(session.id.clone()),
+        kind: ItemKind::UserMessage,
+        text: text.to_owned(),
+        detail,
+        status: ItemStatus::Completed,
+        run_status: None,
+        created_at: at("2026-12-01T10:00:00Z") + minute * 60_000,
+    };
+    let ran = Some(run.id.clone());
+    for item in [
+        message(0, "hello", None, ran.clone()),
+        message(1, "/review", None, ran.clone()),
+        message(2, "Delegated task \"x\" [done]", None, ran.clone()),
+        message(
+            3,
+            "nightly",
+            Some(serde_json::json!({"automation": {"id": "a", "title": "b"}})),
+            ran,
+        ),
+        // Imported history has no run.
+        message(4, "typed elsewhere", None, None),
+    ] {
+        store.insert_item(&item).unwrap();
+    }
+    let report = engine.wrapped().unwrap();
+    assert_eq!(report.prompts, 1);
+    assert_eq!(report.since, Some(Date::constant(2026, 12, 1)));
+    // Cached until something changes.
+    assert!(Arc::ptr_eq(&report, &engine.wrapped().unwrap()));
+    store
+        .insert_item(&message(10, "more", None, Some(run.id.clone())))
+        .unwrap();
+    assert_eq!(engine.wrapped().unwrap().prompts, 2);
+}
+
+#[test]
+fn the_gift_has_its_dot_until_the_story_was_opened() {
+    let data = tempfile::tempdir().unwrap();
+    let engine = Engine::in_memory(data.path()).unwrap();
+    assert!(!engine.wrapped_unopened(), "a new installation has no year");
+    engine.mark_wrapped_opened().unwrap();
+    assert!(!engine.wrapped_unopened());
+}
+
+#[test]
+fn thousands_of_chats_are_counted_quickly() {
+    let prompts: Vec<Sent> = (0..100_000)
+        .map(|n| {
+            let time = at("2026-01-02T00:00:00Z") + n * 250_000;
+            sent(&format!("t{}", n % 5_000), time, "claude-opus-5-5")
+        })
+        .collect();
+    let turns: Vec<Turn> = prompts
+        .iter()
+        .map(|p| Turn {
+            thread: p.thread.clone(),
+            start: p.at,
+            end: p.at + 600_000,
+        })
+        .collect();
+    let started = Instant::now();
+    let report = utc(&History {
+        prompts,
+        turns,
+        ..Default::default()
+    });
+    wrapped_slides(&report);
+    assert!(
+        started.elapsed() < Duration::from_secs(20),
+        "{:?}",
+        started.elapsed()
+    );
+}

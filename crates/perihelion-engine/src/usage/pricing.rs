@@ -245,7 +245,7 @@ impl RateTable {
         self.0.get(key)
     }
 
-    pub(super) fn knows(&self, model: &str) -> bool {
+    pub(crate) fn knows(&self, model: &str) -> bool {
         self.lookup(model).is_some()
     }
 

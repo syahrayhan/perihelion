@@ -28,6 +28,7 @@ mod subagents;
 mod thread_groups;
 mod threads;
 mod tool_images;
+mod wrapped;
 
 #[cfg(test)]
 mod tests;
@@ -39,6 +40,7 @@ pub use prune::{PruneChat, Pruned};
 pub use search::SearchHit;
 pub use subagents::{Subagent, SubagentStatus};
 pub use thread_groups::ThreadGroup;
+pub use wrapped::{WrappedMessage, WrappedRows, WrappedRun, WrappedSession};
 
 use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior};
 use std::path::{Path, PathBuf};

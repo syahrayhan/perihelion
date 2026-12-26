@@ -1203,6 +1203,9 @@ impl Workspace {
                 }
             }
             PaletteEvent::OpenUsage => self.open_usage(window, cx),
+            PaletteEvent::OpenWrapped => {
+                self.open_wrapped(window, cx);
+            }
             PaletteEvent::FocusArea(forward) => {
                 self.cycle_area(*forward, window, cx);
             }

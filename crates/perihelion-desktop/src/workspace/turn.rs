@@ -2415,6 +2415,9 @@ impl Workspace {
             SlashCommand::Settings => self.open_settings(window, cx),
             SlashCommand::UsageLimits => self.show_usage_limits(window, cx),
             SlashCommand::Secret => self.open_add_secret(0, window, cx),
+            SlashCommand::Wrapped => {
+                self.open_wrapped(window, cx);
+            }
             SlashCommand::Fork => self.fork(window, cx),
             SlashCommand::Push => self.push_branch(cx),
             SlashCommand::New => self.new_chat(window, cx),

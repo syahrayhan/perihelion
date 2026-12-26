@@ -32,7 +32,7 @@ pub struct Subtask {
 }
 
 /// The start of [`multitask_prompt`], before the task.
-fn prompt_head() -> String {
+pub(crate) fn prompt_head() -> String {
     format!(
         "Split this task into {MIN_SUBTASKS} to {MAX_SUBTASKS} parts that separate agents can \
          build at the same time, each in its own copy of the repository:\n\n"

@@ -1053,6 +1053,7 @@ mod usage_prices;
 mod util;
 mod view_position;
 mod visuals;
+mod wrapped;
 pub use visuals::remove_visual_copies;
 #[cfg(test)]
 mod welcome_tests;
