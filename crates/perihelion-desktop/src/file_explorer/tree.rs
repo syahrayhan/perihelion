@@ -347,7 +347,8 @@ pub(crate) fn file_icon(name: &str) -> IconName {
         "rs" | "js" | "jsx" | "ts" | "tsx" | "py" | "go" | "c" | "h" | "cpp" | "java" | "kt"
         | "swift" | "rb" | "php" | "sh" | "html" | "css" | "dart" | "sql" => IconName::FileCode,
         "json" | "toml" | "yaml" | "yml" => IconName::FileBraces,
-        "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "svg" | "ico" => IconName::FileImage,
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "svg" | "ico" | "tif" | "tiff"
+        | "heic" | "heif" => IconName::FileImage,
         "zip" | "gz" | "tar" | "tgz" | "7z" => IconName::FileArchive,
         "wav" | "mp3" | "m4a" | "aac" | "flac" | "ogg" => IconName::FileMusic,
         "mp4" | "mov" | "webm" | "mkv" | "avi" => IconName::FileVideoCamera,

@@ -145,6 +145,71 @@ int perihelion_pdf_page(const unsigned char *bytes, size_t length, size_t page,
 }
 void perihelion_preview_free(void *ptr) { free(ptr); }
 
+// A TIFF or HEIF picture as a JPEG, or a PNG when it has transparency, upright
+// and no longer than `maxEdge` on a side. Its size is read before any pixels:
+// 2 says it is past `maxPixels` or `maxSide`.
+int perihelion_picture_convert(const unsigned char *bytes, size_t length, size_t maxPixels,
+                               size_t maxSide, size_t maxEdge, void **output,
+                               size_t *outputLength, size_t *width, size_t *height, int *jpeg) {
+    @autoreleasepool {
+        CGImageSourceRef source = CGImageSourceCreateWithData(
+            (__bridge CFDataRef)[NSData dataWithBytes:bytes length:length], NULL);
+        if (!source) return 1;
+        // Only what the name promised: ImageIO reads many more kinds.
+        NSString *type = (__bridge NSString *)CGImageSourceGetType(source);
+        if (![@[ @"public.tiff", @"public.heic", @"public.heif" ] containsObject:type ?: @""]) {
+            CFRelease(source);
+            return 1;
+        }
+        size_t index = CGImageSourceGetPrimaryImageIndex(source);
+        NSDictionary *properties =
+            CFBridgingRelease(CGImageSourceCopyPropertiesAtIndex(source, index, NULL));
+        size_t w = [properties[(id)kCGImagePropertyPixelWidth] unsignedLongValue];
+        size_t h = [properties[(id)kCGImagePropertyPixelHeight] unsignedLongValue];
+        if (!w || !h) {
+            CFRelease(source);
+            return 1;
+        }
+        if (w > maxSide || h > maxSide || w > maxPixels / h) {
+            CFRelease(source);
+            return 2;
+        }
+        CGImageRef image = CGImageSourceCreateThumbnailAtIndex(
+            source, index, (__bridge CFDictionaryRef)@{
+                (id)kCGImageSourceCreateThumbnailFromImageAlways : @YES,
+                (id)kCGImageSourceCreateThumbnailWithTransform : @YES,
+                (id)kCGImageSourceThumbnailMaxPixelSize : @(MIN(MAX(w, h), maxEdge)),
+            });
+        CFRelease(source);
+        if (!image) return 1;
+        BOOL opaque = ![properties[(id)kCGImagePropertyHasAlpha] boolValue];
+        NSMutableData *encoded = [NSMutableData data];
+        CGImageDestinationRef destination = CGImageDestinationCreateWithData(
+            (__bridge CFMutableDataRef)encoded,
+            opaque ? CFSTR("public.jpeg") : CFSTR("public.png"), 1, NULL);
+        BOOL written = NO;
+        if (destination) {
+            CGImageDestinationAddImage(
+                destination, image,
+                (__bridge CFDictionaryRef)@{
+                    (id)kCGImageDestinationLossyCompressionQuality : @0.92
+                });
+            written = CGImageDestinationFinalize(destination);
+            CFRelease(destination);
+        }
+        *width = CGImageGetWidth(image);
+        *height = CGImageGetHeight(image);
+        CGImageRelease(image);
+        void *copy = written ? malloc(encoded.length) : NULL;
+        if (!copy) return 1;
+        memcpy(copy, encoded.bytes, encoded.length);
+        *output = copy;
+        *outputLength = encoded.length;
+        *jpeg = opaque;
+        return 0;
+    }
+}
+
 static void putBytes(NSMutableData *data, uint32_t value, int count) {
     for (int shift = (count - 1) * 8; shift >= 0; shift -= 8) {
         uint8_t byte = (uint8_t)(value >> shift);

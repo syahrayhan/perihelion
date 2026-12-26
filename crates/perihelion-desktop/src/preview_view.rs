@@ -15,7 +15,7 @@ mod tar;
 mod zip_directory;
 
 mod native;
-pub(crate) use native::{play_video, video_seconds};
+pub(crate) use native::{convert_picture, play_video, video_seconds};
 #[cfg(target_os = "macos")]
 mod wav;
 #[cfg(all(test, target_os = "macos"))]
@@ -89,7 +89,9 @@ pub enum PreviewKind {
 /// Picks the preview for `path` from its extension (case-insensitive).
 pub fn detect_preview_kind(path: &Path) -> PreviewKind {
     match extension(path).as_str() {
-        "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" => PreviewKind::Image,
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "tif" | "tiff" | "heic" | "heif" => {
+            PreviewKind::Image
+        }
         "md" | "markdown" | "mdx" => PreviewKind::Markdown,
         "html" | "htm" => PreviewKind::Html,
         "mmd" | "mermaid" => PreviewKind::Mermaid,
@@ -122,6 +124,19 @@ fn extension(path: &Path) -> String {
     path.extension()
         .map(|e| e.to_string_lossy().to_lowercase())
         .unwrap_or_default()
+}
+
+/// The name of a picture only ImageIO reads here, which is converted to be shown.
+fn converted_label(path: &Path) -> Option<&'static str> {
+    match extension(path).as_str() {
+        "tif" | "tiff" => Some("TIFF"),
+        "heic" | "heif" => Some("HEIC"),
+        _ => None,
+    }
+}
+
+pub(crate) fn is_heic(path: &Path) -> bool {
+    converted_label(path) == Some("HEIC")
 }
 
 /// Capped text lines of a file.
@@ -1395,6 +1410,7 @@ pub(crate) fn attachment_kind(path: &Path) -> Option<PreviewKind> {
     match detect_preview_kind(path) {
         #[cfg(target_os = "macos")]
         PreviewKind::Audio if extension(path) == "wav" => Some(PreviewKind::Audio),
+        PreviewKind::Image if converted_label(path).is_some() => Some(PreviewKind::Image),
         PreviewKind::Image
         | PreviewKind::Audio
         | PreviewKind::Video
@@ -1425,6 +1441,7 @@ fn load_bound(
 ) -> Result<Content, String> {
     match kind {
         PreviewKind::Pdf => native::pdf_from(file),
+        PreviewKind::Image => load_converted(file, name),
         #[cfg(target_os = "macos")]
         PreviewKind::Audio if attachment && extension(name) == "wav" => {
             wav::load(file).map(Content::Wav)
@@ -1525,6 +1542,10 @@ fn image_format(ext: &str) -> Option<(ImageFormat, &'static str)> {
 }
 
 fn load_image(path: &Path, size: u64) -> Result<Content, String> {
+    if converted_label(path).is_some() {
+        let file = File::open(path).map_err(|error| error.to_string())?;
+        return load_converted(file, path);
+    }
     let (format, label) = image_format(&extension(path)).ok_or("Unsupported image type")?;
     if size > IMAGE_CAP {
         return Err(format!(
@@ -1541,6 +1562,32 @@ fn load_image(path: &Path, size: u64) -> Result<Content, String> {
         dims: image_dimensions(&bytes),
         image: Arc::new(Image::from_bytes(format, bytes)),
         format: label,
+    })
+}
+
+/// A TIFF or HEIC picture, converted to be drawn.
+fn load_converted(file: File, path: &Path) -> Result<Content, String> {
+    /// T3 Code's limit on the file of one, and on its pixels.
+    const CAP: u64 = 50 * 1024 * 1024;
+    const PIXELS: usize = 32_000_000;
+    let format = converted_label(path).ok_or("Unsupported image type")?;
+    let mut bytes = Vec::new();
+    file.take(CAP + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| error.to_string())?;
+    if bytes.len() as u64 > CAP {
+        return Err(format!("Image is over the {} limit", human_size(CAP)));
+    }
+    let picture = native::convert_picture(&bytes, PIXELS, usize::MAX)?;
+    let kind = if picture.jpeg {
+        ImageFormat::Jpeg
+    } else {
+        ImageFormat::Png
+    };
+    Ok(Content::Image {
+        dims: Some((picture.width, picture.height)),
+        image: Arc::new(Image::from_bytes(kind, picture.bytes)),
+        format,
     })
 }
 
@@ -2506,6 +2553,9 @@ mod tests {
         assert_eq!(kind("a.HTM"), PreviewKind::Html);
         assert_eq!(kind("a.mmd"), PreviewKind::Mermaid);
         assert_eq!(kind("a.mermaid"), PreviewKind::Mermaid);
+        for name in ["a.tif", "a.TIFF", "a.heic", "a.HEIF"] {
+            assert_eq!(kind(name), PreviewKind::Image, "{name}");
+        }
         assert_eq!(kind("p.PDF"), PreviewKind::Pdf);
         assert_eq!(kind("tone.WAV"), PreviewKind::Audio);
         assert_eq!(kind("clip.MP4"), PreviewKind::Video);
@@ -2680,6 +2730,59 @@ mod tests {
             Content::Failed(_)
         ));
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn tiff_and_heic_pictures_are_converted_within_limits() {
+        let folder = tempfile::tempdir().unwrap();
+        let tiff = folder.path().join("a.tiff");
+        image::RgbImage::new(40, 20).save(&tiff).unwrap();
+        match load(&tiff, PreviewKind::Image).1 {
+            Content::Image {
+                format,
+                dims,
+                image,
+            } => {
+                assert_eq!((format, dims), ("TIFF", Some((40, 20))));
+                assert_eq!(image.format(), ImageFormat::Jpeg);
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+        let heic = folder.path().join("a.heic");
+        let made = Command::new("sips")
+            .args(["-s", "format", "heic"])
+            .arg(&tiff)
+            .arg("--out")
+            .arg(&heic)
+            .output()
+            .unwrap();
+        assert!(made.status.success());
+        assert!(matches!(
+            load(&heic, PreviewKind::Image).1,
+            Content::Image {
+                format: "HEIC",
+                dims: Some((40, 20)),
+                ..
+            }
+        ));
+        let bytes = std::fs::read(&tiff).unwrap();
+        // Scaled to the edge asked for; refused past the pixels allowed.
+        let small = native::convert_picture(&bytes, 800, 10).unwrap();
+        assert_eq!((small.width, small.height), (10, 5));
+        assert!(
+            native::convert_picture(&bytes, 799, 10)
+                .err()
+                .unwrap()
+                .contains("megapixels")
+        );
+        assert!(native::convert_picture(&bytes[..bytes.len() / 8], 800, 10).is_err());
+        // Another kind under the name is not handed to its decoder.
+        let mut png = Vec::new();
+        image::RgbImage::new(4, 4)
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        assert!(native::convert_picture(&png, 800, 10).is_err());
     }
 
     #[test]
