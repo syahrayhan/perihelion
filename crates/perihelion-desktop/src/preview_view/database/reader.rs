@@ -238,6 +238,7 @@ fn quote(name: &str) -> String {
 fn shown(text: &[u8]) -> String {
     String::from_utf8_lossy(&text[..text.len().min(4 * 1024)])
         .chars()
+        .take(1024)
         .map(|ch| match ch {
             '\n' | '\r' => '↵',
             '\t' => '⇥',
@@ -313,7 +314,7 @@ mod tests {
     fn broken_text_is_cut_too() {
         let mut text = vec![0xc0];
         text.resize(1 << 20, 0x80);
-        assert!(shown(&text).len() <= 3 * 4 * 1024);
+        assert_eq!(shown(&text).chars().count(), 1024);
         assert_eq!(shown("😀".repeat(1024).as_bytes()).chars().count(), 1024);
     }
 

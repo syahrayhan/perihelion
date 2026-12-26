@@ -402,9 +402,14 @@ pub(super) mod tests {
         assert_eq!(first.rows[0], ["1", "a↵1", "Blob, 3 bytes", "computed"]);
         assert_eq!(first.rows[1][2], "NULL");
         // A question that waited while a newer one came is not read.
-        let old = database.ask();
-        assert!(database.read(database.ask(), 1, 0).is_ok());
-        assert_eq!(database.read(old, 1, 0), Err(TOO_SLOW));
+        let running = database.file.lock().unwrap();
+        let (old, waits) = (database.ask(), database.clone());
+        let old = std::thread::spawn(move || waits.read(old, 1, 0));
+        std::thread::sleep(Duration::from_millis(50));
+        let new = database.ask();
+        drop(running);
+        assert_eq!(old.join().unwrap(), Err(TOO_SLOW));
+        assert!(database.read(new, 1, 0).is_ok());
         let last = database.read(database.ask(), 1, 2).unwrap();
         assert_eq!(last.rows.len(), 20);
         assert_eq!(last.rows[0][0], "101");
