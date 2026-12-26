@@ -386,7 +386,7 @@ fn a_checkout_waits_for_the_git_step_in_its_folder(cx: &mut TestAppContext) {
     let path = view.read_with(cx, |view, _| view.worktree.clone());
     busy.update(cx, |busy, _| busy.insert(path.clone()));
     view.update(cx, |view, cx| {
-        view.checkout(detail(7, "a").repository, 7, cx)
+        view.checkout(detail(7, "a").repository, 7, None, cx)
     });
     view.read_with(cx, |view, _| {
         let refused = (Some(7), true, ANOTHER_GIT_STEP.into());
@@ -398,11 +398,35 @@ fn a_checkout_waits_for_the_git_step_in_its_folder(cx: &mut TestAppContext) {
         busy.clear();
     });
     view.update(cx, |view, cx| {
-        view.checkout(detail(7, "a").repository, 7, cx)
+        view.checkout(detail(7, "a").repository, 7, None, cx)
     });
     busy.read_with(cx, |busy, _| assert!(busy.contains(&path)));
     cx.run_until_parked();
     busy.read_with(cx, |busy, _| assert!(busy.is_empty()));
+}
+
+#[gpui_kit::test]
+fn check_out_asks_where(cx: &mut TestAppContext) {
+    let (view, window, _data) = open(cx);
+    update(window, cx, |_, app| {
+        view.update(app, |view, cx| view.set_layout(PrLayout::Page, cx));
+        deliver(&view, loaded(Load::Ready(detail(7, "a")), None), app);
+    });
+    update(window, cx, |w, app| {
+        w.render_frame(app);
+        w.click("pr-checkout", app);
+    });
+    update(window, cx, |w, app| {
+        w.render_frame(app);
+        assert!(w.try_find("pr-checkout-worktree").is_some());
+        w.click("pr-checkout-here", app);
+    });
+    cx.run_until_parked();
+    view.read_with(cx, |view, _| {
+        assert!(!view.reading.checkout_open);
+        let status = view.status.as_ref().unwrap();
+        assert!((status.0, status.1) == (Some(7), true), "{status:?}");
+    });
 }
 
 /// Delivers the branch's own pull request `detail`.
@@ -1807,6 +1831,7 @@ fn every_call_of_a_fork_clones_page_names_one_repository(cx: &mut TestAppContext
             view.checkout(
                 perihelion_git::repo_of_remote("https://github.com/up/r").unwrap(),
                 3,
+                None,
                 cx,
             );
         });
@@ -1887,7 +1912,7 @@ fn what_was_opened_is_written_to_its_repository_after_the_default_moves(cx: &mut
         view.update(app, |view, cx| {
             view.change_issue(Some(perihelion_git::IssueAction::Close), cx);
             view.refresh(cx);
-            view.checkout(up.clone(), 3, cx);
+            view.checkout(up.clone(), 3, None, cx);
         });
     });
     cx.run_until_parked();

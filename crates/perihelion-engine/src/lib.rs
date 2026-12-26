@@ -111,6 +111,7 @@ mod pages;
 pub mod palette_search;
 mod permission_modes;
 mod permission_rules;
+mod pr_checkouts;
 mod pr_drafts;
 mod pr_prefs;
 mod pr_prompts;

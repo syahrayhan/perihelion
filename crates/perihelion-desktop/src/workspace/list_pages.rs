@@ -249,6 +249,10 @@ impl Workspace {
                 }
                 self.refresh_side_data(cx);
             }
+            PageEvent::OpenThread(thread) => {
+                self.reload_projects();
+                self.open_thread(&thread, window, cx);
+            }
             PageEvent::AddToChat {
                 project,
                 folder,

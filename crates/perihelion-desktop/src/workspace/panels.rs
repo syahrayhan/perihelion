@@ -168,6 +168,10 @@ impl Workspace {
                         this.reload_open_thread();
                         this.refresh_side_data(cx);
                     }
+                    PrViewEvent::OpenThread(thread) => {
+                        this.reload_projects();
+                        this.open_thread(thread, window, cx);
+                    }
                     PrViewEvent::SetAutoFix(enabled) => this.set_auto_fix(*enabled, cx),
                     PrViewEvent::FixChecks => this.fix_checks_now(window, cx),
                     PrViewEvent::SetAutoSendReview(enabled) => this.set_auto_send(*enabled, cx),
