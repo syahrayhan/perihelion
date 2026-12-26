@@ -18,7 +18,7 @@ pub(super) struct BranchNotice {
 
 /// Only a chat that works in the project's own checkout can have moved.
 fn mismatch(open: &OpenThread) -> Option<Key> {
-    if open.thread.worktree_path.is_some() || open.items.is_empty() {
+    if open.worktree().is_some() || open.items.is_empty() {
         return None;
     }
     let last = open.thread.branch.as_ref()?;
@@ -40,8 +40,8 @@ impl Workspace {
             return None;
         }
         self.branch_notice.shown.replace(Some(key.clone()));
-        let busy = self.git_busy.read(cx).contains(&open.workdir);
-        let restoring = busy && self.branch_notice.restoring.as_ref() == Some(&key);
+        let restoring = self.git_busy.read(cx).contains(&open.workdir)
+            && self.branch_notice.restoring.as_ref() == Some(&key);
         let (_, last, now) = &key;
         let tooltip = format!("This thread last ran on {last}. Sending will continue on {now}.");
         let palette = theme::palette(cx);
@@ -87,8 +87,13 @@ impl Workspace {
                         } else {
                             "Restore branch"
                         })
-                        .disabled(busy)
+                        .disabled(self.git_step_blocked(open, cx))
                         .on_click(cx.listener(move |this, _, _, cx| {
+                            // A turn may have started since this was drawn.
+                            let open = this.open.as_ref();
+                            if open.is_none_or(|open| this.git_step_blocked(open, cx)) {
+                                return;
+                            }
                             this.branch_notice.restoring = Some(restored.clone());
                             this.checkout(branch.clone(), cx);
                         })),
@@ -113,9 +118,11 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use crate::workspace::shortcuts::tests::window_with_chats;
-    use crate::workspace::{Item, ItemId, ItemKind};
+    use crate::workspace::{Item, ItemId, ItemKind, ThreadStatus};
     use gpui_kit::{AppContext as _, TestAppContext, test::TestWindowExt as _};
+    use perihelion_engine::WorkspaceChoice;
     use perihelion_git::BranchInfo;
+    use std::{cell::RefCell, rc::Rc};
 
     #[gpui_kit::test]
     fn the_notice_comes_with_text_stays_and_can_be_dismissed(cx: &mut TestAppContext) {
@@ -172,11 +179,89 @@ mod tests {
         on(&|window, app| typed("go", window, app));
         on(&|window, _| assert!(shows(window)));
         on(&|window, app| typed("", window, app));
+        // A subagent works in its parent's worktree, so nothing has moved for it.
+        let workspace = |choice: WorkspaceChoice, app: &mut gpui_kit::App| {
+            owner.update(app, |view, cx| {
+                view.open.as_mut().unwrap().workspace = choice;
+                cx.notify();
+            })
+        };
+        on(&|_, app| {
+            let path = "/elsewhere".to_owned();
+            workspace(WorkspaceChoice::Existing { path, branch: None }, app)
+        });
         on(&|window, app| {
+            assert!(!shows(window), "it works in a worktree");
+            workspace(WorkspaceChoice::Current, app)
+        });
+        // While an agent works in the folder, the branch cannot be restored.
+        on(&|_, app| {
+            owner.update(app, |view, cx| {
+                for entry in &mut view.projects {
+                    for thread in &mut entry.threads {
+                        thread.status = ThreadStatus::Running;
+                    }
+                }
+                cx.notify();
+            })
+        });
+        on(&|window, app| window.click("branch-restore", app));
+        on(&|window, app| {
+            assert!(owner.read(app).branch_notice.restoring.is_none());
             assert!(shows(window), "it stays once shown");
             window.click("branch-dismiss", app);
         });
         on(&|window, app| typed("go", window, app));
         on(&|window, _| assert!(!shows(window)));
+    }
+
+    #[gpui_kit::test]
+    fn a_switch_never_shows_the_old_branch_as_checked_out(cx: &mut TestAppContext) {
+        let (owner, window, ids, _dirs) = window_with_chats(cx, &["One"]);
+        cx.executor().allow_parking();
+        cx.update_window(window, |_, window, app| {
+            owner.update(app, |view, cx| {
+                view.open_thread(&ids[0], window, cx);
+                let root = view.open.as_ref().unwrap().workdir.clone();
+                for args in [
+                    &["init", "-q", "-b", "main"][..],
+                    &["commit", "-qm", "first", "--allow-empty"],
+                    &["branch", "other"],
+                ] {
+                    let git = std::process::Command::new("git")
+                        .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+                        .args(["-c", "commit.gpgsign=false"])
+                        .args(args)
+                        .current_dir(&root)
+                        .status();
+                    assert!(git.unwrap().success());
+                }
+                view.open_thread(&ids[0], window, cx);
+            })
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let _watch = cx.update(|app| {
+            let seen = seen.clone();
+            app.observe(&owner, move |owner, app| {
+                let Some(open) = &owner.read(app).open else {
+                    return;
+                };
+                let now = open.branches.iter().find(|branch| branch.is_current);
+                let now = now.map(|branch| branch.name.clone());
+                seen.borrow_mut().push((open.thread.branch.clone(), now));
+            })
+        });
+        cx.update(|app| owner.update(app, |view, cx| view.checkout("other".into(), cx)));
+        cx.run_until_parked();
+        let other = Some("other".to_owned());
+        let seen = seen.borrow();
+        assert_eq!(seen.last(), Some(&(other.clone(), other.clone())));
+        assert!(
+            seen.iter()
+                .all(|(stored, now)| *stored != other || *now == other),
+            "{seen:?}"
+        );
     }
 }

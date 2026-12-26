@@ -12,6 +12,8 @@ use gpui_kit::{ClickEvent, ElementId};
 const NAME_BYTES: usize = 240;
 /// How many steps of a folded plan show.
 const FOLDED_STEPS: usize = 10;
+/// How tall a folded plan with no steps is: about ten lines.
+const FOLDED_HEIGHT: f32 = 200.;
 
 /// Whether a plan is long enough to start folded.
 fn folds(plan: &str) -> bool {
@@ -135,20 +137,33 @@ impl Workspace {
             state.set_value(name, window, cx);
             state.focus(window, cx);
         });
+        // Why the last try failed: the dialog stays with what was typed.
+        let failed = Rc::new(RefCell::new(None::<String>));
+        // shortcut: a plan is small, so it is written on the UI thread.
         let save = Rc::new({
             let (owner, input) = (cx.entity().downgrade(), input.clone());
-            let workdir = workdir.clone();
+            let (workdir, failed) = (workdir.clone(), failed.clone());
             move |window: &mut Window, cx: &mut App| {
-                let _ = owner.update(cx, |this, cx| {
-                    let path = input.read(cx).value().trim().to_owned();
-                    if path.is_empty() {
-                        this.notice = Some("Enter a workspace path.".into());
-                        cx.notify();
-                        return;
+                let path = input.read(cx).value().trim().to_owned();
+                let saved = if path.is_empty() {
+                    Err("Enter a workspace path.".to_owned())
+                } else {
+                    crate::file_explorer::write_in_root(&workdir, &path, &plan)
+                        .map_err(|error| format!("Could not save plan: {error}"))
+                };
+                match saved {
+                    Ok(path) => {
+                        window.close_dialog(cx);
+                        let _ = owner.update(cx, |this, cx| {
+                            this.notice = Some(format!("Plan saved to workspace: {path}").into());
+                            cx.notify();
+                        });
                     }
-                    window.close_dialog(cx);
-                    this.save_plan(plan.clone(), workdir.clone(), path, cx);
-                });
+                    Err(error) => {
+                        failed.replace(Some(error));
+                        window.refresh();
+                    }
+                }
             }
         });
         let pressed = save.clone();
@@ -161,50 +176,40 @@ impl Workspace {
         })
         .detach();
         let description = format!("Enter a path relative to {}.", workdir.display());
-        crate::dialogs::form(window, cx, move |form, _, _| {
+        crate::dialogs::form(window, cx, move |form, _, cx| {
             let save = save.clone();
-            form.title("Save plan to workspace")
+            let mut form = form
+                .title("Save plan to workspace")
                 .description(description.clone())
                 .width(px(520.))
-                .child(Input::new(&input).id("plan-path"))
-                .footer(
-                    h_flex()
-                        .gap_2()
-                        .child(
-                            Button::new("plan-save-cancel")
-                                .outline()
-                                .label("Cancel")
-                                .on_click(|_, window, cx| window.close_dialog(cx)),
-                        )
-                        .child(
-                            Button::new("plan-save")
-                                .primary()
-                                .label("Save")
-                                .on_click(move |_, window, cx| save(window, cx)),
-                        ),
-                )
-        });
-    }
-
-    fn save_plan(&mut self, plan: String, workdir: PathBuf, path: String, cx: &mut Context<Self>) {
-        cx.spawn(async move |this, cx| {
-            let saved = cx
-                .background_spawn(async move {
-                    crate::file_explorer::write_in_root(&workdir, &path, &plan)
-                })
-                .await;
-            let _ = this.update(cx, |this, cx| {
-                this.notice = Some(
-                    match saved {
-                        Ok(path) => format!("Plan saved to workspace: {path}"),
-                        Err(error) => format!("Could not save plan: {error}"),
-                    }
-                    .into(),
+                .child(Input::new(&input).id("plan-path"));
+            if let Some(error) = failed.borrow().clone() {
+                form = form.child(
+                    div()
+                        .id("plan-save-error")
+                        .test_support()
+                        .text_sm()
+                        .text_color(cx.theme().danger)
+                        .child(error),
                 );
-                cx.notify();
-            });
-        })
-        .detach();
+            }
+            form.footer(
+                h_flex()
+                    .gap_2()
+                    .child(
+                        Button::new("plan-save-cancel")
+                            .outline()
+                            .label("Cancel")
+                            .on_click(|_, window, cx| window.close_dialog(cx)),
+                    )
+                    .child(
+                        Button::new("plan-save")
+                            .primary()
+                            .label("Save")
+                            .on_click(move |_, window, cx| save(window, cx)),
+                    ),
+            )
+        });
     }
 
     /// The row of the agent's plan in the transcript: its steps, what to do with
@@ -239,7 +244,7 @@ impl Workspace {
                     .collect()
             })
             .unwrap_or_default();
-        let can_fold = folds(&item.text) && entries.len() > FOLDED_STEPS;
+        let can_fold = folds(&item.text) && (entries.is_empty() || entries.len() > FOLDED_STEPS);
         // Find counts and marks every step, so none is folded away while it is open.
         let finding = (self.thread_find.as_ref()).is_some_and(|find| find.thread == open.thread.id);
         let shown = if can_fold && !expanded && !finding {
@@ -253,6 +258,9 @@ impl Workspace {
             div()
                 .id("plan-text")
                 .test_support()
+                .when(can_fold && !expanded && !finding, |text| {
+                    text.max_h(px(FOLDED_HEIGHT)).overflow_hidden()
+                })
                 .text_sm()
                 .text_color(palette.text_secondary)
                 .child(self.found_text(item, &item.text, 0, &mut 0, cx))
@@ -350,7 +358,7 @@ mod tests {
                     run_ordinal: 1,
                     session_id: None,
                     kind: ItemKind::ProposedPlan,
-                    text: "Add a form".into(),
+                    text: "Add a form\n".repeat(30),
                     detail: None,
                     status: perihelion_core::ItemStatus::Completed,
                     run_status: None,
@@ -361,7 +369,44 @@ mod tests {
             })
         });
         frame(&|_, _| {});
-        frame(&|window, _| assert!(window.try_find("plan-text").is_some()));
+        frame(&|window, _| {
+            assert!(window.try_find("plan-text").is_some());
+            assert!(window.try_find("plan-fold").is_some(), "a long plan folds");
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_save_that_fails_keeps_the_dialog_and_what_was_typed(cx: &mut TestAppContext) {
+        let (owner, window, ids, dirs) = window_with_chats(cx, &["One"]);
+        let folder = dirs[1].path().to_path_buf();
+        let mut frame = |act: &dyn Fn(&mut gpui_kit::Window, &mut App)| {
+            cx.update_window(window, |_, window, app| {
+                act(window, app);
+                window.render_frame(app);
+            })
+            .unwrap();
+            cx.run_until_parked();
+        };
+        frame(&|window, app| owner.update(app, |view, cx| view.open_thread(&ids[0], window, cx)));
+        frame(&|window, app| {
+            owner.update(app, |view, cx| {
+                view.open_save_plan("# Plan".into(), folder.clone(), window, cx)
+            })
+        });
+        frame(&|_, _| {});
+        // The path is selected whole, so typing takes its place.
+        frame(&|window, app| window.press("secondary-a", app));
+        frame(&|window, app| window.input("../out.md", app));
+        frame(&|window, app| window.click("plan-save", app));
+        frame(&|window, _| assert!(window.try_find("plan-save-error").is_some()));
+        frame(&|window, app| window.press("secondary-a", app));
+        frame(&|window, app| window.input("in.md", app));
+        frame(&|window, app| window.click("plan-save", app));
+        frame(&|window, _| assert!(window.try_find("plan-save").is_none()));
+        assert_eq!(
+            std::fs::read_to_string(dirs[1].path().join("in.md")).unwrap(),
+            "# Plan"
+        );
     }
 
     #[test]

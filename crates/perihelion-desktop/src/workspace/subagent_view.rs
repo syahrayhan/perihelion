@@ -24,6 +24,13 @@ impl OpenThread {
             })
     }
 
+    /// Marks `name` as what is checked out, until git is asked again.
+    pub(super) fn mark_current(&mut self, name: &str) {
+        for branch in &mut self.branches {
+            branch.is_current = !branch.is_remote && branch.name == name;
+        }
+    }
+
     /// The branch of [`Self::worktree`], or of the chat itself. A chat in the
     /// project's own checkout shows what is checked out there, as in T3 Code.
     pub(super) fn branch(&self) -> Option<&str> {
