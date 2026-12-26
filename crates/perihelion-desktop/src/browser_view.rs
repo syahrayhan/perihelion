@@ -183,7 +183,8 @@ enum Phase {
 /// Something the page reported from a Wry callback.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 enum PageMessage {
-    Started,
+    /// With the address that now fills the page.
+    Started(String),
     Finished(String),
     Error(String),
     Title(String),
@@ -603,9 +604,30 @@ impl BrowserView {
         let _ = cx;
     }
 
+    /// The page is at `url` now, wherever that came from.
+    fn came_to(&mut self, url: String, cx: &mut Context<Self>) {
+        if url.is_empty()
+            || url == "about:blank"
+            || (self.url.as_deref())
+                .is_some_and(|current| perihelion_engine::same_page(current, &url))
+        {
+            return;
+        }
+        #[cfg(target_os = "macos")]
+        {
+            self.requested = Some(url.clone());
+        }
+        self.url = Some(url.clone());
+        self.pending_address = Some(url.clone());
+        cx.emit(BrowserEvent::Navigated(url));
+    }
+
     fn on_message(&mut self, message: PageMessage, cx: &mut Context<Self>) {
         match message {
-            PageMessage::Started => {
+            PageMessage::Started(url) => {
+                // At once, not when it has loaded: a page that never finishes must
+                // not stand under the address of one that failed.
+                self.came_to(url, cx);
                 self.reset_element_pick(cx);
                 self.pause_visual_review();
                 #[cfg(target_os = "macos")]
@@ -653,21 +675,7 @@ impl BrowserView {
                 self.find_in_page("start", cx);
                 #[cfg(target_os = "macos")]
                 self.recording_page_loaded(cx);
-                if !url.is_empty()
-                    && url != "about:blank"
-                    && !self
-                        .url
-                        .as_deref()
-                        .is_some_and(|current| perihelion_engine::same_page(current, &url))
-                {
-                    #[cfg(target_os = "macos")]
-                    {
-                        self.requested = Some(url.clone());
-                    }
-                    self.url = Some(url.clone());
-                    self.pending_address = Some(url.clone());
-                    cx.emit(BrowserEvent::Navigated(url));
-                }
+                self.came_to(url, cx);
             }
             PageMessage::Title(title) => {
                 // The page's own address: a title can come before the load is reported.
@@ -718,6 +726,14 @@ impl BrowserView {
                 self.ask_to_leave(url, cx);
             }
             PageMessage::OpenHere(url) => {
+                // The address shows once its page is there: one that never answers must
+                // not stand over what the page that asked still shows.
+                #[cfg(target_os = "macos")]
+                if let Some(page) = &self.page {
+                    page.update(cx, |page, _| page.load_url(&url));
+                    self.loading = true;
+                    return cx.notify();
+                }
                 // The page asked, not the user: a "no" still stands.
                 let declined = self.declined;
                 self.navigate(url.clone(), cx);
@@ -782,7 +798,7 @@ impl BrowserView {
             })
             .with_on_page_load_handler(move |event, url| {
                 let message = match event {
-                    wry::PageLoadEvent::Started => PageMessage::Started,
+                    wry::PageLoadEvent::Started => PageMessage::Started(url),
                     wry::PageLoadEvent::Finished => PageMessage::Finished(url),
                 };
                 let _ = loads.try_send(message);

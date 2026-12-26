@@ -58,7 +58,7 @@ impl BrowserView {
     /// What a page does on its own: loads itself again, then asks for a new window.
     #[cfg(all(test, target_os = "macos"))]
     pub(crate) fn page_moved_itself(&mut self, cx: &mut Context<Self>) {
-        self.on_message(super::PageMessage::Started, cx);
+        self.on_message(super::PageMessage::Started(String::new()), cx);
         let elsewhere = "https://c.invalid/".to_owned();
         self.on_message(super::PageMessage::OpenHere(elsewhere), cx);
     }
@@ -208,6 +208,18 @@ mod tests {
                 assert!(view.failure().unwrap().contains("ERR_NAME_NOT_RESOLVED"));
                 // WebKit's slash does not move the pane off the address asked for.
                 assert_eq!(view.url(), Some("https://nothing.invalid"));
+                // The page behind it moves on and never finishes: its own address shows.
+                view.on_message(PageMessage::Started("https://a.invalid/evil".into()), cx);
+                assert!(view.failure().is_none());
+                assert_eq!(view.url(), Some("https://a.invalid/evil"));
+                view.navigate("https://nothing.invalid".into(), cx);
+                let failure = perihelion_engine::page_failure(
+                    "https://nothing.invalid/",
+                    "NSURLErrorDomain",
+                    -1003,
+                    "",
+                );
+                view.on_message(PageMessage::Failed(failure.unwrap()), cx);
             });
             window.render_frame(app);
             window.click("browser-failure-details", app);

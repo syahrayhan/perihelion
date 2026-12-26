@@ -294,7 +294,7 @@ impl Workspace {
         }
         let view = view.clone();
         if let Some(target) = self.browser_target(cx)
-            && view.read(cx).url() != Some(target.as_str())
+            && !(view.read(cx).url()).is_some_and(|url| perihelion_engine::same_page(url, &target))
         {
             view.update(cx, |view, cx| view.navigate(target, cx));
         }

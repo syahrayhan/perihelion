@@ -156,7 +156,8 @@ impl BrowserView {
         }
         self.page_error = None;
         self.failure = None;
-        self.loading = false;
+        // An agent that waits for its page goes on waiting for the new one.
+        self.loading = self.agent.is_some() && self.url.is_some();
         self.errors.clear();
         cx.notify();
     }
