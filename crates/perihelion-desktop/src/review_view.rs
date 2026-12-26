@@ -2060,6 +2060,13 @@ mod tests {
             assert_eq!(view.facts.commits.len(), 1);
             view.facts.commits[0].clone()
         });
+        let added = std::process::Command::new("git")
+            .args(["remote", "add", "origin", "https://github.com/o/r.git"])
+            .current_dir(repo.path())
+            .status()
+            .unwrap();
+        assert!(added.success());
+        let id = commit.id.clone();
         view.update(cx, |view, cx| {
             view.set_scope(
                 DiffScope::Commit {
@@ -2074,6 +2081,8 @@ mod tests {
             let paths: Vec<_> = view.changes.iter().map(|c| c.path.as_str()).collect();
             assert_eq!(paths, ["a.txt", "b.txt"]);
             assert_eq!(view.shown.scope.label(), "add files");
+            let page = format!("https://github.com/o/r/commit/{id}");
+            assert_eq!(view.shown.commit_url, Some(page));
         });
     }
 

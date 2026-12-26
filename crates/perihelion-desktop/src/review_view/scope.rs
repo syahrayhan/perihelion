@@ -118,6 +118,8 @@ pub(super) struct Shown {
     /// What the branch is measured against; `None` is `HEAD`.
     pub(super) base: Option<String>,
     pub(super) turn: Option<u32>,
+    /// The page of the shown commit on its host.
+    pub(super) commit_url: Option<String>,
 }
 
 impl Shown {
@@ -130,6 +132,7 @@ impl Shown {
             },
             scope,
             turn: None,
+            commit_url: None,
         }
     }
 
@@ -233,9 +236,16 @@ pub(super) fn read_scope(
             .sort_by(|a, b| tree_order(a.path().as_ref(), b.path().as_ref()));
         parsed
     });
+    let commit_url = match &scope {
+        DiffScope::Commit { id, .. } => {
+            perihelion_git::origin_repo(&root).map(|repo| perihelion_git::commit_url(&repo, id))
+        }
+        _ => None,
+    };
     Ok(ScopeChanges {
         root,
         shown: Shown {
+            commit_url,
             turn: turn.map(|turn| turn.number),
             scope,
             base,
@@ -323,6 +333,7 @@ pub(super) fn read_all(
             scope: scope.clone(),
             base: None,
             turn: number,
+            commit_url: None,
         },
         changes,
         patch,
