@@ -414,7 +414,7 @@ impl ReviewView {
                         let Some(url) = commit_url else {
                             return text.child(sha).into_any_element();
                         };
-                        Button::new("review-commit")
+                        Button::new("review-commit-link")
                             .ghost()
                             .xsmall()
                             .accessibility_label(format!("Open commit {sha}"))
