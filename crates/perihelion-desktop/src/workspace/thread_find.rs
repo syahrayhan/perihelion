@@ -1278,6 +1278,8 @@ mod tests {
         cx.update(|app| app.set_reduce_motion(true));
         cx.update(|app| {
             owner.update(app, |ws, cx| {
+                // Read in full: a long prompt is folded until it is opened.
+                ws.unfolded.insert(message.id.clone());
                 let open = ws.open.as_mut().unwrap();
                 open.items.push(message);
                 open.transcript.changed(0);

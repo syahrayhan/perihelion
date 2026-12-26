@@ -16,6 +16,8 @@ const CHAR_W: f32 = 6.;
 /// Whether `text` is taller than the folded height in a bubble `width` wide.
 /// Counted rather than measured: a height that is only known after a first
 /// layout would move the list while it scrolls.
+/// shortcut: by character count, so a paragraph near the fold can be judged
+/// wrong in a very narrow chat; measure the text if that shows.
 fn is_long(text: &str, width: Pixels) -> bool {
     let per_line = ((f32::from(width) / CHAR_W) as usize).max(40);
     let mut lines = 0;
@@ -26,6 +28,16 @@ fn is_long(text: &str, width: Pixels) -> bool {
 }
 
 impl Workspace {
+    /// Whether the sent words `text` are long enough to fold in this window.
+    fn folds(&self, text: &str) -> bool {
+        let chat = self.chat_width.get();
+        let mut width = self.chat_max_width();
+        if chat > px(0.) {
+            width = width.min(chat);
+        }
+        is_long(text, width * 0.8)
+    }
+
     /// `body`, the words of the sent message `item`, folded when they are long.
     pub(super) fn folding(
         &self,
@@ -34,12 +46,7 @@ impl Workspace {
         body: AnyElement,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let chat = self.chat_width.get();
-        let mut width = self.chat_max_width();
-        if chat > px(0.) {
-            width = width.min(chat);
-        }
-        if !is_long(text, width * 0.8) {
+        if !self.folds(text) {
             return body;
         }
         let folded = !self.unfolded.contains(&item.id);
@@ -96,7 +103,13 @@ impl Workspace {
 
     /// Shows all of the sent message `id`, as Find and a jump into it do.
     pub(super) fn unfold_message(&mut self, id: &ItemId) {
-        if self.unfolded.insert(id.clone()) {
+        // Remeasuring a row that does not fold would only move the list.
+        let folds = self.open.as_ref().is_some_and(|open| {
+            open.items.iter().any(|item| {
+                item.id == *id && item.kind == ItemKind::UserMessage && self.folds(&item.text)
+            })
+        });
+        if folds && self.unfolded.insert(id.clone()) {
             self.remeasure(id);
         }
     }
@@ -161,6 +174,20 @@ mod tests {
                     source,
                 };
                 view.smooth_scroll_to(target, w, cx);
+            });
+            w.render_frame(app);
+            assert!(w.find(body.clone()).bounds().size.height > folded);
+            // Find opens it too.
+            owner.update(app, |view, cx| {
+                view.unfolded.remove(&id);
+                view.remeasure(&id);
+                cx.notify();
+            });
+            w.render_frame(app);
+            assert_eq!(w.find(body.clone()).bounds().size.height, folded);
+            owner.update(app, |view, cx| {
+                view.open_thread_find(w, cx);
+                view.find_typed("line", w, cx);
             });
             w.render_frame(app);
             assert!(w.find(body).bounds().size.height > folded);
