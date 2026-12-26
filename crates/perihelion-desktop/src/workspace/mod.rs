@@ -50,7 +50,6 @@ use perihelion_engine::{
 };
 use perihelion_git::{BranchInfo, FileChange, PullRequestInfo};
 
-use crate::browser_view::BrowserView;
 use crate::command_palette::{CommandPaletteView, PaletteContext, PaletteEvent, SearchMode};
 use crate::device_view::{DeviceEvent, DeviceView};
 use crate::file_explorer::{FileExplorerEvent, FileExplorerView};
@@ -516,15 +515,16 @@ pub struct Workspace {
     skill_card: Option<skill_card::SkillCard>,
     visuals: visuals::Visuals,
     /// The browser pane beside the chat, created when first opened.
-    browser: Option<(Entity<BrowserView>, Subscription)>,
+    browsers: user_browsers::UserBrowsers,
     right: right_panel::RightPanel,
     /// Widths of the sidebar, the chat and the right panel.
     columns: Entity<ResizableState>,
     /// Heights of the chat and the terminal under it.
     rows: Entity<ResizableState>,
+    terminal_heights: terminal_area::TerminalHeights,
     /// Pages the user chose in the browser pane, per working directory; a
     /// directory without one shows its own app.
-    browser_urls: HashMap<PathBuf, String>,
+    browser_urls: HashMap<(ThreadId, PathBuf), String>,
     /// Dev server addresses the Run tab printed, per working directory.
     browser_run_urls: HashMap<PathBuf, String>,
     /// Directories whose Run was just started: the pane opens once the
@@ -880,6 +880,7 @@ mod conflicts;
 mod cross_review;
 mod delivery_marker;
 pub(crate) mod details_rows;
+mod device_names;
 mod devices;
 mod snapshot_card;
 pub use devices::stop_devices_on_quit;
@@ -1024,7 +1025,12 @@ mod storage_cleanup;
 mod subagent_view;
 mod subagents_panel;
 mod suggestions;
+mod tab_audio;
+mod tab_profiles;
+mod tab_selection;
+mod tab_state;
 mod table_copy;
+mod terminal_area;
 mod terminal_context;
 mod terminal_groups;
 mod terminal_panes;
@@ -1045,6 +1051,7 @@ mod unsaved_tests;
 mod update_button;
 mod usage_overview;
 mod usage_page;
+mod user_browsers;
 pub(crate) use usage_page::{
     CONTEXT as USAGE_CONTEXT, PastDay, PastMonth, PastQuarter, PastWeek, ShowCost, ShowLimits,
     ShowTokens,
@@ -1331,6 +1338,7 @@ impl Workspace {
         }
         let sidebar = sidebar_edge::SavedSidebar::load(&engine);
         let collapsed_projects = Self::load_collapsed(&engine);
+        let terminal_heights = terminal_area::TerminalHeights::load(&engine);
         let mut this = Self {
             engine,
             data_dir,
@@ -1383,10 +1391,15 @@ impl Workspace {
             key_chips: Default::default(),
             skill_card: None,
             visuals: Default::default(),
-            browser: None,
+            browsers: Default::default(),
             right: right_panel::RightPanel::new(cx),
             columns: sidebar.columns(cx),
-            rows: cx.new(|_| ResizableState::default()),
+            rows: {
+                let rows = cx.new(|_| ResizableState::default());
+                Self::watch_terminal_height(&rows, cx);
+                rows
+            },
+            terminal_heights,
             browser_urls: HashMap::new(),
             browser_run_urls: HashMap::new(),
             browser_open_on_url: HashSet::new(),
@@ -1731,6 +1744,14 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self
+            .right
+            .renaming
+            .as_ref()
+            .is_some_and(|renaming| renaming.thread != *thread_id)
+        {
+            self.finish_rename(true, window, cx);
+        }
         self.unseen.remove(thread_id);
         self.recent.visit(thread_id);
         // A chat is never shown in both halves of the split.

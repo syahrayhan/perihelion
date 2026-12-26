@@ -100,7 +100,7 @@ impl Workspace {
     }
 
     /// The chat of the tab `slot`, if it is one of the open chat's.
-    fn tab_thread(&self, slot: u32) -> Option<&ThreadId> {
+    pub(super) fn tab_thread(&self, slot: u32) -> Option<&ThreadId> {
         let open = self.open.as_ref()?;
         self.right.tabs.get(&open.thread.id)?.threads.get(&slot)
     }

@@ -5,6 +5,7 @@ use std::rc::Rc;
 use gpui_kit::component::{WindowExt as _, h_flex};
 
 use super::*;
+use crate::browser_view::BrowserView;
 use crate::motion::Button;
 
 /// Asks a yes-or-no question a page raised. Enter and Escape say no, so that typing into the
@@ -77,6 +78,7 @@ impl Workspace {
     /// T3 Code's question before a page opens another app.
     pub(super) fn ask_to_open_external(
         &mut self,
+        view: &Entity<BrowserView>,
         url: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -84,7 +86,7 @@ impl Workspace {
         let Some(scheme) = perihelion_engine::external_scheme(url) else {
             return;
         };
-        let view = self.browser.as_ref().map(|(view, _)| view.downgrade());
+        let view = view.downgrade();
         let url = url.to_owned();
         ask(
             window,
@@ -98,7 +100,7 @@ impl Workspace {
             move |yes, _, cx| {
                 if yes {
                     cx.open_url(&url);
-                } else if let Some(view) = &view {
+                } else {
                     let _ = view.update(cx, |view, _| view.told_no());
                 }
             },
@@ -109,6 +111,7 @@ impl Workspace {
     #[cfg(target_os = "macos")]
     pub(super) fn ask_about_certificate(
         &mut self,
+        view: &Entity<BrowserView>,
         asked: &crate::browser_view::trust::CertificateAsk,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -127,7 +130,7 @@ impl Workspace {
             ),
         ];
         let owner = cx.weak_entity();
-        let view = self.browser.as_ref().map(|(view, _)| view.downgrade());
+        let (view, asking) = (view.downgrade(), view.downgrade());
         let asked = asked.clone();
         ask(
             window,
@@ -137,8 +140,12 @@ impl Workspace {
             "Trust and Remember",
             move |yes, _, cx| {
                 if yes {
-                    let _ = owner.update(cx, |this, cx| this.trust_certificate(&asked, cx));
-                } else if let Some(view) = &view {
+                    let _ = owner.update(cx, |this, cx| {
+                        if let Some(view) = asking.upgrade() {
+                            this.trust_certificate(&view, &asked, cx);
+                        }
+                    });
+                } else {
                     let _ = view.update(cx, |view, _| view.told_no());
                 }
             },
@@ -148,14 +155,11 @@ impl Workspace {
     #[cfg(target_os = "macos")]
     fn trust_certificate(
         &mut self,
+        view: &Entity<BrowserView>,
         asked: &crate::browser_view::trust::CertificateAsk,
         cx: &mut Context<Self>,
     ) {
         use crate::browser_view::trust;
-        let Some((view, _)) = &self.browser else {
-            return;
-        };
-        let view = view.clone();
         // The page moved on while the question stood: nobody waits for this approval.
         if !view.read(cx).waits_for(asked) {
             return;
@@ -199,7 +203,7 @@ mod tests {
             .update_window(window, |_, window, app| {
                 owner.update(app, |this, cx| {
                     this.show_browser(window, cx);
-                    this.browser.as_ref().unwrap().0.clone()
+                    this.browser_view(0).unwrap()
                 })
             })
             .unwrap();
@@ -270,7 +274,7 @@ mod tests {
             .update_window(window, |_, window, app| {
                 owner.update(app, |this, cx| {
                     this.open_in_app_browser(url, window, cx);
-                    this.browser.as_ref().unwrap().0.clone()
+                    this.browser_view(0).unwrap()
                 })
             })
             .unwrap();
@@ -346,7 +350,7 @@ mod tests {
             .update_window(window, |_, window, app| {
                 owner.update(app, |this, cx| {
                     this.open_in_app_browser(url, window, cx);
-                    this.browser.as_ref().unwrap().0.clone()
+                    this.browser_view(0).unwrap()
                 })
             })
             .unwrap();

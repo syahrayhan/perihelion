@@ -15,6 +15,8 @@ const MORE: usize = 12;
 pub(super) struct SubagentList {
     of: Option<ThreadId>,
     rows: Vec<Listed>,
+    /// How each native subagent stands, of those listed and those in a tab.
+    pub(super) natives: HashMap<ThreadId, SubagentStatus>,
     /// The chats above this one, the first chat first.
     lineage: Vec<(ThreadId, SharedString)>,
     /// How many rows past [`FIRST`] were asked for.
@@ -101,7 +103,15 @@ impl Workspace {
         let id = open.thread.id.clone();
         let store = self.engine.store();
         let mut rows = Vec::new();
+        let mut natives = HashMap::new();
+        let tabs = self.right.tabs.get(&id);
+        for tab in tabs.into_iter().flat_map(|tabs| tabs.threads.values()) {
+            if let Ok(Some(native)) = store.subagent(tab) {
+                natives.insert(tab.clone(), native.status);
+            }
+        }
         for native in self.engine.subagents_of(&id).unwrap_or_default() {
+            natives.insert(native.thread_id.clone(), native.status);
             let Ok(Some(thread)) = store.get_thread(&native.thread_id) else {
                 continue;
             };
@@ -163,9 +173,18 @@ impl Workspace {
         self.subagent_list = SubagentList {
             of: Some(id),
             rows,
+            natives,
             lineage,
             more,
         };
+    }
+
+    /// The ids of the rows, while they are the open chat's.
+    pub(super) fn listed_subagents(&self) -> impl Iterator<Item = &ThreadId> {
+        let current = self.open.as_ref().map(|open| &open.thread.id);
+        let list = Some(&self.subagent_list).filter(|list| list.of.as_ref() == current);
+        list.into_iter()
+            .flat_map(|list| list.rows.iter().map(|row| &row.id))
     }
 
     pub(super) fn render_subagents_panel(&self, cx: &mut Context<Self>) -> AnyElement {
