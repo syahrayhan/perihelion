@@ -662,19 +662,17 @@ impl Story {
             }
         }
         let size = (width * 0.042).clamp(px(28.), px(56.));
-        v_flex()
-            .id("wrapped-slide")
-            .test_support()
-            .flex_1()
-            .min_h_0()
+        // Centred by margins of its own: a slide taller than the window scrolls from its top.
+        let words = v_flex()
+            .my_auto()
+            .flex_none()
             .w_full()
-            .max_w(px(920.))
-            .overflow_y_scroll()
-            .justify_center()
             .gap_5()
             .px_8()
             .child(
                 div()
+                    .id("wrapped-title")
+                    .test_support()
                     .w_full()
                     .text_size(size)
                     .line_height(relative(1.15))
@@ -706,7 +704,16 @@ impl Story {
                     .text_sm()
                     .text_color(cx.theme().muted_foreground)
                     .child(note)
-            }))
+            }));
+        v_flex()
+            .id("wrapped-slide")
+            .test_support()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .max_w(px(920.))
+            .overflow_y_scroll()
+            .child(words)
             .into_any_element()
     }
 

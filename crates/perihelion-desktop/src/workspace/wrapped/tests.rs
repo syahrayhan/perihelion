@@ -219,3 +219,22 @@ fn reduced_motion_waits_and_a_thin_year_does_not_start(cx: &mut TestAppContext) 
     });
     assert!(!has(cx, window, "wrapped-start"));
 }
+
+#[gpui_kit::test]
+fn a_slide_too_tall_for_the_window_starts_at_its_first_words(cx: &mut TestAppContext) {
+    let (workspace, window, _dirs) = year(cx, 25);
+    open(cx, &workspace, window);
+    click(cx, window, "wrapped-start");
+    cx.simulate_window_resize(window, size(px(1200.), px(260.)));
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, app| {
+        window.render_frame(app);
+        let slide = window.find("wrapped-slide").bounds();
+        let title = window.find("wrapped-title").bounds();
+        assert!(
+            title.top() >= slide.top(),
+            "{title:?} starts above {slide:?}"
+        );
+    })
+    .unwrap();
+}
