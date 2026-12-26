@@ -46,7 +46,12 @@ pub(super) struct FollowUpQueue {
     next_id: u64,
     /// Threads whose queue waits for the user (after a plain Stop).
     paused: HashSet<ThreadId>,
+    /// Threads whose long queue shows every row.
+    unfolded: HashSet<ThreadId>,
 }
+
+/// A longer queue shows its first two follow-ups and a button for the rest, as in T3 Code.
+const QUEUE_VISIBLE_ROWS: usize = 3;
 
 impl FollowUpQueue {
     /// Adds `text` at the end of `thread_id`'s queue and returns its id.
@@ -164,6 +169,20 @@ impl FollowUpQueue {
         }
     }
 
+    /// Swaps `id` with the follow-up after it in the same thread.
+    pub fn move_down(&mut self, id: u64) {
+        let Some(ix) = self.items.iter().position(|q| q.id == id) else {
+            return;
+        };
+        let thread = self.items[ix].thread_id.clone();
+        if let Some(next) = self.items[ix + 1..]
+            .iter()
+            .position(|q| q.thread_id == thread)
+        {
+            self.items.swap(ix, ix + 1 + next);
+        }
+    }
+
     /// Moves `id` to the front of its thread's queue.
     pub fn move_to_front(&mut self, id: u64) {
         if let Some(item) = self.remove(id) {
@@ -175,6 +194,7 @@ impl FollowUpQueue {
     pub fn forget(&mut self, gone: impl Fn(&ThreadId) -> bool) {
         self.items.retain(|item| !gone(&item.thread_id));
         self.paused.retain(|id| !gone(id));
+        self.unfolded.retain(|id| !gone(id));
     }
 
     pub fn pause(&mut self, thread_id: ThreadId) {
@@ -340,12 +360,23 @@ impl Workspace {
                         cx.notify();
                     })),
             );
+        let collapsible = count > QUEUE_VISIBLE_ROWS;
+        let show_all = self.queue.unfolded.contains(thread_id);
+        let visible = if collapsible && !show_all {
+            QUEUE_VISIBLE_ROWS - 1
+        } else {
+            count
+        };
         let rows = self
             .queue
             .for_thread(thread_id)
+            .take(visible)
             .enumerate()
             .map(|(ix, item)| {
                 let id = item.id;
+                // Moved below the fold, the row would be gone: show every row.
+                let folds_away = collapsible && !show_all && ix + 1 == visible;
+                let thread = thread_id.clone();
                 h_flex()
                     .id(("queued", id as usize))
                     .gap_1()
@@ -380,16 +411,33 @@ impl Workspace {
                                 this.steer_queued(id, window, cx)
                             })),
                     )
-                    .when(ix > 0, |this| {
+                    .when(count > 1, |this| {
                         this.child(
                             Button::new(("queued-up", id as usize))
                                 .ghost()
                                 .xsmall()
                                 .icon(IconName::ChevronUp)
                                 .accessibility_label("Move up")
-                                .tooltip("Send this one earlier")
+                                .tooltip("Move up")
+                                .disabled(ix == 0)
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.queue.move_up(id);
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            Button::new(("queued-down", id as usize))
+                                .ghost()
+                                .xsmall()
+                                .icon(IconName::ChevronDown)
+                                .accessibility_label("Move down")
+                                .tooltip("Move down")
+                                .disabled(ix + 1 == count)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.queue.move_down(id);
+                                    if folds_away {
+                                        this.queue.unfolded.insert(thread.clone());
+                                    }
                                     cx.notify();
                                 })),
                         )
@@ -428,6 +476,27 @@ impl Workspace {
                 .bg(palette.inset)
                 .child(header)
                 .children(rows)
+                .when(collapsible, |this| {
+                    let thread = thread_id.clone();
+                    this.child(
+                        h_flex().justify_end().child(
+                            Button::new("queue-show-all")
+                                .ghost()
+                                .xsmall()
+                                .label(if show_all {
+                                    "Show fewer".to_string()
+                                } else {
+                                    format!("Show all {count} queued")
+                                })
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if !this.queue.unfolded.remove(&thread) {
+                                        this.queue.unfolded.insert(thread.clone());
+                                    }
+                                    cx.notify();
+                                })),
+                        ),
+                    )
+                })
                 .into_any_element(),
         )
     }
@@ -482,6 +551,41 @@ mod tests {
         queue.move_up(three);
         assert_eq!(queue.for_thread(&a).next().unwrap().id, three);
         assert_eq!(queue.len_for(&b), 1);
+        // Down steps over another chat's follow-up, and the last stays last.
+        queue.move_down(three);
+        let order: Vec<_> = queue.for_thread(&a).map(|q| q.id).collect();
+        assert_eq!(order, vec![two, three, one]);
+        queue.move_down(one);
+        assert_eq!(queue.for_thread(&a).last().unwrap().id, one);
+    }
+
+    #[gpui_kit::test]
+    fn a_queue_past_three_folds_behind_show_all(cx: &mut gpui_kit::TestAppContext) {
+        use super::super::shortcuts::tests::memory_window;
+        use gpui_kit::test::TestWindowExt as _;
+        let (owner, window, ids, _dirs) = memory_window(cx, &["One"]);
+        cx.update_window(window, |_, w, app| {
+            let queued = owner.update(app, |view, cx| {
+                view.open_thread(&ids[0], w, cx);
+                view.open.as_mut().unwrap().running = Some("turn".into());
+                ["a", "b", "c", "d"].map(|t| view.queue.push(ids[0].clone(), t.into()))
+            });
+            w.render_frame(app);
+            assert!(w.try_find(("queued-edit", queued[1] as usize)).is_some());
+            assert!(w.try_find(("queued-edit", queued[2] as usize)).is_none());
+            w.click("queue-show-all", app);
+            w.render_frame(app);
+            assert!(w.try_find(("queued-edit", queued[3] as usize)).is_some());
+            // Folded again, moving the last shown row down keeps it on screen.
+            w.click("queue-show-all", app);
+            w.render_frame(app);
+            w.click(("queued-down", queued[1] as usize), app);
+            w.render_frame(app);
+            assert!(w.try_find(("queued-edit", queued[1] as usize)).is_some());
+            let order: Vec<_> = owner.read(app).queue.drafts().map(|(_, d)| &d.text).collect();
+            assert_eq!(order, ["a", "c", "b", "d"]);
+        })
+        .unwrap();
     }
 
     #[test]
