@@ -12,6 +12,7 @@ use gpui_kit::{
     App, Entity, ImageSource, IntoElement, ParentElement as _, RenderImage, StyleRefinement,
     Styled as _, Window, div,
 };
+use perihelion_core::ThreadId;
 use std::sync::{Arc, OnceLock};
 
 const DIAGRAM: &str = "perihelion-inline-diagram";
@@ -25,10 +26,14 @@ pub(crate) fn assistant_markdown(state: &Entity<TextViewState>, cx: &mut App) ->
 
 /// `view` with the look and the limits of a reply.
 pub(super) fn reply_style(view: TextView, cx: &mut App) -> TextView {
+    reply_style_of(view, None, cx)
+}
+
+/// [`reply_style`] for a reply of `chat`, when that is not the open one.
+pub(super) fn reply_style_of(view: TextView, chat: Option<&ThreadId>, cx: &mut App) -> TextView {
     static EXTENSIONS: OnceLock<MarkdownExtensions> = OnceLock::new();
     let extensions = EXTENSIONS.get_or_init(|| {
         fence_preview::extend(callout::extend(math::extend(MarkdownExtensions::default())))
-            .plugin(InertImage)
             .block_parser(parse_diagram)
             .block_renderer(DIAGRAM, |node, _, cx| {
                 node.data::<Arc<mermaid::Scene>>()
@@ -36,7 +41,11 @@ pub(super) fn reply_style(view: TextView, cx: &mut App) -> TextView {
                     .unwrap_or_else(|| div().child(node.as_text().to_owned()).into_any_element())
             })
     });
-    let extensions = fence_preview::switched(extensions, cx);
+    let extensions = fence_preview::switched(chat, cx, || {
+        extensions.clone().plugin(InertImage {
+            chat: chat.cloned(),
+        })
+    });
     let rule = cx.theme().border;
     // Tables are rows between hairlines, without a frame or a tinted header.
     let table = StyleRefinement::default()
@@ -133,7 +142,10 @@ pub(super) fn closed_fence(source: &str, wanted: fn(&str) -> bool) -> bool {
 
 /// A navigable Markdown link is different from an image resource. Only
 /// image/image-reference syntax, or links wrapping one, are replaced.
-struct InertImage;
+struct InertImage {
+    /// Whose folder a sound is read from, when not the open chat's.
+    chat: Option<ThreadId>,
+}
 
 impl MarkdownPlugin for InertImage {
     fn name(&self) -> &str {
@@ -146,6 +158,7 @@ impl MarkdownPlugin for InertImage {
         {
             let file = inline_audio::SoundFile {
                 url: image.url.clone(),
+                chat: self.chat.clone(),
             };
             let name = match image.alt.trim() {
                 "" => image.url.rsplit('/').next().unwrap_or(&image.url),

@@ -37,6 +37,13 @@ fn tidy(path: &Path) -> PathBuf {
     out
 }
 
+/// The file `url` names, seen from `root`, and the place in it.
+pub(super) fn file_in(root: &Path, url: &str) -> Option<(PathBuf, Option<(u32, u32)>)> {
+    let link = perihelion_engine::parse_file_link(url)?;
+    let path = tidy(&root.join(perihelion_engine::expand_home(&link.path)));
+    Some((path, link.line.map(|line| (line, link.column))))
+}
+
 impl Workspace {
     /// What chat Markdown calls on a click of a link.
     pub(super) fn link_click(
@@ -57,9 +64,7 @@ impl Workspace {
     // folder, pass the thread's folder if those ever differ in practice.
     pub(super) fn file_of_link(&self, url: &str) -> Option<(PathBuf, Option<(u32, u32)>)> {
         let root = &self.open.as_ref()?.workdir;
-        let link = perihelion_engine::parse_file_link(url)?;
-        let path = tidy(&root.join(perihelion_engine::expand_home(&link.path)));
-        Some((path, link.line.map(|line| (line, link.column))))
+        file_in(root, url)
     }
 
     /// Opens `url` on the file surface when it names a file.

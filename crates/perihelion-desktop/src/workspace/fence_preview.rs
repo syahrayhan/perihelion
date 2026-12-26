@@ -17,6 +17,7 @@ use gpui_kit::{
     App, Global, IntoElement, ParentElement as _, SharedString, Styled as _, Window, base::Root,
     div,
 };
+use perihelion_core::ThreadId;
 use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::ops::Range;
@@ -27,6 +28,8 @@ const FENCE: &str = "perihelion-markdown-fence";
 struct Fence {
     code: String,
     key: u64,
+    /// The chat of the reply, when not the open one.
+    chat: Option<ThreadId>,
 }
 
 /// The Markdown blocks of the replies, each known by `key`. The parser reads
@@ -49,8 +52,8 @@ fn lock(fences: &Mutex<Fences>) -> MutexGuard<'_, Fences> {
 #[derive(Default)]
 struct Switches {
     fences: Arc<Mutex<Fences>>,
-    /// The extensions as of a `generation`.
-    built: Option<(u64, MarkdownExtensions)>,
+    /// The extensions for a chat's replies, as of a `generation`.
+    built: HashMap<Option<ThreadId>, (u64, MarkdownExtensions)>,
 }
 
 impl Global for Switches {}
@@ -66,22 +69,28 @@ pub(super) fn extend(extensions: MarkdownExtensions) -> MarkdownExtensions {
     extensions.block_renderer(FENCE, render)
 }
 
-/// `base` with the blocks that are shown rendered, to be parsed again after one
-/// was switched.
-pub(super) fn switched(base: &MarkdownExtensions, cx: &mut App) -> MarkdownExtensions {
+/// What `base` builds for the replies of `chat`, with the blocks that are shown
+/// rendered; built again after one was switched.
+pub(super) fn switched(
+    chat: Option<&ThreadId>,
+    cx: &mut App,
+    base: impl FnOnce() -> MarkdownExtensions,
+) -> MarkdownExtensions {
     let switches = cx.default_global::<Switches>();
     let generation = lock(&switches.fences).generation;
-    if let Some((built, extensions)) = &switches.built
+    let chat = chat.cloned();
+    if let Some((built, extensions)) = switches.built.get(&chat)
         && *built == generation
     {
         return extensions.clone();
     }
-    let fences = switches.fences.clone();
-    let extensions = base
-        .clone()
-        .block_parser(move |node, cx| parse(&fences, node, cx))
+    let (fences, of) = (switches.fences.clone(), chat.clone());
+    let extensions = base()
+        .block_parser(move |node, cx| parse(&fences, of.as_ref(), node, cx))
         .parser_revision(6 + generation);
-    switches.built = Some((generation, extensions.clone()));
+    switches
+        .built
+        .insert(chat, (generation, extensions.clone()));
     extensions
 }
 
@@ -95,6 +104,7 @@ fn is_markdown(info: &str) -> bool {
 /// any other code.
 fn parse(
     fences: &Mutex<Fences>,
+    chat: Option<&ThreadId>,
     node: &Node,
     cx: &MarkdownParseContext<'_>,
 ) -> Option<MarkdownNode> {
@@ -114,6 +124,7 @@ fn parse(
     let fence = Fence {
         code: code.value.clone(),
         key,
+        chat: chat.cloned(),
     };
     Some(
         MarkdownNode::new(FENCE, fence)
@@ -222,7 +233,7 @@ fn render(node: &MarkdownNode, window: &mut Window, cx: &mut App) -> gpui_kit::A
     };
     let id = SharedString::from(format!("markdown-fence-{}", fence.key));
     let inner = math::shown(without_front_matter(&fence.code), cx).into_owned();
-    let view = inline_media::reply_style(TextView::markdown(id, inner), cx);
+    let view = inline_media::reply_style_of(TextView::markdown(id, inner), fence.chat.as_ref(), cx);
     // Or a selection over the reply would take these words twice.
     let view = link_click(window, cx, view).selectable(false);
     let bar = h_flex()

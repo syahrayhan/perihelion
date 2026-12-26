@@ -315,11 +315,12 @@ fn split_row(
                 .min_w_0()
                 .text_sm()
                 .child(linked(
-                    inline_media::reply_style(
+                    inline_media::reply_style_of(
                         TextView::markdown(
                             id("message"),
                             crate::math::shown(&reply_text::markdown(text, cx), cx).into_owned(),
                         ),
+                        Some(&item.thread_id),
                         cx,
                     ),
                     popped,
