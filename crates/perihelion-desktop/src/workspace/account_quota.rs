@@ -406,6 +406,7 @@ while IFS= read -r more; do exit 1; done"#;
                         native: Some("existing-session".into()),
                         recorder: None,
                         stop_requested: false,
+                        stop_asked: None,
                         pending_prompt: None,
                         picking: None,
                         held_for_plan: false,

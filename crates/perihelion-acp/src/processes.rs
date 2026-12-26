@@ -2,6 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::process::{Command, Stdio};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 /// A process Perihelion started, directly or through one it started.
@@ -88,6 +89,29 @@ pub fn disk_io(pid: u32) -> Option<(u64, u64)> {
             .find_map(|line| line.strip_prefix(name)?.trim().parse().ok())
     };
     Some((field("read_bytes:")?, field("write_bytes:")?))
+}
+
+/// The memory the system charges `pid` for, which macOS counts in the app
+/// that started it.
+#[cfg(target_os = "macos")]
+pub fn footprint(pid: u32) -> Option<u64> {
+    let mut info = std::mem::MaybeUninit::<libc::rusage_info_v2>::zeroed();
+    // SAFETY: the buffer is the size that the V2 flavor writes.
+    let status = unsafe {
+        libc::proc_pid_rusage(
+            pid as libc::c_int,
+            libc::RUSAGE_INFO_V2,
+            info.as_mut_ptr().cast(),
+        )
+    };
+    // SAFETY: zeroed, and every field is a plain number.
+    (status == 0).then(|| unsafe { info.assume_init() }.ri_phys_footprint)
+}
+
+/// The memory the system charges `pid` for; `None` where only `ps` says.
+#[cfg(not(target_os = "macos"))]
+pub fn footprint(_pid: u32) -> Option<u64> {
+    None
 }
 
 /// Runs `ps` and returns its own process number with what it printed.
@@ -205,11 +229,11 @@ const STOP_GRACE: Duration = Duration::from_secs(2);
 /// still.
 const FREEZE_ROUNDS: u32 = 20;
 
-/// Stops one process below this one, and every process below it. The parent is
-/// signalled first, so that it cannot start a child again, and the list is read
-/// until nothing new shows. The start time of each is read again right before
-/// each signal, so a number that now means another process is left alone.
-/// Perihelion's agents share its process group, so a group signal is not an option.
+/// Stops one process below this one, and every process below it. They are held
+/// still first, so that none starts a child or leaves its own behind unseen.
+/// Before a signal the start time of each is read again, so a number that now
+/// means another process is left alone. Perihelion's agents share its process
+/// group, so a group signal is not an option.
 ///
 /// Blocking.
 pub fn stop_process(pid: u32, started: &str) -> Result<(), String> {
@@ -218,129 +242,233 @@ pub fn stop_process(pid: u32, started: &str) -> Result<(), String> {
 
 /// [`stop_process`] for a command this process started and has not collected
 /// yet, so that its number is still its own; `grace` is how long it gets.
+/// Without any it is killed unasked.
 pub(crate) fn stop_child(pid: u32, grace: Duration) -> Result<(), String> {
     stop(|p| p.pid == pid, grace)
 }
 
+pub(crate) const ALREADY_ENDED: &str = "That process has already ended.";
+
 fn stop(target: impl Fn(&Process) -> bool, grace: Duration) -> Result<(), String> {
     let all = child_processes()?;
-    let Some(target) = all.into_iter().find(|p| target(p)) else {
-        return Err("That process has already ended.".into());
+    let Some(target) = all.iter().find(|p| target(p)) else {
+        return Err(ALREADY_ENDED.into());
     };
-    let mut tree = vec![target];
-    // Held still first: a process that leaves takes the link to its children
-    // with it, and one that stays may start new ones.
-    let frozen = freeze(&mut tree);
-    for process in &tree {
-        send(process, "-TERM");
-    }
-    for process in &tree {
-        send(process, "-CONT");
-    }
-    frozen?;
-    let deadline = Instant::now() + grace;
-    while Instant::now() < deadline && tree.iter().any(running) {
-        std::thread::sleep(Duration::from_millis(100));
-        // One may start another while it leaves.
-        let known = tree.len();
-        adopt(&mut tree)?;
-        for process in &tree[known..] {
-            send(process, "-TERM");
-        }
-    }
-    if tree.iter().any(running) {
-        // Killed whatever holding it still says.
-        let frozen = freeze(&mut tree);
-        for process in &tree {
-            send(process, "-KILL");
-        }
+    // Whole from the first list: a quit can cut the rest short.
+    let mut tree = vec![target.clone()];
+    adopt(&mut tree, &all);
+    if !grace.is_zero() {
+        let frozen = freeze(&mut tree, Signal::Term);
+        release(&tree, &[Signal::Term, Signal::Continue]);
         frozen?;
-        std::thread::sleep(Duration::from_millis(100));
+        let deadline = Instant::now() + grace;
+        while Instant::now() < deadline && !running(&tree).is_empty() {
+            std::thread::sleep(Duration::from_millis(100));
+            // One may start another while it leaves.
+            let known = tree.len();
+            adopt(&mut tree, &child_processes()?);
+            release(&tree[known..], &[Signal::Term]);
+        }
+        if running(&tree).is_empty() {
+            return Ok(());
+        }
+        adopt(&mut tree, &child_processes()?);
     }
-    if tree.iter().any(running) {
+    // Killed whatever holding it still says.
+    let frozen = freeze(&mut tree, Signal::Kill);
+    release(&tree, &[Signal::Kill]);
+    frozen?;
+    std::thread::sleep(Duration::from_millis(100));
+    if !running(&tree).is_empty() {
         return Err("Some processes below it are still running.".into());
     }
     Ok(())
 }
 
-/// Stops `tree` where it is, parents first, and everything below it.
-fn freeze(tree: &mut Vec<Process>) -> Result<(), String> {
-    for process in tree.iter() {
-        send(process, "-STOP");
+/// Holds `tree` and everything below it still, until [`release`]. A quit
+/// meanwhile gives them `last` instead, and once the app quits nothing is held.
+fn freeze(tree: &mut Vec<Process>, last: Signal) -> Result<(), String> {
+    if holds().quitting {
+        return Ok(());
     }
+    hold(&running(tree), last);
     for _ in 0..FREEZE_ROUNDS {
+        if holds().quitting {
+            return Ok(());
+        }
         let known = tree.len();
-        adopt(tree)?;
+        adopt(tree, &child_processes()?);
         if tree.len() == known {
             return Ok(());
         }
-        for process in &tree[known..] {
-            send(process, "-STOP");
-        }
+        hold(&tree[known..].iter().collect::<Vec<_>>(), last);
     }
     Err("It kept starting new processes.".into())
 }
 
-/// Adds the processes now listed below a member of `tree`. One whose parent
-/// has gone is no longer below Perihelion; its number and start time still name it.
-fn adopt(tree: &mut Vec<Process>) -> Result<(), String> {
-    let all = child_processes()?;
+/// The processes held still at this moment, each with the signal it gets if the
+/// app quits now. One left held when the app is gone would keep its memory and
+/// never run again.
+struct Holds {
+    quitting: bool,
+    held: Vec<(u32, Signal)>,
+}
+
+static HOLDS: Mutex<Holds> = Mutex::new(Holds {
+    quitting: false,
+    held: Vec::new(),
+});
+
+fn holds() -> MutexGuard<'static, Holds> {
+    HOLDS.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Holds `processes` still, all or, once the app quits, none.
+fn hold(processes: &[&Process], last: Signal) {
+    let mut holds = holds();
+    if holds.quitting {
+        return;
+    }
+    for process in processes {
+        signal(process.pid, Signal::Stop);
+        holds.held.push((process.pid, last));
+    }
+}
+
+/// Sends `signals` to each of `tree` and lets go of it. One that is held can't
+/// end by itself, so its number is still its own; the others are asked for first.
+fn release(tree: &[Process], signals: &[Signal]) {
+    let mut others = Vec::new();
+    // A mere `Term` ends no hold; one found then is another stop's.
+    let ends = signals.iter().any(|s| *s != Signal::Term);
+    {
+        let mut holds = holds();
+        for process in tree {
+            let mine = (process.pid, signals[0]);
+            let Some(at) = holds.held.iter().position(|held| ends && *held == mine) else {
+                others.push(process.clone());
+                continue;
+            };
+            holds.held.swap_remove(at);
+            // Another stop may hold it as well: a kill ends that, and it goes on
+            // only when nobody holds it any more.
+            if signals.contains(&Signal::Kill) {
+                holds.held.retain(|(pid, _)| *pid != process.pid);
+            }
+            let kept = holds.held.iter().any(|(pid, _)| *pid == process.pid);
+            for s in signals.iter().filter(|s| !kept || **s != Signal::Continue) {
+                signal(process.pid, *s);
+            }
+        }
+    }
+    for process in running(&others) {
+        signals.iter().for_each(|s| signal(process.pid, *s));
+    }
+}
+
+/// Ends every hold and has later stops do without one, for the moment the app
+/// quits, which can cut a stop short at any point: what a stop was going to ask
+/// to leave is asked, and what it was going to kill is killed. Does not block.
+pub fn end_holds() {
+    let mut holds = holds();
+    holds.quitting = true;
+    for (pid, last) in holds.held.drain(..) {
+        signal(pid, last);
+        signal(pid, Signal::Continue);
+    }
+}
+
+/// Adds the processes that `all` has below a member of `tree`, parents first.
+/// One whose parent has gone is no longer below Perihelion; its number and start
+/// time still name it.
+fn adopt(tree: &mut Vec<Process>, all: &[Process]) {
+    let same = |a: &Process, b: &Process| a.pid == b.pid && a.started == b.started;
     let mut next = 0;
     while next < tree.len() {
-        if running(&tree[next]) {
+        if all.iter().any(|p| same(p, &tree[next])) {
             let parent = tree[next].pid;
             for child in all.iter().filter(|p| p.parent == parent) {
-                if !tree
-                    .iter()
-                    .any(|p| p.pid == child.pid && p.started == child.started)
-                {
+                if !tree.iter().any(|p| same(p, child)) {
                     tree.push(child.clone());
                 }
             }
         }
         next += 1;
     }
-    Ok(())
 }
 
-fn running(process: &Process) -> bool {
-    started_at(process.pid).as_deref() == Some(process.started.as_str())
-}
-
-/// Signals `process` if its number still means it.
-fn send(process: &Process, name: &str) {
-    if running(process) {
-        signal(process.pid, name);
+/// Those of `tree` that still run. All of them when the system does not say.
+fn running(tree: &[Process]) -> Vec<&Process> {
+    if tree.is_empty() {
+        return Vec::new();
     }
+    let pids: Vec<String> = tree.iter().map(|p| p.pid.to_string()).collect();
+    let Some(started) = start_times(&pids.join(",")) else {
+        return tree.iter().collect();
+    };
+    tree.iter()
+        .filter(|p| started.get(&p.pid) == Some(&p.started))
+        .collect()
 }
 
-/// When the running process `pid` started, as `ps` prints it; `None` once it
-/// has ended. Blocking.
-pub fn started_at(pid: u32) -> Option<String> {
+/// When each of `pids`, separated by commas, started, as `ps` prints it, without
+/// those that have ended. `None` when `ps` can't be asked.
+fn start_times(pids: &str) -> Option<HashMap<u32, String>> {
     let out = Command::new("ps")
-        .args(["-o", "stat=,lstart=", "-p", &pid.to_string()])
+        .args(["-o", "pid=,stat=,lstart=", "-p", pids])
         .env("LC_ALL", "C")
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .output()
         .ok()?;
-    let text = String::from_utf8_lossy(&out.stdout).into_owned();
-    let mut fields = text.split_whitespace();
-    // A zombie has ended; only its parent has not collected it yet.
-    if fields.next()?.starts_with('Z') {
-        return None;
-    }
-    Some(fields.collect::<Vec<_>>().join(" "))
+    // Ended by a signal, it listed nothing or not all.
+    out.status.code()?;
+    let line = |line: &str| {
+        let mut fields = line.split_whitespace();
+        let pid = fields.next()?.parse().ok()?;
+        // A zombie has ended; only its parent has not collected it yet.
+        let ended = fields.next()?.starts_with('Z');
+        (!ended).then(|| (pid, fields.collect::<Vec<_>>().join(" ")))
+    };
+    Some(
+        String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .filter_map(line)
+            .collect(),
+    )
 }
 
-fn signal(pid: u32, signal: &str) {
-    // A failure means it ended in the meantime.
-    let _ = Command::new("kill")
-        .args([signal, &pid.to_string()])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
+/// When the running process `pid` started, as `ps` prints it; `None` once it
+/// has ended. Blocking.
+pub fn started_at(pid: u32) -> Option<String> {
+    start_times(&pid.to_string())?.remove(&pid)
 }
+
+#[derive(Clone, Copy, PartialEq)]
+enum Signal {
+    Term,
+    Stop,
+    Continue,
+    Kill,
+}
+
+#[cfg(unix)]
+fn signal(pid: u32, signal: Signal) {
+    let signal = match signal {
+        Signal::Term => libc::SIGTERM,
+        Signal::Stop => libc::SIGSTOP,
+        Signal::Continue => libc::SIGCONT,
+        Signal::Kill => libc::SIGKILL,
+    };
+    // Zero and below would name a group.
+    if let Some(pid) = libc::pid_t::try_from(pid).ok().filter(|pid| *pid > 0) {
+        // SAFETY: takes two numbers. A failure means it ended in the meantime.
+        unsafe { libc::kill(pid, signal) };
+    }
+}
+
+#[cfg(not(unix))]
+fn signal(_pid: u32, _signal: Signal) {}
 
 #[cfg(all(test, unix))]
 mod tests {
@@ -421,6 +549,95 @@ mod tests {
         assert!(!child.wait().expect("ended").success());
     }
 
+    /// A shell that runs `script` with `$0` as `file`, and it with the two
+    /// processes below it.
+    fn shell(script: &str, file: &std::path::Path) -> (std::process::Child, Vec<Process>) {
+        let mut child = Command::new("sh")
+            .args(["-c", script])
+            .arg(file)
+            .spawn()
+            .expect("sh");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < deadline {
+            let all = child_processes().expect("list");
+            let mut tree: Vec<_> = all
+                .iter()
+                .filter(|p| p.pid == child.id())
+                .cloned()
+                .collect();
+            adopt(&mut tree, &all);
+            if tree.len() == 3 && tree[1..].iter().all(|p| p.name == "sleep") {
+                return (child, tree);
+            }
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+        panic!("the shell starts its sleeps");
+    }
+
+    /// Quitting is for good, so this runs in a process of its own.
+    #[test]
+    #[ignore = "started by `a_quit_ends_what_is_held_still_and_later_stops_whole`"]
+    fn quits_in_the_middle() {
+        const UNDOES: &str = "trap 'echo > \"$0\"; exit' TERM; sleep 30 & sleep 30 & wait";
+        const IGNORES: &str = "trap '' TERM; sleep 30 & sleep 30 & wait";
+        let dir = tempfile::tempdir().expect("folder");
+        let ended = |mut child: std::process::Child, tree: &[Process]| {
+            child.wait().expect("ended");
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !running(tree).is_empty() {
+                assert!(Instant::now() < deadline, "{:?} live on", running(tree));
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+        // Held still when the app quits: one may undo its work, one is killed.
+        let undone = dir.path().join("held");
+        let (asked, mut asked_tree) = shell(UNDOES, &undone);
+        let (killed, mut killed_tree) = shell(IGNORES, dir.path());
+        freeze(&mut asked_tree, Signal::Term).expect("held");
+        freeze(&mut killed_tree, Signal::Kill).expect("held");
+        end_holds();
+        ended(asked, &asked_tree);
+        ended(killed, &killed_tree);
+        assert!(undone.exists());
+        // Stopped only after that.
+        let undone = dir.path().join("later");
+        let (asked, tree) = shell(UNDOES, &undone);
+        stop_child(asked.id(), Duration::from_secs(5)).expect("stopped");
+        ended(asked, &tree);
+        assert!(undone.exists());
+        let (killed, tree) = shell(IGNORES, dir.path());
+        stop_child(killed.id(), Duration::ZERO).expect("stopped");
+        ended(killed, &tree);
+        // One that never stops starting others is asked as well.
+        let undone = dir.path().join("busy");
+        let busy = "trap 'echo > \"$0\"; exit' TERM; sleep 30 & sleep 30 & \
+            while :; do /bin/sleep 0.05; done";
+        let mut asked = Command::new("sh")
+            .args(["-c", busy])
+            .arg(&undone)
+            .spawn()
+            .expect("sh");
+        std::thread::sleep(Duration::from_millis(300));
+        stop_child(asked.id(), Duration::from_secs(5)).expect("stopped");
+        asked.wait().expect("ended");
+        assert!(undone.exists());
+    }
+
+    #[test]
+    fn a_quit_ends_what_is_held_still_and_later_stops_whole() {
+        let run = Command::new(std::env::current_exe().expect("this test"))
+            .args([
+                "processes::tests::quits_in_the_middle",
+                "--exact",
+                "--ignored",
+            ])
+            .output()
+            .expect("run");
+        let said = String::from_utf8_lossy(&run.stdout);
+        assert!(run.status.success() && said.contains("1 passed"), "{said}");
+    }
+
     #[test]
     fn stopping_a_process_ends_those_below_it_too() {
         // One leaves when asked, one has to be killed.
@@ -485,7 +702,7 @@ mod tests {
         std::thread::sleep(Duration::from_millis(300));
         let left = sleeps();
         for pid in &left {
-            signal(pid.parse().expect("a pid"), "-KILL");
+            signal(pid.parse().expect("a pid"), Signal::Kill);
         }
         let _ = child.kill();
         let _ = child.wait();

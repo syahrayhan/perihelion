@@ -11,7 +11,7 @@ use std::io::{BufRead, Write};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use perihelion_core::{ProjectId, ThreadId, TimestampMs, now_ms};
+use perihelion_core::{ProjectId, RunId, ThreadId, TimestampMs, now_ms};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -83,6 +83,12 @@ pub enum OutsideStep {
     },
     /// Allowed: the window stops this chat's turn.
     Stop(ThreadId),
+    /// Allowed: the window kills this chat's agent, unless a turn newer than
+    /// `run` has started.
+    ForceStop {
+        chat: ThreadId,
+        run: RunId,
+    },
 }
 
 type Answer = std::result::Result<Value, String>;
@@ -200,7 +206,10 @@ impl Engine {
         allowed: bool,
     ) -> std::result::Result<OutsideStep, String> {
         let client = self.client_of(token)?;
-        if !matches!(tool, "create_chat" | "send_message" | "stop_chat") {
+        if !matches!(
+            tool,
+            "create_chat" | "send_message" | "stop_chat" | "thread_force_stop"
+        ) {
             return Ok(OutsideStep::Answer(self.outside_read(tool, args)));
         }
         if client.tier == ClientTier::ReadOnly {
@@ -219,7 +228,8 @@ impl Engine {
                 .to_owned()
         };
         let message = text("message");
-        if tool != "stop_chat" {
+        let stops = matches!(tool, "stop_chat" | "thread_force_stop");
+        if !stops {
             if message.is_empty() {
                 return Err("message is required".into());
             }
@@ -293,8 +303,28 @@ impl Engine {
                 self.chat_runtime_mode(&id).label()
             ));
         }
+        // Only the run the client saw: a newer one is left alone.
+        let force = if tool == "thread_force_stop" {
+            if self.task_of_child(&id)?.is_some() {
+                return Err(
+                    "That chat is a delegated task. For a delegate, use task_cancel.".into(),
+                );
+            }
+            let run = text("run_id");
+            if run.is_empty() {
+                return Err("run_id is required; chat_status gives it.".into());
+            }
+            let latest = self
+                .store()
+                .latest_run(&id)
+                .map_err(|error| error.to_string())?
+                .filter(|latest| latest.id.to_string() == run)
+                .ok_or("A new turn started, so nothing was force stopped.")?;
+            Some(latest.id)
+        } else {
+            None
+        };
         if supervised && !allowed {
-            let stop = tool == "stop_chat";
             let with = agent.as_deref().map_or_else(String::new, |agent| {
                 format!(", for the agent {}", quoted(agent))
             });
@@ -304,13 +334,18 @@ impl Engine {
             let chat = format!("{} in {}", quoted(&thread.title), quoted(&project.name));
             return Ok(OutsideStep::Ask {
                 client: client.name,
-                what: if stop {
-                    format!("Stop the chat {chat}.")
-                } else {
-                    format!("Send to {chat}{with}.")
+                what: match tool {
+                    "stop_chat" => format!("Stop the chat {chat}."),
+                    "thread_force_stop" => {
+                        format!("Force stop the chat {chat}, killing its agent's processes.")
+                    }
+                    _ => format!("Send to {chat}{with}."),
                 },
-                message: (!stop).then_some(message),
+                message: (!stops).then_some(message),
             });
+        }
+        if let Some(run) = force {
+            return Ok(OutsideStep::ForceStop { chat: id, run });
         }
         if tool == "stop_chat" {
             return Ok(OutsideStep::Stop(id));
@@ -370,8 +405,18 @@ impl Engine {
                 let id = ThreadId::from(text("chat_id").to_owned());
                 self.thread_view(&id)
                     .map_err(|_| format!("No Perihelion chat has the id {id}."))?;
-                self.run_app_command(&AppCommand::ThreadStatus { id: id.to_string() })
-                    .unwrap_or(Ok(Value::Null))
+                let mut status = self
+                    .run_app_command(&AppCommand::ThreadStatus { id: id.to_string() })
+                    .unwrap_or(Ok(Value::Null))?;
+                // What `thread_force_stop` takes.
+                let run = self
+                    .store()
+                    .latest_run(&id)
+                    .map_err(|error| error.to_string())?;
+                if let (Some(status), Some(run)) = (status.as_object_mut(), run) {
+                    status.insert("run_id".into(), json!(run.id.to_string()));
+                }
+                Ok(status)
             }
             _ => Err(format!("unknown tool: {tool}")),
         }
@@ -422,7 +467,7 @@ fn read_tools() -> Vec<Value> {
         ),
         tool(
             "chat_status",
-            "Where a chat stands since the latest message sent to it.",
+            "Where a chat stands since the latest message sent to it, with the run_id of its latest run.",
             &["chat_id"],
             json!({"chat_id": text}),
         ),
@@ -460,6 +505,16 @@ fn write_tools() -> Vec<Value> {
             &["chat_id"],
             json!({"chat_id": text}),
         ),
+        {
+            let mut force = tool(
+                "thread_force_stop",
+                "Force stop a chat's specified run after it ignores Stop. Can kill the chat's agent process. Use only when the user asks to force stop. For a delegate, use `task_cancel`.",
+                &["chat_id", "run_id"],
+                json!({"chat_id": text, "run_id": {"type": "string", "description": "The run that ignored Stop. Force stop refuses if a newer run has started."}}),
+            );
+            force["annotations"] = json!({"destructiveHint": true});
+            force
+        },
     ]
 }
 
@@ -571,7 +626,7 @@ mod tests {
         match step {
             OutsideStep::Answer(answer) => answer,
             OutsideStep::Ask { .. } => panic!("asked a person"),
-            OutsideStep::Stop(_) => panic!("stops"),
+            OutsideStep::Stop(_) | OutsideStep::ForceStop { .. } => panic!("stops"),
         }
     }
 

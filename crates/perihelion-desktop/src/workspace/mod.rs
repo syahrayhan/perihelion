@@ -198,6 +198,7 @@ struct Live {
     recorder: Option<TurnRecorder>,
     /// A cancellation was sent, but the agent has not reported its outcome yet.
     stop_requested: bool,
+    stop_asked: Option<force_stop::StopAsked>,
     /// The prompt to send as soon as the native session exists.
     pending_prompt: Option<String>,
     /// The pending prompt is a command that waits for plan mode to be confirmed.
@@ -637,6 +638,7 @@ pub struct Workspace {
     terminal_shown: std::cell::Cell<Option<gpui_kit::EntityId>>,
     terminal_open: bool,
     memories: Vec<Memory>,
+    pressure: host_pressure::PressureState,
     live: HashMap<String, Live>,
     generation: u64,
     quota_profile_revision: u64,
@@ -802,6 +804,8 @@ pub struct Workspace {
     quit_keys: quit::QuitKeys,
     /// Side chats (`/btw`) per thread; each has its own read-only agent.
     side_chats: HashMap<ThreadId, side_chat::SideChat>,
+    /// Each running force stop holds one; see [`Workspace::end_kills_for_quit`].
+    running_kills: std::sync::Arc<()>,
     /// What running turns ask, the oldest first.
     cards: Vec<asking::Card>,
     /// A passage quoted into a chat's side chat and not asked yet.
@@ -875,10 +879,12 @@ mod file_links;
 mod file_tabs;
 mod focus;
 mod folders;
+mod force_stop;
 mod fresh_session;
 mod git;
 mod header;
 mod history_swipe;
+mod host_pressure;
 mod html_preview;
 mod idle_compaction;
 mod settle_sweep;
@@ -1157,7 +1163,12 @@ impl Workspace {
                 this.flush_composer_draft(cx);
                 // Time for a stopped request to remove its file.
                 let wait = Duration::from_millis(if busy { 90 } else { 0 });
-                cx.background_executor().timer(wait)
+                let wait = cx.background_executor().timer(wait);
+                let kills = this.end_kills_for_quit(cx);
+                async move {
+                    wait.await;
+                    kills.await;
+                }
             }),
             // macOS can close its only window without quitting.
             cx.on_release(|this, cx| this.flush_composer_draft(cx)),
@@ -1422,6 +1433,7 @@ impl Workspace {
             terminal_shown: Default::default(),
             terminal_open: false,
             memories: Vec::new(),
+            pressure: Default::default(),
             live: HashMap::new(),
             generation: 0,
             quota_profile_revision: 0,
@@ -1522,6 +1534,7 @@ impl Workspace {
             open_comparison: None,
             quit_keys: Default::default(),
             side_chats: HashMap::new(),
+            running_kills: Default::default(),
             cards: Vec::new(),
             side_quotes: HashMap::new(),
             side_sources: HashMap::new(),

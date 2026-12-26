@@ -58,6 +58,8 @@ struct Access {
     read: bool,
     /// Start and message chats in the agent's own project.
     manage: bool,
+    /// Thread groups is on in Labs.
+    groups: bool,
     /// Pull requests and issues: the chat's repository is on GitHub or GitLab.
     forge: bool,
     /// The issue tools for the Linear teams or Jira projects of the chat's project.
@@ -81,15 +83,17 @@ impl Access {
         caller: Option<&ThreadId>,
         link: Option<&mcp_browser::Link>,
     ) -> Self {
-        let (read, manage) = engine.settings().map_or((false, false), |settings| {
+        let (read, manage, groups) = engine.settings().map_or((false, false, false), |settings| {
             (
                 settings.share_chats_with_agents,
                 settings.agents_manage_chats,
+                settings.thread_groups_enabled,
             )
         });
         Self {
             read,
             manage,
+            groups,
             forge: mcp_forge::origin(engine, cwd, caller).is_ok(),
             tracker: mcp_forge::tracks(engine, caller),
             browser: caller.is_some() && link.is_some_and(|link| link.browser),
@@ -285,7 +289,7 @@ fn tools(access: Access) -> Value {
         tools.push(crate::secret_requests::tool());
     }
     if access.app {
-        tools.extend(mcp_agent::tools(access.manage));
+        tools.extend(mcp_agent::tools(access.manage, access.groups));
     }
     Value::Array(tools)
 }
@@ -295,6 +299,7 @@ pub(crate) fn is_tool(name: &str) -> bool {
     let all = Access {
         read: true,
         manage: true,
+        groups: true,
         forge: true,
         tracker: false,
         browser: true,
@@ -587,15 +592,26 @@ pub(crate) fn list_chats(
     if chats.is_empty() {
         return Ok("There are no Perihelion chats yet.".into());
     }
+    // As `thread_group` takes them.
+    let groups = match engine.settings() {
+        Ok(settings) if settings.thread_groups_enabled => {
+            engine.thread_groups().map_err(|e| e.to_string())?
+        }
+        _ => Vec::new(),
+    };
     let mut out = match &here {
         Some(project) => format!("Recent chats in {}:\n", project.name),
         None => "Recent chats in every project:\n".to_string(),
     };
     for (thread, project) in chats {
         out.push_str(&format!(
-            "- {} [{project}] chat_id={}\n",
+            "- {} [{project}] chat_id={}",
             thread.title, thread.id
         ));
+        if let Some(group) = groups.iter().find(|g| g.members.contains(&thread.id)) {
+            out.push_str(&format!(" group_id={} group=\"{}\"", group.id, group.name));
+        }
+        out.push('\n');
     }
     Ok(out)
 }

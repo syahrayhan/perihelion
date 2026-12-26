@@ -34,6 +34,8 @@ use plan_hold::{mode_switch, request_mode};
 #[cfg(test)]
 mod account_tests;
 #[cfg(test)]
+mod force_stop_tests;
+#[cfg(test)]
 mod option_tests;
 #[cfg(test)]
 mod prompt_tests;
@@ -867,6 +869,7 @@ impl Workspace {
                         native: None,
                         recorder: None,
                         stop_requested: false,
+                        stop_asked: None,
                         pending_prompt: None,
                         picking: None,
                         held_for_plan: false,
@@ -1747,6 +1750,7 @@ impl Workspace {
                 }
             }
         }
+        self.note_stops(cx);
         cx.notify();
     }
 
