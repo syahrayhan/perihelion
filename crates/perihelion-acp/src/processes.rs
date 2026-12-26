@@ -285,10 +285,16 @@ fn stop(target: impl Fn(&Process) -> bool, grace: Duration) -> Result<(), String
 }
 
 /// Holds `tree` and everything below it still, until [`release`]. A quit
-/// meanwhile gives them `last` instead.
+/// meanwhile gives them `last` instead, and once the app quits nothing is held.
 fn freeze(tree: &mut Vec<Process>, last: Signal) -> Result<(), String> {
+    if holds().quitting {
+        return Ok(());
+    }
     hold(&running(tree), last);
     for _ in 0..FREEZE_ROUNDS {
+        if holds().quitting {
+            return Ok(());
+        }
         let known = tree.len();
         adopt(tree, &child_processes()?);
         if tree.len() == known {
@@ -335,13 +341,21 @@ fn release(tree: &[Process], signals: &[Signal]) {
     {
         let mut holds = holds();
         for process in tree {
-            let before = holds.held.len();
-            holds.held.retain(|(pid, _)| *pid != process.pid);
-            if holds.held.len() == before {
+            let mine = (process.pid, signals[0]);
+            let Some(at) = holds.held.iter().position(|held| *held == mine) else {
                 others.push(process.clone());
                 continue;
+            };
+            holds.held.swap_remove(at);
+            // Another stop may hold it as well: a kill ends that, and it goes on
+            // only when nobody holds it any more.
+            if signals.contains(&Signal::Kill) {
+                holds.held.retain(|(pid, _)| *pid != process.pid);
             }
-            signals.iter().for_each(|s| signal(process.pid, *s));
+            let kept = holds.held.iter().any(|(pid, _)| *pid == process.pid);
+            for s in signals.iter().filter(|s| !kept || **s != Signal::Continue) {
+                signal(process.pid, *s);
+            }
         }
     }
     for process in running(&others) {
@@ -404,6 +418,8 @@ fn start_times(pids: &str) -> Option<HashMap<u32, String>> {
         .stderr(Stdio::null())
         .output()
         .ok()?;
+    // Ended by a signal, it listed nothing or not all.
+    out.status.code()?;
     let line = |line: &str| {
         let mut fields = line.split_whitespace();
         let pid = fields.next()?.parse().ok()?;
@@ -425,7 +441,7 @@ pub fn started_at(pid: u32) -> Option<String> {
     start_times(&pid.to_string())?.remove(&pid)
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 enum Signal {
     Term,
     Stop,
@@ -533,13 +549,13 @@ mod tests {
     /// A shell that runs `script` with `$0` as `file`, and it with the two
     /// processes below it.
     fn shell(script: &str, file: &std::path::Path) -> (std::process::Child, Vec<Process>) {
-        let child = Command::new("sh")
+        let mut child = Command::new("sh")
             .args(["-c", script])
             .arg(file)
             .spawn()
             .expect("sh");
         let deadline = Instant::now() + Duration::from_secs(10);
-        loop {
+        while Instant::now() < deadline {
             let all = child_processes().expect("list");
             let mut tree: Vec<_> = all
                 .iter()
@@ -550,8 +566,10 @@ mod tests {
             if tree.len() == 3 && tree[1..].iter().all(|p| p.name == "sleep") {
                 return (child, tree);
             }
-            assert!(Instant::now() < deadline, "the shell starts its sleeps");
         }
+        let _ = child.kill();
+        let _ = child.wait();
+        panic!("the shell starts its sleeps");
     }
 
     /// Quitting is for good, so this runs in a process of its own.
@@ -588,6 +606,19 @@ mod tests {
         let (killed, tree) = shell(IGNORES, dir.path());
         stop_child(killed.id(), Duration::ZERO).expect("stopped");
         ended(killed, &tree);
+        // One that never stops starting others is asked as well.
+        let undone = dir.path().join("busy");
+        let busy = "trap 'echo > \"$0\"; exit' TERM; sleep 30 & sleep 30 & \
+            while :; do /bin/sleep 0.05; done";
+        let mut asked = Command::new("sh")
+            .args(["-c", busy])
+            .arg(&undone)
+            .spawn()
+            .expect("sh");
+        std::thread::sleep(Duration::from_millis(300));
+        stop_child(asked.id(), Duration::from_secs(5)).expect("stopped");
+        asked.wait().expect("ended");
+        assert!(undone.exists());
     }
 
     #[test]
