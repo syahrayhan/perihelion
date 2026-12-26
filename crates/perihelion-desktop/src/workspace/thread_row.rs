@@ -58,6 +58,8 @@ pub(crate) struct ChatRow {
     pub(crate) hovered: bool,
     /// Nothing in it asks for the user, so it steps back behind the others.
     pub(crate) recedes: bool,
+    /// Why its agent weighs on a strained computer.
+    pub(crate) strain: Option<SharedString>,
     /// Shows its running terminal.
     pub(crate) open_terminal: Option<OpenTerminal>,
 }
@@ -378,7 +380,7 @@ impl ChatRow {
     }
 
     fn title(&self, wraps: bool, stretches: bool, cx: &App) -> Div {
-        div()
+        let text = div()
             .min_w(px(48.))
             .when(stretches, |this| this.flex_1())
             .map(|this| {
@@ -395,7 +397,25 @@ impl ChatRow {
             } else {
                 cx.theme().sidebar_foreground
             })
-            .child(self.title.clone())
+            .child(self.title.clone());
+        let Some(note) = &self.strain else {
+            return text;
+        };
+        let icon = Icon::new(IconName::TriangleAlert)
+            .size(px(12.))
+            .text_color(theme::palette(cx).warning);
+        h_flex()
+            .min_w(px(48.))
+            .gap_1()
+            .items_center()
+            .when(stretches, |this| this.flex_1())
+            .child(hint(
+                &"row".into(),
+                "strain",
+                note.clone(),
+                div().flex_none().child(icon),
+            ))
+            .child(text.flex_1().min_w_0())
     }
 
     fn is_lit(&self) -> bool {

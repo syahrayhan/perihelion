@@ -654,6 +654,7 @@ pub struct Workspace {
     terminal_shown: std::cell::Cell<Option<gpui_kit::EntityId>>,
     terminal_open: bool,
     memories: Vec<Memory>,
+    pressure: host_pressure::PressureState,
     live: HashMap<String, Live>,
     generation: u64,
     quota_profile_revision: u64,
@@ -891,6 +892,7 @@ mod fresh_session;
 mod git;
 mod header;
 mod history_swipe;
+mod host_pressure;
 mod html_preview;
 mod idle_compaction;
 mod settle_sweep;
@@ -1427,6 +1429,7 @@ impl Workspace {
             terminal_shown: Default::default(),
             terminal_open: false,
             memories: Vec::new(),
+            pressure: Default::default(),
             live: HashMap::new(),
             generation: 0,
             quota_profile_revision: 0,

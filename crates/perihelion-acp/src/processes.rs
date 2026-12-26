@@ -90,6 +90,29 @@ pub fn disk_io(pid: u32) -> Option<(u64, u64)> {
     Some((field("read_bytes:")?, field("write_bytes:")?))
 }
 
+/// The memory the system charges `pid` for, which macOS counts in the app
+/// that started it.
+#[cfg(target_os = "macos")]
+pub fn footprint(pid: u32) -> Option<u64> {
+    let mut info = std::mem::MaybeUninit::<libc::rusage_info_v2>::zeroed();
+    // SAFETY: the buffer is the size that the V2 flavor writes.
+    let status = unsafe {
+        libc::proc_pid_rusage(
+            pid as libc::c_int,
+            libc::RUSAGE_INFO_V2,
+            info.as_mut_ptr().cast(),
+        )
+    };
+    // SAFETY: zeroed, and every field is a plain number.
+    (status == 0).then(|| unsafe { info.assume_init() }.ri_phys_footprint)
+}
+
+/// The memory the system charges `pid` for; `None` where only `ps` says.
+#[cfg(not(target_os = "macos"))]
+pub fn footprint(_pid: u32) -> Option<u64> {
+    None
+}
+
 /// Runs `ps` and returns its own process number with what it printed.
 fn ps(columns: &str) -> Result<(u32, String), String> {
     let child = Command::new("ps")
