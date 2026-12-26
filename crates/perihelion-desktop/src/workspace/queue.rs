@@ -7,6 +7,7 @@
 use std::collections::HashSet;
 
 use perihelion_core::ThreadId;
+use perihelion_engine::Steer;
 
 use super::*;
 
@@ -20,6 +21,8 @@ pub(super) struct QueuedPrompt {
     pub fresh: bool,
     /// The chat whose agent rewrote it; it is held to that chat's permissions.
     pub agent: Option<ThreadId>,
+    /// Set once the running turn was stopped to send this one.
+    pub steer: Option<Steer>,
 }
 
 impl QueuedPrompt {
@@ -74,6 +77,7 @@ impl FollowUpQueue {
             draft,
             fresh: false,
             agent: None,
+            steer: None,
         });
         id
     }
@@ -96,6 +100,13 @@ impl FollowUpQueue {
             .position(|q| Some(q.id) == before && q.thread_id == item.thread_id)
             .unwrap_or(self.items.len());
         self.items.insert(ix, item);
+    }
+
+    /// Records that the running turn was stopped to send `id`.
+    pub fn mark_steer(&mut self, id: u64, how: Steer) {
+        if let Some(item) = self.items.iter_mut().find(|item| item.id == id) {
+            item.steer = Some(how);
+        }
     }
 
     /// Makes the follow-up `id` start a fresh session.
@@ -245,13 +256,21 @@ impl Workspace {
     /// Sends a waiting follow-up now: when the agent is busy, its turn is
     /// stopped and this follow-up goes first.
     pub(super) fn steer_queued(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        self.send_now(id, Steer::Queued, window, cx);
+    }
+
+    fn send_now(&mut self, id: u64, how: Steer, window: &mut Window, cx: &mut Context<Self>) {
         let Some(open) = &self.open else { return };
         let thread_id = open.thread.id.clone();
-        let running = open.running.is_some();
+        let running = open.running.clone();
         self.queue.move_to_front(id);
         self.queue.resume(&thread_id);
-        if running {
+        if let Some(key) = running {
             self.stop_turn(cx);
+            // A turn the agent refused to stop was not steered.
+            if (self.live.get(&key)).is_none_or(|live| live.stop_requested) {
+                self.queue.mark_steer(id, how);
+            }
         } else {
             self.dispatch_queued(window, cx);
         }
@@ -287,7 +306,7 @@ impl Workspace {
         let Some(open) = &self.open else { return };
         let id = self.queue.push_draft(open.thread.id.clone(), draft);
         self.clear_composer(window, cx);
-        self.steer_queued(id, window, cx);
+        self.send_now(id, Steer::Composer, window, cx);
     }
 
     /// Lets a paused queue go: the next follow-up leaves now if the thread is idle.
@@ -582,7 +601,12 @@ mod tests {
             w.click(("queued-down", queued[1] as usize), app);
             w.render_frame(app);
             assert!(w.try_find(("queued-edit", queued[1] as usize)).is_some());
-            let order: Vec<_> = owner.read(app).queue.drafts().map(|(_, d)| &d.text).collect();
+            let order: Vec<_> = owner
+                .read(app)
+                .queue
+                .drafts()
+                .map(|(_, d)| &d.text)
+                .collect();
             assert_eq!(order, ["a", "c", "b", "d"]);
         })
         .unwrap();
@@ -625,6 +649,7 @@ mod tests {
             thread_id: ThreadId::generate(),
             fresh: false,
             agent: None,
+            steer: None,
             draft: ComposerDraft {
                 comments: vec![comment],
                 ..ComposerDraft::default()
@@ -642,6 +667,7 @@ mod tests {
             thread_id: ThreadId::generate(),
             fresh: false,
             agent: None,
+            steer: None,
             draft: ComposerDraft {
                 text: "\n\n  fix the test  \nmore".into(),
                 ..ComposerDraft::default()

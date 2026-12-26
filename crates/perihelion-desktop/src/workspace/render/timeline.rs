@@ -256,6 +256,7 @@ impl Workspace {
             .w_full()
             .items_end()
             .gap_1()
+            .children(delivery_marker::delivery_marker(item, cx))
             .child(bubble)
             .when(!roomy || pill.is_some() || retry.is_some(), |this| {
                 this.child(

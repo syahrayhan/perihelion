@@ -498,7 +498,7 @@ pub use tour::tour_prompt;
 pub use triage::{
     TRIAGE_AGENTS, TRIAGE_PLAYBOOK_NAME, TriageAgent, triage_prompt, write_terminal_playbook,
 };
-pub use turn::{TurnPlan, UserMessageContext};
+pub use turn::{Steer, TurnPlan, Unsent, UserMessageContext, delivery_of};
 pub use turn_changes::RepoTurnChanges;
 pub use watch::{WATCH_FAILURE_LIMIT, WATCH_WAKE_LIMIT, WatchWake};
 pub use window_state::{SavedWindow, clamp_zoom_steps, zoom_factor};

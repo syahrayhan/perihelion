@@ -865,6 +865,7 @@ mod composer_paste;
 mod composer_rich;
 mod conflicts;
 mod cross_review;
+mod delivery_marker;
 pub(crate) mod details_rows;
 mod devices;
 mod snapshot_card;
