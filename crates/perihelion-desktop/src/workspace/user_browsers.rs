@@ -358,6 +358,13 @@ impl Workspace {
                 self.ask_about_certificate(view, ask, window, cx)
             }
             BrowserEvent::Refused(reason) => self.notice = Some(reason.clone().into()),
+            BrowserEvent::LeaveAsked => self.ask_to_leave_page(view, on_screen, window, cx),
+            BrowserEvent::SiteAsked { serial, question } => {
+                self.ask_for_site(view, (*serial, question), on_screen, window, cx)
+            }
+            BrowserEvent::SystemBlocked(message) if on_screen => {
+                self.tell_system_blocked(message, window, cx)
+            }
             #[cfg(target_os = "macos")]
             BrowserEvent::Failed(message) => self.notice = Some((*message).into()),
             #[cfg(target_os = "macos")]
@@ -735,6 +742,44 @@ mod tests {
             this.drop_right_panels(|chat| *chat == ids[0]);
             assert!(this.browsers.pages.is_empty());
         });
+    }
+
+    #[gpui_kit::test]
+    fn a_page_asks_only_from_the_tab_on_screen_and_never_over_another_question(
+        cx: &mut TestAppContext,
+    ) {
+        use gpui_kit::component::WindowExt as _;
+        let (owner, window, ids, _dirs) = window_with_chats(cx, &["One"]);
+        let at = (&owner, window);
+        let (first, second) = on(cx, at, |this, window, cx| {
+            this.open_thread(&ids[0], window, cx);
+            let first = this.open_new_browser_tab(None, None, window, cx).unwrap();
+            let second = this.open_new_browser_tab(None, None, window, cx).unwrap();
+            (first, second)
+        });
+        let dialog = |cx: &mut TestAppContext| {
+            cx.update_window(window, |_, window, app| {
+                let open = window.has_active_dialog(app);
+                window.close_all_dialogs(app);
+                open
+            })
+            .unwrap()
+        };
+        // The hidden tab asks nothing.
+        emit(cx, &first, BrowserEvent::LeaveAsked);
+        assert!(!dialog(cx));
+        let question = "https://a.invalid wants to use your camera".to_owned();
+        let ask = BrowserEvent::SiteAsked {
+            serial: 1,
+            question,
+        };
+        emit(cx, &first, ask.clone());
+        assert!(!dialog(cx));
+        emit(cx, &second, BrowserEvent::LeaveAsked);
+        assert!(dialog(cx));
+        cx.run_until_parked();
+        emit(cx, &second, ask);
+        assert!(dialog(cx));
     }
 
     #[test]

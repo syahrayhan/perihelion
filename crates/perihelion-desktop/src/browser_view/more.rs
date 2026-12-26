@@ -26,6 +26,7 @@ impl BrowserView {
         #[cfg(target_os = "macos")]
         if let Some(page) = &self.page {
             use wry::WebViewExtMacOS as _;
+            self.asks.leaving();
             // SAFETY: on the main thread, where the view lives.
             unsafe {
                 page.read(cx).raw().webview().reloadFromOrigin();

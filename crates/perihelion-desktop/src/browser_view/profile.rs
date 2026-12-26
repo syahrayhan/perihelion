@@ -56,6 +56,7 @@ impl Global for StoresGoing {}
 /// store, an agent's page too, so every view drops its page and none is made for a moment.
 /// The default profile's store never goes: there the trust lasts until the app quits.
 pub(crate) fn profile_cleared(id: &str, cx: &mut App) {
+    cx.default_global::<super::asks::Consent>().forget(id);
     if id == DEFAULT_PROFILE {
         return;
     }
@@ -155,6 +156,7 @@ impl BrowserView {
 
     /// Ends the web view and what hangs on it; the next render makes a new one.
     pub(super) fn drop_page(&mut self, cx: &mut Context<Self>) {
+        self.asks.drop_all();
         #[cfg(target_os = "macos")]
         {
             self.stop_recording(cx);

@@ -1,0 +1,464 @@
+//! What WebKit waits on the user for: leaving a page with unsaved changes, and a
+//! site's wish for the camera, the microphone or the location. Each of WebKit's
+//! completion handlers is called exactly once: an unanswered question says no.
+
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::time::{Duration, Instant};
+
+use gpui_kit::{Context, Global};
+
+use super::{BrowserEvent, BrowserView};
+
+/// How long after the user asked to leave a page its question may still come.
+const LEAVING: Duration = Duration::from_secs(5);
+/// Characters shown of an origin in a question, as in T3 Code.
+const MAX_ORIGIN: usize = 2_000;
+
+/// A completion handler. Dropped unanswered, it says no.
+pub(super) struct Answer(Option<Box<dyn FnOnce(bool)>>);
+
+impl Answer {
+    pub(super) fn new(give: impl FnOnce(bool) + 'static) -> Self {
+        Self(Some(Box::new(give)))
+    }
+
+    fn give(mut self, yes: bool) {
+        if let Some(give) = self.0.take() {
+            give(yes);
+        }
+    }
+}
+
+impl Drop for Answer {
+    fn drop(&mut self) {
+        if let Some(give) = self.0.take() {
+            give(false);
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Device {
+    Camera,
+    Microphone,
+    Location,
+}
+
+/// A site's question that waits for the user.
+struct Site {
+    serial: u64,
+    origin: String,
+    devices: Vec<Device>,
+    /// Those the user has not answered for yet.
+    undecided: Vec<Device>,
+    /// The profile's resets when it was asked.
+    resets: u64,
+    answer: Answer,
+}
+
+/// The questions of one view, shared with the delegate WebKit asks.
+#[derive(Default)]
+pub(super) struct Asks {
+    /// When the user last asked to leave the page.
+    leaving: Cell<Option<Instant>>,
+    leave: RefCell<Option<Answer>>,
+    site: RefCell<Option<Site>>,
+    serial: Cell<u64>,
+}
+
+impl Asks {
+    /// The toolbar, a shortcut, a mouse button or the address bar leaves the page.
+    pub(super) fn leaving(&self) {
+        self.leaving.set(Some(Instant::now()));
+    }
+
+    /// Another document is there: what was asked to be left is left.
+    pub(super) fn started(&self) {
+        self.leaving.set(None);
+        // Its question is about a page that is gone.
+        self.site.take();
+    }
+
+    /// The page has unsaved changes. True when the user is to be asked; a page's own
+    /// navigation stays without a question, as in T3 Code.
+    pub(super) fn ask_to_leave(&self, answer: Answer) -> bool {
+        let by_user = (self.leaving.take()).is_some_and(|at| at.elapsed() < LEAVING);
+        if !by_user || self.leave.borrow().is_some() {
+            return false;
+        }
+        *self.leave.borrow_mut() = Some(answer);
+        true
+    }
+
+    /// Holds a site's question. False, and no, when one waits already.
+    pub(super) fn want(&self, origin: String, devices: Vec<Device>, answer: Answer) -> bool {
+        if self.site.borrow().is_some() || origin.is_empty() || devices.is_empty() {
+            return false;
+        }
+        self.serial.set(self.serial.get() + 1);
+        *self.site.borrow_mut() = Some(Site {
+            serial: self.serial.get(),
+            origin,
+            undecided: devices.clone(),
+            devices,
+            resets: 0,
+            answer,
+        });
+        true
+    }
+
+    /// Whether WebKit waits for an answer.
+    pub(super) fn asking(&self) -> bool {
+        self.leave.borrow().is_some() || self.site.borrow().is_some()
+    }
+
+    /// No to everything, before the page goes.
+    pub(super) fn drop_all(&self) {
+        self.leaving.set(None);
+        drop(self.leave.take());
+        drop(self.site.take());
+    }
+}
+
+/// The camera, microphone and location answers, in memory only, by profile and origin.
+pub(crate) struct Consent {
+    decisions: HashMap<(String, Device, String), bool>,
+    /// Bumped by each reset, so an answer to an older question restores nothing.
+    resets: HashMap<String, u64>,
+    /// Whether the system refuses Perihelion the device.
+    pub(super) blocked: fn(Device) -> bool,
+}
+
+impl Default for Consent {
+    fn default() -> Self {
+        Self {
+            decisions: HashMap::new(),
+            resets: HashMap::new(),
+            blocked: system_blocks,
+        }
+    }
+}
+
+impl Global for Consent {}
+
+impl Consent {
+    /// Clearing a profile's cookies forgets its camera and microphone answers, not the
+    /// location ones, as in T3 Code.
+    pub(super) fn forget(&mut self, profile: &str) {
+        self.decisions
+            .retain(|(of, device, _), _| of != profile || *device == Device::Location);
+        *self.resets.entry(profile.to_owned()).or_default() += 1;
+    }
+
+    fn resets(&self, profile: &str) -> u64 {
+        self.resets.get(profile).copied().unwrap_or_default()
+    }
+
+    fn get(&self, profile: &str, device: Device, origin: &str) -> Option<bool> {
+        let key = (profile.to_owned(), device, origin.to_owned());
+        self.decisions.get(&key).copied()
+    }
+}
+
+/// Reading the status asks the user nothing.
+#[cfg(all(target_os = "macos", not(test)))]
+fn system_blocks(device: Device) -> bool {
+    use objc2::{class, msg_send};
+    use objc2_foundation::ns_string;
+    let kind = match device {
+        Device::Camera => ns_string!("vide"),
+        Device::Microphone => ns_string!("soun"),
+        Device::Location => return false,
+    };
+    // SAFETY: a class method of AVFoundation, which `video` links, taking a media type.
+    let status: isize =
+        unsafe { msg_send![class!(AVCaptureDevice), authorizationStatusForMediaType: kind] };
+    // Restricted and denied; a status not yet set makes macOS ask when the page captures.
+    matches!(status, 1 | 2)
+}
+
+#[cfg(any(not(target_os = "macos"), test))]
+fn system_blocks(_: Device) -> bool {
+    false
+}
+
+/// The question, in T3 Code's words.
+fn question(origin: &str, devices: &[Device]) -> String {
+    let mut origin: String = origin.chars().take(MAX_ORIGIN + 1).collect();
+    if origin.chars().count() > MAX_ORIGIN {
+        origin.pop();
+        origin.push('…');
+    }
+    let what = match devices {
+        [Device::Location] => return format!("{origin} wants to know your location"),
+        [Device::Microphone] => "microphone",
+        [Device::Camera] => "camera",
+        _ => "camera and microphone",
+    };
+    format!("{origin} wants to use your {what}")
+}
+
+fn blocked_message(devices: &[Device]) -> String {
+    let what = match devices {
+        [Device::Microphone] => "microphone",
+        [Device::Camera] => "camera",
+        _ => "camera and microphone",
+    };
+    format!("macOS blocked Perihelion from using your {what}")
+}
+
+impl BrowserView {
+    /// A site's question arrived: answered from memory, else put to the user.
+    pub(super) fn site_wanted(&mut self, cx: &mut Context<Self>) {
+        let profile = self.profile().to_owned();
+        let consent = cx.default_global::<Consent>();
+        let resets = consent.resets(&profile);
+        let (serial, asks) = {
+            let mut site = self.asks.site.borrow_mut();
+            let Some(site) = site.as_mut() else { return };
+            let known = |device: &Device| consent.get(&profile, *device, &site.origin);
+            let refused = site.devices.iter().any(|d| known(d) == Some(false));
+            let undecided: Vec<_> = (site.devices.iter().copied())
+                .filter(|device| known(device).is_none())
+                .collect();
+            site.resets = resets;
+            site.undecided = undecided;
+            let asks = (!refused && !site.undecided.is_empty())
+                .then(|| question(&site.origin, &site.undecided));
+            (site.serial, asks)
+        };
+        match asks {
+            Some(question) => cx.emit(BrowserEvent::SiteAsked { serial, question }),
+            // Remembered: all allowed, or one of them refused.
+            None => self.answer_site(serial, None, cx),
+        }
+    }
+
+    /// The user's answer to the question `serial`; none when it could not be asked or
+    /// memory answers it. A reset or another page in between makes it count for nothing.
+    pub(crate) fn answer_site(&mut self, serial: u64, allow: Option<bool>, cx: &mut Context<Self>) {
+        let held = self.asks.site.borrow().as_ref().map(|site| site.serial);
+        if held != Some(serial) {
+            return;
+        }
+        let Some(site) = self.asks.site.take() else {
+            return;
+        };
+        let profile = self.profile().to_owned();
+        let consent = cx.default_global::<Consent>();
+        if consent.resets(&profile) != site.resets {
+            return site.answer.give(false);
+        }
+        if let Some(allow) = allow {
+            for device in &site.undecided {
+                let key = (profile.clone(), *device, site.origin.clone());
+                consent.decisions.insert(key, allow);
+            }
+        }
+        let granted = (site.devices.iter())
+            .all(|device| consent.get(&profile, *device, &site.origin) == Some(true));
+        if !granted {
+            return site.answer.give(false);
+        }
+        let blocked: Vec<_> = (site.devices.iter().copied())
+            .filter(|device| (consent.blocked)(*device))
+            .collect();
+        if !blocked.is_empty() {
+            cx.emit(BrowserEvent::SystemBlocked(blocked_message(&blocked)));
+        }
+        site.answer.give(blocked.is_empty());
+    }
+
+    /// The user's answer to "Leave this page?".
+    pub(crate) fn answer_leave(&mut self, leave: bool, cx: &mut Context<Self>) {
+        let Some(answer) = self.asks.leave.take() else {
+            return;
+        };
+        answer.give(leave);
+        if !leave {
+            self.stayed_here(cx);
+        }
+    }
+}
+
+/// A mouse's Back or Forward button, which wry turns into `history.back()` in the page:
+/// without this the page's question would take it for the page's own navigation.
+#[cfg(target_os = "macos")]
+pub(super) mod mouse {
+    use std::cell::Cell;
+    use std::ptr::NonNull;
+    use std::time::{Duration, Instant};
+
+    use objc2_app_kit::{NSEvent, NSEventMask};
+
+    thread_local! {
+        static LAST: Cell<Option<Instant>> = const { Cell::new(None) };
+        static WATCHING: Cell<bool> = const { Cell::new(false) };
+    }
+
+    /// Watches the app's own events, once; it changes none.
+    pub(crate) fn watch() {
+        if WATCHING.replace(true) {
+            return;
+        }
+        let seen = block2::RcBlock::new(|event: NonNull<NSEvent>| {
+            // SAFETY: AppKit hands over a live event.
+            if matches!(unsafe { event.as_ref() }.buttonNumber(), 3 | 4) {
+                LAST.set(Some(Instant::now()));
+            }
+            event.as_ptr()
+        });
+        // SAFETY: the block hands the event on unchanged. The monitor lasts as long as
+        // the app, so its handle is let go of.
+        unsafe {
+            let monitor = NSEvent::addLocalMonitorForEventsMatchingMask_handler(
+                NSEventMask::OtherMouseUp,
+                &seen,
+            );
+            std::mem::forget(monitor);
+        }
+    }
+
+    pub(crate) fn just_pressed() -> bool {
+        LAST.get()
+            .is_some_and(|at| at.elapsed() < Duration::from_secs(1))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui_kit::{AppContext as _, Entity, TestAppContext, base::Root, px, size};
+    use std::rc::Rc;
+
+    /// The answers a completion handler was given.
+    type Given = Rc<RefCell<Vec<bool>>>;
+
+    fn answer(given: &Given) -> Answer {
+        let given = given.clone();
+        Answer::new(move |yes| given.borrow_mut().push(yes))
+    }
+
+    #[test]
+    fn every_handler_is_called_once_and_only_the_users_leaving_is_asked_about() {
+        let given = Given::default();
+        let asks = Asks::default();
+        // The page's own navigation: no question, and it stays.
+        assert!(!asks.ask_to_leave(answer(&given)));
+        assert_eq!(*given.borrow(), [false]);
+        asks.leaving();
+        assert!(asks.ask_to_leave(answer(&given)));
+        // A second one while the first is open stays.
+        asks.leaving();
+        assert!(!asks.ask_to_leave(answer(&given)));
+        assert_eq!(*given.borrow(), [false, false]);
+        asks.drop_all();
+        asks.drop_all();
+        assert_eq!(*given.borrow(), [false, false, false]);
+        // Once it has left, the next navigation is the page's own again.
+        asks.leaving();
+        asks.started();
+        assert!(!asks.ask_to_leave(answer(&given)));
+        // One that goes with its view still answers.
+        let origin = "https://a.invalid".to_owned();
+        assert!(asks.want(origin, vec![Device::Camera], answer(&given)));
+        drop(asks);
+        assert_eq!(given.borrow().len(), 5);
+    }
+
+    fn view(cx: &mut TestAppContext) -> (Entity<BrowserView>, Rc<RefCell<Vec<String>>>) {
+        cx.update(gpui_kit::init);
+        let mut owner = None;
+        let _frame = cx.open_window(size(px(600.), px(400.)), |window, app| {
+            let view = app.new(|cx| BrowserView::new(window, cx));
+            owner = Some(view.clone());
+            Root::new(view, window, app)
+        });
+        let view = owner.unwrap();
+        let asked: Rc<RefCell<Vec<String>>> = Rc::default();
+        let seen = asked.clone();
+        cx.update(|app| {
+            app.subscribe(&view, move |_, event: &BrowserEvent, _| match event {
+                BrowserEvent::SiteAsked { serial, question } => {
+                    seen.borrow_mut().push(format!("{serial} {question}"));
+                }
+                BrowserEvent::SystemBlocked(message) => seen.borrow_mut().push(message.clone()),
+                _ => {}
+            })
+            .detach();
+        });
+        (view, asked)
+    }
+
+    #[gpui_kit::test]
+    fn a_site_is_asked_about_once_per_device_until_the_profile_is_cleared(cx: &mut TestAppContext) {
+        let (view, asked) = view(cx);
+        let given = Given::default();
+        let a = "https://a.invalid";
+        let want = |cx: &mut TestAppContext, devices: &[Device]| {
+            cx.update(|app| {
+                view.update(app, |view, cx| {
+                    assert!(view.asks.want(a.into(), devices.to_vec(), answer(&given)));
+                    view.site_wanted(cx);
+                })
+            });
+            cx.run_until_parked();
+            std::mem::take(&mut *asked.borrow_mut())
+        };
+        let say = |cx: &mut TestAppContext, serial, allow| {
+            cx.update(|app| view.update(app, |view, cx| view.answer_site(serial, allow, cx)));
+            cx.run_until_parked();
+            std::mem::take(&mut *given.borrow_mut())
+        };
+        use Device::{Camera, Location, Microphone};
+
+        assert_eq!(
+            want(cx, &[Camera]),
+            [format!("1 {a} wants to use your camera")]
+        );
+        // Not asked at all, as when its tab is not on screen: no, and nothing remembered.
+        assert_eq!(say(cx, 1, None), [false]);
+        assert_eq!(want(cx, &[Camera]).len(), 1);
+        assert_eq!(say(cx, 2, Some(true)), [true]);
+        // Remembered: answered at once; the other device is asked for alone.
+        assert_eq!(want(cx, &[Camera]), [""; 0]);
+        assert_eq!(std::mem::take(&mut *given.borrow_mut()), [true]);
+        assert_eq!(
+            want(cx, &[Camera, Microphone]),
+            [format!("4 {a} wants to use your microphone")]
+        );
+        assert_eq!(say(cx, 4, Some(false)), [false]);
+        assert_eq!(want(cx, &[Camera, Microphone]), [""; 0]);
+        assert_eq!(std::mem::take(&mut *given.borrow_mut()), [false]);
+        assert_eq!(want(cx, &[Location]).len(), 1);
+        assert_eq!(say(cx, 6, Some(true)), [true]);
+
+        // A reset forgets camera and microphone, and makes an open question count for nothing.
+        cx.update(|app| crate::browser_view::profile_cleared("default", app));
+        assert_eq!(want(cx, &[Camera]).len(), 1);
+        cx.update(|app| crate::browser_view::profile_cleared("default", app));
+        assert_eq!(say(cx, 7, Some(true)), [false]);
+        assert_eq!(want(cx, &[Camera]).len(), 1);
+        // So does another page, and an old answer does not answer a newer question.
+        cx.update(|app| view.update(app, |view, _| view.asks.started()));
+        assert_eq!(std::mem::take(&mut *given.borrow_mut()), [false]);
+        assert_eq!(want(cx, &[Camera]).len(), 1);
+        assert_eq!(say(cx, 8, Some(true)), [false; 0]);
+        assert_eq!(say(cx, 9, Some(false)), [false]);
+        assert_eq!(want(cx, &[Location]), [""; 0]);
+        assert_eq!(std::mem::take(&mut *given.borrow_mut()), [true]);
+
+        // What macOS refuses is refused, and said.
+        cx.update(|app| {
+            crate::browser_view::profile_cleared("default", app);
+            app.default_global::<Consent>().blocked = |device| device == Device::Camera;
+        });
+        assert_eq!(want(cx, &[Camera, Microphone]).len(), 1);
+        assert_eq!(say(cx, 11, Some(true)), [false]);
+        assert_eq!(
+            *asked.borrow(),
+            ["macOS blocked Perihelion from using your camera"]
+        );
+    }
+}

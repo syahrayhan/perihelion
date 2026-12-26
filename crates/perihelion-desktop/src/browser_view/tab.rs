@@ -42,7 +42,7 @@ impl BrowserView {
                 camera != 0 || microphone != 0
             }
         });
-        self.recording.is_some() || self.playing_sound() || captures
+        self.recording.is_some() || self.playing_sound() || captures || self.asks.asking()
     }
 
     #[cfg(not(target_os = "macos"))]

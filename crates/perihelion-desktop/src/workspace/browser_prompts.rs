@@ -8,20 +8,30 @@ use super::*;
 use crate::browser_view::BrowserView;
 use crate::motion::Button;
 
-/// Asks a yes-or-no question a page raised. Enter and Escape say no, so that typing into the
-/// page cannot accept it. Nothing is asked over another dialog, so a page cannot stack them.
+/// What a question of a page is answered with.
+struct Choice {
+    /// The labels that say no and yes.
+    no: &'static str,
+    yes: &'static str,
+    /// What Enter says; Escape always says no.
+    enter: bool,
+}
+
+/// Asks a yes-or-no question a page raised. Nothing is asked over another dialog, so
+/// a page cannot stack them: false then, and `answer` is never called.
 fn ask(
     window: &mut Window,
     cx: &mut App,
     title: SharedString,
     lines: Vec<SharedString>,
-    yes: &'static str,
+    choice: Choice,
     answer: impl Fn(bool, &mut Window, &mut App) + 'static,
-) {
+) -> bool {
     if window.has_active_dialog(cx) {
-        return;
+        return false;
     }
     let answer = Rc::new(answer);
+    let Choice { no, yes, enter } = choice;
     crate::dialogs::alert(window, cx, move |alert, _, _| {
         let button = |id: &'static str, label: &'static str, yes: bool| {
             let answer = answer.clone();
@@ -30,7 +40,7 @@ fn ask(
                 answer(yes, window, cx);
             })
         };
-        let [enter, escape] = [answer.clone(), answer.clone()];
+        let [confirm, escape] = [answer.clone(), answer.clone()];
         let mut alert = alert.title(title.clone());
         for (index, line) in lines.iter().enumerate() {
             // A long address scrolls; it is never cut.
@@ -47,11 +57,11 @@ fn ask(
                 h_flex()
                     .justify_end()
                     .gap_2()
-                    .child(button("browser-ask-no", "Cancel", false).outline())
+                    .child(button("browser-ask-no", no, false).outline())
                     .child(button("browser-ask-yes", yes, true).primary()),
             )
             .on_ok(move |_, window, cx| {
-                enter(false, window, cx);
+                confirm(enter, window, cx);
                 true
             })
             .on_cancel(move |_, window, cx| {
@@ -59,6 +69,7 @@ fn ask(
                 true
             })
     });
+    true
 }
 
 /// How the trust given to a certificate in `profile` can be taken back.
@@ -96,7 +107,12 @@ impl Workspace {
                 "A page in the browser wants to open another application:".into(),
                 url.clone().into(),
             ],
-            "Open",
+            // Enter says no, so that typing into the page cannot accept it.
+            Choice {
+                no: "Cancel",
+                yes: "Open",
+                enter: false,
+            },
             move |yes, _, cx| {
                 if yes {
                     cx.open_url(&url);
@@ -105,6 +121,86 @@ impl Workspace {
                 }
             },
         );
+    }
+
+    /// T3 Code's question before a page with unsaved changes is left. Enter leaves, as
+    /// there: it follows the user's own toolbar, not the page's asking.
+    pub(super) fn ask_to_leave_page(
+        &mut self,
+        view: &Entity<BrowserView>,
+        on_screen: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let weak = view.downgrade();
+        let asked = on_screen
+            && ask(
+                window,
+                cx,
+                "Leave this page?".into(),
+                vec!["Changes you made may not be saved.".into()],
+                Choice {
+                    no: "Stay",
+                    yes: "Leave",
+                    enter: true,
+                },
+                move |leave, _, cx| {
+                    let _ = weak.update(cx, |view, cx| view.answer_leave(leave, cx));
+                },
+            );
+        if !asked {
+            view.update(cx, |view, cx| view.answer_leave(false, cx));
+        }
+    }
+
+    /// A site's wish for the camera, the microphone or the location. A tab nobody sees,
+    /// or one behind another question, is refused without it being remembered.
+    pub(super) fn ask_for_site(
+        &mut self,
+        view: &Entity<BrowserView>,
+        (serial, question): (u64, &str),
+        on_screen: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let weak = view.downgrade();
+        let asked = on_screen
+            && ask(
+                window,
+                cx,
+                question.to_owned().into(),
+                Vec::new(),
+                Choice {
+                    no: "Block",
+                    yes: "Allow",
+                    enter: false,
+                },
+                move |allow, _, cx| {
+                    let _ = weak.update(cx, |view, cx| view.answer_site(serial, Some(allow), cx));
+                },
+            );
+        if !asked {
+            view.update(cx, |view, cx| view.answer_site(serial, None, cx));
+        }
+    }
+
+    /// What to do when macOS itself refuses a device a site was allowed.
+    pub(super) fn tell_system_blocked(
+        &mut self,
+        message: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if window.has_active_dialog(cx) {
+            return;
+        }
+        let message = SharedString::from(message.to_owned());
+        crate::dialogs::alert(window, cx, move |alert, _, _| {
+            alert.title(message.clone()).description(
+                "Allow Perihelion in System Settings › Privacy & Security, then restart \
+                 Perihelion.",
+            )
+        });
     }
 
     /// T3 Code's question for a certificate the system refused.
@@ -137,7 +233,11 @@ impl Workspace {
             cx,
             format!("{} has an untrusted certificate", asked.host()).into(),
             lines.into_iter().map(Into::into).collect(),
-            "Trust and Remember",
+            Choice {
+                no: "Cancel",
+                yes: "Trust and Remember",
+                enter: false,
+            },
             move |yes, _, cx| {
                 if yes {
                     let _ = owner.update(cx, |this, cx| {
