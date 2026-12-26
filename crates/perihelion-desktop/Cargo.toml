@@ -52,6 +52,9 @@ regex = "1"
 syntect = { version = "5.3.0", default-features = false, features = ["parsing", "default-syntaxes", "regex-fancy"] }
 two-face = { version = "0.4.5", default-features = false, features = ["syntect-fancy"] }
 anyhow.workspace = true
+# Both are in the tree already: the Office, archive and database previews.
+flate2 = "1"
+quick-xml = "0.41"
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp"] }
 log.workspace = true
 time = "0.3"

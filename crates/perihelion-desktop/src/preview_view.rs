@@ -4,8 +4,10 @@
 
 mod font;
 pub(crate) mod offline_html;
+mod package;
 mod pdf_find;
 mod rich_data;
+mod spreadsheet;
 mod static_svg;
 mod zip_directory;
 
@@ -71,6 +73,7 @@ pub enum PreviewKind {
     Mermaid,
     Document,
     Table,
+    Spreadsheet,
     Notebook,
     Svg,
     Archive,
@@ -93,6 +96,7 @@ pub fn detect_preview_kind(path: &Path) -> PreviewKind {
         }
         "docx" | "rtf" | "odt" | "epub" => PreviewKind::Document,
         "csv" | "tsv" => PreviewKind::Table,
+        "xlsx" | "ods" => PreviewKind::Spreadsheet,
         "ipynb" => PreviewKind::Notebook,
         "svg" => PreviewKind::Svg,
         "zip" => PreviewKind::Archive,
@@ -161,6 +165,7 @@ enum Content {
         note: Option<String>,
     },
     Table(rich_data::Table),
+    Sheets(spreadsheet::Book),
     Notebook(rich_data::Notebook),
     Archive(zip_directory::Archive),
     Font(font::Font),
@@ -189,6 +194,9 @@ pub struct PreviewView {
     mermaid_source: bool,
     /// The folder of an archive on show, ending in `/`; empty at the top.
     zip_folder: String,
+    /// Which sheet of a workbook is on show, and the cells chosen there.
+    sheet: usize,
+    selection: Option<(spreadsheet::At, spreadsheet::At)>,
     /// Where a locked PDF's password is typed.
     password: Option<(Entity<InputState>, Subscription)>,
     /// Image zoom factor; `None` fits the image to the panel.
@@ -199,7 +207,7 @@ pub struct PreviewView {
     revision: u64,
     pdf_loading: bool,
     find: Option<pdf_find::PdfFind>,
-    /// Of the PDF viewer, made when it is first drawn.
+    /// Of the PDF viewer or a sheet, made when it is first drawn.
     focus: Option<FocusHandle>,
     _load_task: Task<()>,
     #[cfg(target_os = "macos")]
@@ -226,6 +234,8 @@ impl PreviewView {
             markdown_source: false,
             mermaid_source: false,
             zip_folder: String::new(),
+            sheet: 0,
+            selection: None,
             password: None,
             zoom: None,
             status: None,
@@ -258,6 +268,8 @@ impl PreviewView {
             markdown_source: true,
             mermaid_source: false,
             zip_folder: String::new(),
+            sheet: 0,
+            selection: None,
             password: None,
             zoom: None,
             status: None,
@@ -348,6 +360,8 @@ impl PreviewView {
         self.zoom = None;
         self.mermaid_source = false;
         self.zip_folder.clear();
+        self.sheet = 0;
+        self.selection = None;
         self.password = None;
         self.status = None;
         self.pdf_loading = false;
@@ -663,6 +677,7 @@ impl PreviewView {
             }
             Content::Html(_)
             | Content::Table(_)
+            | Content::Sheets(_)
             | Content::Notebook(_)
             | Content::Archive(_)
             | Content::Font(_)
@@ -676,6 +691,7 @@ impl PreviewView {
             self.content,
             Content::Html(_)
                 | Content::Table(_)
+                | Content::Sheets(_)
                 | Content::Notebook(_)
                 | Content::Archive(_)
                 | Content::Code(_)
@@ -734,6 +750,7 @@ impl PreviewView {
                     table.columns
                 ));
             }
+            Content::Sheets(book) => parts.push(format!("{} sheets", book.sheets.len())),
             Content::Notebook(notebook) => parts.push(format!("{} cells", notebook.total_cells)),
             Content::Archive(archive) => parts.push(format!("{} entries", archive.total)),
             Content::Html(_)
@@ -868,6 +885,7 @@ impl PreviewView {
                     .into_any_element(),
             },
             Content::Table(table) => rich_data::render_table(table, palette, mono, cx),
+            Content::Sheets(book) => self.render_sheets(book, palette, mono, cx),
             Content::Notebook(notebook) => rich_data::render_notebook(notebook, palette, mono, cx),
             Content::Font(font) => font::render(font, palette),
             Content::Locked { wrong, .. } => self.render_locked(*wrong, palette, cx),
@@ -964,6 +982,14 @@ impl PreviewView {
 impl PreviewView {
     /// T3 Code's menu of a picture or video, with the rows that apply here.
     fn media_entries(&self, owner: &WeakEntity<Self>) -> Vec<Entry> {
+        if matches!(self.content, Content::Sheets(_)) {
+            let owner = owner.clone();
+            return vec![Entry::new("Copy").disabled(self.selection.is_none()).run(
+                move |_, cx| {
+                    let _ = owner.update(cx, |this, cx| this.copy_cells(cx));
+                },
+            )];
+        }
         let file =
             |label: &'static str, path: &Path, run: fn(&mut Self, PathBuf, &mut Context<Self>)| {
                 let (owner, path) = (owner.clone(), path.to_owned());
@@ -1042,6 +1068,9 @@ impl Render for PreviewView {
             });
             self.password = Some((input, entered));
         }
+        if matches!(self.content, Content::Sheets(_)) && self.focus.is_none() {
+            self.focus = Some(cx.focus_handle());
+        }
         let palette = theme::palette(cx);
         let toolbar = self.render_toolbar(palette, cx);
         let body = self.render_body(palette, cx);
@@ -1054,7 +1083,7 @@ impl Render for PreviewView {
             .child(body);
         // An attachment has no file on disk, so only its picture can be copied.
         let media = match self.content {
-            Content::Image { .. } => true,
+            Content::Image { .. } | Content::Sheets(_) => true,
             Content::Media { .. } | Content::Pdf { .. } => !self.attachment && self.path.is_some(),
             _ => false,
         };
@@ -1393,6 +1422,9 @@ fn load_bound(
         PreviewKind::Table => {
             rich_data::load_table_from(file, if extension(name) == "tsv" { '\t' } else { ',' })
                 .map(Content::Table)
+        }
+        PreviewKind::Spreadsheet => {
+            spreadsheet::load(file, extension(name) == "ods").map(Content::Sheets)
         }
         PreviewKind::Notebook => rich_data::load_notebook_from(file).map(Content::Notebook),
         PreviewKind::Svg => static_svg::load(file).map(|(image, dims)| Content::Image {
@@ -2434,6 +2466,8 @@ mod tests {
         assert_eq!(kind("a.CSV"), PreviewKind::Table);
         assert_eq!(kind("a.tsv"), PreviewKind::Table);
         assert_eq!(kind("lab.ipynb"), PreviewKind::Notebook);
+        assert_eq!(kind("a.XLSX"), PreviewKind::Spreadsheet);
+        assert_eq!(kind("a.ods"), PreviewKind::Spreadsheet);
         assert_eq!(kind("image.SVG"), PreviewKind::Svg);
         assert_eq!(kind("a.zip"), PreviewKind::Archive);
         for name in ["main.rs", "Makefile", ".gitignore", "a.tar.gz"] {

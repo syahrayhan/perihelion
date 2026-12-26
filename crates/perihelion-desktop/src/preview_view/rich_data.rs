@@ -8,9 +8,9 @@ use std::{fs::File, path::Path};
 use serde_json::Value;
 
 const TABLE_BYTES: usize = 1024 * 1024;
-const TABLE_ROWS: usize = 5_000;
+pub(super) const TABLE_ROWS: usize = 5_000;
 const TABLE_COLUMNS: usize = 32;
-const FIELD_CHARS: usize = 256;
+pub(super) const FIELD_CHARS: usize = 256;
 const NOTEBOOK_BYTES: usize = 1024 * 1024;
 const NOTEBOOK_CELLS: usize = 32;
 const CELL_OUTPUTS: usize = 4;
@@ -177,7 +177,7 @@ fn parse_table(text: &str, delimiter: char, cut: bool) -> Result<Table, String> 
 }
 
 /// Suppress control and bidi-override display effects without interpreting them.
-fn printable(ch: char) -> char {
+pub(super) fn printable(ch: char) -> char {
     if ch.is_control() || matches!(ch, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}') {
         '�'
     } else {
@@ -289,10 +289,10 @@ use gpui_kit::{
 use super::{Content, Palette, PreviewView, centered};
 use crate::workspace::scrolls_sideways;
 
-const NUMBER_W: f32 = 48.;
-const CELL_W: f32 = 176.;
+pub(super) const NUMBER_W: f32 = 48.;
+pub(super) const CELL_W: f32 = 176.;
 
-fn number(text: String, palette: Palette) -> gpui_kit::Div {
+pub(super) fn number(text: String, palette: Palette) -> gpui_kit::Div {
     div()
         .w(px(NUMBER_W))
         .flex_none()
@@ -302,7 +302,7 @@ fn number(text: String, palette: Palette) -> gpui_kit::Div {
         .child(text)
 }
 
-fn cell(text: String, border: gpui_kit::Hsla) -> gpui_kit::Div {
+pub(super) fn cell(text: String, border: gpui_kit::Hsla) -> gpui_kit::Div {
     div()
         .w(px(CELL_W))
         .flex_none()
@@ -312,6 +312,15 @@ fn cell(text: String, border: gpui_kit::Hsla) -> gpui_kit::Div {
         .border_color(border)
         .truncate()
         .child(text)
+}
+
+pub(super) fn limited_note(palette: Palette) -> gpui_kit::Div {
+    div()
+        .flex_none()
+        .px_3()
+        .py_1()
+        .text_color(palette.warning)
+        .child("Preview limited: only part of the file, rows, columns, or cell text is shown.")
 }
 
 /// The first row heads the columns; only the rows on screen are drawn.
@@ -374,11 +383,7 @@ pub(super) fn render_table(
         .size_full()
         .text_xs()
         .font_family(mono)
-        .when(table.limited, |this| {
-            this.child(div().flex_none().px_3().py_1().text_color(palette.warning).child(
-                "Preview limited: only part of the file, rows, columns, or cell text is shown.",
-            ))
-        })
+        .when(table.limited, |this| this.child(limited_note(palette)))
         .child(
             div()
                 .id("preview-table-scroll")

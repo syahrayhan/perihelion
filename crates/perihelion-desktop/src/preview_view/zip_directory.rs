@@ -1,4 +1,5 @@
-//! Read ZIP central-directory metadata only. Never inspect or expand entries.
+//! Read ZIP central-directory metadata. The archive listing never expands entries;
+//! the Office previews expand the parts they name, within a limit, with [`member`].
 
 use std::io::{Read, Seek, SeekFrom};
 
@@ -28,6 +29,9 @@ pub(super) struct Entry {
     pub unpacked: u32,
     pub directory: bool,
     pub encrypted: bool,
+    /// How the bytes are stored, and where their local header starts.
+    pub method: u16,
+    pub offset: u32,
 }
 
 fn u16_at(bytes: &[u8], offset: usize) -> u16 {
@@ -122,6 +126,8 @@ fn directory(mut data: &[u8], total: usize, offset: u32) -> ZipResult<Archive> {
                 unpacked,
                 directory: name.ends_with(b"/"),
                 encrypted: u16_at(header, 8) & 1 != 0,
+                method: u16_at(header, 10),
+                offset: start,
             });
         }
         data = data.get(next..).ok_or(INVALID)?;
@@ -130,6 +136,45 @@ fn directory(mut data: &[u8], total: usize, offset: u32) -> ZipResult<Archive> {
         return Err(INVALID);
     }
     Ok(Archive { total, entries })
+}
+
+/// The bytes of `entry`, at most `cap` of them, whatever sizes the file claims.
+pub(super) fn member(
+    input: &mut (impl Read + Seek),
+    entry: &Entry,
+    cap: usize,
+) -> Result<Vec<u8>, &'static str> {
+    const TOO_LARGE: &str = "The expanded document is too large to preview safely.";
+    if entry.encrypted {
+        return Err("This file is encrypted.");
+    }
+    if entry.packed as usize > cap {
+        return Err(TOO_LARGE);
+    }
+    let mut header = [0; 30];
+    input
+        .seek(SeekFrom::Start(entry.offset.into()))
+        .map_err(|_| INVALID)?;
+    input.read_exact(&mut header).map_err(|_| INVALID)?;
+    if !header.starts_with(b"PK\x03\x04") {
+        return Err(INVALID);
+    }
+    let skip = i64::from(u16_at(&header, 26)) + i64::from(u16_at(&header, 28));
+    input.seek(SeekFrom::Current(skip)).map_err(|_| INVALID)?;
+    let packed = input.take(entry.packed.into());
+    let mut bytes = Vec::new();
+    match entry.method {
+        0 => { packed }.read_to_end(&mut bytes),
+        8 => flate2::read::DeflateDecoder::new(packed)
+            .take(cap as u64 + 1)
+            .read_to_end(&mut bytes),
+        _ => return Err("This file uses a compression the preview cannot read."),
+    }
+    .map_err(|_| INVALID)?;
+    if bytes.len() > cap {
+        return Err(TOO_LARGE);
+    }
+    Ok(bytes)
 }
 
 /// What `folder` (`""` for the top, else ending in `/`) holds: its folders' names, then
