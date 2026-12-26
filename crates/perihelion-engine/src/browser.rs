@@ -281,6 +281,62 @@ fn encode_query(query: &str) -> String {
         .collect()
 }
 
+/// Why a page did not load: Chromium's name for it, which T3 Code shows, and its words.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PageFailure {
+    pub url: String,
+    pub label: String,
+    pub message: String,
+}
+
+/// What to show for the loading error `domain` and `code` WebKit gave for `url`, or nothing
+/// when the load was only stopped. `description` is the system's own words.
+pub fn page_failure(url: &str, domain: &str, code: i64, description: &str) -> Option<PageFailure> {
+    const URL_ERRORS: &str = "NSURLErrorDomain";
+    // Cancelled by a newer load, turned into a download, or refused by us.
+    if (domain, code) == (URL_ERRORS, -999) || (domain, code) == ("WebKitErrorDomain", 102) {
+        return None;
+    }
+    let known = (domain == URL_ERRORS)
+        .then(|| match code {
+            -1001 => Some(("ERR_CONNECTION_TIMED_OUT", "Connection timed out")),
+            -1003 => Some(("ERR_NAME_NOT_RESOLVED", "DNS address could not be found")),
+            -1004 => Some(("ERR_CONNECTION_REFUSED", "Connection refused")),
+            -1005 => Some(("ERR_CONNECTION_RESET", "Connection was reset")),
+            -1006 => Some((
+                "ERR_NAME_RESOLUTION_FAILED",
+                "DNS address could not be found",
+            )),
+            -1007 => Some(("ERR_TOO_MANY_REDIRECTS", "Too many redirects")),
+            -1009 => Some(("ERR_INTERNET_DISCONNECTED", "No internet connection")),
+            -1201 | -1204 => Some((
+                "ERR_CERT_DATE_INVALID",
+                "Certificate is expired or not yet valid",
+            )),
+            -1202 | -1203 => Some((
+                "ERR_CERT_AUTHORITY_INVALID",
+                "Certificate authority is not trusted",
+            )),
+            _ => None,
+        })
+        .flatten();
+    let (label, message) = match known {
+        Some((label, message)) => (label.to_owned(), message.to_owned()),
+        None => (
+            format!("{domain} {code}"),
+            match description.trim().trim_end_matches('.') {
+                "" => "Network error".to_owned(),
+                words => words.to_owned(),
+            },
+        ),
+    };
+    Some(PageFailure {
+        url: url.to_owned(),
+        label,
+        message,
+    })
+}
+
 /// Schemes that name something other than a web page.
 const NON_WEB_SCHEMES: [&str; 14] = [
     "about",
@@ -425,6 +481,22 @@ pub fn address_or_search(input: &str, template: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_loading_error_is_named_as_t3_code_names_it() {
+        let url = "http://localhost:1/";
+        let named =
+            |code| page_failure(url, "NSURLErrorDomain", code, "").map(|failure| failure.label);
+        assert_eq!(named(-1003).as_deref(), Some("ERR_NAME_NOT_RESOLVED"));
+        assert_eq!(named(-1004).as_deref(), Some("ERR_CONNECTION_REFUSED"));
+        assert_eq!(named(-1202).as_deref(), Some("ERR_CERT_AUTHORITY_INVALID"));
+        assert_eq!(named(-999), None);
+        assert_eq!(page_failure(url, "WebKitErrorDomain", 102, "stopped"), None);
+        let other =
+            page_failure(url, "NSURLErrorDomain", -1200, "A TLS error occurred.").expect("shown");
+        assert_eq!(other.message, "A TLS error occurred");
+        assert_eq!(other.label, "NSURLErrorDomain -1200");
+    }
 
     #[test]
     fn a_viewport_is_a_preset_a_size_in_range_or_the_pane() {

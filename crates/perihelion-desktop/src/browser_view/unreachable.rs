@@ -1,0 +1,176 @@
+//! The page shown for an address that did not load, as T3 Code's.
+
+use gpui_kit::component::{
+    ActiveTheme as _, Icon, Sizable as _, StyledExt as _, button::ButtonVariants as _, h_flex,
+    v_flex,
+};
+use gpui_kit::{
+    AnyElement, Context, InteractiveElement as _, IntoElement as _, ParentElement as _,
+    StatefulInteractiveElement as _, Styled as _, assets::IconName, div,
+    prelude::FluentBuilder as _, px,
+};
+use perihelion_engine::PageFailure;
+
+use super::BrowserView;
+use crate::motion::Button;
+
+/// The site of `url` with its port, or all of it.
+fn site(url: &str) -> String {
+    super::host(url).map_or_else(|| url.to_owned(), |host| host.to_string())
+}
+
+impl BrowserView {
+    /// Gives up on the address that failed for the page still loaded behind it.
+    pub(super) fn leave_failure(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.failure.is_none() {
+            return false;
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let shown = self
+                .page
+                .as_ref()
+                .and_then(|page| page.read(cx).raw().url().ok())
+                .filter(|url| !url.is_empty() && url != "about:blank");
+            if let Some(url) = shown {
+                self.failure = None;
+                self.url = Some(url.clone());
+                self.requested = Some(url.clone());
+                self.pending_address = Some(url.clone());
+                cx.emit(super::BrowserEvent::Navigated(url));
+                self.sync_native(cx);
+                cx.notify();
+            }
+        }
+        true
+    }
+
+    pub(super) fn render_unreachable(
+        &self,
+        failure: &PageFailure,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let muted = cx.theme().muted_foreground;
+        let open = self.failure_details;
+        v_flex()
+            .id("browser-unreachable")
+            .size_full()
+            .overflow_y_scroll()
+            .items_center()
+            .px_6()
+            .py_8()
+            .child(
+                v_flex()
+                    .w_full()
+                    .max_w(px(440.))
+                    .gap_3()
+                    .child(
+                        Icon::new(IconName::CircleAlert)
+                            .size(px(32.))
+                            .text_color(muted),
+                    )
+                    .child(
+                        div()
+                            .text_lg()
+                            .font_semibold()
+                            .child("This site can\u{2019}t be reached"),
+                    )
+                    .child(div().text_sm().text_color(muted).child(format!(
+                        "{}: {}.",
+                        site(&failure.url),
+                        failure.message
+                    )))
+                    .when(open, |this| {
+                        this.child(
+                            v_flex()
+                                .gap_1()
+                                .p_3()
+                                .border_1()
+                                .border_color(cx.theme().border)
+                                .rounded(cx.theme().radius)
+                                .text_sm()
+                                .child("Try:")
+                                .children(
+                                    [
+                                        "Checking your connection",
+                                        "Confirming the dev server is running",
+                                        "Checking the proxy and the firewall",
+                                    ]
+                                    .map(|step| {
+                                        div().text_color(muted).child(format!("\u{2022} {step}"))
+                                    }),
+                                ),
+                        )
+                    })
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(muted)
+                            .child(failure.label.to_uppercase()),
+                    )
+                    .child(
+                        h_flex()
+                            .justify_between()
+                            .child(
+                                Button::new("browser-failure-details")
+                                    .outline()
+                                    .small()
+                                    .label(if open { "Hide details" } else { "Details" })
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.failure_details = !this.failure_details;
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                Button::new("browser-failure-reload")
+                                    .primary()
+                                    .small()
+                                    .label("Reload")
+                                    .on_click(cx.listener(|this, _, _, cx| this.reload(cx))),
+                            ),
+                    ),
+            )
+            .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::PageMessage;
+    use super::*;
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{AppContext as _, TestAppContext, base::Root, size};
+
+    #[gpui_kit::test]
+    fn a_page_that_does_not_load_says_why_until_it_is_reloaded(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let mut owner = None;
+        let frame = cx.open_window(size(px(700.), px(600.)), |window, app| {
+            let view = app.new(|cx| BrowserView::new(window, cx));
+            owner = Some(view.clone());
+            Root::new(view, window, app)
+        });
+        let view = owner.unwrap();
+        cx.update_window(frame.into(), |_, window, app| {
+            view.update(app, |view, cx| {
+                view.navigate("https://nothing.invalid/".into(), cx);
+                let failure = perihelion_engine::page_failure(
+                    "https://nothing.invalid/",
+                    "NSURLErrorDomain",
+                    -1003,
+                    "",
+                )
+                .unwrap();
+                view.on_message(PageMessage::Failed(failure), cx);
+                assert!(view.failure().unwrap().contains("ERR_NAME_NOT_RESOLVED"));
+            });
+            window.render_frame(app);
+            window.click("browser-failure-details", app);
+            window.render_frame(app);
+            assert!(view.read(app).failure_details);
+            window.click("browser-failure-reload", app);
+            assert!(view.read(app).failure.is_none());
+        })
+        .unwrap();
+    }
+}

@@ -276,9 +276,9 @@ pub use announce::{Activity, Announcer, Heard, ScreenReaderAnnouncements, TurnSt
 pub use auto_pull::Checkout;
 pub use background::{Background, HostPower, host_power};
 pub use browser::{
-    BROWSER_ZOOM_LEVELS, BrowserViewport, RESPONSIVE_VIEWPORT, VIEWPORT_MIN_SIDE, VIEWPORT_PRESETS,
-    ViewportPreset, address_or_search, drag_viewport, fit_viewport, is_search_template,
-    link_opens_in_app, resize_viewport, step_zoom,
+    BROWSER_ZOOM_LEVELS, BrowserViewport, PageFailure, RESPONSIVE_VIEWPORT, VIEWPORT_MIN_SIDE,
+    VIEWPORT_PRESETS, ViewportPreset, address_or_search, drag_viewport, fit_viewport,
+    is_search_template, link_opens_in_app, page_failure, resize_viewport, step_zoom,
 };
 pub use browser_history::HistoryEntry;
 pub use browser_import::{

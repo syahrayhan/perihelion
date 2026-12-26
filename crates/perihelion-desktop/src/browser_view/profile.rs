@@ -90,10 +90,12 @@ impl BrowserView {
         {
             self.page = None;
             self.panel_guard = None;
+            self.navigation_guard = None;
             self.requested = None;
             self.find = None;
         }
         self.page_error = None;
+        self.failure = None;
         self.loading = false;
         self.errors.clear();
         cx.notify();

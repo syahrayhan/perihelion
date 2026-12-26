@@ -26,9 +26,12 @@ mod find;
 pub(crate) mod keys;
 #[cfg(target_os = "macos")]
 mod native_js;
+#[cfg(target_os = "macos")]
+mod navigation;
 mod profile;
 #[cfg(target_os = "macos")]
 mod record;
+mod unreachable;
 #[cfg(target_os = "macos")]
 pub(crate) use record::finish_recordings_on_quit;
 pub(crate) mod size_fields;
@@ -64,7 +67,7 @@ use gpui_kit::{
     Styled as _, Subscription, Task, Window, div, prelude::FluentBuilder as _, px,
 };
 use perihelion_engine::{
-    AppSettings, BrowserAppearance, BrowserViewport, address_or_search, local_endpoint,
+    AppSettings, BrowserAppearance, BrowserViewport, PageFailure, address_or_search, local_endpoint,
 };
 #[cfg(target_os = "macos")]
 use {
@@ -174,6 +177,9 @@ enum PageMessage {
     Finished(String),
     Error(String),
     Title(String),
+    /// The page did not load.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    Failed(PageFailure),
     /// The page asked for a new window; it opens in the pane instead.
     OpenHere(String),
     /// A browser shortcut pressed while the page had the keyboard.
@@ -239,6 +245,13 @@ pub struct BrowserView {
     applied_appearance: Option<BrowserAppearance>,
     /// Why the native page could not be created, if it failed.
     page_error: Option<SharedString>,
+    /// Why the address on show did not load; the native page is hidden meanwhile.
+    failure: Option<PageFailure>,
+    /// "Details" of the failure are open.
+    failure_details: bool,
+    /// Holds the delegate the page reports failures to, which it holds weakly.
+    #[cfg(target_os = "macos")]
+    navigation_guard: Option<objc2::rc::Retained<navigation::NavigationGuard>>,
     #[cfg(target_os = "macos")]
     preview_scope: Option<PreviewScope>,
     #[cfg(target_os = "macos")]
@@ -333,6 +346,10 @@ impl BrowserView {
             #[cfg(target_os = "macos")]
             applied_appearance: None,
             page_error: None,
+            failure: None,
+            failure_details: false,
+            #[cfg(target_os = "macos")]
+            navigation_guard: None,
             #[cfg(target_os = "macos")]
             preview_scope: None,
             #[cfg(target_os = "macos")]
@@ -395,9 +412,13 @@ impl BrowserView {
     /// Shows `url`. An address on this machine is loaded once a server
     /// listens there; until then the pane says it is waiting.
     pub fn navigate(&mut self, url: String, cx: &mut Context<Self>) {
-        if self.url.as_deref() == Some(url.as_str()) && self.phase != Phase::NotListening {
+        if self.url.as_deref() == Some(url.as_str())
+            && self.phase != Phase::NotListening
+            && self.failure.is_none()
+        {
             return;
         }
+        self.failure = None;
         self.reset_element_pick(cx);
         self.pause_visual_review();
         self.pending_address = Some(url.clone());
@@ -413,7 +434,15 @@ impl BrowserView {
         self.reset_element_pick(cx);
         self.pause_visual_review();
         self.errors.clear();
-        if self.phase != Phase::Showing {
+        // A failed load left the page on the address before, so this one is asked for anew.
+        let failed = self.failure.take().is_some();
+        if failed {
+            #[cfg(target_os = "macos")]
+            {
+                self.requested = None;
+            }
+        }
+        if failed || self.phase != Phase::Showing {
             self.wait_or_show(url, cx);
             cx.notify();
             return;
@@ -532,8 +561,10 @@ impl BrowserView {
         }
         #[cfg(target_os = "macos")]
         if let Some(page) = &self.page {
-            let visible =
-                self.shown && self.phase == Phase::Showing && !self.visual_review.comparing;
+            let visible = self.shown
+                && self.phase == Phase::Showing
+                && self.failure.is_none()
+                && !self.visual_review.comparing;
             if page.read(cx).visible() != visible {
                 page.update(cx, |page, _| {
                     if let Err(error) = page.set_visible(visible) {
@@ -554,7 +585,23 @@ impl BrowserView {
                 #[cfg(target_os = "macos")]
                 self.recording_page_left();
                 self.loading = true;
+                self.failure = None;
                 self.errors.clear();
+                self.sync_native(cx);
+            }
+            PageMessage::Failed(failure) => {
+                self.loading = false;
+                if self.url.as_deref() != Some(failure.url.as_str()) {
+                    self.url = Some(failure.url.clone());
+                    self.pending_address = Some(failure.url.clone());
+                    cx.emit(BrowserEvent::Navigated(failure.url.clone()));
+                }
+                #[cfg(target_os = "macos")]
+                {
+                    self.requested = self.url.clone();
+                }
+                self.failure = Some(failure);
+                self.sync_native(cx);
             }
             PageMessage::Finished(url) => {
                 self.loading = false;
@@ -696,6 +743,7 @@ impl BrowserView {
                         return;
                     }
                 }
+                self.navigation_guard = navigation::guard(page.raw(), self.messages.clone());
                 let page = cx.new(|_| page);
                 self.page = Some(page);
                 self.requested = None;
@@ -889,6 +937,10 @@ impl BrowserView {
     fn history(&mut self, forward: bool, cx: &mut Context<Self>) {
         self.reset_element_pick(cx);
         self.pause_visual_review();
+        // A failed load is not in the page's history: "back" is the page still behind it.
+        if !forward && self.leave_failure(cx) {
+            return;
+        }
         #[cfg(target_os = "macos")]
         if let Some(page) = &self.page {
             let raw = page.read(cx).raw();
@@ -964,6 +1016,11 @@ impl BrowserView {
 
     /// What fills the pane when no page is on screen.
     fn render_placeholder(&self, cx: &mut Context<Self>) -> AnyElement {
+        if let Some(failure) = &self.failure
+            && self.phase == Phase::Showing
+        {
+            return self.render_unreachable(failure, cx);
+        }
         let muted = cx.theme().muted_foreground;
         let url = self.url.clone().unwrap_or_default();
         let (spinner, title, detail): (bool, String, String) = match &self.phase {
@@ -1093,7 +1150,7 @@ impl Render for BrowserView {
             self.render_element_picker(cx)
         };
         let device_toolbar = self.render_device_toolbar(window, cx).filter(|_| full);
-        let body = match page {
+        let body = match page.filter(|_| self.failure.is_none()) {
             Some(page) => self.frame_page(page, cx),
             None => self.render_placeholder(cx),
         };
