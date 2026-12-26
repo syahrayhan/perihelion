@@ -1152,7 +1152,7 @@ impl Workspace {
             PaletteEvent::OpenWorkflows => self.open_runs(window, cx),
             PaletteEvent::RunAction(id) => self.run_action(id, window, cx),
             PaletteEvent::MoveTo(thread, target) => {
-                self.open_move_thread(thread, Some(target.clone()), window, cx)
+                self.move_chat(thread, target.clone(), window, cx)
             }
             PaletteEvent::RegenerateTitle(id) => {
                 if open.as_ref() == Some(id) {
