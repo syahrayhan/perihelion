@@ -614,6 +614,10 @@ impl BrowserView {
     fn came_to(&mut self, url: String, cx: &mut Context<Self>) {
         #[cfg(target_os = "macos")]
         let url = self.address_on_show(cx).unwrap_or(url);
+        // The hidden page behind an address that is waited for moves by itself.
+        if self.phase != Phase::Showing {
+            return;
+        }
         if url.is_empty()
             || url == "about:blank"
             || (self.url.as_deref())

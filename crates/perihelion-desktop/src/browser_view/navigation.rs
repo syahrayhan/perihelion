@@ -11,7 +11,7 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol, ProtocolObject, Sel};
 use objc2::{
     ClassType as _, DefinedClass as _, MainThreadMarker, MainThreadOnly, class, define_class,
-    msg_send,
+    msg_send, sel,
 };
 use objc2_foundation::{
     NSError, NSString, NSURL, NSURLAuthenticationChallenge, NSURLAuthenticationMethodServerTrust,
@@ -25,14 +25,18 @@ use super::PageMessage;
 use super::trust::{self, CertificateAsk, SecTrust};
 
 /// The address of the page that is on show. WebKit's `URL`, which wry hands on, names a load
-/// that is only on its way as well, and a page can start one towards any site.
+/// that is only on its way as well, and a page can start one towards any site; the list for
+/// Back and Forward moves before the page does.
 pub(super) fn address_on_show(page: &wry::WebView) -> Option<String> {
     let webview = page.webview();
-    // SAFETY: public methods of the web view, its list and the list's item, on the main thread.
+    let committed = sel!(_committedURL);
+    // SAFETY: on the main thread. The method is not in WebKit's public headers, so it is asked
+    // for first; it takes nothing and gives a URL or nil.
     let url: Option<Retained<NSURL>> = unsafe {
-        let list: Retained<AnyObject> = msg_send![&*webview, backForwardList];
-        let item: Option<Retained<AnyObject>> = msg_send![&*list, currentItem];
-        msg_send![&*item?, URL]
+        if !msg_send![&*webview, respondsToSelector: committed] {
+            return None;
+        }
+        msg_send![&*webview, _committedURL]
     };
     url?.absoluteString().map(|url| url.to_string())
 }
