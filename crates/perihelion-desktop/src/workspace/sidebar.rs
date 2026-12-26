@@ -2242,6 +2242,24 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn renaming_a_chat_deleted_meanwhile_just_closes_the_field(cx: &mut gpui_kit::TestAppContext) {
+        use super::super::shortcuts::tests::window_with_chats;
+        let (owner, window, ids, _dirs) = window_with_chats(cx, &["One", "Two"]);
+        cx.update_window(window, |_, window, app| {
+            owner.update(app, |view, cx| {
+                view.start_rename(ids[0].clone(), false, window, cx);
+                view.rename_input
+                    .update(cx, |input, cx| input.set_value("Renamed", window, cx));
+                view.engine.delete_thread(&ids[0], false).unwrap();
+                view.commit_rename(cx);
+                assert_eq!(view.renaming_thread, None);
+                assert_eq!(view.notice, None);
+            })
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
     fn escape_leaves_the_title_as_it_was(cx: &mut gpui_kit::TestAppContext) {
         use super::super::shortcuts::tests::window_with_chats;
         use gpui_kit::test::TestWindowExt as _;

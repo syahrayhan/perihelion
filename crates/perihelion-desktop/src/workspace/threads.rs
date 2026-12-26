@@ -688,7 +688,9 @@ impl Workspace {
             .flat_map(|entry| entry.threads.iter())
             .find(|thread| thread.id == thread_id)
             .map(|thread| thread.title.as_str());
-        if title.is_empty() {
+        // Deleted meanwhile: there is nothing left to name.
+        if matches!(self.engine.store().get_thread(&thread_id), Ok(None)) {
+        } else if title.is_empty() {
             self.warn_line("Thread title cannot be empty");
         } else if current != Some(title.as_str()) {
             match self.engine.rename_thread(&thread_id, &title) {
