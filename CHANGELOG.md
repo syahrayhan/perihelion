@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Perihelion Wrapped 2026: a short story about your year with your agents, counted on this computer.
+- Open it from the gift in the sidebar, the command palette or `/wrapped`, and copy or save the last card as a picture.
 - Each chat can have several browser tabs, each with its own page, profile and zoom.
 - Browser tabs can be duplicated, and links that ask for a new window open in a new tab; Cmd-click or a middle click opens it in the background.
 - Tabs of the browser show the title of their page, tabs of a pull request show its state, and the Subagents tab shows that subagents run or wait.
