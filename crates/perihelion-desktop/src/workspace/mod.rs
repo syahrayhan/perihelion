@@ -882,6 +882,7 @@ mod edit_from_here;
 mod effort_bars;
 mod file_dialog;
 mod file_links;
+pub(crate) use file_links::tidy;
 mod file_tabs;
 mod focus;
 mod folders;

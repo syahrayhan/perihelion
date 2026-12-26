@@ -2491,7 +2491,7 @@ mod tests {
             w.render_frame(app);
         });
         let at = |col| super::GridPoint { row: 0, col };
-        let target = format!("{}/./a.rs:2:5", dir.path().display());
+        let target = format!("{}/a.rs:2:5", dir.path().display());
         window.update(|_, app| view.update(app, |view, cx| view.point_at(Some(at(3)), cx)));
         window.run_until_parked();
         window.read(|app| {

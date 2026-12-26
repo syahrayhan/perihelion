@@ -2,9 +2,10 @@
 //! that exists, which a click opens as one named in chat.
 
 use std::ops::Range;
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 
 use super::*;
+use crate::workspace::tidy;
 use perihelion_terminal::{PathLink, path_links_at};
 
 pub(super) struct Hovered {
@@ -14,6 +15,21 @@ pub(super) struct Hovered {
     /// The characters of the line it covers.
     range: Range<usize>,
     target: String,
+}
+
+/// `path` from `cwd` without `.` and `..`, unless it leads to a network folder.
+/// By its text alone: asking the disk is what mounts one.
+fn on_this_computer(cwd: &Path, path: &str) -> Option<PathBuf> {
+    if path.starts_with("//") || path.starts_with("\\\\") {
+        return None;
+    }
+    let path = tidy(&cwd.join(perihelion_engine::expand_home(path)));
+    let first = path.components().find_map(|part| match part {
+        Component::Normal(name) => Some(name),
+        _ => None,
+    });
+    let network = first.is_some_and(|name| name.eq_ignore_ascii_case("net"));
+    (!network).then_some(path)
 }
 
 /// What `link` names on disk as the opener takes it, if that is a file here.
@@ -29,11 +45,8 @@ fn file_target(cwd: &Path, link: &PathLink) -> Option<String> {
             link.line.map(|line| (line, link.column.unwrap_or(1))),
         ),
     };
-    if path.starts_with("//") || path.starts_with("\\\\") {
-        return None;
-    }
-    let path = cwd.join(perihelion_engine::expand_home(&path));
-    if path.starts_with("/net") || !path.is_file() {
+    let path = on_this_computer(cwd, &path)?;
+    if !path.is_file() {
         return None;
     }
     // Read back as a link, where these two have a meaning of their own.
@@ -179,7 +192,7 @@ pub(super) fn underline(runs: Vec<TextRun>, range: Range<usize>) -> Vec<TextRun>
 
 #[cfg(test)]
 mod tests {
-    use super::{PathLink, file_target};
+    use super::{Path, PathLink, file_target, on_this_computer};
 
     fn link(path: &str, line: Option<u32>) -> PathLink {
         PathLink {
@@ -203,5 +216,19 @@ mod tests {
         for path in ["sub", "sub/none.rs", "//host/share/a.rs", "/net/host/a.rs"] {
             assert_eq!(target(path, None), None, "{path}");
         }
+        // Network folders are refused before the disk is asked.
+        let cwd = Path::new("/a/b");
+        for path in [
+            "/tmp/../net/h/a",
+            "../../../../net/h/a",
+            "/NET/h/a",
+            "//host/share/a",
+        ] {
+            assert_eq!(on_this_computer(cwd, path), None, "{path}");
+        }
+        assert_eq!(
+            on_this_computer(cwd, "../net/a"),
+            Some(Path::new("/a/net/a").to_path_buf())
+        );
     }
 }
