@@ -9,7 +9,8 @@ use gpui_kit::base::text::CodeBlock;
 use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::clipboard::Clipboard;
 use gpui_kit::component::text::{
-    MarkdownExtensions, MarkdownNode, MarkdownParseContext, TextView, markdown_ast::Node,
+    MarkdownExtensions, MarkdownNode, MarkdownParseContext, RenderedText, TextView,
+    markdown_ast::Node,
 };
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
@@ -18,6 +19,7 @@ use gpui_kit::{
 };
 use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
+use std::ops::Range;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 const FENCE: &str = "perihelion-markdown-fence";
@@ -197,6 +199,23 @@ pub(super) fn switch(block: &CodeBlock, cx: &App) -> Option<Button> {
         .then(|| toggle(key, false))
 }
 
+/// Shows the source of the block `hit` lies in, a range of `rendered`: nothing
+/// marks a word of a rendered block. True when there was one.
+pub(super) fn show_source(rendered: &RenderedText, hit: &Range<usize>, cx: &mut App) -> bool {
+    let fences = cx.default_global::<Switches>().fences.clone();
+    let mut fences = lock(&fences);
+    let before = fences.rendered.len();
+    fences.rendered.retain(|_, (start, written)| {
+        let span = *start..*start + written.len();
+        !(rendered.source().get(span.clone()) == Some(written.as_ref())
+            && (rendered.range_for_source(span))
+                .is_some_and(|block| block.start < hit.end && hit.start < block.end))
+    });
+    let switched = fences.rendered.len() != before;
+    fences.generation += u64::from(switched);
+    switched
+}
+
 fn render(node: &MarkdownNode, window: &mut Window, cx: &mut App) -> gpui_kit::AnyElement {
     let Some(fence) = node.data::<Fence>() else {
         return div().child(node.as_text().to_owned()).into_any_element();
@@ -346,5 +365,60 @@ mod tests {
             assert_eq!(copied(view), "# Listed\n\n- a", "{shown}");
             click(view, "markdown-view");
         }
+    }
+
+    #[gpui_kit::test]
+    fn find_marks_a_markdown_block_and_shows_its_source(cx: &mut gpui_kit::TestAppContext) {
+        use crate::workspace::shortcuts::tests::window_with_chats;
+        use crate::workspace::{Item, ItemKind, ItemStatus, upsert};
+        let (owner, window, ids, _dirs) = window_with_chats(cx, &["One"]);
+        cx.update_window(window, |_, _, app| {
+            owner.update(app, |this, cx| {
+                let open = this.open.as_mut().unwrap();
+                let changed = upsert(
+                    &mut open.items,
+                    Item {
+                        id: perihelion_core::ItemId::generate(),
+                        thread_id: ids[0].clone(),
+                        run_id: None,
+                        run_ordinal: 0,
+                        session_id: None,
+                        kind: ItemKind::AssistantMessage,
+                        text: "```md\n# The needle\n```".into(),
+                        detail: None,
+                        status: ItemStatus::Completed,
+                        run_status: None,
+                        created_at: 1,
+                    },
+                );
+                open.transcript.changed(changed);
+                cx.notify();
+            });
+        })
+        .unwrap();
+        let draw = |cx: &mut gpui_kit::TestAppContext| {
+            for _ in 0..3 {
+                cx.run_until_parked();
+                cx.update_window(window, |_, window, app| window.render_frame(app))
+                    .unwrap();
+            }
+        };
+        let rendered = |cx: &mut gpui_kit::TestAppContext| {
+            cx.read(|app| !lock(&app.global::<Switches>().fences).rendered.is_empty())
+        };
+        draw(cx);
+        cx.update_window(window, |_, window, app| window.click("markdown-view", app))
+            .unwrap();
+        draw(cx);
+        assert!(rendered(cx));
+        cx.update_window(window, |_, window, app| {
+            owner.update(app, |this, cx| {
+                this.open_thread_find(window, cx);
+                this.find_typed("needle", window, cx);
+            });
+        })
+        .unwrap();
+        draw(cx);
+        assert!(!rendered(cx), "a match shows the source it is in");
     }
 }
