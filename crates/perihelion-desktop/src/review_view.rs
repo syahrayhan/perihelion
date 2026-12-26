@@ -1203,13 +1203,7 @@ impl ReviewView {
         !self.commit_message.read(cx).value().trim().is_empty()
     }
 
-    /// Commits everything or only the staged changes, or pushes the current branch, off the UI
-    /// thread. Both commits refuse to run on a protected branch.
-    fn run_git(&mut self, action: GitAction, window: &mut Window, cx: &mut Context<Self>) {
-        self.run_git_on(action, false, None, window, cx);
-    }
-
-    /// [`Self::run_git`], after asking when the branch is the default one.
+    /// [`Self::run_git_on`], after asking when the branch is the default one.
     fn ask_then_run(&mut self, action: GitAction, window: &mut Window, cx: &mut Context<Self>) {
         let step = Step {
             commits: action != GitAction::Push,
@@ -1250,6 +1244,9 @@ impl ReviewView {
         .detach();
     }
 
+    /// Commits everything or only the staged changes, or pushes the current branch, off the UI
+    /// thread. Both commits refuse to run on a protected branch.
+    ///
     /// With `new_branch`, a feature branch is made for the commit first. `asked` is the branch
     /// the user was asked about; the step is refused once another one is checked out.
     fn run_git_on(
