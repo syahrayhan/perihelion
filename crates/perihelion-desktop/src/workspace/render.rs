@@ -492,6 +492,9 @@ impl Workspace {
             out.push(fresh);
         }
 
+        if let Some(stop) = self.render_run_stop(open, cx) {
+            out.push(stop);
+        }
         out.extend(self.render_branch_notice(open, cx));
         out.extend(self.render_setup_failed(open, cx));
 

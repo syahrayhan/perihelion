@@ -77,6 +77,7 @@ mod fresh_session;
 mod github_accounts;
 mod history_import;
 mod history_swipe;
+mod host_pressure;
 mod html_render;
 mod idle_compaction;
 mod import;
@@ -347,6 +348,10 @@ pub use history_import::{
 };
 pub use history_swipe::{
     HistorySwipe, SwipeDirection, SwipePhase, SwipeProgress, is_momentum_tail,
+};
+pub use host_pressure::{
+    HeavyAgent, HostPressure, MacMemory, PressureDismissal, PressureHide, PressureKind,
+    PressureLevel, PressureMonitor, PressureSample, PressureUsage, hide_pressure, shown_pressure,
 };
 pub use html_render::{
     HTML_PREVIEW_TOOL, HTML_RENDER_MAX_HEIGHT, HTML_RENDER_MIN_HEIGHT, HTML_RENDER_TOOL,

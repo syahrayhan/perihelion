@@ -12,7 +12,7 @@ use super::*;
 use crate::workspace::header::icon_button;
 
 /// What the card can show, by the id kept in settings.
-pub(crate) const ITEMS: [(&str, &str); 13] = [
+pub(crate) const ITEMS: [(&str, &str); 14] = [
     ("workspace", "Local checkout or worktree"),
     ("open-in", "Open in editor"),
     ("scripts", "Project scripts"),
@@ -26,7 +26,23 @@ pub(crate) const ITEMS: [(&str, &str); 13] = [
     ("usage", "Usage limits"),
     ("context", "Context window"),
     ("cost", "Cost"),
+    ("machine", "Machine load"),
 ];
+
+/// Machine load is hidden until turned on, as in T3 Code, so `hidden` names it
+/// while it is shown.
+pub(crate) fn listed_item_shown(hidden: &[String], id: &str) -> bool {
+    hidden.iter().any(|item| item == id) == (id == "machine")
+}
+
+/// Turns a card row on or off in the list kept in settings.
+pub(crate) fn toggle_item(hidden: &mut Vec<String>, id: &str) {
+    if hidden.iter().any(|item| item == id) {
+        hidden.retain(|item| item != id);
+    } else {
+        hidden.push(id.to_owned());
+    }
+}
 
 /// Server rows shown before "Show more", and how many each press adds.
 const SERVER_PAGE: usize = 4;

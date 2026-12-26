@@ -4,7 +4,7 @@
 use super::*;
 use crate::find_bar;
 use crate::menus;
-use crate::workspace::details_rows::ITEMS;
+use crate::workspace::details_rows::{ITEMS, listed_item_shown, toggle_item};
 use crate::workspace::header::icon_button;
 
 /// Card width and its distance to the chat's edges.
@@ -170,7 +170,7 @@ impl Workspace {
         if id == "git" {
             return self.settings.show_git_actions;
         }
-        !self.settings.hidden_details.iter().any(|item| item == id)
+        listed_item_shown(&self.settings.hidden_details, id)
     }
 
     pub(super) fn render_details_card(
@@ -243,10 +243,13 @@ impl Workspace {
         worktree.extend(merged::merged_archive_button(open, cx));
         worktree.extend(spotlight::spotlight_buttons(open, cx));
         let usage = self.render_usage_rows(open, cx);
-        let sections: Vec<_> = [place, git, linked, worktree, servers, lineage, usage]
-            .into_iter()
-            .filter(|rows| !rows.is_empty())
-            .collect();
+        let machine = self.machine_load_rows(cx);
+        let sections: Vec<_> = [
+            place, git, linked, worktree, servers, lineage, usage, machine,
+        ]
+        .into_iter()
+        .filter(|rows| !rows.is_empty())
+        .collect();
         let empty = sections.is_empty();
         let floating = !self.details_fit();
         let owner = cx.entity().downgrade();
@@ -286,7 +289,7 @@ impl Workspace {
                         let owner = owner.clone();
                         let shown = match id {
                             "git" => git_shown,
-                            _ => !hidden.iter().any(|item| item == id),
+                            _ => listed_item_shown(&hidden, id),
                         };
                         menu.item(PopupMenuItem::new(label).checked(shown).on_click(
                             move |_, _, cx| {
@@ -295,12 +298,7 @@ impl Workspace {
                                         return this.show_git_actions(!shown, cx);
                                     }
                                     this.edit_settings(
-                                        |settings| {
-                                            settings.hidden_details.retain(|item| item != id);
-                                            if shown {
-                                                settings.hidden_details.push(id.to_owned());
-                                            }
-                                        },
+                                        |settings| toggle_item(&mut settings.hidden_details, id),
                                         cx,
                                     )
                                 });

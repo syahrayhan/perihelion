@@ -105,9 +105,10 @@ fn wait_for_task(ask: &Ask, mut answer: Vec<Value>, wait: Duration) -> Result<Ve
 }
 
 /// The tools a session is offered.
-pub(super) fn tools(manage: bool) -> Vec<Value> {
+pub(super) fn tools(manage: bool, groups: bool) -> Vec<Value> {
     all()
         .into_iter()
+        .filter(|tool| groups || tool["name"] != "thread_group")
         .filter(|tool| {
             tool["name"]
                 .as_str()
@@ -218,6 +219,17 @@ fn all() -> Vec<Value> {
             false,
             "Rename a chat (`action:'rename'` with `title`) or regenerate its title. Omit `chat_id` for this chat.",
             json!({"chat_id": id(), "action": {"type": "string", "enum": ["rename", "regenerate_title"]}, "title": id()}),
+            &["action"],
+        ),
+        tool(
+            "thread_group",
+            false,
+            "Put a chat in a thread group of the sidebar, or take it out. Omit `chat_id` for this chat. `group` needs `group` {id, name}: chats that share an id form one group. Reuse a group by passing its id and name exactly as `list_chats` shows them, or use a new UUID and a short topic name. A new name on the chat's own group renames the group. To organize loose chats, group only chats that have no group. A chat in another group needs `ungroup` first.",
+            json!({
+                "chat_id": id(),
+                "action": {"type": "string", "enum": ["group", "ungroup"]},
+                "group": {"type": "object", "properties": {"id": id(), "name": id()}, "required": ["id", "name"]},
+            }),
             &["action"],
         ),
         tool(
@@ -342,6 +354,7 @@ fn all() -> Vec<Value> {
                 "autoPull": {"type": "boolean"},
                 "projectIcon": {"type": ["object", "null"], "description": "{kind:'emoji',emoji} or {kind:'monogram',text}; null is automatic."},
                 "defaultThreadEnvMode": {"type": ["string", "null"], "enum": ["local", "worktree", null]},
+                "defaultModelSelection": {"type": ["object", "null"], "description": "What new chats of the project start with: {instanceId, model} from `orchestrator_capabilities`, of a named Codex or Claude account. null clears.", "properties": {"instanceId": id(), "model": id()}},
                 "pinned": {"type": "boolean"},
                 "archived": {"type": "boolean", "description": "Chats and files are kept."},
             }),
@@ -385,6 +398,17 @@ fn all() -> Vec<Value> {
             true,
             "Read this machine's version, preferences and CPU count. Providers and models: `orchestrator_capabilities`.",
             json!({}),
+            &[],
+        ),
+        tool(
+            "environment_preferences_update",
+            false,
+            "Update environment preferences. Live full-access caller only. Omitted fields stay; `''` clears.",
+            json!({
+                "defaultThreadEnvMode": {"type": "string", "enum": ["local", "worktree", ""]},
+                "newWorktreesStartFromOrigin": {"type": "boolean"},
+                "enableProviderUpdateChecks": {"type": "boolean"},
+            }),
             &[],
         ),
         tool(
