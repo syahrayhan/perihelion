@@ -3,6 +3,7 @@
 //! spans of code stay as written.
 
 use std::borrow::Cow;
+use std::collections::{HashMap, VecDeque};
 
 use crate::callouts::{closes_fence, opens_fence};
 
@@ -33,25 +34,42 @@ pub fn codex_marks(text: &str) -> Cow<'_, str> {
     }
     let mut out = String::with_capacity(text.len());
     let mut fence: Option<(char, usize)> = None;
+    // Where the lines not yet looked through start: a code span can cross them.
+    let (mut pending, mut at, mut quoted) = (0, 0, false);
     for line in text.split_inclusive('\n') {
-        let value = line.trim_end_matches(['\n', '\r']);
+        let (start, value) = (at, line.trim_end_matches(['\n', '\r']));
+        at += line.len();
+        let mut apart = None;
         if let Some((mark, width)) = fence {
             if closes_fence(value, mark, width) {
                 fence = None;
             }
-            out.push_str(line);
-            continue;
-        }
-        fence = opens_fence(value);
-        if fence.is_some() || value.starts_with("    ") || value.starts_with('\t') {
-            out.push_str(line);
-        } else if let Some(named) = template(value) {
-            out.push_str(&named);
-            out.push_str(&line[value.len()..]);
+            apart = Some(Cow::Borrowed(line));
         } else {
-            follow_ups(line, &mut out);
+            fence = opens_fence(value);
+            // An indented line goes on with a paragraph; else it is code.
+            let indented = value.starts_with("    ") || value.starts_with('\t');
+            if fence.is_some() || value.trim().is_empty() || (indented && pending == start) {
+                apart = Some(Cow::Borrowed(line));
+            } else if let Some(named) = template(value) {
+                apart = Some(Cow::Owned(named + &line[value.len()..]));
+            }
         }
+        match apart {
+            Some(line) => {
+                follow_ups(&text[pending..start], &mut out);
+                out.push_str(&line);
+                pending = at;
+            }
+            None if starts_block(value, quoted) => {
+                follow_ups(&text[pending..start], &mut out);
+                pending = start;
+            }
+            None => {}
+        }
+        quoted = value.trim_start().starts_with('>');
     }
+    follow_ups(&text[pending..], &mut out);
     if out == text {
         Cow::Borrowed(text)
     } else {
@@ -114,40 +132,71 @@ fn template(line: &str) -> Option<String> {
     (skill && rest.trim().is_empty()).then(|| format!("{name} ({label})"))
 }
 
-/// `line` onto `out`, each follow-up mark outside a code span as its label.
-fn follow_ups(line: &str, out: &mut String) {
-    let mut rest = line;
-    let mut ticks = 0;
-    while let Some(at) = rest.find(FOLLOW_UP) {
-        let before = &rest[..at];
-        ticks += before.matches('`').count();
-        out.push_str(before);
-        rest = &rest[at..];
-        let read = if ticks % 2 == 0 && !before.ends_with(['\\', ':']) {
-            follow_up(&rest[FOLLOW_UP.len()..])
-        } else {
-            Read::Not
-        };
-        match read {
+/// Whether `line` starts a heading, a list item, a table row or a quote, which
+/// no code span reaches into.
+fn starts_block(line: &str, quoted: bool) -> bool {
+    let line = line.trim_start();
+    let number = line.trim_start_matches(|c: char| c.is_ascii_digit());
+    line.starts_with(['#', '|'])
+        || (line.starts_with('>') && !quoted)
+        || ["- ", "* ", "+ "].iter().any(|item| line.starts_with(item))
+        || (number.len() < line.len() && (number.starts_with(". ") || number.starts_with(") ")))
+}
+
+/// Lines of one block onto `out`, each follow-up mark outside a code span as
+/// its label.
+fn follow_ups(block: &str, out: &mut String) {
+    let bytes = block.as_bytes();
+    let ticks_at = |at: usize| bytes[at..].iter().take_while(|&&byte| byte == b'`').count();
+    // Where the runs of backticks start, by their length, so that the end of
+    // each span is found without looking again.
+    let mut runs: HashMap<usize, VecDeque<usize>> = HashMap::new();
+    let mut at = 0;
+    while let Some(found) = block[at..].find('`') {
+        at += found;
+        let width = ticks_at(at);
+        runs.entry(width).or_default().push_back(at);
+        at += width;
+    }
+    // How far is in `out`, and up to where the line has no marks.
+    let (mut copied, mut at, mut dead) = (0, 0, 0);
+    while let Some(found) = block[at..].find(['`', ':']) {
+        at += found;
+        if bytes[at] == b'`' {
+            let slashes = bytes[..at].iter().rev().take_while(|&&byte| byte == b'\\');
+            // An escaped backtick is text.
+            let escaped = slashes.count() % 2;
+            let (open, width) = (at + escaped, ticks_at(at) - escaped);
+            let close = runs.get_mut(&width).and_then(|starts| {
+                while starts.front().is_some_and(|&start| start <= open) {
+                    starts.pop_front();
+                }
+                starts.front().copied()
+            });
+            at = close.unwrap_or(open) + width;
+            continue;
+        }
+        if at < dead || !block[at..].starts_with(FOLLOW_UP) || block[..at].ends_with(['\\', ':']) {
+            at += 1;
+            continue;
+        }
+        match follow_up(&block[at + FOLLOW_UP.len()..]) {
             Read::Words(label, after) => {
+                out.push_str(&block[copied..at]);
                 out.push_str(label);
-                rest = after;
+                at = block.len() - after.len();
+                copied = at;
             }
             // A whole mark that says nothing: kept, and not looked into.
-            Read::Kept(after) => {
-                let mark = &rest[..rest.len() - after.len()];
-                ticks += mark.matches('`').count();
-                out.push_str(mark);
-                rest = after;
+            Read::Kept(after) => at = block.len() - after.len(),
+            Read::Not => at += 1,
+            Read::Unclosed => {
+                dead = block[at..].find('\n').map_or(block.len(), |end| at + end);
+                at += 1;
             }
-            Read::Not => {
-                out.push(':');
-                rest = &rest[1..];
-            }
-            Read::Unclosed => break,
         }
     }
-    out.push_str(rest);
+    out.push_str(&block[copied..]);
 }
 
 enum Read<'a> {
@@ -167,13 +216,14 @@ fn follow_up(text: &str) -> Read<'_> {
     let end = reach.iter().position(|byte| {
         match byte {
             b'[' => depth += 1,
+            b'\n' => return true,
             b']' if depth == 0 => return true,
             b']' => depth -= 1,
             _ => {}
         }
         false
     });
-    let Some(end) = end else {
+    let Some(end) = end.filter(|&end| reach[end] == b']') else {
         return Read::Unclosed;
     };
     let label = &text[..end];
@@ -181,6 +231,8 @@ fn follow_up(text: &str) -> Read<'_> {
         return Read::Not;
     };
     let reach = &body[..body.floor_char_boundary(MOST_ATTRIBUTES)];
+    // A mark is on one line.
+    let reach = &reach[..reach.find('\n').unwrap_or(reach.len())];
     let Some((found, rest)) = attributes(reach) else {
         return Read::Unclosed;
     };
@@ -221,6 +273,27 @@ mod tests {
     }
 
     #[test]
+    fn a_code_span_over_lines_keeps_its_marks() {
+        let mark = ":codex-followup[x]{prompt=y}";
+        for kept in [
+            format!("a `span\n{mark}\nends` here"),
+            format!("a `span\n    {mark}`"),
+            format!("> `quoted\n> {mark}`"),
+            format!("`` ` {mark} ``"),
+        ] {
+            assert_eq!(codex_marks(&kept), kept);
+        }
+        for (text, read) in [
+            (format!("one ` tick\n\n{mark} `"), "one ` tick\n\nx `"),
+            (format!("- a ` tick\n- {mark} `"), "- a ` tick\n- x `"),
+            (format!("\\` {mark} `"), "\\` x `"),
+            (format!("`a` {mark}\n{mark}"), "`a` x\nx"),
+        ] {
+            assert_eq!(codex_marks(&text), read);
+        }
+    }
+
+    #[test]
     fn a_hostile_reply_is_rewritten_in_no_time() {
         let many = (1 << 20) / FOLLOW_UP.len();
         let started = std::time::Instant::now();
@@ -230,6 +303,7 @@ mod tests {
             ":codex-followup[[]".repeat(many),
             ":codex-followup[a]{x=\"".repeat(many),
             ":codex-followup[a]{x=\"\\\"".repeat(many),
+            "`:codex-followup[\n".repeat(many),
         ] {
             assert_eq!(codex_marks(&hostile), hostile.as_str());
         }
