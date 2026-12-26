@@ -898,10 +898,8 @@ impl Workspace {
                 Some(name.into_owned().into())
             }),
             Surface::PullRequest => self
-                .open
-                .as_ref()
-                .and_then(|open| open.current_pr.as_ref())
-                .map(|pr| format!("#{}", pr.number).into()),
+                .tab_pull_request(cx)
+                .map(|(number, _)| format!("#{number}").into()),
             Surface::Device(slot) => self.device_tab_title(slot, cx),
             Surface::AgentBrowser(slot) => self
                 .open
@@ -1155,10 +1153,11 @@ impl Workspace {
         let title = self.surface_title(tab, cx);
         let selected = self.selected_tabs().contains(&tab);
         let active = selected || tabs.active == Some(tab);
-        let mark = (tab == Surface::PullRequest)
-            .then(|| self.pull_request_state(cx))
+        let state = (tab == Surface::PullRequest)
+            .then(|| self.tab_pull_request(cx))
             .flatten()
-            .map(|state| crate::pr_view::state_mark(state, cx));
+            .map(|(_, state)| state);
+        let mark = state.map(|state| crate::pr_view::state_mark(state, cx));
         let (icon, preview, unsaved) = match tab {
             Surface::File(id) => (
                 crate::file_explorer::file_icon(&title),
@@ -1179,8 +1178,11 @@ impl Workspace {
         let renaming = field.is_some();
         let detail = self.device_tab_detail(tab, cx);
         let activity = self.tab_activity(tab);
-        let name: SharedString = match activity {
-            Some(activity) => format!("{title}, {}", activity.words()).into(),
+        let said = activity
+            .map(|activity| activity.words())
+            .or_else(|| state.map(super::tab_state::state_words));
+        let name: SharedString = match said {
+            Some(words) => format!("{title}, {words}").into(),
             None => title.clone(),
         };
         let dot = activity.map(|activity| activity.color(cx));

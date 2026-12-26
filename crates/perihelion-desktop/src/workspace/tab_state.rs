@@ -32,21 +32,32 @@ impl TabActivity {
     }
 }
 
+/// The state in a pull request tab's accessible name.
+pub(super) fn state_words(state: PrState) -> &'static str {
+    match state {
+        PrState::Open => "open",
+        PrState::Draft => "draft",
+        PrState::Merged => "merged",
+        PrState::Closed => "closed",
+    }
+}
+
 impl Workspace {
-    /// The state of the pull request tab's pull request, once it is known: the one
-    /// on show, else the branch's own.
-    pub(super) fn pull_request_state(&self, cx: &App) -> Option<PrState> {
+    /// The number and state of the pull request tab's pull request, once known:
+    /// the one on show, else the branch's own.
+    pub(super) fn tab_pull_request(&self, cx: &App) -> Option<(u64, PrState)> {
         let shown = self.pr_view.as_ref();
-        if let Some(state) = shown.and_then(|(view, _)| view.read(cx).shown_state()) {
-            return Some(state);
+        if let Some(shown) = shown.and_then(|(view, _)| view.read(cx).shown_state()) {
+            return Some(shown);
         }
         let pr = self.open.as_ref()?.current_pr.as_ref()?;
-        Some(match pr.state.as_str() {
+        let state = match pr.state.as_str() {
             "MERGED" => PrState::Merged,
             "CLOSED" => PrState::Closed,
             _ if pr.is_draft => PrState::Draft,
             _ => PrState::Open,
-        })
+        };
+        Some((pr.number, state))
     }
 
     pub(super) fn tab_activity(&self, tab: Surface) -> Option<TabActivity> {
@@ -110,7 +121,7 @@ mod tests {
         let (owner, window, _ids, _dirs) = window_with_chats(cx, &["One"]);
         cx.update_window(window, |_, _, app| {
             owner.update(app, |view, cx| {
-                assert_eq!(view.pull_request_state(cx), None);
+                assert_eq!(view.tab_pull_request(cx), None);
                 let pr = |state: &str, is_draft| perihelion_git::PullRequestInfo {
                     host: perihelion_git::PrHost::GitHub,
                     number: 7,
@@ -130,11 +141,17 @@ mod tests {
                     ("CLOSED", true, PrState::Closed),
                 ] {
                     view.open.as_mut().unwrap().current_pr = Some(pr(state, draft));
-                    assert_eq!(view.pull_request_state(cx), Some(looks));
+                    assert_eq!(view.tab_pull_request(cx), Some((7, looks)));
                 }
             });
         })
         .unwrap();
+    }
+
+    #[test]
+    fn a_pull_request_tab_says_its_state() {
+        assert_eq!(state_words(PrState::Merged), "merged");
+        assert_eq!(state_words(PrState::Draft), "draft");
     }
 
     #[gpui_kit::test]

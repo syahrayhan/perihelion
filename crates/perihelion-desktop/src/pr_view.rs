@@ -743,10 +743,12 @@ impl PrView {
         }
     }
 
-    /// The state of the pull request on show, once it was read.
-    pub(crate) fn shown_state(&self) -> Option<PrState> {
+    /// The number and state of the pull request on show, once it was read.
+    pub(crate) fn shown_state(&self) -> Option<(u64, PrState)> {
         match (&self.detail, self.tab) {
-            (Load::Ready(detail), list::ListTab::PullRequests) => Some(detail.state),
+            (Load::Ready(detail), list::ListTab::PullRequests) => {
+                Some((detail.info.number, detail.state))
+            }
             _ => None,
         }
     }
