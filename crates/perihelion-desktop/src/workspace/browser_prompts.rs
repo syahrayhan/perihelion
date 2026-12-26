@@ -127,6 +127,7 @@ impl Workspace {
             ),
         ];
         let owner = cx.weak_entity();
+        let view = self.browser.as_ref().map(|(view, _)| view.downgrade());
         let asked = asked.clone();
         ask(
             window,
@@ -137,6 +138,8 @@ impl Workspace {
             move |yes, _, cx| {
                 if yes {
                     let _ = owner.update(cx, |this, cx| this.trust_certificate(&asked, cx));
+                } else if let Some(view) = &view {
+                    let _ = view.update(cx, |view, _| view.told_no());
                 }
             },
         );
@@ -324,5 +327,63 @@ mod tests {
         .unwrap();
         cx.run_until_parked();
         assert!(engine.certificate_approvals().is_empty());
+    }
+
+    #[gpui_kit::test]
+    fn a_page_cannot_ask_about_its_certificate_in_a_loop(cx: &mut TestAppContext) {
+        let (owner, window, _ids, _dirs) = window_with_chats(cx, &["One"]);
+        let url = "https://localhost.invalid:8443/";
+        let asked = CertificateAsk {
+            profile: perihelion_engine::DEFAULT_PROFILE.into(),
+            origin: "https://localhost.invalid:8443".into(),
+            fault: CertificateFault::Authority,
+            details: CertificateDetails {
+                fingerprint: "sha256/x".into(),
+                ..Default::default()
+            },
+        };
+        let view = cx
+            .update_window(window, |_, window, app| {
+                owner.update(app, |this, cx| {
+                    this.open_in_app_browser(url, window, cx);
+                    this.browser.as_ref().unwrap().0.clone()
+                })
+            })
+            .unwrap();
+        cx.run_until_parked();
+        // What the page behind the failure does, again and again.
+        let loads_it = |cx: &mut TestAppContext| {
+            cx.update_window(window, |_, _, app| {
+                view.update(app, |view, cx| {
+                    let failure = page_failure(url, "NSURLErrorDomain", -1202, "").unwrap();
+                    view.failed_with(failure, asked.clone(), cx);
+                });
+            })
+            .unwrap();
+            cx.run_until_parked();
+        };
+        let asking = |cx: &mut TestAppContext| {
+            cx.update_window(window, |_, window, app| window.has_active_dialog(app))
+                .unwrap()
+        };
+        for _ in 0..2 {
+            loads_it(cx);
+            assert!(asking(cx));
+            cx.update_window(window, |_, window, app| {
+                window.render_frame(app);
+                window.click("browser-ask-no", app);
+            })
+            .unwrap();
+            cx.run_until_parked();
+        }
+        loads_it(cx);
+        assert!(!asking(cx), "told no twice");
+        // The user's own Reload may ask again.
+        cx.update_window(window, |_, _, app| {
+            view.update(app, |view, cx| view.reload(cx))
+        })
+        .unwrap();
+        loads_it(cx);
+        assert!(asking(cx));
     }
 }

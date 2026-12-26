@@ -387,7 +387,7 @@ impl SettingsView {
             self.browser_profiles.task = Some(cx.spawn(async move |this, cx| {
                 if done.recv().await.is_ok() {
                     let _ = this.update(cx, |this, cx| {
-                        cx.set_global(crate::browser_view::ProfileCleared(id));
+                        crate::browser_view::profile_cleared(&id, cx);
                         then(this, cx);
                         if kept.is_err() {
                             this.profile_note(

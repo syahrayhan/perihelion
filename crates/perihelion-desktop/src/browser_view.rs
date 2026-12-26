@@ -17,7 +17,8 @@ mod agent_native;
 mod annotate;
 mod automation;
 pub(crate) use automation::Picture;
-pub(crate) use profile::ProfileCleared;
+use profile::StoresGoing;
+pub(crate) use profile::profile_cleared;
 #[cfg(target_os = "macos")]
 pub(crate) mod data_store;
 pub(crate) mod element_context;
@@ -265,7 +266,8 @@ pub struct BrowserView {
     page_error: Option<SharedString>,
     /// Why the address on show did not load; the native page is hidden meanwhile.
     failure: Option<PageFailure>,
-    /// How often a page was told no to opening another app since the user last moved.
+    /// How often a page's question (another app, a certificate) was answered no since the
+    /// user last moved.
     declined: u8,
     /// "Details" of the failure are open.
     failure_details: bool,
@@ -323,8 +325,6 @@ pub struct BrowserView {
     /// The device list is open.
     picking_device: bool,
     profiles: profile::Profiles,
-    /// No page is made until a cleared profile's store is gone.
-    store_going: Option<Task<()>>,
     _wait: Task<()>,
     _listen: Task<()>,
     _subscriptions: Vec<Subscription>,
@@ -347,7 +347,7 @@ impl BrowserView {
                 }
             },
         );
-        let cleared = cx.observe_global::<ProfileCleared>(Self::profile_cleared);
+        let cleared = cx.observe_global_in::<StoresGoing>(window, Self::stores_changed);
         let (messages, inbox) = async_channel::unbounded();
         let listen = cx.spawn(async move |this, cx| listen(this, inbox, cx).await);
         Self {
@@ -414,7 +414,6 @@ impl BrowserView {
             size_fields: size_fields::SizeFields::new(window, cx, Self::set_viewport),
             picking_device: false,
             profiles: Default::default(),
-            store_going: None,
             _wait: Task::ready(()),
             _listen: listen,
             _subscriptions: vec![subscription, cleared],
@@ -644,7 +643,7 @@ impl BrowserView {
             PageMessage::Stopped => self.loading = false,
             #[cfg(target_os = "macos")]
             PageMessage::Certificate(ask) => {
-                if self.waits_for(&ask) {
+                if self.declined < 2 && self.waits_for(&ask) {
                     cx.emit(BrowserEvent::Certificate(ask));
                 }
             }
@@ -764,7 +763,7 @@ impl BrowserView {
         if self.page.is_some() || self.page_error.is_some() || self.phase != Phase::Showing {
             return;
         }
-        if self.store_going.is_some() {
+        if self.store_going(cx) {
             return;
         }
         let messages = self.messages.clone();

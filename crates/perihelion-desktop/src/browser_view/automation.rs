@@ -159,6 +159,8 @@ impl BrowserView {
             self.requested = None;
             self.ensure_page(window, cx);
             self.sync_page(cx);
+            // A cleared profile's page comes after a moment, and loads this then.
+            self.loading |= self.store_going(cx);
         }
         #[cfg(not(target_os = "macos"))]
         let _ = window;

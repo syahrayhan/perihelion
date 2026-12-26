@@ -1,6 +1,8 @@
 //! The sidebar's update button: there while an agent CLI or Perihelion is behind,
 //! as T3 Code's. Hovering says what; a click updates the agents.
 
+use std::path::PathBuf;
+
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     ActiveTheme as _, IconName, Sizable as _, StyledExt as _,
@@ -12,7 +14,7 @@ use gpui_kit::component::{
     v_flex,
 };
 use gpui_kit::{
-    Anchor, AnyElement, App, Context, InteractiveElement as _, IntoElement as _,
+    Anchor, AnyElement, App, Context, ImageSource, InteractiveElement as _, IntoElement as _,
     ParentElement as _, StatefulInteractiveElement as _, Styled as _, div,
     prelude::FluentBuilder as _, px,
 };
@@ -130,6 +132,9 @@ fn release_card(lines: &[String], release: &AppRelease, cx: &App) -> AnyElement 
                     TextView::markdown("sidebar-update-markdown", release.notes.clone())
                         // What a release says is not ours: its HTML is text, and loads nothing.
                         .markdown_extensions(MarkdownExtensions::default().raw_html(false))
+                        // Nor its pictures: no address of theirs is asked for, however the
+                        // Markdown around one is read. An empty path holds no picture.
+                        .image_source(|_| ImageSource::from(PathBuf::new()))
                         .on_link_click(|url, _, _, cx| {
                             if let Err(reason) = crate::links::open_url(url, cx) {
                                 log::warn!("release notes link: {reason}");
@@ -315,6 +320,52 @@ mod tests {
         })
         .expect("window");
         assert_eq!(cx.opened_url().as_deref(), Some(release.url.as_str()));
+    }
+
+    #[gpui_kit::test]
+    fn release_notes_fetch_no_picture(cx: &mut TestAppContext) {
+        use gpui_kit::http_client::{FakeHttpClient, Response};
+        use gpui_kit::test::TestWindowExt as _;
+        use gpui_kit::{AppContext as _, base::Root, size};
+
+        struct Card(AppRelease);
+        impl gpui_kit::Render for Card {
+            fn render(
+                &mut self,
+                _: &mut gpui_kit::Window,
+                cx: &mut Context<Self>,
+            ) -> impl gpui_kit::IntoElement {
+                release_card(&[], &self.0, cx)
+            }
+        }
+
+        cx.update(gpui_kit::init);
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let seen = asked.clone();
+        cx.update(|app| {
+            app.set_http_client(FakeHttpClient::create(move |request| {
+                seen.lock().unwrap().push(request.uri().to_string());
+                async { Ok(Response::builder().status(404).body(Default::default())?) }
+            }));
+        });
+        // Written out, and hidden from whoever looks for pictures: inline math in which
+        // the view reads the picture that code held.
+        let release = AppRelease {
+            version: "9.0.0".parse().expect("version"),
+            url: "https://github.com/o/r/releases/tag/v9.0.0".into(),
+            notes: "![a](https://t.example/a.png)\n\n$ `![b](https://t.example/b.png)$ `".into(),
+        };
+        let frame = cx.open_window(size(px(500.), px(500.)), |window, cx| {
+            let card = cx.new(|_| Card(release.clone()));
+            Root::new(card, window, cx)
+        });
+        for _ in 0..3 {
+            cx.run_until_parked();
+            cx.update_window(frame.into(), |_, window, app| window.render_frame(app))
+                .expect("window");
+        }
+        cx.run_until_parked();
+        assert_eq!(*asked.lock().unwrap(), Vec::<String>::new());
     }
 
     #[gpui_kit::test]

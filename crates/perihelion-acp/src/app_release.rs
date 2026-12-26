@@ -25,83 +25,41 @@ pub struct AppRelease {
 /// Characters kept of one release's notes.
 const NOTES_LIMIT: usize = 6_000;
 
-/// A release's text for drawing: not without end, and with no Markdown picture, which would
-/// be fetched. Raw HTML stays as written: the view shows it as text and loads nothing from it.
-/// Code and addresses are not touched.
+/// A release's text for drawing: not without end, and without its comments. Raw HTML stays as
+/// written, and pictures too: the view reads no HTML and fetches no picture.
 fn plain_notes(body: &str) -> String {
-    // Before anything is looked for: dropping `\r` later could join `!` and `[`.
     let body = body.replace('\r', "");
     let body = body.trim();
     let mut text = match body.char_indices().nth(NOTES_LIMIT) {
         Some((end, _)) => format!("{}…", &body[..end]),
         None => body.to_owned(),
     };
-    // Comments are not for the reader.
-    let Some(mut comments) = spans(
-        &text,
-        ParseOptions::gfm(),
-        |node| matches!(node, Node::Html(html) if html.value.starts_with("<!--") && html.value.ends_with("-->")),
-    ) else {
-        return String::new();
-    };
-    while let Some((start, end)) = comments.pop() {
-        text.replace_range(start..end, "");
-    }
-    // A picture becomes its link. Taking one `!` can uncover another, so until none is left.
-    loop {
-        let mut marks = Vec::new();
-        // The view reads math, and may read as Markdown again what it took for math.
-        for math in [false, true] {
-            let mut options = ParseOptions::gfm();
-            options.constructs.html_flow = false;
-            options.constructs.html_text = false;
-            options.constructs.math_flow = math;
-            options.constructs.math_text = math;
-            let Some(found) = spans(&text, options, |node| {
-                matches!(node, Node::Image(_) | Node::ImageReference(_))
-            }) else {
-                return String::new();
-            };
-            marks.extend(found.into_iter().map(|(start, _)| start));
-        }
-        marks.sort_unstable();
-        marks.dedup();
-        if marks.is_empty() {
-            return text.trim().to_owned();
-        }
-        for &at in marks.iter().rev() {
-            // The whole run of `!`, so a long one takes one pass.
-            let from = text[..at].trim_end_matches('!').len();
-            if !text[at..].starts_with('!') {
-                return String::new();
+    // Comments are not for the reader. Where one stands takes a parser: code may show one.
+    if text.contains("<!--") {
+        // The parser has panicked on odd input before; such notes keep their comments.
+        let tree = catch_unwind(AssertUnwindSafe(|| {
+            markdown::to_mdast(&text, &ParseOptions::gfm()).ok()
+        }));
+        if let Ok(Some(tree)) = tree {
+            let mut comments = Vec::new();
+            let mut left = vec![&tree];
+            while let Some(node) = left.pop() {
+                if let Node::Html(html) = node
+                    && html.value.starts_with("<!--")
+                    && html.value.ends_with("-->")
+                    && let Some(position) = &html.position
+                {
+                    comments.push(position.start.offset..position.end.offset);
+                }
+                left.extend(node.children().into_iter().flatten());
             }
-            text.replace_range(from..=at, "");
+            comments.sort_unstable_by_key(|comment| comment.start);
+            for comment in comments.into_iter().rev() {
+                text.replace_range(comment, "");
+            }
         }
     }
-}
-
-/// Where in `text` the parts that are `wanted` stand, in order. `None` when it cannot be read.
-fn spans(
-    text: &str,
-    options: ParseOptions,
-    wanted: fn(&Node) -> bool,
-) -> Option<Vec<(usize, usize)>> {
-    // The parser has panicked on odd input before; such notes are not shown.
-    let tree = catch_unwind(AssertUnwindSafe(|| markdown::to_mdast(text, &options).ok()))
-        .ok()
-        .flatten()?;
-    let mut found = Vec::new();
-    let mut left = vec![&tree];
-    while let Some(node) = left.pop() {
-        if wanted(node)
-            && let Some(position) = node.position()
-        {
-            found.push((position.start.offset, position.end.offset));
-        }
-        left.extend(node.children().into_iter().flatten());
-    }
-    found.sort_unstable();
-    Some(found)
+    text.trim().to_owned()
 }
 
 /// Room for a hundred releases with their files.
@@ -165,18 +123,20 @@ fn newest(
                 && has_file
                 && on_track
                 && version.cmp_precedence(current).is_gt())
-            .then(|| AppRelease {
-                url: format!("{repository}/releases/tag/{tag}"),
-                version,
-                notes: plain_notes(
-                    release
-                        .get("body")
-                        .and_then(serde_json::Value::as_str)
-                        .unwrap_or_default(),
-                ),
-            })
+            .then_some((version, tag, release))
         })
-        .max_by(|a, b| a.version.cmp_precedence(&b.version));
+        .max_by(|(a, ..), (b, ..)| a.cmp_precedence(b))
+        // Only the release that is shown is read.
+        .map(|(version, tag, release)| AppRelease {
+            url: format!("{repository}/releases/tag/{tag}"),
+            version,
+            notes: plain_notes(
+                release
+                    .get("body")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or_default(),
+            ),
+        });
     Some(found)
 }
 
@@ -203,43 +163,10 @@ pub fn check_app(
 mod tests {
     use super::*;
 
-    /// Whether the view, with raw HTML off, would fetch a picture.
-    fn has_picture(text: &str) -> bool {
-        [false, true].into_iter().any(|math| {
-            let mut options = ParseOptions::gfm();
-            options.constructs.html_flow = false;
-            options.constructs.html_text = false;
-            options.constructs.math_flow = math;
-            options.constructs.math_text = math;
-            !spans(text, options, |node| {
-                matches!(node, Node::Image(_) | Node::ImageReference(_))
-            })
-            .unwrap()
-            .is_empty()
-        })
-    }
-
     #[test]
-    fn release_notes_load_nothing_and_stay_short() {
-        for body in [
-            "![shot](https://a.example/s.png)",
-            "!\r[x](https://t.example/p.png)",
-            "!!![x](y) and ![![a](b)](c)",
-            "![a][r]\n\n[r]: https://a.example/s.png",
-            "$![a](b)$",
-            "<!-- c -->![a](b)",
-            "!<!-- c -->[a](b)",
-            "`![a](b)` ![c](d)",
-            "<b> ![a](b) </b>",
-        ] {
-            let notes = plain_notes(body);
-            assert!(
-                !notes.is_empty() && !has_picture(&notes),
-                "{body:?} {notes:?}"
-            );
-        }
+    fn release_notes_stay_short_and_lose_only_their_comments() {
         let kept = "## New\nSee <https://a.example/x> and `Vec<String>`, `vec![1]`.\n\n\
-                    ```\n![not](a.picture) <img>\n```\n\n<details>More</details>";
+                    ```\n<!-- not a comment -->\n```\n\n![shot](https://a.example/s.png)";
         assert_eq!(plain_notes(kept), kept);
         assert_eq!(plain_notes("<!-- made by a tool -->\r\nFixes"), "Fixes");
         assert_eq!(
@@ -247,6 +174,26 @@ mod tests {
             NOTES_LIMIT + 1
         );
         assert_eq!(plain_notes("  \n"), "");
+    }
+
+    #[test]
+    fn many_releases_with_nested_pictures_are_read_quickly() {
+        let body = format!("{}a](b){}", "![".repeat(900), "](c)".repeat(899));
+        let releases: Vec<_> = (1..=20)
+            .map(|minor| {
+                serde_json::json!({
+                    "assets": [{"name": "Perihelion.dmg"}],
+                    "tag_name": format!("v1.{minor}.0"),
+                    "body": body,
+                })
+            })
+            .collect();
+        let answer = serde_json::to_vec(&releases).unwrap();
+        let started = std::time::Instant::now();
+        let current = "1.0.0".parse().unwrap();
+        let found = newest("https://github.com/o/r", &answer, &current, false, ".dmg");
+        assert_eq!(found.unwrap().unwrap().notes, body);
+        assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
     }
 
     #[test]

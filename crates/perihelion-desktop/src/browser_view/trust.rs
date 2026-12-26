@@ -71,35 +71,38 @@ pub(super) fn fault(trust: NonNull<SecTrust>) -> Option<CertificateFault> {
     // errSecCertificateIsNotStandard covers more than one thing. Without a trusted root it is
     // the issuer that is in doubt, which the user may judge.
     CertificateFault::from_status(status).or_else(|| {
-        (status == -67901 && !trusted_root(trust)).then_some(CertificateFault::Authority)
+        (status == -67901 && basic_fault(trust) == Some(CertificateFault::Authority))
+            .then_some(CertificateFault::Authority)
     })
 }
 
-/// Whether the chain ends in a root this Mac trusts, what is asked of a site's certificate
-/// aside. True when that cannot be told, which offers nothing.
-fn trusted_root(trust: NonNull<SecTrust>) -> bool {
+/// What is wrong with the chain, what is asked of a site's certificate aside. `None` also
+/// when that cannot be told, which offers nothing.
+fn basic_fault(trust: NonNull<SecTrust>) -> Option<CertificateFault> {
     let trust = trust.as_ptr();
     // SAFETY: `trust` is a live trust object; what is copied and created is ours to release.
     // Its own policies are put back before anyone else looks at it.
     unsafe {
         let mut policies = std::ptr::null_mut();
         if SecTrustCopyPolicies(trust, &mut policies) != 0 {
-            return true;
+            return None;
         }
         let (Some(policies), Some(basic)) = (
             Retained::from_raw(policies),
             Retained::from_raw(SecPolicyCreateBasicX509()),
         ) else {
-            return true;
+            return None;
         };
         if SecTrustSetPolicies(trust, &basic) != 0 {
-            return true;
+            return None;
         }
         let mut error: *mut NSError = std::ptr::null_mut();
-        let good = SecTrustEvaluateWithError(trust, &mut error) != 0;
-        drop(Retained::from_raw(error));
-        let restored = SecTrustSetPolicies(trust, &policies) == 0;
-        good || !restored
+        SecTrustEvaluateWithError(trust, &mut error);
+        let error = Retained::from_raw(error);
+        if SecTrustSetPolicies(trust, &policies) != 0 {
+            return None;
+        }
+        CertificateFault::from_status(error?.code() as i64)
     }
 }
 
@@ -248,13 +251,21 @@ mod tests {
         // The question's check leaves the trust as it found it.
         assert_eq!(fault(long), Some(CertificateFault::Authority));
         // With its root trusted, what is left is the certificate itself: never offered.
+        trust_its_root(long);
+        assert_eq!(fault(long), None);
+        // Expired as well, the trusted root is no more in doubt than before.
+        let expired = trust_of(LONG, "dev.example.test", VALID + 3.0e8);
+        trust_its_root(expired);
+        assert_ne!(fault(expired), Some(CertificateFault::Authority));
+    }
+
+    fn trust_its_root(trust: NonNull<SecTrust>) {
         // SAFETY: a live certificate from the trust, in an array for the trust to copy.
         unsafe {
-            let root: *const AnyObject = SecTrustGetCertificateAtIndex(long.as_ptr(), 0).cast();
+            let root: *const AnyObject = SecTrustGetCertificateAtIndex(trust.as_ptr(), 0).cast();
             let anchors = NSArray::from_slice(&[&*root]);
-            assert_eq!(SecTrustSetAnchorCertificates(long.as_ptr(), &anchors), 0);
+            assert_eq!(SecTrustSetAnchorCertificates(trust.as_ptr(), &anchors), 0);
         }
-        assert_eq!(fault(long), None);
     }
 
     #[test]
