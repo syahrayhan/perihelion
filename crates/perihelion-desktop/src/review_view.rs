@@ -2824,7 +2824,7 @@ mod tests {
                 review
                     .commit_message
                     .update(cx, |input, cx| input.set_value("Change", w, cx));
-                review.run_git(GitAction::CommitAll, w, cx);
+                review.run_git_on(GitAction::CommitAll, false, None, w, cx);
                 review
                     .commit_message
                     .update(cx, |input, cx| input.set_value("The next one", w, cx));
@@ -2869,7 +2869,7 @@ mod tests {
                 review
                     .commit_message
                     .update(cx, |input, cx| input.set_value("Change", w, cx));
-                review.run_git(GitAction::CommitAll, w, cx);
+                review.run_git_on(GitAction::CommitAll, false, None, w, cx);
             });
         })
         .unwrap();
@@ -2911,7 +2911,7 @@ mod tests {
                 review
                     .commit_message
                     .update(cx, |input, cx| input.set_value("Change", w, cx));
-                review.run_git(GitAction::CommitAll, w, cx);
+                review.run_git_on(GitAction::CommitAll, false, None, w, cx);
             });
         })
         .unwrap();
@@ -3056,10 +3056,10 @@ mod tests {
                 review
                     .commit_message
                     .update(cx, |input, cx| input.set_value("Change", w, cx));
-                review.run_git(GitAction::CommitAndPush, w, cx);
+                review.run_git_on(GitAction::CommitAndPush, false, None, w, cx);
                 // A second step in the same folder waits its turn.
                 review.committing = false;
-                review.run_git(GitAction::Push, w, cx);
+                review.run_git_on(GitAction::Push, false, None, w, cx);
                 let (failed, text) = review.commit_status.clone().unwrap();
                 assert!(failed && text.contains("Another git step"), "{text}");
                 review.committing = true;
