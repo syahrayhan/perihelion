@@ -434,7 +434,6 @@ impl Workspace {
         }
     }
 
-    /// Opens the same dialog on the "New project" page.
     /// Adds a typed folder as a project and starts a chat in it.
     pub(super) fn add_folder(
         &mut self,
@@ -450,6 +449,7 @@ impl Workspace {
         );
     }
 
+    /// Opens the same dialog on the "New project" page.
     pub(super) fn open_new_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.add_project_dialog(None, Step::NewProject, window, cx);
     }
