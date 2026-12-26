@@ -493,6 +493,7 @@ impl Workspace {
         }
 
         out.extend(self.render_branch_notice(open, cx));
+        out.extend(self.render_setup_failed(open, cx));
 
         if let Some(queue) = self.render_queue(open, cx) {
             out.push(queue);

@@ -798,6 +798,8 @@ pub struct Workspace {
     goals: HashMap<ThreadId, checks::Goal>,
     rename_input: Entity<InputState>,
     branch_notice: branch_notice::BranchNotice,
+    /// Chats whose worktree was not made, with why; `None` after Stop.
+    setup_failed: HashMap<ThreadId, Option<String>>,
     /// The new-branch bar above the composer is open.
     branch_bar_open: bool,
     branch_input: Entity<InputState>,
@@ -988,6 +990,7 @@ mod send_keys;
 use send_keys::SendKey;
 #[cfg(test)]
 mod settings_tests;
+mod setup_failed;
 mod ship;
 mod shortcuts;
 mod side_actions;
@@ -1518,6 +1521,7 @@ impl Workspace {
             goals: HashMap::new(),
             rename_input,
             branch_notice: Default::default(),
+            setup_failed: HashMap::new(),
             branch_bar_open: false,
             branch_input,
             delegate_bar_open: false,
