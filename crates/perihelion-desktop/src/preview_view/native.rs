@@ -322,7 +322,8 @@ pub(super) use mac::WavPlayer;
 
 /// T3 Code's limit on one side of a picture it decodes.
 const MAX_SIDE: usize = 16_384;
-const TOO_LARGE: &str = "Image previews are limited to 32 megapixels and 16,384 pixels per side.";
+const TOO_LARGE: &str = "Image previews are limited to 32 megapixels (fewer for deep colour) \
+     and 16,384 pixels per side.";
 
 /// A picture re-encoded as one every part of the app and every agent takes.
 pub(crate) struct Converted {

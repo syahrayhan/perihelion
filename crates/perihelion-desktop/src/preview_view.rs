@@ -2797,6 +2797,12 @@ mod tests {
             .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
             .unwrap();
         assert!(native::convert_picture(&png, 800, 10).is_err());
+        // 4 channels of 32 bits take four times the memory of 8, so four times the pixels.
+        let deep = folder.path().join("deep.tiff");
+        image::Rgba32FImage::new(40, 20).save(&deep).unwrap();
+        let deep = std::fs::read(deep).unwrap();
+        assert!(native::convert_picture(&deep, 3200, 10).is_ok());
+        assert!(native::convert_picture(&deep, 3199, 10).is_err());
     }
 
     #[test]

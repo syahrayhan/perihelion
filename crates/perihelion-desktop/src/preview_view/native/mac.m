@@ -147,7 +147,8 @@ void perihelion_preview_free(void *ptr) { free(ptr); }
 
 // A TIFF or HEIF picture as a JPEG, or a PNG when it has transparency, upright
 // and no longer than `maxEdge` on a side. Its size is read before any pixels:
-// 2 says it is past `maxPixels` or `maxSide`.
+// 2 says it is past `maxPixels` of 8-bit colour with alpha (deeper ones count
+// for more) or `maxSide`.
 int perihelion_picture_convert(const unsigned char *bytes, size_t length, size_t maxPixels,
                                size_t maxSide, size_t maxEdge, void **output,
                                size_t *outputLength, size_t *width, size_t *height, int *jpeg) {
@@ -170,7 +171,12 @@ int perihelion_picture_convert(const unsigned char *bytes, size_t length, size_t
             CFRelease(source);
             return 1;
         }
-        if (w > maxSide || h > maxSide || w > maxPixels / h) {
+        // The memory of decoding goes with the bits: four channels unless it is gray.
+        size_t depth = MAX([properties[(id)kCGImagePropertyDepth] unsignedLongValue], 8);
+        BOOL gray = [properties[(id)kCGImagePropertyColorModel]
+            isEqual:(id)kCGImagePropertyColorModelGray];
+        size_t bits = depth * (gray ? 2 : 4);
+        if (w > maxSide || h > maxSide || w > maxPixels / h || w * h > maxPixels * 32 / bits) {
             CFRelease(source);
             return 2;
         }
