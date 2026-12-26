@@ -67,6 +67,9 @@ pub(super) struct IssuePicker {
     _task: Task<()>,
 }
 
+type Choices = Arc<dyn Fn() -> Result<IssueChoices, String> + Send + Sync>;
+type Apply = Rc<dyn Fn(&mut PrView, Vec<String>, &mut Context<PrView>)>;
+
 /// One issue's labels or assignees, and how to change them.
 #[derive(Clone)]
 pub(super) struct IssueField {
@@ -80,9 +83,9 @@ pub(super) struct IssueField {
     pub single: bool,
     pub busy: bool,
     /// Reads what there is to pick. Blocking.
-    pub choices: Arc<dyn Fn() -> Result<IssueChoices, String> + Send + Sync>,
+    pub choices: Choices,
     /// Sends the whole new set.
-    pub apply: Rc<dyn Fn(&mut PrView, Vec<String>, &mut Context<PrView>)>,
+    pub apply: Apply,
 }
 
 /// `held` with `name` added or taken out.
