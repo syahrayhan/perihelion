@@ -866,6 +866,7 @@ mod composer_attachments;
 mod composer_limits;
 mod composer_paste;
 mod composer_rich;
+mod composer_spelling;
 mod conflicts;
 mod cross_review;
 pub(crate) mod details_rows;
