@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Each pull request and issue opened beside a chat has a tab of its own in the right panel, up to 12 per chat.
 - Double-click a chat's row to rename it; clicking elsewhere saves.
 - Pointing at a chat's row shows a card with its project, branch, worktree, agent, terminals and problems.
 - A chat's row can show its pull request and issue (Settings → Appearance).
@@ -380,6 +381,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `/side`, "Ask in side chat" for text selected in a reply, "Add to chat" on a side chat answer, and "Fork from this response".
 
 ### Changed
+- Issue links in a chat open beside the chat instead of on the Issues page.
 - Pointing at a pinned chat's pin turns it into Unpin.
 - Closing a browser tab returns to the tab that opened it, and opening it again keeps its address and profile.
 - In a new installation, replies appear by paragraph, chats do not go on by themselves after a usage limit, and projects are sorted by last use. Installations that already have settings keep theirs.
