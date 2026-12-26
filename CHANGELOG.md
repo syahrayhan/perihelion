@@ -438,6 +438,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - CI runs `cargo clippy` and `cargo test` with `--locked`.
 
 ### Fixed
+- A check, layout command or gate script that prints without end no longer fills the memory, and running ones end when the app quits.
 - Cookies imported from another browser are no longer lost now and then on a busy Mac.
 - A page in the browser pane no longer gets the microphone or camera without asking (macOS).
 - A terminal whose output never pauses no longer freezes the window.
