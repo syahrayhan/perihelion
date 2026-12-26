@@ -51,9 +51,12 @@ impl Workspace {
                     .custom(timeline::quiet(cx))
                     .size(px(28.))
                     .icon(Icon::new(IconName::Paperclip).size(px(16.)))
-                    .accessibility_label("Attach files")
-                    .tooltip("Choose files, or paste a file or image into the message")
-                    .on_click(cx.listener(|this, _, window, cx| this.attach_files(window, cx))),
+                    .accessibility_label("Attach")
+                    .tooltip("Attach, or paste a file or image into the message")
+                    .dropdown_menu({
+                        let owner = cx.entity().downgrade();
+                        move |menu, _, _| Self::attach_menu(menu, owner.clone())
+                    }),
             )
             // Modes that differ from the default say so; the default is quiet.
             .when(planning, |row| {
@@ -226,6 +229,30 @@ impl Workspace {
             .into_any_element()
     }
 
+    fn attach_menu(menu: PopupMenu, owner: WeakEntity<Workspace>) -> PopupMenu {
+        let item =
+            |label: &'static str,
+             icon: IconName,
+             act: fn(&mut Workspace, &mut Window, &mut Context<Workspace>)| {
+                let owner = owner.clone();
+                PopupMenuItem::new(label)
+                    .icon(icon)
+                    .on_click(move |_, window, cx| {
+                        let _ = owner.update(cx, |this, cx| act(this, window, cx));
+                    })
+            };
+        menu.item(item("Files…", IconName::File, |this, window, cx| {
+            this.attach_files(false, window, cx)
+        }))
+        .item(item("Folder…", IconName::Folder, |this, window, cx| {
+            this.attach_files(true, window, cx)
+        }))
+        .item(item("Secret…", IconName::KeyRound, |this, window, cx| {
+            let at = this.composer.read(cx).cursor();
+            this.open_add_secret(at, window, cx)
+        }))
+    }
+
     /// The round button that sends, or stops the running turn.
     fn render_primary_action(
         &self,
@@ -240,6 +267,7 @@ impl Workspace {
             .and_then(|key| self.live.get(key))
             .is_some_and(|live| live.stop_requested);
         let round = |id: &'static str| Button::new(id).size(px(32.)).rounded_full();
+        let waiting = self.pending_key_reason(cx);
         crate::motion::ChangeFade::new(
             SharedString::from(format!("primary-action-{}", open.thread.id)),
             (controls.primary, stop_requested),
@@ -278,15 +306,18 @@ impl Workspace {
                         None => "Send",
                     })
                     .disabled(
-                        !controls.has_draft
-                            && !self.recording()
-                            && !self
-                                .attached_files
-                                .iter()
-                                .any(|file| util::is_wav(std::path::Path::new(file))),
+                        waiting.is_some()
+                            || !controls.has_draft
+                                && !self.recording()
+                                && !self
+                                    .attached_files
+                                    .iter()
+                                    .any(|file| util::is_wav(std::path::Path::new(file))),
                     )
                     .tooltip(
-                        self.compaction_send_hint(open)
+                        waiting
+                            .map(str::to_owned)
+                            .or_else(|| self.compaction_send_hint(open))
                             .map_or_else(|| hint.into(), SharedString::from),
                     )
                     .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),

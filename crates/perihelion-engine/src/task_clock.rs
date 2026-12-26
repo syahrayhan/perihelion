@@ -51,12 +51,12 @@ pub struct PreparedRun {
 }
 
 impl TaskDispatch {
-    fn run(&self) -> Option<&TaskRun> {
+    pub(crate) fn run(&self) -> Option<&TaskRun> {
         self.task.runs.iter().find(|run| run.id == self.run_id)
     }
 
     /// Tells this claim from a later one of the same run.
-    fn claimed_at(&self) -> Option<TimestampMs> {
+    pub(crate) fn claimed_at(&self) -> Option<TimestampMs> {
         self.run().map(|run| run.started_at)
     }
 }
@@ -122,7 +122,7 @@ impl ScheduledTask {
     }
 
     /// The chat its runs share, once it has one.
-    fn bound_thread(&self) -> Option<&ThreadId> {
+    pub(crate) fn bound_thread(&self) -> Option<&ThreadId> {
         self.thread_id
             .as_ref()
             .filter(|_| self.destination != TaskDestination::NewThread)
@@ -276,6 +276,10 @@ impl Engine {
             })?;
         }
         let last = task.runs.iter().find(|run| run.slot.is_some());
+        let last = last
+            .into_iter()
+            .chain(&task.held_run)
+            .max_by_key(|run| run.slot);
         let ran_on = last.and_then(|run| run.date.as_deref()?.parse().ok());
         let last = last.and_then(|run| run.slot);
         if task.enabled
@@ -492,7 +496,7 @@ impl Engine {
     }
 
     /// Removes a chat a run made and never used, unless the task still needs it.
-    fn discard_task_chat(&self, dispatch: &TaskDispatch, chat: &ThreadId) -> Result<()> {
+    pub(crate) fn discard_task_chat(&self, dispatch: &TaskDispatch, chat: &ThreadId) -> Result<()> {
         if dispatch.task.bound_thread().is_some() || !self.store().list_items(chat)?.is_empty() {
             return Ok(());
         }

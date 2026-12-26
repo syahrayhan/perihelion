@@ -71,7 +71,11 @@ fn status_line(task: &ScheduledTask, now: TimestampMs) -> String {
         Some(at) => format!("Next run {}", relative_due(at, now)),
         None => "Not scheduled".to_owned(),
     };
-    format!("{} · {next}", task.schedule.label())
+    let gate = match task.gate_script {
+        Some(_) => " · Gate script",
+        None => "",
+    };
+    format!("{} · {next}{gate}", task.schedule.label())
 }
 
 /// The run the row speaks for. A skip noted while a run is open must not
@@ -489,6 +493,7 @@ struct TaskEditor {
     run_on: Entity<InputState>,
     every: Entity<InputState>,
     checkout: Entity<InputState>,
+    gate: Entity<InputState>,
     thread: Entity<SelectState<SearchableVec<ThreadChoice>>>,
     _thread_picked: Subscription,
     saving: bool,
@@ -615,6 +620,12 @@ impl TaskEditor {
             run_on: input(window, cx, "2026-12-31 09:00", run_on),
             every: input(window, cx, "15", every.to_string()),
             checkout: input(window, cx, "/path/to/checkout", checkout),
+            gate: input(
+                window,
+                cx,
+                r#"test -n "$(git status --porcelain)""#,
+                draft.gate_script.clone().unwrap_or_default(),
+            ),
             thread,
             _thread_picked: thread_picked,
             // Why it was paused, when the dialog opens to put that right.
@@ -643,6 +654,7 @@ impl TaskEditor {
         let mut task = self.draft.clone();
         task.name = text(&self.name);
         task.prompt = self.prompt.read(cx).value().trim().to_owned();
+        task.gate_script = Some(text(&self.gate)).filter(|script| !script.is_empty());
         task.schedule = match self.mode {
             Mode::At => {
                 let (hour, minute) =
@@ -1143,6 +1155,20 @@ impl Render for TaskEditor {
                 cx,
             ))
             .child(self.render_schedule(cx))
+            .child(field(
+                "Gate script (optional)",
+                div()
+                    .w_full()
+                    .child(Input::new(&self.gate).aria_label("Gate script"))
+                    .into_any_element(),
+                cx,
+            ))
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child("Runs before each scheduled run. The agent starts only if it exits 0."),
+            )
             .child(self.switch(
                 "task-quiet",
                 "Settle quiet runs",
@@ -1182,6 +1208,11 @@ mod tests {
         assert_eq!(badge(&task), "Never run");
         task.enabled = false;
         assert_eq!(status_line(&task, 0), "Weekdays at 09:00 · Paused");
+        task.gate_script = Some("true".into());
+        assert_eq!(
+            status_line(&task, 0),
+            "Weekdays at 09:00 · Paused · Gate script"
+        );
     }
 
     #[gpui_kit::test]

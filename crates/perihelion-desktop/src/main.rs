@@ -361,6 +361,8 @@ fn main() {
                 engine.stop_review_guides();
                 engine.stop_secret_reads();
                 engine.stop_mcp_servers();
+                // Here and not on the workspace, which a closed window releases.
+                perihelion_engine::end_scripts();
                 std::future::ready(())
             }
         })

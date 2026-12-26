@@ -231,12 +231,29 @@ pub fn key_name_problem(name: &str, taken: &[&str]) -> Option<&'static str> {
     }
 }
 
+const SAVED_IN: &str = " (saved in `";
+const SAVED_END: &str = "`; read it inside commands and never print it)";
+
 /// What the message holds in place of a secured key.
 pub fn pasted_key_reference(name: &str, file: &std::path::Path) -> String {
-    format!(
-        "{name} (saved in `{}`; read it inside commands and never print it)",
-        file.display()
-    )
+    format!("{name}{SAVED_IN}{}{SAVED_END}", file.display())
+}
+
+/// The keys `text` already names as saved, each with the bytes its reference takes.
+pub fn saved_key_references(text: &str) -> Vec<(&str, std::ops::Range<usize>)> {
+    let of = |(at, _): (usize, &str)| {
+        let before = text[..at].trim_end_matches(|c: char| c.is_ascii_alphanumeric() || c == '_');
+        let name = &text[before.len()..at];
+        let path = &text[at + SAVED_IN.len()..];
+        let end = path.find(['`', '\n', '\r'])?;
+        (is_name(name) && end > 0 && path[end..].starts_with(SAVED_END)).then(|| {
+            (
+                name,
+                before.len()..at + SAVED_IN.len() + end + SAVED_END.len(),
+            )
+        })
+    };
+    text.match_indices(SAVED_IN).filter_map(of).collect()
 }
 
 #[cfg(test)]
@@ -302,6 +319,17 @@ mod tests {
         ] {
             assert_eq!(pasted_keys(&plain), None, "{plain}");
         }
+    }
+
+    #[test]
+    fn saved_references_are_read_back_from_a_message() {
+        let one = pasted_key_reference("API_KEY", std::path::Path::new("/d/secrets/files/0a"));
+        let text = format!("use é{one} and 2X{SAVED_IN}/f{SAVED_END}");
+        let found = saved_key_references(&text);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].0, "API_KEY");
+        assert_eq!(&text[found[0].1.clone()], one);
+        assert!(saved_key_references("API_KEY (saved in `a`)").is_empty());
     }
 
     #[test]

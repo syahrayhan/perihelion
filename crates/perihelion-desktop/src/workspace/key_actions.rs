@@ -80,14 +80,14 @@ impl Workspace {
             PickModel9 => |this, window, cx| this.jump_to_model(8, window, cx),
             // Effort is a column of the model picker.
             PickEffort => |this, window, cx| this.open_model_menu_from_key(window, cx),
-            LowerEffort => |this, _window, cx| {
+            LowerEffort => |this, window, cx| {
                 if this.panel == Panel::Chat {
-                    this.step_effort(false, cx)
+                    this.step_effort(false, window, cx)
                 }
             },
-            RaiseEffort => |this, _window, cx| {
+            RaiseEffort => |this, window, cx| {
                 if this.panel == Panel::Chat {
-                    this.step_effort(true, cx)
+                    this.step_effort(true, window, cx)
                 }
             },
             OpenFavoriteEditor => |this, _window, cx| {

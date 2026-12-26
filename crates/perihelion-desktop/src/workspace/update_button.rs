@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     ActiveTheme as _, IconName, Sizable as _, StyledExt as _,
-    button::ButtonVariants as _,
+    button::{ButtonCustomVariant, ButtonVariants as _},
     h_flex,
     hover_card::HoverCard,
     spinner::Spinner,
@@ -22,6 +22,7 @@ use perihelion_acp::app_release::AppRelease;
 use perihelion_engine::{AppSettings, ProviderAccount};
 
 use crate::motion::Button;
+use crate::theme;
 use crate::updates::{self, Run, Updates, provider_name};
 
 use super::Workspace;
@@ -189,7 +190,20 @@ impl Workspace {
         let button = if pill.failed {
             super::project_filter::filled(button.icon(IconName::TriangleAlert), cx)
         } else {
-            button.primary()
+            let palette = theme::palette(cx);
+            match (palette.update_surface, palette.update_foreground) {
+                (None, None) => button.primary(),
+                (surface, text) => {
+                    let theme = cx.theme();
+                    let surface = surface.unwrap_or(theme.primary);
+                    let face = ButtonCustomVariant::new(cx)
+                        .color(surface)
+                        .foreground(text.unwrap_or(theme.primary_foreground))
+                        .hover(surface.opacity(0.9))
+                        .active(surface.opacity(0.9));
+                    button.custom(face)
+                }
+            }
         };
         let button = button.on_click(cx.listener(move |this, _, window, cx| match click {
             Click::UpdateAll => {

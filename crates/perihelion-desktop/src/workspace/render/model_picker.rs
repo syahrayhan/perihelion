@@ -4,6 +4,7 @@
 use super::*;
 use crate::find_bar::menu_search;
 use crate::workspace::multi_model::ModelPick;
+use crate::workspace::ultrathink::{self, Ultrathink};
 use gpui_kit::ClickEvent;
 use perihelion_engine::AgentChoice;
 
@@ -26,7 +27,11 @@ pub(in crate::workspace) struct ModelRow {
 /// Whether an option tunes how long the model thinks, which every agent names
 /// differently. That one leads the options column.
 fn is_effort(spec: &OptionSpec) -> bool {
-    let id = spec.id.to_lowercase();
+    is_effort_id(&spec.id)
+}
+
+fn is_effort_id(id: &str) -> bool {
+    let id = id.to_lowercase();
     ["effort", "reason", "think", "thought", "variant"]
         .iter()
         .any(|word| id.contains(word))
@@ -185,8 +190,17 @@ impl Workspace {
     }
 
     /// One effort level up or down, stopping at either end.
-    pub(in crate::workspace) fn step_effort(&mut self, up: bool, cx: &mut Context<Self>) {
-        if self.picked_agent().is_none() || self.preparing_open() || self.turn_running() {
+    pub(in crate::workspace) fn step_effort(
+        &mut self,
+        up: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.picked_agent().is_none()
+            || self.preparing_open()
+            || self.turn_running()
+            || self.ultrathink(cx) == Some(Ultrathink::Body)
+        {
             return;
         }
         let Some(spec) = self.option_specs().into_iter().find(is_effort) else {
@@ -204,6 +218,7 @@ impl Workspace {
         if at != Some(next)
             && let Some((value, label)) = spec.values.get(next).cloned()
         {
+            self.drop_ultrathink_prefix(window, cx);
             self.notice = Some(format!("{}: {}", spec.label, capitalized(&label)).into());
             self.select_option(spec.id, value, cx);
             cx.notify();
@@ -400,9 +415,13 @@ impl Workspace {
         let effort_spec = options
             .iter()
             .find(|spec| is_effort(spec) && several.is_none());
-        let effort = effort_spec.map(OptionSpec::current_label);
+        let ultrathink = effort_spec.and_then(|_| self.ultrathink(cx));
+        let effort = match ultrathink {
+            Some(_) => Some("Ultrathink".to_owned()),
+            None => effort_spec.map(OptionSpec::current_label),
+        };
         let bars = effort_spec
-            .filter(|_| self.settings.effort_bars)
+            .filter(|_| self.settings.effort_bars && ultrathink.is_none())
             .and_then(|spec| effort_bars::levels(&spec.values, &spec.current));
         let name = [
             agent.map(|agent| agent.label.clone()),
@@ -685,6 +704,7 @@ impl Workspace {
             .first()
             .map_or("Effort".into(), |spec| SharedString::from(&spec.label));
         let none = options.is_empty();
+        let ultrathink = self.ultrathink(cx);
         let sections = options.into_iter().enumerate().map(|(nth, spec)| {
             let OptionSpec {
                 id,
@@ -692,6 +712,9 @@ impl Workspace {
                 current,
                 values,
             } = spec;
+            // The message holds the effort, which leads the column.
+            let held = ultrathink.filter(|_| nth == 0 && is_effort_id(&id));
+            let locked = held == Some(Ultrathink::Body);
             v_flex()
                 .id(SharedString::from(format!("option-{id}")))
                 .w_full()
@@ -704,13 +727,28 @@ impl Workspace {
                         .border_color(cx.theme().border.opacity(0.7))
                         .child(heading(label.into()).px_2().py_1())
                 })
+                .when(locked, |section| {
+                    section.child(
+                        div()
+                            .id("effort-ultrathink-note")
+                            .test_support()
+                            .px_2()
+                            .py_1()
+                            .text_xs()
+                            .text_color(muted)
+                            .child(ultrathink::IN_BODY_NOTE),
+                    )
+                })
                 .children(values.into_iter().map(|(value, label)| {
-                    let checked = value == current;
+                    let checked = held.is_none() && value == current;
                     let row = SharedString::from(format!("option-{id}-{value}"));
                     let id = id.clone();
                     let label = capitalized(&label);
-                    choice(row, &label, checked, busy, cx)
-                        .on_click(cx.listener(move |this, _, _, cx| {
+                    choice(row, &label, checked, busy || locked, cx)
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            if held.is_some() {
+                                this.drop_ultrathink_prefix(window, cx);
+                            }
                             this.select_option(id.clone(), value.clone(), cx)
                         }))
                         .child(

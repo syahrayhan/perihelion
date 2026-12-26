@@ -8,6 +8,7 @@ pub use problems::{CheckProblem, Severity};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use perihelion_core::{ItemKind, ThreadId};
@@ -21,6 +22,34 @@ pub const CHECK_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 /// Characters of output kept from the end of a check's output.
 const OUTPUT_TAIL: usize = 12_000;
 
+/// The process groups of the scripts that run, for [`end_scripts`].
+struct Running {
+    quitting: bool,
+    groups: Vec<u32>,
+}
+
+static RUNNING: Mutex<Running> = Mutex::new(Running {
+    quitting: false,
+    groups: Vec::new(),
+});
+
+fn running() -> MutexGuard<'static, Running> {
+    RUNNING.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Ends every script that runs, with all it started, and starts none from now
+/// on: for the moment the app quits.
+pub fn end_scripts() {
+    let mut running = running();
+    running.quitting = true;
+    running.groups.drain(..).for_each(kill_group);
+}
+
+/// Whether [`end_scripts`] has been called.
+pub(crate) fn scripts_ended() -> bool {
+    running().quitting
+}
+
 /// How a run of the check script went.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CheckOutcome {
@@ -29,6 +58,8 @@ pub struct CheckOutcome {
     pub problems: Vec<CheckProblem>,
     /// The script that ran.
     pub command: String,
+    /// Whether the shell was started, however it ended.
+    pub started: bool,
     /// Whether it exited with status 0 in time.
     pub passed: bool,
     /// Its exit status; `None` when it was stopped or never started.
@@ -64,6 +95,28 @@ impl CheckOutcome {
     pub fn tail(&self, lines: usize) -> String {
         let all: Vec<&str> = self.output.trim_end().lines().collect();
         all[all.len().saturating_sub(lines)..].join("\n")
+    }
+}
+
+/// Bytes kept of each pipe while it is read: a little over what [`keep_tail`]
+/// shows, so it still sees that the text was longer.
+const PIPE_KEEP: usize = OUTPUT_TAIL + 4;
+
+/// Reads `pipe` to its end, holding only the last [`PIPE_KEEP`] bytes, so a
+/// script that prints without end does not fill the memory.
+fn read_tail(mut pipe: impl Read) -> Vec<u8> {
+    let mut kept = Vec::new();
+    let mut chunk = [0; 8192];
+    loop {
+        match pipe.read(&mut chunk) {
+            Ok(0) => return kept,
+            Ok(read) => {
+                kept.extend_from_slice(&chunk[..read]);
+                kept.drain(..kept.len().saturating_sub(PIPE_KEEP));
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => return kept,
+        }
     }
 }
 
@@ -110,6 +163,7 @@ pub(crate) fn run_shell(
         workdir: workdir.into(),
         problems: Vec::new(),
         command: script.to_string(),
+        started: false,
         passed: false,
         exit_code: None,
         output,
@@ -132,7 +186,17 @@ pub(crate) fn run_shell(
         use std::os::unix::process::CommandExt;
         command.process_group(0);
     }
-    let mut child = match command.spawn() {
+    let spawned = {
+        // Held over the start: a quit finds the group, or nothing starts.
+        let mut running = running();
+        if running.quitting {
+            return failed("Perihelion is quitting.".into());
+        }
+        command
+            .spawn()
+            .inspect(|child| running.groups.push(child.id()))
+    };
+    let mut child = match spawned {
         Ok(child) => child,
         Err(error) => return failed(format!("could not start {shell}: {error}")),
     };
@@ -142,10 +206,7 @@ pub(crate) fn run_shell(
     let reader = |pipe: Option<Box<dyn Read + Send>>| {
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let mut bytes = Vec::new();
-            if let Some(mut pipe) = pipe {
-                let _ = pipe.read_to_end(&mut bytes);
-            }
+            let bytes = pipe.map_or_else(Vec::new, read_tail);
             let _ = tx.send(String::from_utf8_lossy(&bytes).into_owned());
         });
         rx
@@ -164,28 +225,31 @@ pub(crate) fn run_shell(
     );
     let mut timed_out = false;
     let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break Some(status),
-            Ok(None) if started.elapsed() >= timeout => {
-                timed_out = true;
-                kill_group(child.id());
+        // Held over the reap: a group is listed only while its id is its own.
+        let mut running = running();
+        let polled = child.try_wait();
+        let over = match polled {
+            Ok(None) => {
+                timed_out = started.elapsed() >= timeout;
+                timed_out || perihelion_git::cancelled()
+            }
+            _ => true,
+        };
+        if over {
+            // Also what a finished script left running in the background: it is
+            // part of the run, and would hold the pipes open.
+            kill_group(child.id());
+            let status = polled.ok().flatten();
+            if status.is_none() {
                 let _ = child.kill();
                 let _ = child.wait();
-                break None;
             }
-            Ok(None) if perihelion_git::cancelled() => {
-                kill_group(child.id());
-                let _ = child.kill();
-                let _ = child.wait();
-                break None;
-            }
-            Ok(None) => std::thread::sleep(Duration::from_millis(50)),
-            Err(_) => break None,
+            running.groups.retain(|group| *group != child.id());
+            break status;
         }
+        drop(running);
+        std::thread::sleep(Duration::from_millis(50));
     };
-    // Whatever the script left running in the background is part of the
-    // check, and would otherwise hold the pipes open.
-    kill_group(child.id());
     let grace = Instant::now() + PIPE_GRACE;
     let collect = |rx: std::sync::mpsc::Receiver<String>| {
         rx.recv_timeout(grace.saturating_duration_since(Instant::now()))
@@ -205,6 +269,7 @@ pub(crate) fn run_shell(
         workdir: workdir.into(),
         problems: problems::parse(&output, workdir),
         command: script.to_string(),
+        started: true,
         passed: !timed_out && status.is_some_and(|s| s.success()),
         exit_code,
         output,
@@ -346,6 +411,16 @@ mod tests {
             done.duration
         );
         assert_eq!(done.output.trim(), "ok");
+    }
+
+    #[test]
+    fn output_without_end_is_held_to_a_bound() {
+        let endless = std::io::repeat(b'y').take(10_000_000);
+        assert_eq!(read_tail(endless).len(), PIPE_KEEP);
+        let dir = tempfile::tempdir().unwrap();
+        let yes = run_check_script("yes", dir.path(), &[], Duration::from_millis(300));
+        assert!(yes.timed_out);
+        assert!(yes.output.starts_with('…') && yes.output.len() <= OUTPUT_TAIL + 4);
     }
 
     #[test]
