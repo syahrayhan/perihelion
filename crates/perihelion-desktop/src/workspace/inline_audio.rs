@@ -203,20 +203,34 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Whether `chat` is on screen.
+    fn shows_chat(&self, chat: &ThreadId) -> bool {
+        self.open
+            .as_ref()
+            .is_some_and(|open| open.thread.id == *chat)
+    }
+
     fn start_sound(
         &mut self,
         turn: u64,
         bytes: Result<Vec<u8>, String>,
         cx: &mut Context<Self>,
     ) -> bool {
-        let sound = bytes.and_then(|bytes| voice::devices(cx).play(&bytes));
-        cx.notify();
-        let Some(current) = self.sound.playing.as_mut().filter(|now| now.turn == turn) else {
+        let wanted = self.sound.playing.as_ref().filter(|now| now.turn == turn);
+        let Some(chat) = wanted.map(|current| current.chat.clone()) else {
             return false;
         };
-        match sound {
+        cx.notify();
+        // Left while the file was read: nothing is to be heard.
+        if !self.shows_chat(&chat) {
+            self.sound.playing = None;
+            return false;
+        }
+        match bytes.and_then(|bytes| voice::devices(cx).play(&bytes)) {
             Ok(sound) => {
-                current.sound = Some(sound);
+                if let Some(current) = &mut self.sound.playing {
+                    current.sound = Some(sound);
+                }
                 true
             }
             Err(error) => {
@@ -228,11 +242,10 @@ impl Workspace {
 
     /// Redraws the time, until the sound ends or its chat is left.
     fn follow_sound(&mut self, turn: u64, cx: &mut Context<Self>) -> bool {
-        let chat = self.open.as_ref().map(|open| open.thread.id.clone());
         let Some(current) = self.sound.playing.as_ref().filter(|now| now.turn == turn) else {
             return false;
         };
-        let over = chat.as_ref() != Some(&current.chat)
+        let over = !self.shows_chat(&current.chat)
             || (current.sound.as_ref()).is_none_or(|sound| sound.word().is_none());
         cx.notify();
         if over {
@@ -371,5 +384,25 @@ mod tests {
             .unwrap();
         cx.run_until_parked();
         assert_eq!(fake.0.lock().unwrap().speaking, 0);
+    }
+
+    #[gpui_kit::test]
+    fn a_sound_of_a_chat_left_while_it_is_read_is_not_played(cx: &mut gpui_kit::TestAppContext) {
+        let (owner, window, ids, _dirs) = window_with_chats(cx, &["One", "Two"]);
+        let fake = voice::fake::Fake::default();
+        cx.update(|app| voice::install(Arc::new(fake.clone()), app));
+        let folder = cx.read(|app| owner.read(app).open.as_ref().unwrap().workdir.clone());
+        std::fs::write(folder.join("take.wav"), "sound").unwrap();
+        cx.update_window(window, |_, window, app| {
+            owner.update(app, |this, cx| {
+                this.toggle_sound(folder.join("take.wav"), cx);
+                let shown = this.open.as_ref().unwrap().thread.id.clone();
+                let other = ids.iter().find(|id| **id != shown).unwrap().clone();
+                this.open_thread(&other, window, cx);
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert!(fake.0.lock().unwrap().played.is_empty());
     }
 }
