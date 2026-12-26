@@ -78,6 +78,9 @@ impl Workspace {
             .iter()
             .any(|(_, view)| view.read(cx).has_unsaved_text(cx))
             || self
+                .item_views()
+                .any(|(_, view)| view.read(cx).has_unsaved_text(cx))
+            || self
                 .list_pages
                 .views()
                 .any(|page| page.read(cx).has_unsaved_text(cx));

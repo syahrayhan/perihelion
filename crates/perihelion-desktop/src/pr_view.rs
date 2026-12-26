@@ -19,6 +19,7 @@ mod guide;
 mod header;
 mod issue;
 mod issue_pickers;
+mod item;
 mod list;
 mod new_issue;
 mod page;
@@ -33,6 +34,7 @@ mod timeline;
 mod tracker;
 mod writing;
 
+pub(crate) use item::ItemState;
 pub(crate) use page::{IssueKey, PanelState, link_entries};
 pub use page::{ListPage, PageEvent, PageKind};
 
@@ -293,6 +295,11 @@ pub struct PrView {
     tracked: tracker::Tracked,
     new_issue: Option<new_issue::Form>,
 
+    /// In a tab of its own beside a chat, not about the chat's branch.
+    detached: bool,
+    /// Its tab is not on show, so nothing is read.
+    paused: bool,
+
     /// PR number being checked out.
     checking_out: Option<u64>,
     form_open: bool,
@@ -512,6 +519,8 @@ impl PrView {
             parked_issues: Vec::new(),
             tracked: tracker::Tracked::default(),
             new_issue: None,
+            detached: false,
+            paused: false,
             checking_out: None,
             form_open: false,
             form_repo: None,
@@ -763,6 +772,9 @@ impl PrView {
     /// Whether what is on screen belongs to the checked-out branch: its pull request, or the
     /// lack of one. Ship it, Auto-fix, Auto-send and Update branch act on that branch.
     fn is_branch_pr(&self) -> bool {
+        if self.detached {
+            return false;
+        }
         match self.shown_number() {
             Some(number) => self.branch.as_ref().is_some_and(|pr| pr.number == number),
             None => self.target == PrTarget::Branch,
@@ -827,6 +839,9 @@ impl PrView {
     }
 
     fn load(&mut self, cx: &mut Context<Self>) {
+        if self.paused {
+            return;
+        }
         self.revision += 1;
         let revision = self.revision;
         self.loading = true;
@@ -1004,6 +1019,11 @@ impl PrView {
 
     /// Reads the conversation after the detail, so that the header never waits for it.
     fn load_activity(&mut self, cx: &mut Context<Self>) {
+        if self.paused {
+            // Read when the tab is back.
+            self.force_activity = true;
+            return;
+        }
         self.load_artifacts(self.artifacts.page, cx);
         let Load::Ready(detail) = &self.detail else {
             return;

@@ -913,6 +913,7 @@ mod identity;
 pub(crate) use identity::{account_accent, provider_mark};
 mod import;
 mod incoming;
+mod item_tabs;
 mod outside_calls;
 mod popout;
 pub(crate) use incoming::incoming_window;

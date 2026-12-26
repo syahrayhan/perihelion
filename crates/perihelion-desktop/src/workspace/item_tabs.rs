@@ -1,0 +1,597 @@
+//! Pull requests and issues beside the chat, a tab each, as in T3 Code. Each tab has a view
+//! of its own, so what is done there is done to its item in its repository. The chat's own
+//! pull request keeps the "Pull request" tab. Only the tab on show reads from the host.
+
+use gpui_kit::component::{WindowExt as _, button::ButtonVariant};
+use perihelion_git::{ItemRef, RepoId};
+
+use super::right_panel::Surface;
+use super::*;
+use crate::menus::Entry;
+use crate::pr_view::{IssueKey, ItemState, PrView};
+use crate::writer::Writer;
+
+/// The most pull request and issue tabs one chat can have.
+pub(super) const MAX_ITEM_TABS: usize = 12;
+
+/// What a tab holds.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Item {
+    Pull(RepoId, u64),
+    Issue(IssueKey),
+}
+
+impl Item {
+    fn is(&self, other: &Item) -> bool {
+        match (self, other) {
+            (Self::Pull(a, m), Self::Pull(b, n))
+            | (Self::Issue(IssueKey::Repository(a, m)), Self::Issue(IssueKey::Repository(b, n))) => {
+                m == n && a.same(b)
+            }
+            _ => self == other,
+        }
+    }
+
+    /// `#12`, or the key of a Linear or Jira issue.
+    fn reference(&self) -> String {
+        match self {
+            Self::Pull(_, number) | Self::Issue(IssueKey::Repository(_, number)) => {
+                format!("#{number}")
+            }
+            Self::Issue(IssueKey::Tracker(_, key)) => key.clone(),
+        }
+    }
+
+    /// The address, where the item itself says it; a tracker's issue has it once read.
+    fn url(&self) -> Option<String> {
+        match self {
+            Self::Pull(repo, number) => Some(ItemRef::url(repo, *number, false)),
+            Self::Issue(IssueKey::Repository(repo, number)) => {
+                Some(ItemRef::url(repo, *number, true))
+            }
+            Self::Issue(IssueKey::Tracker(..)) => None,
+        }
+    }
+}
+
+/// The view behind a tab, made when the tab is first on show.
+struct ItemView {
+    folder: PathBuf,
+    view: Entity<PrView>,
+    _events: Subscription,
+}
+
+pub(super) struct ItemTab {
+    item: Item,
+    view: Option<ItemView>,
+}
+
+impl ItemTab {
+    fn current(&self, cx: &App) -> Item {
+        let shown = self
+            .view
+            .as_ref()
+            .and_then(|of| of.view.read(cx).numbered());
+        shown.map_or_else(
+            || self.item.clone(),
+            |(repo, number)| Item::Pull(repo.clone(), number),
+        )
+    }
+}
+
+/// The view of a closed tab whose change is still on its way to the host. Dropping it would
+/// cancel the change.
+pub(super) struct KeptItem {
+    chat: ThreadId,
+    item: Item,
+    folder: PathBuf,
+    view: Entity<PrView>,
+}
+
+impl Workspace {
+    fn item_tab(&self, slot: u32) -> Option<&ItemTab> {
+        let chat = &self.open.as_ref()?.thread.id;
+        self.right.tabs.get(chat)?.items.get(&slot)
+    }
+
+    /// The open chat's tab that holds `item`.
+    pub(super) fn item_slot(&self, item: &Item, cx: &App) -> Option<u32> {
+        let chat = &self.open.as_ref()?.thread.id;
+        let tabs = self.right.tabs.get(chat)?;
+        let found = tabs.items.iter().find(|(_, tab)| tab.current(cx).is(item));
+        found.map(|(slot, _)| *slot)
+    }
+
+    /// Shows `item` beside the open chat, in the tab it has or in a new one.
+    pub(super) fn open_item(&mut self, item: Item, window: &mut Window, cx: &mut Context<Self>) {
+        let held = self.item_slot(&item, cx);
+        let Some(tabs) = self.tabs_mut() else { return };
+        let slot = match held {
+            Some(slot) => slot,
+            None if tabs.items.len() >= MAX_ITEM_TABS => {
+                self.error_line(format!(
+                    "Can't open {}. A thread holds {MAX_ITEM_TABS} pull request and issue tabs; \
+                     close one first.",
+                    item.reference()
+                ));
+                return cx.notify();
+            }
+            None => {
+                tabs.next_item += 1;
+                let tab = ItemTab { item, view: None };
+                tabs.items.insert(tabs.next_item, tab);
+                tabs.next_item
+            }
+        };
+        self.open_surface(Surface::Item(slot), window, cx);
+    }
+
+    /// Holds back every item view that is not the tab on show.
+    pub(super) fn pause_items(&self, cx: &mut Context<Self>) {
+        let on_show = match (self.surface(), &self.open) {
+            (Some(Surface::Item(slot)), Some(open)) => Some((&open.thread.id, slot)),
+            _ => None,
+        };
+        for (chat, tabs) in &self.right.tabs {
+            for (slot, tab) in &tabs.items {
+                if let Some(of) = &tab.view {
+                    let paused = on_show != Some((chat, *slot));
+                    of.view.update(cx, |view, _| view.set_paused(paused));
+                }
+            }
+        }
+        for kept in &self.right.kept {
+            kept.view.update(cx, |view, _| view.set_paused(true));
+        }
+    }
+
+    /// Makes the view of the tab on show, or reads its item again.
+    pub(super) fn ensure_item(&mut self, slot: u32, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(open) = &self.open else { return };
+        let (chat, folder) = (open.thread.id.clone(), open.workdir.clone());
+        let project = open.project.id.clone();
+        let Some(tab) = self.item_tab(slot) else {
+            return;
+        };
+        // One with something typed or running stays in the folder it was made in.
+        if let Some(of) = &tab.view
+            && (of.folder == folder || of.view.read(cx).holds_state(cx))
+        {
+            return of.view.update(cx, |view, cx| view.reread(cx));
+        }
+        let item = tab.current(cx);
+        let kept = self
+            .right
+            .kept
+            .iter()
+            .position(|kept| kept.chat == chat && kept.folder == folder && kept.item.is(&item));
+        let kept = kept.map(|at| self.right.kept.remove(at).view);
+        let fresh = kept.is_none();
+        let view = kept.unwrap_or_else(|| {
+            let engine = self.engine.clone();
+            let folder = folder.clone();
+            cx.new(|cx| PrView::new(engine, folder, PrLayout::Page, window, cx))
+        });
+        let writer = Writer::new(&self.engine, &chat);
+        view.update(cx, |view, cx| {
+            view.detach_from_chat();
+            view.set_paused(false);
+            view.set_writer(writer, cx);
+            view.set_project(project);
+            if !fresh {
+                return view.reread(cx);
+            }
+            match item {
+                Item::Pull(repo, number) => view.show_of(Some(repo), number, cx),
+                Item::Issue(IssueKey::Repository(repo, number)) => {
+                    view.show_issue(Some(repo), number, window, cx)
+                }
+                Item::Issue(IssueKey::Tracker(account, key)) => {
+                    view.show_tracker_issue(account, key, window, cx)
+                }
+            }
+        });
+        let events = cx.subscribe_in(&view, window, move |this, _, event, window, cx| {
+            // A late answer about another chat's tab changes nothing on screen.
+            if this
+                .open
+                .as_ref()
+                .is_some_and(|open| open.thread.id == chat)
+            {
+                this.pr_event(Surface::Item(slot), event, window, cx);
+            }
+        });
+        if let Some(tab) = self.tabs_mut().and_then(|tabs| tabs.items.get_mut(&slot)) {
+            tab.view = Some(ItemView {
+                folder,
+                view,
+                _events: events,
+            });
+        }
+    }
+
+    pub(super) fn item_view(&self, slot: u32) -> Option<AnyElement> {
+        let of = self.item_tab(slot)?.view.as_ref()?;
+        Some(of.view.clone().into_any_element())
+    }
+
+    /// Every item view of every chat, the closed ones still writing included.
+    pub(super) fn item_views(&self) -> impl Iterator<Item = (&PathBuf, &Entity<PrView>)> {
+        let tabs = self.right.tabs.values();
+        let held = tabs.flat_map(|tabs| tabs.items.values());
+        let held = held.filter_map(|tab| tab.view.as_ref());
+        let kept = self.right.kept.iter();
+        held.map(|of| (&of.folder, &of.view))
+            .chain(kept.map(|kept| (&kept.folder, &kept.view)))
+    }
+
+    /// `#12 Title`, once the title is read.
+    pub(super) fn item_title(&self, slot: u32, cx: &App) -> Option<SharedString> {
+        let tab = self.item_tab(slot)?;
+        let reference = tab.current(cx).reference();
+        let head = tab
+            .view
+            .as_ref()
+            .and_then(|of| of.view.read(cx).item_head());
+        Some(match head {
+            Some(head) => format!("{reference} {}", head.title).into(),
+            None => reference.into(),
+        })
+    }
+
+    /// The icon, its colour and the state in words of an item's tab.
+    pub(super) fn item_mark(
+        &self,
+        slot: u32,
+        cx: &App,
+    ) -> Option<(IconName, gpui_kit::Hsla, Option<&'static str>)> {
+        let tab = self.item_tab(slot)?;
+        let head = tab
+            .view
+            .as_ref()
+            .and_then(|of| of.view.read(cx).item_head());
+        let muted = cx.theme().muted_foreground;
+        Some(match head.map(|head| head.state) {
+            Some(ItemState::Pull(state)) => {
+                let (icon, color) = crate::pr_view::state_mark(state, cx);
+                (icon, color, Some(super::tab_state::state_words(state)))
+            }
+            Some(ItemState::Issue { closed: true }) => {
+                (IconName::CircleCheck, cx.theme().magenta, Some("closed"))
+            }
+            Some(ItemState::Issue { closed: false }) => (
+                IconName::CircleDot,
+                crate::theme::palette(cx).added,
+                Some("open"),
+            ),
+            None if matches!(tab.item, Item::Pull(..)) => (IconName::GitPullRequest, muted, None),
+            None => (IconName::CircleDot, muted, None),
+        })
+    }
+
+    /// The number and address of the pull request in the tab, for the keys about it.
+    pub(super) fn item_pull_link(&self, slot: u32, cx: &App) -> Option<(u64, String)> {
+        match self.item_tab(slot)?.current(cx) {
+            Item::Pull(repo, number) => Some((number, ItemRef::url(&repo, number, false))),
+            Item::Issue(_) => None,
+        }
+    }
+
+    /// The rows an item's tab adds to its menu.
+    pub(super) fn item_entries(&self, slot: u32, owner: &WeakEntity<Self>, cx: &App) -> Vec<Entry> {
+        let Some(tab) = self.item_tab(slot) else {
+            return Vec::new();
+        };
+        let item = tab.current(cx);
+        let read = tab
+            .view
+            .as_ref()
+            .and_then(|of| of.view.read(cx).item_head());
+        let url = item.url().or_else(|| read.map(|head| head.url));
+        let none = url.is_none();
+        let url = url.unwrap_or_default();
+        let open = url.clone();
+        let mut rows = vec![
+            Entry::copy("Copy link", url).disabled(none),
+            Entry::new("Open in browser")
+                .run(move |window, cx| {
+                    if let Err(reason) = crate::links::open_url(&open, cx) {
+                        window.push_notification(reason, cx);
+                    }
+                })
+                .disabled(none),
+        ];
+        if let Item::Issue(key) = item {
+            let owner = owner.clone();
+            rows.push(
+                Entry::new("Open on the Issues page").run(move |window, cx| {
+                    let _ = owner.update(cx, |this, cx| {
+                        let Some(source) = this.open_source() else {
+                            return;
+                        };
+                        let key = key.clone();
+                        this.show_list_page(PageKind::Issues, window, cx)
+                            .update(cx, |page, cx| page.show_issue_of(source, key, window, cx));
+                    });
+                }),
+            );
+        }
+        rows
+    }
+
+    /// Asks before tabs whose half written text would be lost are closed; whether it did.
+    pub(super) fn ask_before_closing(
+        &mut self,
+        keep: &impl Fn(Surface) -> bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(chat) = self.open.as_ref().map(|open| open.thread.id.clone()) else {
+            return false;
+        };
+        let Some(tabs) = self.right.tabs.get(&chat) else {
+            return false;
+        };
+        let closing: Vec<Surface> = tabs.all.iter().copied().filter(|tab| !keep(*tab)).collect();
+        let typed = closing.iter().any(|tab| {
+            let Surface::Item(slot) = tab else {
+                return false;
+            };
+            let of = tabs.items.get(slot).and_then(|tab| tab.view.as_ref());
+            of.is_some_and(|of| of.view.read(cx).has_unsaved_text(cx))
+        });
+        if !typed {
+            return false;
+        }
+        let owner = cx.entity().downgrade();
+        crate::dialogs::alert(window, cx, move |alert, _, _| {
+            let (owner, chat, closing) = (owner.clone(), chat.clone(), closing.clone());
+            alert
+                .title("Close the tab?")
+                .description("The text you typed there will be lost.")
+                .confirm()
+                .ok_text("Close tab")
+                .ok_variant(ButtonVariant::Danger)
+                .on_ok(move |_, window, cx| {
+                    let _ = owner.update(cx, |this, cx| {
+                        let open = this.open.as_ref().map(|open| &open.thread.id);
+                        if open == Some(&chat) {
+                            let closing = closing.clone();
+                            this.close_surfaces_now(move |tab| !closing.contains(&tab), window, cx);
+                        }
+                    });
+                    true
+                })
+        });
+        true
+    }
+
+    /// Takes what `tab`, just closed in `chat`, leaves behind: a view still writing lives on,
+    /// and the item can be reopened.
+    pub(super) fn retire_item(
+        kept: &mut Vec<KeptItem>,
+        chat: &ThreadId,
+        tab: ItemTab,
+        cx: &App,
+    ) -> Item {
+        let item = tab.current(cx);
+        kept.retain(|kept| kept.view.read(cx).is_writing(cx));
+        if let Some(of) = tab.view
+            && of.view.read(cx).is_writing(cx)
+        {
+            kept.push(KeptItem {
+                chat: chat.clone(),
+                item: item.clone(),
+                folder: of.folder,
+                view: of.view,
+            });
+        }
+        item
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::right_panel::Surface;
+    use super::super::shortcuts::tests::window_with_chats;
+    use super::*;
+    use gpui_kit::{AnyWindowHandle, TestAppContext};
+
+    fn repo() -> RepoId {
+        perihelion_git::repo_of_remote("https://github.com/o/r").unwrap()
+    }
+
+    fn pull(number: u64) -> Item {
+        Item::Pull(repo(), number)
+    }
+
+    fn update<T>(
+        owner: &Entity<Workspace>,
+        window: AnyWindowHandle,
+        cx: &mut TestAppContext,
+        run: impl FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>) -> T,
+    ) -> T {
+        let done = cx
+            .update_window(window, |_, window, app| {
+                owner.update(app, |view, cx| run(view, window, cx))
+            })
+            .unwrap();
+        cx.run_until_parked();
+        done
+    }
+
+    fn tabs(view: &mut Workspace) -> Vec<Surface> {
+        view.tabs_mut().unwrap().all.clone()
+    }
+
+    fn view_of(view: &Workspace, item: &Item, cx: &App) -> Entity<PrView> {
+        let slot = view.item_slot(item, cx).unwrap();
+        view.item_tab(slot)
+            .unwrap()
+            .view
+            .as_ref()
+            .unwrap()
+            .view
+            .clone()
+    }
+
+    #[cfg(unix)]
+    #[gpui_kit::test]
+    fn each_item_is_a_tab_that_acts_and_reads_for_itself_only(cx: &mut TestAppContext) {
+        let name = "workspace::item_tabs::tests::\
+                    each_item_is_a_tab_that_acts_and_reads_for_itself_only";
+        let Some(fake) = crate::pr_view::tests::fork_clone(name) else {
+            return;
+        };
+        let (owner, window, ids, dirs) = window_with_chats(cx, &["One"]);
+        for args in [
+            &["init", "-q"][..],
+            &["remote", "add", "origin", "https://github.com/o/r.git"],
+        ] {
+            let done = std::process::Command::new("git")
+                .args(args)
+                .current_dir(dirs[1].path())
+                .status()
+                .unwrap();
+            assert!(done.success());
+        }
+        let calls = || std::fs::read_to_string(fake.join("calls")).unwrap_or_default();
+        let issue = |number| Item::Issue(IssueKey::Repository(repo(), number));
+
+        update(&owner, window, cx, |view, window, cx| {
+            view.open_thread(&ids[0], window, cx);
+            view.open_item(pull(7), window, cx);
+            view.open_item(pull(8), window, cx);
+            view.open_item(issue(5), window, cx);
+        });
+        update(&owner, window, cx, |view, window, cx| {
+            assert_eq!(tabs(view).len(), 3);
+            // One that is open shows its tab.
+            view.open_item(pull(7), window, cx);
+            assert_eq!(tabs(view).len(), 3);
+            assert_eq!(view.surface(), Some(tabs(view)[0]));
+        });
+
+        // A tab that is not on show asks the host for nothing.
+        std::fs::write(fake.join("calls"), "").unwrap();
+        update(&owner, window, cx, |view, _, cx| {
+            view_of(view, &pull(8), cx).update(cx, |view, cx| view.refresh(cx));
+        });
+        assert_eq!(calls(), "");
+        update(&owner, window, cx, |view, window, cx| {
+            view.open_item(pull(8), window, cx);
+        });
+        assert!(calls().contains("pr view 8"), "{}", calls());
+        assert!(!calls().contains("pr view 7"), "{}", calls());
+
+        // What one tab does is done to its own item.
+        std::fs::write(fake.join("calls"), "").unwrap();
+        update(&owner, window, cx, |view, window, cx| {
+            view.open_item(pull(7), window, cx);
+        });
+        update(&owner, window, cx, |view, _, cx| {
+            crate::pr_view::tests::close_shown(&view_of(view, &pull(7), cx), repo(), 7, cx);
+        });
+        update(&owner, window, cx, |view, window, cx| {
+            view.open_item(issue(5), window, cx);
+        });
+        update(&owner, window, cx, |view, _, cx| {
+            view_of(view, &issue(5), cx).update(cx, |view, cx| {
+                view.change_issue(Some(perihelion_git::IssueAction::Close), cx)
+            });
+        });
+        let said = calls();
+        assert!(said.contains("pr close 7 -R github.com/o/r"), "{said}");
+        assert!(said.contains("PATCH repos/o/r/issues/5"), "{said}");
+        assert!(!said.contains("pr close 8"), "{said}");
+        assert_eq!(said.matches("PATCH").count(), 1, "{said}");
+    }
+
+    #[gpui_kit::test]
+    fn the_chats_own_pull_request_keeps_its_tab_and_a_chat_holds_twelve(cx: &mut TestAppContext) {
+        let (owner, window, ids, _dirs) = window_with_chats(cx, &["One"]);
+        update(&owner, window, cx, |view, window, cx| {
+            view.open_thread(&ids[0], window, cx);
+            view.open.as_mut().unwrap().current_pr = Some(perihelion_git::PullRequestInfo {
+                host: perihelion_git::PrHost::GitHub,
+                number: 7,
+                url: "https://github.com/o/r/pull/7".into(),
+                title: String::new(),
+                state: "OPEN".into(),
+                is_draft: false,
+                head_branch: String::new(),
+                base_branch: String::new(),
+                head_sha: String::new(),
+                ended_at: String::new(),
+            });
+            let item = |url: &str| ItemRef::parse(url).unwrap();
+            view.show_pr(item("https://github.com/o/r/pull/7"), window, cx);
+            assert_eq!(tabs(view), [Surface::PullRequest]);
+            view.show_pr(item("https://github.com/o/r/pull/8"), window, cx);
+            assert_eq!(tabs(view), [Surface::PullRequest, Surface::Item(1)]);
+            // The same number in another repository is another pull request.
+            view.show_pr(item("https://github.com/o/other/pull/8"), window, cx);
+            assert_eq!(tabs(view).len(), 3);
+            for number in 20..40 {
+                view.open_item(pull(number), window, cx);
+            }
+            assert_eq!(view.tabs_mut().unwrap().items.len(), MAX_ITEM_TABS);
+            assert!(view.item_slot(&pull(30), cx).is_none());
+        });
+    }
+
+    #[gpui_kit::test]
+    fn closing_asks_about_a_comment_and_reopening_brings_the_item_back(cx: &mut TestAppContext) {
+        let (owner, window, ids, _dirs) = window_with_chats(cx, &["One"]);
+        let key = || Item::Issue(IssueKey::Repository(repo(), 3));
+        update(&owner, window, cx, |view, window, cx| {
+            view.open_thread(&ids[0], window, cx);
+            view.open_item(key(), window, cx);
+        });
+        update(&owner, window, cx, |view, window, cx| {
+            let tab = view.surface().unwrap();
+            let pr = view_of(view, &key(), cx);
+            crate::pr_view::tests::type_issue_comment(&pr, "half", window, cx);
+            view.close_surface(tab, window, cx);
+            assert_eq!(tabs(view), [tab]);
+        });
+        cx.update_window(window, |_, window, app| {
+            assert!(window.has_active_dialog(app));
+            window.close_dialog(app);
+        })
+        .unwrap();
+        update(&owner, window, cx, |view, window, cx| {
+            let tab = view.surface().unwrap();
+            let pr = view_of(view, &key(), cx);
+            crate::pr_view::tests::type_issue_comment(&pr, "", window, cx);
+            view.close_surface(tab, window, cx);
+            assert!(tabs(view).is_empty());
+            view.reopen_closed_panel(window, cx);
+            assert!(view.item_slot(&key(), cx).is_some());
+        });
+    }
+
+    #[gpui_kit::test]
+    fn an_issue_tabs_menu_opens_it_on_the_issues_page(cx: &mut TestAppContext) {
+        let (owner, window, ids, _dirs) = window_with_chats(cx, &["One"]);
+        update(&owner, window, cx, |view, window, cx| {
+            view.open_thread(&ids[0], window, cx);
+            view.open_item(Item::Issue(IssueKey::Repository(repo(), 3)), window, cx);
+        });
+        update(&owner, window, cx, |view, window, cx| {
+            let tab = view.surface().unwrap();
+            let rows = view.tab_entries(tab, &cx.entity().downgrade(), cx);
+            let labels: Vec<&str> = rows.iter().take(3).map(|row| row.label.as_ref()).collect();
+            assert_eq!(
+                labels,
+                ["Copy link", "Open in browser", "Open on the Issues page"]
+            );
+            let run = rows[2].run.clone().unwrap();
+            let owner = cx.entity();
+            window.defer(cx, move |window, cx| {
+                run(window, cx);
+                assert!(owner.read(cx).panel == Panel::Issues);
+            });
+        });
+    }
+}
