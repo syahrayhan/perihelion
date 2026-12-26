@@ -12,9 +12,11 @@
 //! cell grid by `alacritty_terminal`.
 
 mod keys;
+mod links;
 mod screen;
 mod terminal;
 
 pub use keys::{Modifiers, encode_key, line_editing_key};
+pub use links::{PathLink, path_links_at};
 pub use screen::{Row, Screen, StyledRun, TermColor, ansi_palette};
 pub use terminal::{Matches, Terminal, TerminalConfig, TerminalEvent};

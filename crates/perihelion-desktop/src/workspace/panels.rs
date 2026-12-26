@@ -271,7 +271,8 @@ impl Workspace {
             ),
             None => TerminalView::with_env(cwd.clone(), env, window, cx),
         });
-        let open = Workspace::link_opener(cx);
+        // Files named in the output open as those named in chat do.
+        let open = Workspace::chat_link_opener(cx);
         view.update(cx, |view, _| view.set_link_opener(open));
         self.offer_to_chat(&view, window, cx);
         let tabs = self.terminals.entry(cwd.clone()).or_default();

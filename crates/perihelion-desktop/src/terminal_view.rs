@@ -23,6 +23,7 @@ use perihelion_terminal::{
 };
 
 mod find;
+mod path_links;
 
 use crate::links::LinkOpener;
 use crate::menus::{self, Entry};
@@ -218,6 +219,10 @@ pub struct TerminalView {
     /// The link under the last press, followed on release.
     pressed_link: Option<String>,
     link_opener: Option<LinkOpener>,
+    /// The cell under the pointer, and the link found there.
+    pointed: Option<GridPoint>,
+    hovered: Option<path_links::Hovered>,
+    hover_task: Task<()>,
     /// Last URL auto-opened for the current process, to avoid opening it twice.
     last_auto_opened_url: Option<String>,
     /// Debounce task waiting for a streamed URL to finish printing.
@@ -347,6 +352,9 @@ impl TerminalView {
             auto_open_urls: false,
             pressed_link: None,
             link_opener: None,
+            pointed: None,
+            hovered: None,
+            hover_task: Task::ready(()),
             last_auto_opened_url: None,
             _url_open_task: Task::ready(()),
             find: None,
@@ -869,7 +877,8 @@ impl TerminalView {
 
         // macOS treats Ctrl+click as a secondary click, so it never follows a link.
         let secondary = cfg!(target_os = "macos") && event.modifiers.control;
-        self.pressed_link = url_at(&self.screen.rows, pt)
+        self.pressed_link = self
+            .link_at(pt)
             .filter(|_| event.click_count == 1 && !event.modifiers.shift && !secondary);
 
         if event.click_count == 2 {
@@ -894,10 +903,12 @@ impl TerminalView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let pt = self.grid_point(event.position, window, cx);
         if !self.selecting {
+            self.point_at(pt, cx);
             return;
         }
-        let Some(pt) = self.grid_point(event.position, window, cx) else {
+        let Some(pt) = pt else {
             return;
         };
         if let Some(sel) = &mut self.selection {
@@ -922,7 +933,7 @@ impl TerminalView {
         if self.selection.is_some()
             || self
                 .grid_point(event.position, window, cx)
-                .and_then(|pt| url_at(&self.screen.rows, pt))
+                .and_then(|pt| self.link_at(pt))
                 != Some(url.clone())
         {
             return;
@@ -1673,6 +1684,9 @@ impl Render for TerminalView {
                 if !found.is_empty() {
                     runs = mark_runs(runs, &found);
                 }
+                if let Some(range) = self.underlined(index, &text) {
+                    runs = path_links::underline(runs, range);
+                }
                 if text.is_empty() {
                     line
                 } else {
@@ -1746,7 +1760,16 @@ impl Render for TerminalView {
                 .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
                 .on_mouse_move(cx.listener(Self::on_mouse_move))
                 .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
-                .cursor(CursorStyle::IBeam)
+                .on_hover(cx.listener(|this, inside: &bool, _, cx| {
+                    if !inside {
+                        this.point_at(None, cx);
+                    }
+                }))
+                .cursor(if self.has_hovered_link() {
+                    CursorStyle::PointingHand
+                } else {
+                    CursorStyle::IBeam
+                })
                 .on_action(cx.listener(|this, _: &SendTab, _, cx| {
                     this.send_key("tab", KeyModifiers::default(), cx);
                 }))
@@ -2428,5 +2451,59 @@ mod tests {
             window.update(|w, app| view.update(app, |view, cx| view.on_key_down(&event, w, cx)));
         }
         wait_for("^A^E^U^[b", window);
+    }
+
+    #[cfg(unix)]
+    #[gpui_kit::test]
+    fn a_path_under_the_pointer_is_underlined_when_it_is_a_file(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::test::TestWindowExt as _;
+        use std::sync::{Arc, Mutex};
+        use std::time::Duration;
+
+        cx.executor().allow_parking();
+        cx.update(gpui_kit::init);
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.rs"), "").unwrap();
+        let (view, window) = cx.add_window_view(|window, cx| {
+            super::TerminalView::with_command(
+                dir.path().into(),
+                "/bin/sh",
+                &["-c", "echo './a.rs:2:5 ./b.rs'; sleep 30"],
+                window,
+                cx,
+            )
+        });
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        while !window.read(|app| view.read(app).recent_text(10).contains("b.rs")) {
+            assert!(std::time::Instant::now() < deadline, "no output");
+            std::thread::sleep(Duration::from_millis(20));
+            window.run_until_parked();
+        }
+        let opened = Arc::new(Mutex::new(Vec::new()));
+        let seen = opened.clone();
+        window.update(|w, app| {
+            view.update(app, |view, _| {
+                view.refresh();
+                view.set_link_opener(Arc::new(move |url, _, _, _| {
+                    seen.lock().unwrap().push(url.to_owned());
+                }));
+            });
+            w.render_frame(app);
+        });
+        let at = |col| super::GridPoint { row: 0, col };
+        let target = format!("{}/./a.rs:2:5", dir.path().display());
+        window.update(|_, app| view.update(app, |view, cx| view.point_at(Some(at(3)), cx)));
+        window.run_until_parked();
+        window.read(|app| {
+            let view = view.read(app);
+            assert_eq!(view.link_at(at(3)), Some(target.clone()));
+            assert_eq!(view.underlined(0, "./a.rs:2:5 ./b.rs"), Some(0..10));
+            assert_eq!(view.link_at(at(13)), None);
+        });
+        // No such file, no link.
+        window.update(|_, app| view.update(app, |view, cx| view.point_at(Some(at(13)), cx)));
+        window.run_until_parked();
+        window.read(|app| assert!(!view.read(app).has_hovered_link()));
+        assert!(opened.lock().unwrap().is_empty());
     }
 }
