@@ -2,6 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 /// A process Perihelion started, directly or through one it started.
@@ -236,19 +237,27 @@ const FREEZE_ROUNDS: u32 = 20;
 ///
 /// Blocking.
 pub fn stop_process(pid: u32, started: &str) -> Result<(), String> {
-    stop(|p| p.pid == pid && p.started == started, STOP_GRACE)
+    let hurry = AtomicBool::new(false);
+    stop(|p| p.pid == pid && p.started == started, STOP_GRACE, &hurry)
 }
 
 /// [`stop_process`] for a command this process started and has not collected
 /// yet, so that its number is still its own; `grace` is how long it gets.
-pub(crate) fn stop_child(pid: u32, grace: Duration) -> Result<(), String> {
-    stop(|p| p.pid == pid, grace)
+/// Once `hurry` is set, what is left is killed without waiting out the grace.
+pub(crate) fn stop_child(pid: u32, grace: Duration, hurry: &AtomicBool) -> Result<(), String> {
+    stop(|p| p.pid == pid, grace, hurry)
 }
 
-fn stop(target: impl Fn(&Process) -> bool, grace: Duration) -> Result<(), String> {
+pub(crate) const ALREADY_ENDED: &str = "That process has already ended.";
+
+fn stop(
+    target: impl Fn(&Process) -> bool,
+    grace: Duration,
+    hurry: &AtomicBool,
+) -> Result<(), String> {
     let all = child_processes()?;
     let Some(target) = all.into_iter().find(|p| target(p)) else {
-        return Err("That process has already ended.".into());
+        return Err(ALREADY_ENDED.into());
     };
     let mut tree = vec![target];
     // Held still first: a process that leaves takes the link to its children
@@ -262,7 +271,7 @@ fn stop(target: impl Fn(&Process) -> bool, grace: Duration) -> Result<(), String
     }
     frozen?;
     let deadline = Instant::now() + grace;
-    while Instant::now() < deadline && tree.iter().any(running) {
+    while Instant::now() < deadline && !hurry.load(Ordering::Relaxed) && tree.iter().any(running) {
         std::thread::sleep(Duration::from_millis(100));
         // One may start another while it leaves.
         let known = tree.len();

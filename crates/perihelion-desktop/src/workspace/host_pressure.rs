@@ -36,6 +36,8 @@ pub(super) struct PressureState {
     pub(super) latest: HostPressure,
     pub(super) dismissed: Vec<PressureDismissal>,
     open: bool,
+    /// The warnings shown at the last sample.
+    shown: Vec<PressureKind>,
 }
 
 fn title(kind: PressureKind) -> &'static str {
@@ -131,9 +133,15 @@ impl Workspace {
 
     pub(super) fn set_pressure(&mut self, pressure: HostPressure, cx: &mut Context<Self>) {
         let old = std::mem::replace(&mut self.pressure.latest, pressure);
+        let shown = self.shown_warnings();
+        // The next episode does not open a notice by itself.
+        self.pressure.open &= !shown.is_empty();
+        // A timed hide ends with no change in the readings.
+        let ended = std::mem::replace(&mut self.pressure.shown, shown) != self.pressure.shown;
         let new = &self.pressure.latest;
         // The load figures move with every sample and are drawn only on demand.
-        if self.details_item("machine")
+        if ended
+            || self.details_item("machine")
             || old.warning_kinds() != new.warning_kinds()
             || old.heaviest != new.heaviest
             || old.disk_free_bytes != new.disk_free_bytes

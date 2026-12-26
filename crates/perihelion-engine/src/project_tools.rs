@@ -207,7 +207,7 @@ impl Engine {
         let chat = match args.get("defaultModelSelection") {
             None => None,
             Some(Value::Null) => Some(None),
-            Some(selection) => Some(Some(self.project_model(selection, catalog)?)),
+            Some(selection) => Some(Some(self.project_model(id, selection, catalog)?)),
         };
         let locked = self.locked_overrides();
         for (asked, field) in [
@@ -261,6 +261,7 @@ impl Engine {
     /// account whose sign-in was verified, and a model of it.
     fn project_model(
         &self,
+        project: &ProjectId,
         selection: &Value,
         catalog: &AgentCatalog,
     ) -> Result<ProjectChatDefault, String> {
@@ -269,7 +270,15 @@ impl Engine {
         let name = selection["instanceId"].as_str().unwrap_or("");
         let agent = catalog
             .find(name)
+            .filter(|agent| agent.available)
             .ok_or_else(|| format!("Provider instance {name} is not available."))?;
+        if self
+            .providers_off(project)
+            .map_err(|e| e.to_string())?
+            .contains(&agent.provider)
+        {
+            return Err(format!("{} is turned off for that project.", agent.label));
+        }
         let (provider, account) = agent.id.split_once('@').ok_or(NAMED)?;
         if !self
             .supported_account_last_verified(provider, account)

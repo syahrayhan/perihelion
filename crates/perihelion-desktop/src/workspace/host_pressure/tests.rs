@@ -82,3 +82,37 @@ fn machine_load_shows_only_once_turned_on(cx: &mut TestAppContext) {
     })
     .unwrap();
 }
+
+#[gpui_kit::test]
+fn a_notice_closes_with_its_warning_and_a_timed_hide_redraws(cx: &mut TestAppContext) {
+    let (owner, window, ids, _dirs) = window_with_chats(cx, &["Build"]);
+    let drawn = std::rc::Rc::new(std::cell::Cell::new(0));
+    let _observed = cx.update(|app| {
+        let drawn = drawn.clone();
+        app.observe(&owner, move |_, _| drawn.set(drawn.get() + 1))
+    });
+    cx.update_window(window, |_, _, app| {
+        owner.update(app, |this, cx| {
+            this.set_pressure(strained(&ids[0]), cx);
+            this.pressure.open = true;
+            this.set_pressure(HostPressure::default(), cx);
+            assert!(!this.pressure.open);
+            this.set_pressure(strained(&ids[0]), cx);
+            this.hide_warnings(&[PressureKind::Memory], PressureHide::Hour, cx);
+            this.set_pressure(strained(&ids[0]), cx);
+        })
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let before = drawn.get();
+    cx.update_window(window, |_, _, app| {
+        owner.update(app, |this, cx| {
+            // The hour has passed; the readings are the same.
+            this.pressure.dismissed[0].until = Some(0);
+            this.set_pressure(strained(&ids[0]), cx);
+        })
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(drawn.get() > before);
+}

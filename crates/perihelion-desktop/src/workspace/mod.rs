@@ -817,6 +817,8 @@ pub struct Workspace {
     quit_keys: quit::QuitKeys,
     /// Side chats (`/btw`) per thread; each has its own read-only agent.
     side_chats: HashMap<ThreadId, side_chat::SideChat>,
+    /// Set at quit; see [`Workspace::end_kills_for_quit`].
+    hurry_kills: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// What running turns ask, the oldest first.
     cards: Vec<asking::Card>,
     /// A passage quoted into a chat's side chat and not asked yet.
@@ -1168,7 +1170,12 @@ impl Workspace {
                 this.flush_composer_draft(cx);
                 // Time for a stopped request to remove its file.
                 let wait = Duration::from_millis(if busy { 90 } else { 0 });
-                cx.background_executor().timer(wait)
+                let wait = cx.background_executor().timer(wait);
+                let kills = this.end_kills_for_quit(cx);
+                async move {
+                    wait.await;
+                    kills.await;
+                }
             }),
             // macOS can close its only window without quitting.
             cx.on_release(|this, cx| this.flush_composer_draft(cx)),
@@ -1532,6 +1539,7 @@ impl Workspace {
             open_comparison: None,
             quit_keys: Default::default(),
             side_chats: HashMap::new(),
+            hurry_kills: Default::default(),
             cards: Vec::new(),
             side_quotes: HashMap::new(),
             side_sources: HashMap::new(),

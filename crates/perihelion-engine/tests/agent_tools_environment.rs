@@ -145,12 +145,12 @@ fn a_project_default_model_needs_a_verified_account_and_one_of_its_models() {
             .add_provider_account("codex", "Fixture")
             .unwrap();
     let id = format!("codex@{}", account.id);
-    let update = |model: Value| {
+    let update_with = |available: bool, model: Value| {
         let agent = AgentEntry {
             id: id.clone(),
             provider: "codex".into(),
             label: "Codex".into(),
-            available: true,
+            available,
             models: vec![("model-a".into(), "A".into())],
             options: Vec::new(),
         };
@@ -158,6 +158,7 @@ fn a_project_default_model_needs_a_verified_account_and_one_of_its_models() {
             "defaultModelSelection": model});
         s.call_with(vec![agent], "project_update", args)
     };
+    let update = |model: Value| update_with(true, model);
     let chosen = json!({"instanceId": id, "model": "model-a"});
     let unverified = update(chosen.clone()).unwrap_err();
     assert!(unverified.contains("verified"), "{unverified}");
@@ -168,6 +169,19 @@ fn a_project_default_model_needs_a_verified_account_and_one_of_its_models() {
     // A refused model changes nothing.
     let project = s.fx.engine.projects().unwrap().remove(0);
     assert_ne!(project.name, "Renamed");
+    let gone = update_with(false, chosen.clone()).unwrap_err();
+    assert!(gone.contains("is not available"), "{gone}");
+    let mut own = s.fx.engine.project_defaults(&project.id).unwrap();
+    own.disabled_providers = vec!["codex".into()];
+    s.fx.engine
+        .save_project_defaults(&project.id, &own)
+        .unwrap();
+    let off = update(chosen.clone()).unwrap_err();
+    assert!(off.contains("turned off for that project"), "{off}");
+    own.disabled_providers.clear();
+    s.fx.engine
+        .save_project_defaults(&project.id, &own)
+        .unwrap();
 
     assert_eq!(
         update(chosen.clone()).unwrap()["defaultModelSelection"],

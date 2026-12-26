@@ -1,6 +1,8 @@
 //! Force stop, as in T3 Code: for an agent that does not answer Stop, the chat
 //! says it is stopping and then offers to kill the agent's processes.
 
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use gpui_kit::component::{
@@ -9,8 +11,8 @@ use gpui_kit::component::{
     h_flex, v_flex,
 };
 use gpui_kit::{
-    AnyElement, AppContext as _, Context, IntoElement as _, ParentElement as _, Styled as _, div,
-    prelude::FluentBuilder as _,
+    AnyElement, AppContext as _, Context, IntoElement as _, ParentElement as _, Styled as _, Task,
+    div, prelude::FluentBuilder as _,
 };
 use perihelion_acp::AgentEvent;
 use perihelion_core::{RunId, ThreadId};
@@ -126,6 +128,15 @@ impl Workspace {
                 return Err("A new turn started, so nothing was force stopped.".into());
             }
         }
+        // A side chat's agent counts as the chat's own in the notice of a
+        // strained computer. A named run is the main chat's alone.
+        let side = match run {
+            None => self.drop_side_agent(chat, cx),
+            Some(_) => None,
+        };
+        if mine.is_empty() && side.is_none() {
+            return Err("No agent of this chat is running, so nothing was force stopped.".into());
+        }
         // As Stop does: nothing else goes to this chat by itself.
         if running.is_some() {
             self.queue.pause(chat.clone());
@@ -151,10 +162,16 @@ impl Workspace {
             // Gone before the kill, so the next message gets a new agent.
             self.live.remove(key);
         }
+        let hurry = self.hurry_kills.clone();
         let kill = cx.background_spawn(async move {
-            mine.into_iter()
-                .filter_map(|(_, _, connection)| connection.kill_tree().err())
-                .next()
+            // Every one is killed, also after one of them fails.
+            let errors: Vec<_> = mine
+                .into_iter()
+                .map(|(_, _, connection)| connection)
+                .chain(side)
+                .filter_map(|connection| connection.kill_tree(&hurry).err())
+                .collect();
+            errors.into_iter().next()
         });
         cx.spawn(async move |this, cx| {
             if let Some(error) = kill.await {
@@ -167,6 +184,20 @@ impl Workspace {
         .detach();
         cx.notify();
         Ok(())
+    }
+
+    /// At quit, the force stops still killing skip their grace, so that no
+    /// tree is left held still. Done when they are; gpui gives a quit 200 ms.
+    pub(super) fn end_kills_for_quit(&mut self, cx: &mut Context<Self>) -> Task<()> {
+        self.hurry_kills.store(true, Ordering::Relaxed);
+        let hurry = self.hurry_kills.clone();
+        let timers = cx.background_executor().clone();
+        cx.background_spawn(async move {
+            // The window's and this one; each kill holds another.
+            while Arc::strong_count(&hurry) > 2 {
+                timers.timer(Duration::from_millis(10)).await;
+            }
+        })
     }
 
     /// The card above the composer while a Stop is unconfirmed.

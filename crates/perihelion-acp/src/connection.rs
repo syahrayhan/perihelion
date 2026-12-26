@@ -2087,16 +2087,24 @@ impl AgentConnection {
     }
 
     /// Kills the agent and everything it started, without waiting for it to
-    /// answer. Blocking.
-    pub fn kill_tree(&self) -> std::result::Result<(), String> {
+    /// answer. Setting `hurry` cuts short the grace it gives. Blocking.
+    pub fn kill_tree(&self, hurry: &AtomicBool) -> std::result::Result<(), String> {
         let pid = self.pid();
         // Not collected yet, so its number is still its own.
         let running = matches!(lock(&self.core.child).try_wait(), Ok(None));
-        let ended = if running {
-            crate::processes::stop_child(pid, KILL_GRACE)
+        let mut ended = if running {
+            crate::processes::stop_child(pid, KILL_GRACE, hurry)
         } else {
             Ok(())
         };
+        // It exited by itself in between.
+        if ended
+            .as_ref()
+            .is_err_and(|error| error == crate::processes::ALREADY_ENDED)
+            && !matches!(lock(&self.core.child).try_wait(), Ok(None))
+        {
+            ended = Ok(());
+        }
         if ended.is_err() {
             let _ = lock(&self.core.child).kill();
         }
