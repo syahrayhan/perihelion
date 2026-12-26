@@ -3,6 +3,7 @@
 //! and static notebooks. The owner handles the preview’s events.
 
 mod database;
+pub use database::run as run_database_reader;
 mod font;
 pub(crate) mod offline_html;
 mod package;
@@ -1477,7 +1478,7 @@ fn load_bound(
             let odp = extension(name) == "odp";
             on_big_stack(|| slides::load(file, odp)).map(Content::Slides)
         }
-        PreviewKind::Sqlite => on_big_stack(|| load_database(file)),
+        PreviewKind::Sqlite => load_database(file),
         PreviewKind::Notebook => rich_data::load_notebook_from(file).map(Content::Notebook),
         PreviewKind::Svg => static_svg::load(file).map(|(image, dims)| Content::Image {
             image,

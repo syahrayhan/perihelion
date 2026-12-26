@@ -231,6 +231,10 @@ fn main() {
     if let Some(rest) = perihelion_acp::muse::adapter_args(&args) {
         std::process::exit(perihelion_acp::muse::run(rest));
     }
+    // A database preview reads in a process of its own, which opens nothing of the app.
+    if let Some(code) = perihelion_desktop::preview_view::run_database_reader(&args) {
+        std::process::exit(code);
+    }
     let home = std::env::var_os("HOME")
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir);

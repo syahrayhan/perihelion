@@ -1,12 +1,13 @@
 //! SQLite databases: the tables with their row counts, then rows a page at a
-//! time. The file is read into memory and opened from there, read-only, so
-//! nothing is written beside it, and its views, triggers, virtual tables and
-//! generated columns never run.
+//! time. A file can make SQLite compute without end or take all memory while
+//! it only loads its schema, so each question is answered by a process of its
+//! own ([`reader`]), which is ended at a deadline.
 
-use std::io::Read;
-use std::sync::mpsc::{self, RecvTimeoutError};
-use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, Instant};
+use std::fs::File;
+use std::io::{Read, Seek as _};
+use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex, PoisonError, mpsc};
+use std::time::Duration;
 
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, StyledExt as _,
@@ -17,31 +18,30 @@ use gpui_kit::{
     SharedString, StatefulInteractiveElement as _, Styled as _, base::TestSupportExt as _, div,
     prelude::FluentBuilder as _, px,
 };
-use rusqlite::{Connection, config::DbConfig, limits::Limit, types::ValueRef};
+use serde::de::DeserializeOwned;
 
-use super::rich_data::{self, CELL_W, NUMBER_W, printable, title};
+use super::rich_data::{self, CELL_W, NUMBER_W};
 use super::{Content, Palette, PreviewView, centered};
 use crate::motion::Button;
 use crate::workspace::scrolls_sideways;
 
-/// What a SQLite file starts with.
-pub(super) const MAGIC: &[u8] = b"SQLite format 3\0";
-/// T3 Code's limits.
-const FILE_CAP: u64 = 50 * 1024 * 1024;
-const TABLES: usize = 100;
-const COLUMNS: usize = 50;
-const PAGE: u64 = 50;
-/// How long reading one page, or counting every table, may take.
-const TIME: Duration = Duration::from_secs(3);
-const TOO_SLOW: &str = "This database took too long to read.";
-const UNREADABLE: &str = "Could not read this database.";
+mod reader;
 
-type Deadline = Arc<Mutex<Instant>>;
+pub(super) use reader::MAGIC;
+pub use reader::run;
+use reader::{Listing, PAGE, Rows, SUBCOMMAND, TOO_SLOW, UNREADABLE};
+
+/// How long one question may take before its process is ended.
+const DEADLINE: Duration = Duration::from_secs(5);
+/// No more of an answer is read: a full page of the longest cells fits well below it.
+const ANSWER_CAP: u64 = 16 * 1024 * 1024;
+const NO_READER: &str = "Could not start the database reader.";
+const CHANGED: &str = "This database changed. Open it again.";
 
 #[derive(Clone, Debug)]
 pub(super) struct Database {
-    connection: Arc<Mutex<Connection>>,
-    deadline: Deadline,
+    /// The open file, given to each reader. Locked so that one reads it at a time.
+    file: Arc<Mutex<File>>,
     /// Each table with its row count, unknown when counting took too long.
     pub tables: Vec<(String, Option<u64>)>,
     /// The table and page on show.
@@ -52,58 +52,11 @@ pub(super) struct Database {
     logged: bool,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(super) struct Rows {
-    pub columns: Vec<String>,
-    pub rows: Vec<Vec<String>>,
-}
-
-pub(super) fn load(file: impl Read) -> Result<Database, String> {
-    let mut bytes = Vec::new();
-    file.take(FILE_CAP + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|error| error.to_string())?;
-    if bytes.len() as u64 > FILE_CAP {
-        return Err("This file is too large to preview.".into());
-    }
-    // A database in write-ahead mode cannot be opened from memory as it is.
-    let logged = bytes.get(18..20) == Some(&[2, 2]);
-    if logged {
-        bytes[18..20].copy_from_slice(&[1, 1]);
-    }
-    let deadline: Deadline = Arc::new(Mutex::new(Instant::now() + TIME));
-    let connection = open(&bytes, &deadline).map_err(|_| UNREADABLE)?;
-    let until = Instant::now() + TIME;
-    let tables = watched(&connection, until, || {
-        let names = tables(&connection)?;
-        Ok::<_, rusqlite::Error>(
-            names
-                .into_iter()
-                .take(TABLES + 1)
-                .map(|name| {
-                    // Once the time is up, the rest go uncounted.
-                    let count = (Instant::now() < until)
-                        .then(|| {
-                            connection.query_row(
-                                &format!("SELECT count(*) FROM {}", quote(&name)),
-                                [],
-                                |row| row.get::<_, i64>(0),
-                            )
-                        })
-                        .and_then(Result::ok)
-                        .and_then(|count| u64::try_from(count).ok());
-                    (name, count)
-                })
-                .collect::<Vec<_>>(),
-        )
-    })
-    .map_err(|_| UNREADABLE)?;
-    if tables.len() > TABLES {
-        return Err("Database previews are limited to 100 tables.".into());
-    }
+pub(super) fn load(file: File) -> Result<Database, String> {
+    let file = Arc::new(Mutex::new(file));
+    let Listing { tables, logged } = question(&file, &["tables"])??;
     let mut database = Database {
-        connection: Arc::new(Mutex::new(connection)),
-        deadline,
+        file,
         tables,
         table: 0,
         page: 0,
@@ -114,79 +67,84 @@ pub(super) fn load(file: impl Read) -> Result<Database, String> {
     Ok(database)
 }
 
-fn open(bytes: &[u8], deadline: &Deadline) -> rusqlite::Result<Connection> {
-    let mut connection = Connection::open_in_memory()?;
-    // Before the file's schema is read.
-    connection.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)?;
-    connection.set_db_config(DbConfig::SQLITE_DBCONFIG_TRUSTED_SCHEMA, false)?;
-    connection.set_db_config(DbConfig::SQLITE_DBCONFIG_ENABLE_TRIGGER, false)?;
-    connection.set_db_config(DbConfig::SQLITE_DBCONFIG_ENABLE_VIEW, false)?;
-    connection.set_limit(Limit::SQLITE_LIMIT_ATTACHED, 0)?;
-    // No value larger than the largest file.
-    connection.set_limit(Limit::SQLITE_LIMIT_LENGTH, FILE_CAP as i32)?;
-    // The file's schema is parsed: what SQLite reads by recursion is kept shallow. LIKE goes
-    // down once for every `%`.
-    connection.set_limit(Limit::SQLITE_LIMIT_LIKE_PATTERN_LENGTH, 100)?;
-    connection.set_limit(Limit::SQLITE_LIMIT_EXPR_DEPTH, 200)?;
-    connection.set_limit(Limit::SQLITE_LIMIT_SQL_LENGTH, 1_000_000)?;
-    connection.set_limit(Limit::SQLITE_LIMIT_VDBE_OP, 100_000)?;
-    connection.set_limit(Limit::SQLITE_LIMIT_TRIGGER_DEPTH, 1)?;
-    let until = deadline.clone();
-    connection.progress_handler(
-        1000,
-        Some(move || Instant::now() > *until.lock().unwrap_or_else(PoisonError::into_inner)),
-    )?;
-    connection.deserialize_read_exact("main", bytes, bytes.len(), true)?;
-    connection.execute_batch("PRAGMA query_only = ON")?;
-    Ok(connection)
-}
-
-/// Ends what runs on `connection` once it is `until`. The progress handler is not asked inside a
-/// count, which a file can make endless.
-fn watched<T>(connection: &Connection, until: Instant, run: impl FnOnce() -> T) -> T {
-    let handle = connection.get_interrupt_handle();
-    let (done, ended) = mpsc::channel::<()>();
-    std::thread::scope(|scope| {
-        scope.spawn(move || {
-            let mut wait = until.saturating_duration_since(Instant::now());
-            while ended.recv_timeout(wait) == Err(RecvTimeoutError::Timeout) {
-                handle.interrupt();
-                wait = Duration::from_millis(50);
-            }
-        });
-        let out = run();
-        drop(done);
-        out
-    })
-}
-
-/// The ordinary tables, from the schema's own text: asking SQLite what each one is would prepare
-/// every view of the file, and a virtual table starts `CREATE VIRTUAL`.
-fn tables(connection: &Connection) -> rusqlite::Result<Vec<String>> {
-    connection
-        .prepare(
-            "SELECT name FROM sqlite_schema
-             WHERE type = 'table' AND substr(sql, 1, 13) = 'CREATE TABLE '
-               AND substr(name, 1, 7) != 'sqlite_'
-             ORDER BY name LIMIT 101",
-        )?
-        .query_map([], |row| row.get(0))?
-        .collect()
-}
-
-fn quote(name: &str) -> String {
-    format!("\"{}\"", name.replace('"', "\"\""))
-}
-
-fn shown(text: &[u8]) -> String {
-    String::from_utf8_lossy(text)
-        .chars()
-        .map(|ch| match ch {
-            '\n' | '\r' => '↵',
-            '\t' => '⇥',
-            _ => printable(ch),
+/// Asks a reader of `file`, which gives its own answer or why it has none.
+fn question<T: DeserializeOwned>(
+    file: &Mutex<File>,
+    question: &[&str],
+) -> Result<Result<T, String>, &'static str> {
+    let mut file = file.lock().unwrap_or_else(PoisonError::into_inner);
+    file.rewind().map_err(|_| UNREADABLE)?;
+    let input = file.try_clone().map_err(|_| UNREADABLE)?;
+    let answer = answer(reader_command(question).ok_or(NO_READER)?, input, DEADLINE)?;
+    // The answer is one JSON object; a test binary says a few words before it.
+    let start = answer.iter().position(|byte| *byte == b'{');
+    start
+        .and_then(|start| {
+            serde_json::Deserializer::from_slice(&answer[start..])
+                .into_iter()
+                .next()
         })
-        .collect()
+        .and_then(Result::ok)
+        .ok_or(UNREADABLE)
+}
+
+/// This program again, as the reader.
+#[cfg(not(test))]
+fn reader_command(question: &[&str]) -> Option<Command> {
+    let mut command = Command::new(std::env::current_exe().ok()?);
+    command.arg(SUBCOMMAND).args(question);
+    Some(command)
+}
+
+/// The test binary again, as the reader: the same code in a process of its own.
+#[cfg(test)]
+fn reader_command(question: &[&str]) -> Option<Command> {
+    let mut command = Command::new(std::env::current_exe().ok()?);
+    command
+        .args(["preview_view::database::reader::tests::as_the_reader"])
+        .args(["--exact", "--nocapture", "--quiet"])
+        .env(
+            "PERIHELION_TEST_DATABASE_READER",
+            format!("{SUBCOMMAND} {}", question.join(" ")),
+        );
+    Some(command)
+}
+
+/// Runs `command` on `input` and reads its answer. It and what it started are ended at
+/// `deadline`, and no more than [`ANSWER_CAP`] of it is read.
+fn answer(mut command: Command, input: File, deadline: Duration) -> Result<Vec<u8>, &'static str> {
+    command
+        .stdin(Stdio::from(input))
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt as _;
+        command.process_group(0);
+    }
+    let mut child = command.spawn().map_err(|_| NO_READER)?;
+    let pipe = child.stdout.take();
+    let (done, ended) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let read = pipe.map(|pipe| pipe.take(ANSWER_CAP + 1).read_to_end(&mut bytes));
+        let _ = done.send(matches!(read, Some(Ok(_))).then_some(bytes));
+    });
+    let answer = ended.recv_timeout(deadline);
+    #[cfg(unix)]
+    if let Some(group) = i32::try_from(child.id())
+        .ok()
+        .and_then(rustix::process::Pid::from_raw)
+    {
+        let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    match answer {
+        Ok(Some(bytes)) if bytes.len() as u64 <= ANSWER_CAP => Ok(bytes),
+        Ok(_) => Err(UNREADABLE),
+        Err(_) => Err(TOO_SLOW),
+    }
 }
 
 impl Database {
@@ -195,67 +153,14 @@ impl Database {
         let Some((name, _)) = self.tables.get(table) else {
             return Ok(Rows::default());
         };
-        let connection = self
-            .connection
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        let until = Instant::now() + TIME;
-        *self.deadline.lock().unwrap_or_else(PoisonError::into_inner) = until;
-        watched(&connection, until, || rows(&connection, name, page)).map_err(|error| {
-            match error.sqlite_error_code() {
-                Some(rusqlite::ErrorCode::OperationInterrupted) => TOO_SLOW,
-                _ => UNREADABLE,
-            }
-        })
+        let (at, from) = (table.to_string(), page.to_string());
+        match question::<(String, Rows)>(&self.file, &["rows", &at, &from])? {
+            Ok((read, rows)) if read == *name => Ok(rows),
+            Ok(_) => Err(CHANGED),
+            Err(why) if why == TOO_SLOW => Err(TOO_SLOW),
+            Err(_) => Err(UNREADABLE),
+        }
     }
-}
-
-fn rows(connection: &Connection, table: &str, page: u64) -> rusqlite::Result<Rows> {
-    let columns: Vec<(String, i64)> = connection
-        .prepare("SELECT name, hidden FROM pragma_table_xinfo(?1) WHERE hidden != 1 LIMIT 50")?
-        .query_map([table], |row| Ok((row.get(0)?, row.get(1)?)))?
-        .collect::<rusqlite::Result<_>>()?;
-    let fields: Vec<String> = columns
-        .iter()
-        .map(|(name, hidden)| {
-            // A virtual generated column is not stored: reading it would run the file's own
-            // expression. A stored one is read as any other.
-            if *hidden == 2 {
-                return "'computed'".to_string();
-            }
-            let field = quote(name);
-            format!(
-                "CASE typeof({field}) WHEN 'blob' THEN length({field}) \
-                 WHEN 'null' THEN NULL ELSE substr(CAST({field} AS TEXT), 1, 1024) END"
-            )
-        })
-        .collect();
-    let sql = format!(
-        "SELECT {} FROM {} LIMIT {PAGE} OFFSET {}",
-        fields.join(", "),
-        quote(table),
-        page.saturating_mul(PAGE)
-    );
-    let mut statement = connection.prepare(&sql)?;
-    let rows = statement
-        .query_map([], |row| {
-            (0..columns.len().min(COLUMNS))
-                .map(|at| {
-                    Ok(match row.get_ref(at)? {
-                        ValueRef::Null => "NULL".to_string(),
-                        // Only a blob's length comes back as a number.
-                        ValueRef::Integer(bytes) => format!("Blob, {bytes} bytes"),
-                        ValueRef::Real(number) => number.to_string(),
-                        ValueRef::Text(text) | ValueRef::Blob(text) => shown(text),
-                    })
-                })
-                .collect()
-        })?
-        .collect::<rusqlite::Result<_>>()?;
-    Ok(Rows {
-        columns: columns.iter().map(|(name, _)| title(name)).collect(),
-        rows,
-    })
 }
 
 impl PreviewView {
@@ -306,10 +211,9 @@ impl PreviewView {
                     .iter()
                     .enumerate()
                     .map(|(ix, (name, count))| {
-                        let name = title(name);
                         let label = match count {
                             Some(count) => format!("{name} ({count} rows)"),
-                            None => name,
+                            None => name.clone(),
                         };
                         Button::new(("preview-database-table", ix))
                             .ghost()
@@ -430,20 +334,33 @@ impl PreviewView {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
+    use rusqlite::Connection;
+    use std::io::Write as _;
+    use std::time::Instant;
 
     /// A database made by `sql`, as its file's bytes.
-    fn file(sql: &str) -> Vec<u8> {
+    pub(in super::super) fn file(sql: &str) -> Vec<u8> {
         let folder = tempfile::tempdir().unwrap();
         let path = folder.path().join("made.db");
         Connection::open(&path).unwrap().execute_batch(sql).unwrap();
         std::fs::read(path).unwrap()
     }
 
+    fn held(bytes: &[u8]) -> File {
+        let mut file = tempfile::tempfile().unwrap();
+        file.write_all(bytes).unwrap();
+        file
+    }
+
+    fn load_bytes(bytes: &[u8]) -> Result<Database, String> {
+        load(held(bytes))
+    }
+
     #[test]
     fn tables_are_listed_and_read_page_by_page() {
-        let database = load(
+        let database = load_bytes(
             &file(
                 "CREATE TABLE b(n INTEGER, note TEXT, data BLOB, double AS (n * 2));
                  WITH RECURSIVE c(x) AS (VALUES(1) UNION ALL SELECT x + 1 FROM c WHERE x < 120)
@@ -474,31 +391,29 @@ mod tests {
     }
 
     #[test]
-    fn a_long_query_is_ended_and_damage_says_why() {
-        // Each row computes a value that takes a long time.
+    fn damage_says_why() {
         let bytes = file(
             "CREATE TABLE t(n);
              WITH RECURSIVE c(x) AS (VALUES(1) UNION ALL SELECT x + 1 FROM c WHERE x < 20000)
              INSERT INTO t SELECT x FROM c;",
         );
-        let database = load(&bytes[..]).unwrap();
-        let until = database.deadline.clone();
-        let connection = database.connection.lock().unwrap();
-        *until.lock().unwrap() = Instant::now() - Duration::from_secs(1);
-        let ended = connection.query_row("SELECT count(*) FROM t a, t b", [], |row| {
-            row.get::<_, i64>(0)
-        });
-        assert_eq!(
-            ended.unwrap_err().sqlite_error_code(),
-            Some(rusqlite::ErrorCode::OperationInterrupted)
-        );
-        drop(connection);
-        assert!(load(&bytes[..bytes.len() / 3]).is_err());
-        assert!(load(&b"SQLite format 3\0 and then nothing"[..]).is_err());
+        assert!(load_bytes(&bytes[..bytes.len() / 3]).is_err());
+        assert!(load_bytes(b"SQLite format 3\0 and then nothing").is_err());
         // A header that claims far more pages than there are.
         let mut lying = bytes.clone();
         lying[28..32].copy_from_slice(&u32::MAX.to_be_bytes());
-        let _ = load(&lying[..]);
+        let _ = load_bytes(&lying);
+    }
+
+    #[test]
+    fn a_changed_database_is_not_shown_under_another_name() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("made.db");
+        let change = |sql| Connection::open(&path).unwrap().execute_batch(sql).unwrap();
+        change("CREATE TABLE b(x); INSERT INTO b VALUES(1)");
+        let database = load(File::open(&path).unwrap()).unwrap();
+        change("CREATE TABLE a(x)");
+        assert_eq!(database.read(0, 0), Err(CHANGED));
     }
 
     /// A table b-tree whose pages point at one child over and over: counting it never ends.
@@ -531,14 +446,69 @@ mod tests {
         bytes
     }
 
-    /// `load` on the stack of a background worker.
-    fn load_on_a_worker(bytes: Vec<u8>) -> Result<Database, String> {
-        std::thread::Builder::new()
-            .stack_size(524 * 1024)
-            .spawn(move || load(&bytes[..]))
-            .unwrap()
-            .join()
-            .unwrap()
+    /// SQLite computes while it loads the schema, where nothing inside it can stop it: here the
+    /// column it reads from `sqlite_stat1` takes hours.
+    #[test]
+    fn a_schema_that_never_loads_ends_with_the_reader() {
+        let bytes = file(
+            "CREATE TABLE t(x); CREATE TABLE other(tbl);
+             INSERT INTO other VALUES('t');
+             PRAGMA writable_schema = ON;
+             UPDATE sqlite_schema SET name = 'sqlite_stat1', tbl_name = 'sqlite_stat1',
+               sql = 'CREATE TABLE sqlite_stat1(tbl,
+                 idx AS (instr(zeroblob(20000000), CAST(zeroblob(10000000) || x''01'' AS BLOB))),
+                 stat AS (''1''))'
+             WHERE name = 'other';",
+        );
+        let begun = Instant::now();
+        assert_eq!(load_bytes(&bytes).unwrap_err(), TOO_SLOW);
+        assert!(begun.elapsed() < Duration::from_secs(20));
+    }
+
+    /// The samples of `sqlite_stat4` are kept once for every column of their index: these ask
+    /// for more memory than the reader may take.
+    #[test]
+    fn a_schema_that_takes_all_memory_is_refused() {
+        let columns: Vec<String> = (0..1990).map(|at| format!("c{at}")).collect();
+        let columns = columns.join(",");
+        let bytes = file(&format!(
+            "CREATE TABLE t({columns}); CREATE INDEX i ON t({columns});
+             CREATE TABLE other(tbl, idx, neq, nlt, ndlt, sample);
+             WITH RECURSIVE c(x) AS (VALUES(1) UNION ALL SELECT x + 1 FROM c WHERE x < 12000)
+             INSERT INTO other(tbl, idx) SELECT 't', 'i' FROM c;
+             PRAGMA writable_schema = ON;
+             UPDATE sqlite_schema SET name = 'sqlite_stat4', tbl_name = 'sqlite_stat4',
+               sql = 'CREATE TABLE sqlite_stat4(tbl,idx,neq,nlt,ndlt,sample)'
+             WHERE name = 'other';"
+        ));
+        assert!(bytes.len() < 1024 * 1024);
+        assert_eq!(load_bytes(&bytes).unwrap_err(), UNREADABLE);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_reader_that_hangs_talks_too_much_or_does_not_start_says_so() {
+        let sh = |script: &str| {
+            let mut command = Command::new("/bin/sh");
+            command.args(["-c", script]);
+            command
+        };
+        let ask = |command, deadline| answer(command, held(b""), deadline);
+        let begun = Instant::now();
+        // What it started holds the pipe too, and is ended with it.
+        assert_eq!(
+            ask(sh("sleep 30 & sleep 30"), Duration::from_millis(300)),
+            Err(TOO_SLOW)
+        );
+        assert!(begun.elapsed() < Duration::from_secs(10));
+        assert_eq!(
+            ask(sh("cat /dev/zero"), Duration::from_secs(20)),
+            Err(UNREADABLE)
+        );
+        assert_eq!(
+            ask(Command::new("/nowhere/perihelion"), DEADLINE),
+            Err(NO_READER)
+        );
     }
 
     #[test]
@@ -546,7 +516,7 @@ mod tests {
         let begun = Instant::now();
         // LIKE goes a call deeper for every `%`, and `instr` here takes hours.
         // Written into the schema afterwards: inserting a row would run them.
-        let database = load_on_a_worker(file(
+        let database = load_bytes(&file(
             "CREATE TABLE t(x, kept AS (x * 2) STORED);
              INSERT INTO t(x) VALUES(21);
              CREATE VIEW v0 AS SELECT x FROM t;
@@ -572,7 +542,7 @@ mod tests {
     #[test]
     fn a_count_that_never_ends_is_ended() {
         let begun = Instant::now();
-        let database = load_on_a_worker(endless()).unwrap();
+        let database = load_bytes(&endless()).unwrap();
         assert_eq!(database.tables, [("t".to_string(), None)]);
         assert_eq!(database.rows.unwrap().rows.len(), 50);
         assert!(begun.elapsed() < Duration::from_secs(20));

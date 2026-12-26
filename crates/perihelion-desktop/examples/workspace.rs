@@ -311,6 +311,11 @@ fn seed(engine: &Engine, root: &Path) -> ThreadId {
 }
 
 fn main() {
+    // A database preview starts this program again to read its file.
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if let Some(code) = perihelion_desktop::preview_view::run_database_reader(&args) {
+        std::process::exit(code);
+    }
     let root = std::env::temp_dir().join(format!(
         "perihelion-workspace-example-{}",
         std::process::id()
