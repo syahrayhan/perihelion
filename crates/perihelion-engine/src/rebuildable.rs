@@ -19,10 +19,39 @@ const TAG_MAX: u64 = 4096;
 /// The folder inside a folder being deleted that its files move to first.
 const ASIDE: &str = ".removing-";
 
+/// The disk a path is on. A parameter, so that tests need no real mount.
+type Device<'a> = &'a dyn Fn(&Path) -> io::Result<u64>;
+
+fn device_of(path: &Path) -> io::Result<u64> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        Ok(fs::symlink_metadata(path)?.dev())
+    }
+    #[cfg(not(unix))]
+    {
+        fs::symlink_metadata(path).map(|_| 0)
+    }
+}
+
+/// Whether `folder` is on the disk of its parent and of the worktree at `root`.
+/// A disk mounted at it, or on the way to it, holds files of its own.
+fn on_its_disk(root: &Path, folder: &Path, device: Device) -> bool {
+    let Ok(disk) = device(folder) else {
+        return false;
+    };
+    let same = |path: &Path| device(path).is_ok_and(|other| other == disk);
+    same(root) && folder.parent().is_some_and(same)
+}
+
 /// The folders of the worktree at `dir` that may go, grouped by what has to go
 /// together: every `node_modules`, and each cache alone. With "Any local files"
 /// only `node_modules`.
 pub(crate) fn folders(dir: &Path, keep: KeepWhen) -> Vec<Vec<PathBuf>> {
+    folders_on(dir, keep, &device_of)
+}
+
+fn folders_on(dir: &Path, keep: KeepWhen, device: Device) -> Vec<Vec<PathBuf>> {
     let (Ok(root), Ok(ignored)) = (dir.canonicalize(), perihelion_git::ignored_folders(dir)) else {
         return Vec::new();
     };
@@ -34,7 +63,10 @@ pub(crate) fn folders(dir: &Path, keep: KeepWhen) -> Vec<Vec<PathBuf>> {
             && folder != root
             && folder.starts_with(&root);
         // What another repository holds is nowhere else; unreadable counts too.
-        if !real || perihelion_git::holds_repository(&folder).unwrap_or(true) {
+        if !real
+            || !on_its_disk(&root, &folder, device)
+            || perihelion_git::holds_repository(&folder).unwrap_or(true)
+        {
             continue;
         }
         if folder
@@ -115,20 +147,33 @@ fn cut_short(folder: &Path) -> bool {
 /// moves into a folder inside it, so that no installer takes a half-deleted
 /// folder for a finished install, and a delete cut short stays inside the
 /// ignored folder, where the next cleanup finds it. No link is followed.
-pub(crate) fn remove(folders: &[PathBuf]) -> io::Result<()> {
+/// `roots` are the worktrees the folders lie in.
+pub(crate) fn remove(roots: &[PathBuf], folders: &[PathBuf]) -> io::Result<()> {
+    remove_on(roots, folders, &device_of)
+}
+
+fn remove_on(roots: &[PathBuf], folders: &[PathBuf], device: Device) -> io::Result<()> {
+    // Looked at again, all of them, before anything moves.
+    let roots: Vec<PathBuf> = (roots.iter())
+        .filter_map(|root| root.canonicalize().ok())
+        .collect();
+    for folder in folders {
+        // Swapped for a link since it was looked at, it leads elsewhere.
+        let real = fs::symlink_metadata(folder)?.is_dir() && folder.canonicalize()? == *folder;
+        let root = roots.iter().find(|root| folder.starts_with(root));
+        if !real || !root.is_some_and(|root| on_its_disk(root, folder, device)) {
+            return Err(io::Error::other(format!(
+                "{} is not a folder of this worktree",
+                folder.display()
+            )));
+        }
+    }
     let mut asides: Vec<PathBuf> = Vec::new();
     let mut moved: Vec<(PathBuf, PathBuf)> = Vec::new();
     // What marks a folder as deletable stays until everything else is gone.
     let mut tags = Vec::new();
     let taken = (|| {
         for folder in folders {
-            // Swapped for a link since it was looked at, it leads elsewhere.
-            if !fs::symlink_metadata(folder)?.is_dir() || folder.canonicalize()? != *folder {
-                return Err(io::Error::other(format!(
-                    "{} is not a folder of this worktree",
-                    folder.display()
-                )));
-            }
             let entries = fs::read_dir(folder)?.collect::<io::Result<Vec<_>>>()?;
             let aside = folder.join(format!("{ASIDE}{}", uuid::Uuid::new_v4().simple()));
             fs::create_dir(&aside)?;

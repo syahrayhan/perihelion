@@ -132,7 +132,7 @@ fn deleting_follows_no_link_and_keeps_the_rest_of_the_worktree() {
     let (chosen, bytes) = worth(&root, KeepWhen::UncommittedChanges, 1);
     assert_eq!(chosen, [root.join("node_modules"), root.join("target")]);
     assert!(bytes > 0);
-    remove(&chosen).unwrap();
+    remove(std::slice::from_ref(&root), &chosen).unwrap();
     assert!(!root.join("node_modules").exists() && !root.join("target").exists());
     assert!(outside.join("node_modules/precious").exists());
     assert!(root.join(".env").exists() && root.join(".gitignore").exists());
@@ -148,13 +148,14 @@ fn a_folder_swapped_for_a_link_or_holding_a_clone_is_left_as_it_was() {
     write(&first.join("a"), "x");
     write(&root.join("elsewhere/precious"), "x");
     symlink(root.join("elsewhere"), &second).unwrap();
-    assert!(remove(&[first.clone(), second]).is_err());
+    let roots = std::slice::from_ref(&root);
+    assert!(remove(roots, &[first.clone(), second]).is_err());
     assert!(first.join("a").exists() && root.join("elsewhere/precious").exists());
     assert!(!cut_short(&first));
 
     fs::create_dir_all(first.join("cloned")).unwrap();
     git(&first.join("cloned"), &["init", "-q"]);
-    assert!(remove(std::slice::from_ref(&first)).is_err());
+    assert!(remove(roots, std::slice::from_ref(&first)).is_err());
     assert!(first.join("a").exists() && first.join("cloned/.git").is_dir());
     assert!(!cut_short(&first));
 }
@@ -171,4 +172,29 @@ fn small_folders_stay_unless_a_delete_was_cut_short() {
     write(&root.join("node_modules/.removing-old/b"), "x");
     let (chosen, _) = worth(&root, KeepWhen::UncommittedChanges, MIN_BYTES);
     assert_eq!(chosen, [root.join("node_modules")]);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_disk_mounted_at_or_above_an_ignored_folder_is_left_alone() {
+    let (_tmp, root) = repository("node_modules/\ntarget/\n");
+    write(&root.join("node_modules/a"), "x");
+    write(&root.join("web/node_modules/b"), "x");
+    tag(&root.join("target"));
+    // Another disk mounted at `node_modules`, and one at `web`.
+    let device = |path: &Path| {
+        let other = [root.join("node_modules"), root.join("web")];
+        Ok(u64::from(other.iter().any(|mount| path.starts_with(mount))))
+    };
+    assert_eq!(
+        folders_on(&root, KeepWhen::UncommittedChanges, &device),
+        [vec![root.join("target")]]
+    );
+    // Mounted after the folders were found: nothing moves.
+    for mounted in ["node_modules", "web/node_modules"] {
+        let chosen = [root.join("target"), root.join(mounted)];
+        let roots = std::slice::from_ref(&root);
+        assert!(remove_on(roots, &chosen, &device).is_err());
+        assert!(root.join(mounted).exists() && root.join("target").exists());
+    }
 }

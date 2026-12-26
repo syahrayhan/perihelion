@@ -1011,7 +1011,7 @@ impl Engine {
             _ => names.concat(),
         };
         let mut entry = kept(&group, facts, reason);
-        match rebuildable::remove(&candidate.frees) {
+        match rebuildable::remove(&candidate.dirs, &candidate.frees) {
             Ok(()) => {
                 entry.reason = format!("{} Deleted {names} to free disk space.", entry.reason);
                 entry.bytes = bytes;
