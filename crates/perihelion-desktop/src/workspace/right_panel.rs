@@ -456,8 +456,16 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Opens `surface` from the menu of new tabs: a device gets one more tab.
+    /// Opens `surface` as a new tab: a device gets one more, and a browser
+    /// that had none takes the default profile.
     fn add_surface(&mut self, surface: Surface, window: &mut Window, cx: &mut Context<Self>) {
+        let fresh = surface == Surface::Browser
+            && !self
+                .tabs_mut()
+                .is_some_and(|tabs| tabs.all.contains(&surface));
+        if let Some((view, _)) = self.browser.as_ref().filter(|_| fresh) {
+            view.update(cx, |view, cx| view.use_default_profile(&self.settings, cx));
+        }
         let surface = match (surface, self.tabs_mut()) {
             (Surface::Device(_), Some(tabs)) => tabs.new_device(),
             _ => surface,
@@ -1393,6 +1401,11 @@ impl Workspace {
                             .text_sm()
                             .child(Icon::new(surface.icon()).size(px(16.)))
                             .child(div().flex_1().min_w_0().truncate().child(surface.label()))
+                            .children(
+                                (surface == Surface::Browser)
+                                    .then(|| self.profile_chevron(cx))
+                                    .flatten(),
+                            )
                             .child(Kbd::label(surface.letter()));
                         match reason {
                             Some(reason) => row
@@ -1404,7 +1417,7 @@ impl Workspace {
                                 .when(highlighted == Some(surface), |row| row.bg(accent))
                                 .hover(move |style| style.bg(accent))
                                 .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.open_surface(surface, window, cx)
+                                    this.add_surface(surface, window, cx)
                                 })),
                         }
                     })),
@@ -1453,25 +1466,25 @@ impl Workspace {
         };
         cx.stop_propagation();
         if let Some(surface) = surface {
-            self.open_surface(surface, window, cx);
+            self.add_surface(surface, window, cx);
         }
         cx.notify();
     }
 
     /// Shows `build`'s menu at `at` until it is dismissed.
-    fn open_panel_menu(
+    pub(super) fn open_panel_menu(
         &mut self,
         letters: bool,
         at: gpui_kit::Point<Pixels>,
         window: &mut Window,
         cx: &mut Context<Self>,
-        build: impl FnOnce(PopupMenu) -> PopupMenu + 'static,
+        build: impl FnOnce(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static,
     ) {
         let Some(thread) = self.open.as_ref().map(|open| open.thread.id.clone()) else {
             return;
         };
         let before = window.focused(cx);
-        let menu = PopupMenu::build(window, cx, |menu, _, _| build(menu));
+        let menu = PopupMenu::build(window, cx, build);
         menu.focus_handle(cx).focus(window, cx);
         let dismissed = cx.subscribe_in(
             &menu,
@@ -1504,10 +1517,11 @@ impl Workspace {
         let at = self.right.add_menu_at.get();
         let owner = cx.entity().downgrade();
         let items = Surface::OFFERED.map(|surface| (surface, self.surface_unavailable(surface)));
-        self.open_panel_menu(true, at, window, cx, move |menu| {
+        let profiles = self.profile_entry(cx);
+        self.open_panel_menu(true, at, window, cx, move |menu, window, cx| {
             items.into_iter().fold(menu, |menu, (surface, reason)| {
                 let owner = owner.clone();
-                menu.item(
+                let menu = menu.item(
                     PopupMenuItem::element(move |_, cx| {
                         let muted = cx.theme().muted_foreground;
                         h_flex()
@@ -1534,7 +1548,13 @@ impl Workspace {
                     .on_click(move |_, window, cx| {
                         let _ = owner.update(cx, |this, cx| this.add_surface(surface, window, cx));
                     }),
-                )
+                );
+                match &profiles {
+                    Some(entry) if surface == Surface::Browser => {
+                        menus::fill(menu, std::slice::from_ref(entry), window, cx)
+                    }
+                    _ => menu,
+                }
             })
         });
     }
@@ -1630,7 +1650,7 @@ impl Workspace {
         if rows.is_empty() {
             return;
         }
-        self.open_panel_menu(false, at, window, cx, move |menu| {
+        self.open_panel_menu(false, at, window, cx, move |menu, _, _| {
             rows.iter()
                 .fold(menu, |menu, row| menu.item(menus::row(row)))
         });

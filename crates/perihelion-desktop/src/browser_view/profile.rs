@@ -100,13 +100,22 @@ impl BrowserView {
         cx.notify();
     }
 
-    fn choose_profile(&mut self, id: String, cx: &mut Context<Self>) {
+    pub(crate) fn choose_profile(&mut self, id: String, cx: &mut Context<Self>) {
         self.profiles.picking = false;
         self.profiles.chosen = Some(id.clone());
         if id != self.profiles.current() {
             self.use_profile(id, cx);
         }
         cx.notify();
+    }
+
+    /// Drops the pick, for a tab that is opened anew.
+    pub(crate) fn use_default_profile(&mut self, settings: &AppSettings, cx: &mut Context<Self>) {
+        self.profiles.chosen = None;
+        let default = settings.browser_default_profile_id().to_owned();
+        if default != self.profiles.current() {
+            self.use_profile(default, cx);
+        }
     }
 
     /// Named once it is not Default, as T3 Code badges a tab outside the default profile.
