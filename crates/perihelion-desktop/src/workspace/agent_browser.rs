@@ -42,15 +42,15 @@ type Key = (ThreadId, u8);
 /// What floats over a chat.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Float {
-    /// The user's own browser pane.
-    Pane,
+    /// One of the user's browser tabs, by its slot.
+    Pane(u8),
     Agent(u8),
 }
 
 impl Float {
     fn surface(self) -> Surface {
         match self {
-            Self::Pane => Surface::Browser,
+            Self::Pane(slot) => Surface::Browser(slot),
             Self::Agent(slot) => Surface::AgentBrowser(slot),
         }
     }
@@ -73,6 +73,13 @@ impl AgentBrowsers {
 
     pub(super) fn floating(&self, chat: &ThreadId) -> Option<Float> {
         self.floating.get(chat).copied()
+    }
+
+    /// Forgets that the user's tab `slot`, now closed, floated over `chat`.
+    pub(super) fn unfloat_pane(&mut self, chat: &ThreadId, slot: u8) {
+        if self.floating.get(chat) == Some(&Float::Pane(slot)) {
+            self.floating.remove(chat);
+        }
     }
 
     /// Forgets a tab that closed; requests waiting on it end at once.
@@ -798,11 +805,10 @@ impl Workspace {
             return;
         };
         let float = match self.surface() {
-            Some(Surface::Browser) => self
-                .browser
-                .as_ref()
-                .filter(|(view, _)| view.read(cx).url().is_some())
-                .map(|_| Float::Pane),
+            Some(Surface::Browser(slot)) => self
+                .browser_view(slot)
+                .filter(|view| view.read(cx).url().is_some())
+                .map(|_| Float::Pane(slot)),
             Some(Surface::AgentBrowser(slot)) => self
                 .agent_browsers
                 .view(&(chat.clone(), slot))
@@ -815,11 +821,13 @@ impl Workspace {
         }
     }
 
-    /// Whether the user's own pane floats over the open chat.
-    pub(super) fn pane_floats(&self) -> bool {
-        self.open
-            .as_ref()
-            .is_some_and(|open| self.agent_browsers.floating(&open.thread.id) == Some(Float::Pane))
+    /// The user's own tab that floats over the open chat.
+    pub(super) fn floating_pane(&self) -> Option<u8> {
+        let open = self.open.as_ref()?;
+        match self.agent_browsers.floating(&open.thread.id)? {
+            Float::Pane(slot) => Some(slot),
+            Float::Agent(_) => None,
+        }
     }
 
     /// Whether the floating box must be out of the way: it draws over the chat,
@@ -864,10 +872,6 @@ impl Workspace {
                 view.set_shown(shown, cx);
             });
         }
-        if let Some((view, _)) = &self.browser {
-            let floated = self.pane_floats();
-            view.update(cx, |view, cx| view.set_floating(floated, cx));
-        }
     }
 
     /// The browser floating over the chat, bottom right.
@@ -883,7 +887,7 @@ impl Workspace {
         let chat = self.open.as_ref()?.thread.id.clone();
         let float = self.agent_browsers.floating(&chat)?;
         let view = match float {
-            Float::Pane => self.browser.as_ref()?.0.clone(),
+            Float::Pane(slot) => self.browser_view(slot)?,
             Float::Agent(slot) => self.agent_browsers.view(&(chat.clone(), slot))?.clone(),
         };
         let title = view
@@ -1014,6 +1018,25 @@ mod tests {
         let slot = on(cx, at, |this, window, cx| {
             this.new_agent_tab(&one, window, cx).unwrap()
         });
+
+        // The user's own tabs are not there for it, by any name.
+        on(cx, at, |this, window, cx| {
+            this.open_thread(&two, window, cx);
+            let url = Some("https://mine.invalid/".into());
+            this.open_new_browser_tab(None, url, window, cx).unwrap();
+            this.open_new_browser_tab(None, None, window, cx).unwrap();
+        });
+        for name in ["tab_0", "tab_1", "browser", "browser-1"] {
+            let asked = json!({"tabId": name});
+            let reply = ask(cx, at, &two, "preview_snapshot", asked).await;
+            assert!(reply.unwrap_err().contains("was not found"), "{name}");
+        }
+        let listed = ask(cx, at, &two, "preview_status", json!({}))
+            .await
+            .unwrap();
+        let listed = listed[0]["text"].as_str().unwrap();
+        assert!(!listed.contains("mine.invalid"), "{listed}");
+        assert!(listed.contains(r#""tabs":[]"#), "{listed}");
 
         // Another chat cannot name it, and has no tab of its own.
         let named = json!({"tabId": tab_id(slot)});

@@ -78,6 +78,37 @@ define_class!(
     }
 
     unsafe impl WKNavigationDelegate for NavigationGuard {
+        // Cmd or middle click on a link of the user's own tab: a new tab, not this page.
+        #[unsafe(method(webView:decidePolicyForNavigationAction:decisionHandler:))]
+        fn policy(&self, webview: &WKWebView, action: &AnyObject, answer: &Block<dyn Fn(isize)>) {
+            if self.ivars().profile.is_some()
+                && let Some(wish) = super::windows::wish(action)
+                && wish.link
+                && wish.modified
+                && wish.by_user
+                && super::is_web(&wish.url)
+            {
+                let _ = self.ivars().messages.try_send(PageMessage::Window {
+                    url: wish.url,
+                    by_user: true,
+                    aside: wish.aside,
+                    sized: false,
+                });
+                // `WKNavigationActionPolicyCancel`.
+                answer.call((0,));
+                return;
+            }
+            // SAFETY: the same selector and arguments WebKit gave this method.
+            unsafe {
+                let _: () = msg_send![
+                    &*self.ivars().wry,
+                    webView: webview,
+                    decidePolicyForNavigationAction: action,
+                    decisionHandler: answer
+                ];
+            }
+        }
+
         // Both are the main frame's only.
         #[unsafe(method(webView:didFailProvisionalNavigation:withError:))]
         fn failed_before(&self, _: &WKWebView, _: Option<&WKNavigation>, error: &NSError) {
@@ -269,6 +300,7 @@ mod tests {
         for selector in [
             objc2::sel!(webView:didFailProvisionalNavigation:withError:),
             objc2::sel!(webView:didReceiveAuthenticationChallenge:completionHandler:),
+            objc2::sel!(webView:decidePolicyForNavigationAction:decisionHandler:),
         ] {
             assert!(NavigationGuard::class().responds_to(selector));
         }
