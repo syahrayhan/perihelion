@@ -19,6 +19,7 @@ impl BrowserView {
         if self.phase != Phase::Showing || self.failure.is_some() {
             return self.reload(cx);
         }
+        self.declined = 0;
         self.reset_element_pick(cx);
         self.pause_visual_review();
         self.errors.clear();

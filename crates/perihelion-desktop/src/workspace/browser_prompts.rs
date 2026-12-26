@@ -60,6 +60,19 @@ fn ask(
     });
 }
 
+/// How the trust given to a certificate in `profile` can be taken back.
+#[cfg(target_os = "macos")]
+fn trust_ends(profile: &str) -> &'static str {
+    if profile == perihelion_engine::DEFAULT_PROFILE {
+        "Clearing this profile's cookies forgets it, but the site can stay trusted until \
+         Perihelion restarts."
+    } else if crate::browser_view::trust::kept(profile) {
+        "Clearing this profile's cookies ends it."
+    } else {
+        "It is forgotten when Perihelion quits."
+    }
+}
+
 impl Workspace {
     /// T3 Code's question before a page opens another app.
     pub(super) fn ask_to_open_external(
@@ -107,9 +120,11 @@ impl Workspace {
             format!("Issued by: {}", details.issuer),
             format!("Valid: {} – {}", details.not_before, details.not_after),
             format!("Fingerprint: {}", details.fingerprint),
-            "Trust it only if you know this certificate belongs to the site. Clearing this \
-             browser profile's cookies forgets it."
-                .to_owned(),
+            format!(
+                "Trust it only if you know this certificate belongs to the site. It then counts \
+                 for every page in this browser profile, agents' tabs included. {}",
+                trust_ends(&asked.profile)
+            ),
         ];
         let owner = cx.weak_entity();
         let asked = asked.clone();
@@ -216,7 +231,14 @@ mod tests {
         wish(cx);
         assert!(!asking(cx), "told no twice");
         assert_eq!(cx.opened_url(), None);
-        // A page loading anew may ask again.
+        // Nothing the page does by itself makes it heard again.
+        cx.update_window(window, |_, _, app| {
+            view.update(app, |view, cx| view.page_moved_itself(cx));
+        })
+        .unwrap();
+        wish(cx);
+        assert!(!asking(cx), "still told no");
+        // The user moving on does.
         cx.update_window(window, |_, _, app| {
             view.update(app, |view, cx| {
                 view.navigate("https://b.invalid/".into(), cx)

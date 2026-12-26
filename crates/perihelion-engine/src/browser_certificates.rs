@@ -25,8 +25,8 @@ impl CertificateFault {
     /// The fault for the Security framework's status for a trust evaluation.
     pub fn from_status(status: i64) -> Option<Self> {
         match status {
-            // errSecNotTrusted
-            -67843 => Some(Self::Authority),
+            // errSecNotTrusted, and errSecCreateChainFailed: the issuer was not sent
+            -67843 | -25318 => Some(Self::Authority),
             // errSecHostNameMismatch
             -67602 => Some(Self::Name),
             // errSecCertificateExpired, errSecCertificateNotValidYet
@@ -214,12 +214,15 @@ pub type CertificateApprovals = BTreeMap<String, Vec<CertificateApproval>>;
 impl Engine {
     /// What the user trusted and Perihelion kept. An unreadable record trusts nothing.
     pub fn certificate_approvals(&self) -> CertificateApprovals {
-        self.store()
-            .get_setting(KEY)
-            .ok()
-            .flatten()
-            .and_then(|saved| serde_json::from_str(&saved).ok())
-            .unwrap_or_default()
+        self.saved_certificate_approvals().unwrap_or_default()
+    }
+
+    fn saved_certificate_approvals(&self) -> Result<CertificateApprovals> {
+        let Some(saved) = self.store().get_setting(KEY)? else {
+            return Ok(CertificateApprovals::new());
+        };
+        serde_json::from_str(&saved)
+            .map_err(|_| Error::Invalid("Couldn't read the trusted certificates".into()))
     }
 
     fn save_certificate_approvals(&self, approvals: &CertificateApprovals) -> Result<()> {
@@ -233,7 +236,7 @@ impl Engine {
         if profile == INCOGNITO_PROFILE {
             return Ok(());
         }
-        let mut all = self.certificate_approvals();
+        let mut all = self.saved_certificate_approvals()?;
         let list = all.entry(profile.to_owned()).or_default();
         if !list.contains(approval) {
             list.push(approval.clone());
@@ -243,7 +246,7 @@ impl Engine {
 
     /// Forgets `profile`'s approvals, as clearing its cookies does.
     pub fn forget_certificates(&self, profile: &str) -> Result<()> {
-        let mut all = self.certificate_approvals();
+        let mut all = self.saved_certificate_approvals()?;
         if all.remove(profile).is_some() {
             self.save_certificate_approvals(&all)?;
         }
@@ -288,8 +291,13 @@ mod tests {
             CertificateFault::from_status(-67843),
             Some(CertificateFault::Authority)
         );
-        // errSecCertificateRevoked
+        assert_eq!(
+            CertificateFault::from_status(-25318),
+            Some(CertificateFault::Authority)
+        );
+        // errSecCertificateRevoked, and "not standards compliant", which needs the chain read
         assert_eq!(CertificateFault::from_status(-67820), None);
+        assert_eq!(CertificateFault::from_status(-67901), None);
         assert_eq!(
             certificate_origin("Example.COM", 443),
             "https://example.com"
@@ -317,5 +325,24 @@ mod tests {
         assert_eq!(kept["default"], std::slice::from_ref(&approval));
         engine.forget_certificates("default").unwrap();
         assert!(engine.certificate_approvals().is_empty());
+    }
+
+    #[test]
+    fn a_record_that_cannot_be_read_is_not_written_over() {
+        let data = tempfile::tempdir().unwrap();
+        let engine = Engine::open(data.path()).unwrap();
+        engine.store().set_setting(KEY, "not json").unwrap();
+        assert!(engine.certificate_approvals().is_empty());
+        let approval = CertificateApproval {
+            origin: "https://a".into(),
+            fingerprint: "sha256/x".into(),
+            error: CertificateFault::Authority.code().into(),
+        };
+        assert!(engine.trust_certificate("default", &approval).is_err());
+        assert!(engine.forget_certificates("default").is_err());
+        assert_eq!(
+            engine.store().get_setting(KEY).unwrap().as_deref(),
+            Some("not json")
+        );
     }
 }

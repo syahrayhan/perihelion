@@ -1,8 +1,10 @@
 //! Which profile the pane's page uses, and choosing another.
 
+use std::time::Duration;
+
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, button::ButtonVariants as _, v_flex};
 use gpui_kit::{
-    AnyElement, Context, InteractiveElement as _, IntoElement as _, ParentElement as _,
+    AnyElement, Context, Global, InteractiveElement as _, IntoElement as _, ParentElement as _,
     SharedString, StatefulInteractiveElement as _, Styled as _, assets::IconName, div, px,
 };
 use perihelion_engine::{AppSettings, BrowserProfile, DEFAULT_PROFILE};
@@ -37,7 +39,34 @@ impl Profiles {
     }
 }
 
+/// A profile's data was just deleted.
+pub(crate) struct ProfileCleared(pub(crate) String);
+
+impl Global for ProfileCleared {}
+
+/// How long a cleared profile is left without a page: its store has to go first, and a page
+/// made at once keeps it, with the certificates WebKit trusted in it. 0.3 s was enough.
+const STORE_GONE: Duration = Duration::from_secs(1);
+
 impl BrowserView {
+    /// Clearing a profile's cookies is to end the trust in its certificates. WebKit keeps that
+    /// for as long as a page holds the profile's store, an agent's page too, so they all go.
+    /// The default profile's store never goes: there the trust lasts until the app quits.
+    pub(super) fn profile_cleared(&mut self, cx: &mut Context<Self>) {
+        let cleared = cx.global::<ProfileCleared>();
+        if cleared.0 == DEFAULT_PROFILE || cleared.0 != self.profiles.current() {
+            return;
+        }
+        self.use_profile(cleared.0.clone(), cx);
+        self.store_going = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(STORE_GONE).await;
+            let _ = this.update(cx, |this, cx| {
+                this.store_going = None;
+                cx.notify();
+            });
+        }));
+    }
+
     pub(crate) fn profile(&self) -> &str {
         self.profiles.current()
     }
@@ -208,5 +237,39 @@ mod tests {
             assert_eq!(view.read(app).profiles.current(), work);
         })
         .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn clearing_a_named_profile_leaves_its_pane_without_a_page_for_a_moment(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(gpui_kit::init);
+        let mut owner = None;
+        cx.open_window(size(px(700.), px(500.)), |window, app| {
+            let view = app.new(|cx| BrowserView::new(window, cx));
+            owner = Some(view.clone());
+            Root::new(view, window, app)
+        });
+        let view = owner.unwrap();
+        let held = |cx: &mut TestAppContext| cx.read(|app| view.read(app).store_going.is_some());
+        let clear = |cx: &mut TestAppContext, id: &str| {
+            cx.update(|app| app.set_global(ProfileCleared(id.to_owned())));
+            cx.run_until_parked();
+        };
+        let mut settings = AppSettings::default();
+        let work = settings.add_browser_profile("Work").unwrap();
+        cx.update(|app| view.update(app, |view, cx| view.apply_settings(&settings, cx)));
+        // The default's store never goes, so its page stays.
+        clear(cx, DEFAULT_PROFILE);
+        assert!(!held(cx));
+        clear(cx, &work);
+        assert!(!held(cx), "not this pane's profile");
+        settings.browser_default_profile = work.clone();
+        cx.update(|app| view.update(app, |view, cx| view.apply_settings(&settings, cx)));
+        clear(cx, &work);
+        assert!(held(cx));
+        cx.executor().advance_clock(STORE_GONE);
+        cx.run_until_parked();
+        assert!(!held(cx));
     }
 }

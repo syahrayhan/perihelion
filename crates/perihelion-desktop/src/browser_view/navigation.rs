@@ -14,7 +14,7 @@ use objc2::{
     msg_send,
 };
 use objc2_foundation::{
-    NSError, NSString, NSURLAuthenticationChallenge, NSURLAuthenticationMethodServerTrust,
+    NSError, NSString, NSURL, NSURLAuthenticationChallenge, NSURLAuthenticationMethodServerTrust,
     NSURLCredential, NSURLProtectionSpace, NSURLSessionAuthChallengeDisposition, ns_string,
 };
 use objc2_web_kit::{WKNavigation, WKNavigationDelegate, WKWebView};
@@ -31,7 +31,8 @@ pub(super) struct Ivars {
     /// wry's delegate, which still answers everything else.
     wry: Retained<ProtocolObject<dyn WKNavigationDelegate>>,
     messages: Sender<PageMessage>,
-    /// The browser profile, or none for an agent's tab: it neither asks nor trusts.
+    /// The browser profile, or none for an agent's tab, which never asks. WebKit still reuses
+    /// there what the user trusted in the profile whose store the tab shares.
     profile: Option<String>,
     /// The last trust object of each site, which a failed load is asked about with.
     seen: RefCell<HashMap<String, Retained<AnyObject>>>,
@@ -62,13 +63,13 @@ define_class!(
     unsafe impl WKNavigationDelegate for NavigationGuard {
         // Both are the main frame's only.
         #[unsafe(method(webView:didFailProvisionalNavigation:withError:))]
-        fn failed_before(&self, webview: &WKWebView, _: Option<&WKNavigation>, error: &NSError) {
-            self.failed(webview, error);
+        fn failed_before(&self, _: &WKWebView, _: Option<&WKNavigation>, error: &NSError) {
+            self.failed(error);
         }
 
         #[unsafe(method(webView:didFailNavigation:withError:))]
-        fn failed_after(&self, webview: &WKWebView, _: Option<&WKNavigation>, error: &NSError) {
-            self.failed(webview, error);
+        fn failed_after(&self, _: &WKWebView, _: Option<&WKNavigation>, error: &NSError) {
+            self.failed(error);
         }
 
         // Every connection, subresources too: it trusts what was approved and asks nothing.
@@ -150,28 +151,25 @@ impl NavigationGuard {
         })
     }
 
-    fn failed(&self, webview: &WKWebView, error: &NSError) {
-        let url = error
-            .userInfo()
-            .objectForKey(ns_string!("NSErrorFailingURLStringKey"))
-            .and_then(|url| url.downcast::<NSString>().ok())
-            .map(|url| url.to_string())
-            // SAFETY: on the main thread, where WebKit calls.
-            .or_else(|| {
-                unsafe { webview.URL() }?
-                    .absoluteString()
-                    .map(|u| u.to_string())
-            })
-            .unwrap_or_default();
+    fn failed(&self, error: &NSError) {
+        let url = failing_url(error);
         let code = error.code() as i64;
+        let domain = error.domain().to_string();
         let failure = perihelion_engine::page_failure(
             &url,
-            &error.domain().to_string(),
+            &domain,
             code,
             &error.localizedDescription().to_string(),
         );
-        let Some(failure) = failure else { return };
         let messages = &self.ivars().messages;
+        let Some(failure) = failure else {
+            // The load left for a download or another app: nothing more is coming. A load
+            // cancelled for a newer one (-999) goes on.
+            if (domain.as_str(), code) == ("WebKitErrorDomain", 102) {
+                let _ = messages.try_send(PageMessage::Stopped);
+            }
+            return;
+        };
         let _ = messages.try_send(PageMessage::Failed(failure));
         // The URL system's codes for a certificate it refuses.
         if (-1204..=-1201).contains(&code)
@@ -182,8 +180,23 @@ impl NavigationGuard {
     }
 }
 
+/// The address the load of `error` was for, or nothing: the page on show is the one before.
+fn failing_url(error: &NSError) -> String {
+    let info = error.userInfo();
+    info.objectForKey(ns_string!("NSErrorFailingURLKey"))
+        .and_then(|url| url.downcast::<NSURL>().ok())
+        .and_then(|url| url.absoluteString())
+        .or_else(|| {
+            info.objectForKey(ns_string!("NSErrorFailingURLStringKey"))?
+                .downcast::<NSString>()
+                .ok()
+        })
+        .map(|url| url.to_string())
+        .unwrap_or_default()
+}
+
 /// Puts the guard on `page`, before it loads anything. The returned guard has to live as long
-/// as the page, which holds it weakly. `profile` is none for an agent's tab.
+/// as the page, which holds it weakly. `profile` is none for an agent's tab, which never asks.
 pub(super) fn guard(
     page: &wry::WebView,
     messages: Sender<PageMessage>,
@@ -208,7 +221,30 @@ pub(super) fn guard(
 
 #[cfg(test)]
 mod tests {
+    use objc2_foundation::NSDictionary;
+
     use super::*;
+
+    #[test]
+    fn a_failed_load_is_named_by_its_own_address() {
+        let address = "https://localhost:8443/a";
+        let url = NSURL::URLWithString(&NSString::from_str(address)).unwrap();
+        let error = |info: &NSDictionary<NSString, AnyObject>| {
+            // SAFETY: the dictionary holds what an error's holds.
+            unsafe {
+                NSError::errorWithDomain_code_userInfo(
+                    ns_string!("NSURLErrorDomain"),
+                    -1202,
+                    Some(info),
+                )
+            }
+        };
+        // What WebKit sends: the address as an URL, and no string.
+        let url: &AnyObject = url.as_ref();
+        let info = NSDictionary::from_slices(&[ns_string!("NSErrorFailingURLKey")], &[url]);
+        assert_eq!(failing_url(&error(&info)), address);
+        assert_eq!(failing_url(&error(&NSDictionary::new())), "");
+    }
 
     #[test]
     fn the_delegate_class_matches_its_protocol() {

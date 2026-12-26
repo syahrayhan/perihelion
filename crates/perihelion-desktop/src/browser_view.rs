@@ -17,6 +17,7 @@ mod agent_native;
 mod annotate;
 mod automation;
 pub(crate) use automation::Picture;
+pub(crate) use profile::ProfileCleared;
 #[cfg(target_os = "macos")]
 pub(crate) mod data_store;
 pub(crate) mod element_context;
@@ -194,6 +195,9 @@ enum PageMessage {
     /// The page tried to go to an address another app opens.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     External(String),
+    /// The load ended with nothing to show for it, as one that left for another app.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    Stopped,
     /// The page asked for a new window; it opens in the pane instead.
     OpenHere(String),
     /// A browser shortcut pressed while the page had the keyboard.
@@ -261,7 +265,7 @@ pub struct BrowserView {
     page_error: Option<SharedString>,
     /// Why the address on show did not load; the native page is hidden meanwhile.
     failure: Option<PageFailure>,
-    /// How often this page was told no to opening another app.
+    /// How often a page was told no to opening another app since the user last moved.
     declined: u8,
     /// "Details" of the failure are open.
     failure_details: bool,
@@ -319,6 +323,8 @@ pub struct BrowserView {
     /// The device list is open.
     picking_device: bool,
     profiles: profile::Profiles,
+    /// No page is made until a cleared profile's store is gone.
+    store_going: Option<Task<()>>,
     _wait: Task<()>,
     _listen: Task<()>,
     _subscriptions: Vec<Subscription>,
@@ -341,6 +347,7 @@ impl BrowserView {
                 }
             },
         );
+        let cleared = cx.observe_global::<ProfileCleared>(Self::profile_cleared);
         let (messages, inbox) = async_channel::unbounded();
         let listen = cx.spawn(async move |this, cx| listen(this, inbox, cx).await);
         Self {
@@ -407,9 +414,10 @@ impl BrowserView {
             size_fields: size_fields::SizeFields::new(window, cx, Self::set_viewport),
             picking_device: false,
             profiles: Default::default(),
+            store_going: None,
             _wait: Task::ready(()),
             _listen: listen,
-            _subscriptions: vec![subscription],
+            _subscriptions: vec![subscription, cleared],
         }
     }
 
@@ -449,6 +457,7 @@ impl BrowserView {
     /// Loads the current address again, waiting for its server if needed.
     pub fn reload(&mut self, cx: &mut Context<Self>) {
         let Some(url) = self.url.clone() else { return };
+        self.declined = 0;
         self.reset_element_pick(cx);
         self.pause_visual_review();
         self.errors.clear();
@@ -604,19 +613,22 @@ impl BrowserView {
                 self.recording_page_left();
                 self.loading = true;
                 self.failure = None;
-                self.declined = 0;
                 self.errors.clear();
                 self.sync_native(cx);
             }
-            PageMessage::Failed(failure) => {
+            PageMessage::Failed(mut failure) => {
                 self.loading = false;
+                // WebKit did not say which address: the one asked for.
+                if failure.url.is_empty() {
+                    failure.url = self.url.clone().unwrap_or_default();
+                }
                 // A trailing slash apart is the same address: saying it moved would make the
                 // owner load its own spelling again, and again.
-                let moved = !failure.url.is_empty()
-                    && !self
-                        .url
-                        .as_deref()
-                        .is_some_and(|url| perihelion_engine::same_page(url, &failure.url));
+                let moved = !self
+                    .url
+                    .as_deref()
+                    .is_some_and(|url| perihelion_engine::same_page(url, &failure.url))
+                    && !failure.url.is_empty();
                 if moved {
                     self.url = Some(failure.url.clone());
                     self.pending_address = Some(failure.url.clone());
@@ -629,6 +641,7 @@ impl BrowserView {
                 self.failure = Some(failure);
                 self.sync_native(cx);
             }
+            PageMessage::Stopped => self.loading = false,
             #[cfg(target_os = "macos")]
             PageMessage::Certificate(ask) => {
                 if self.waits_for(&ask) {
@@ -706,7 +719,10 @@ impl BrowserView {
                 self.ask_to_leave(url, cx);
             }
             PageMessage::OpenHere(url) => {
+                // The page asked, not the user: a "no" still stands.
+                let declined = self.declined;
                 self.navigate(url.clone(), cx);
+                self.declined = declined;
                 cx.emit(BrowserEvent::Navigated(url));
             }
             PageMessage::External(url) => self.ask_to_leave(url, cx),
@@ -715,8 +731,9 @@ impl BrowserView {
         cx.notify();
     }
 
-    /// Passes on a page's wish to open another app. An agent's tab never may, and a page told
-    /// no twice is not heard again until it loads anew, so it cannot ask in a loop.
+    /// Passes on a page's wish to open another app. An agent's tab never may, and after two
+    /// "no"s nothing is asked until the user moves, so a page cannot ask in a loop: loading
+    /// itself again does not count.
     fn ask_to_leave(&mut self, url: String, cx: &mut Context<Self>) {
         if self.agent.is_none() && self.declined < 2 {
             cx.emit(BrowserEvent::External(url));
@@ -745,6 +762,9 @@ impl BrowserView {
     #[cfg(target_os = "macos")]
     fn ensure_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.page.is_some() || self.page_error.is_some() || self.phase != Phase::Showing {
+            return;
+        }
+        if self.store_going.is_some() {
             return;
         }
         let messages = self.messages.clone();
@@ -809,7 +829,9 @@ impl BrowserView {
                         return;
                     }
                 }
-                // An agent's tab neither asks about certificates nor uses the user's answers.
+                // An agent's tab never asks and answers no challenge itself. It shares the
+                // profile's store, though, so WebKit reuses there what the user trusted, as in
+                // T3 Code.
                 let profile = self
                     .agent
                     .is_none()
@@ -1008,6 +1030,7 @@ impl BrowserView {
     }
 
     fn history(&mut self, forward: bool, cx: &mut Context<Self>) {
+        self.declined = 0;
         self.reset_element_pick(cx);
         self.pause_visual_review();
         // A failed load is not in the page's history: "back" is the page still behind it.

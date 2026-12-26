@@ -7,7 +7,7 @@ use std::ptr::NonNull;
 use objc2::encode::{Encoding, RefEncode};
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
-use objc2_foundation::{NSData, NSError};
+use objc2_foundation::{NSArray, NSData, NSError};
 use perihelion_engine::{
     CertificateApproval, CertificateApprovals, CertificateDetails, CertificateFault,
     DEFAULT_PROFILE, certificate_details, profile_store_id,
@@ -27,6 +27,9 @@ unsafe impl RefEncode for SecTrust {
 #[link(name = "Security", kind = "framework")]
 unsafe extern "C" {
     fn SecTrustEvaluateWithError(trust: *const SecTrust, error: *mut *mut NSError) -> u8;
+    fn SecTrustCopyPolicies(trust: *const SecTrust, policies: *mut *mut NSArray) -> i32;
+    fn SecTrustSetPolicies(trust: *const SecTrust, policies: &AnyObject) -> i32;
+    fn SecPolicyCreateBasicX509() -> *mut AnyObject;
     fn SecTrustSetNetworkFetchAllowed(trust: *const SecTrust, allowed: u8) -> i32;
     /// The certificate is borrowed from the trust.
     fn SecTrustGetCertificateAtIndex(trust: *const SecTrust, index: isize) -> *const c_void;
@@ -64,7 +67,40 @@ pub(super) fn fault(trust: NonNull<SecTrust>) -> Option<CertificateFault> {
         }
         Retained::from_raw(error)?
     };
-    CertificateFault::from_status(error.code() as i64)
+    let status = error.code() as i64;
+    // errSecCertificateIsNotStandard covers more than one thing. Without a trusted root it is
+    // the issuer that is in doubt, which the user may judge.
+    CertificateFault::from_status(status).or_else(|| {
+        (status == -67901 && !trusted_root(trust)).then_some(CertificateFault::Authority)
+    })
+}
+
+/// Whether the chain ends in a root this Mac trusts, what is asked of a site's certificate
+/// aside. True when that cannot be told, which offers nothing.
+fn trusted_root(trust: NonNull<SecTrust>) -> bool {
+    let trust = trust.as_ptr();
+    // SAFETY: `trust` is a live trust object; what is copied and created is ours to release.
+    // Its own policies are put back before anyone else looks at it.
+    unsafe {
+        let mut policies = std::ptr::null_mut();
+        if SecTrustCopyPolicies(trust, &mut policies) != 0 {
+            return true;
+        }
+        let (Some(policies), Some(basic)) = (
+            Retained::from_raw(policies),
+            Retained::from_raw(SecPolicyCreateBasicX509()),
+        ) else {
+            return true;
+        };
+        if SecTrustSetPolicies(trust, &basic) != 0 {
+            return true;
+        }
+        let mut error: *mut NSError = std::ptr::null_mut();
+        let good = SecTrustEvaluateWithError(trust, &mut error) != 0;
+        drop(Retained::from_raw(error));
+        let restored = SecTrustSetPolicies(trust, &policies) == 0;
+        good || !restored
+    }
 }
 
 /// The question about a page whose certificate the system refused.
@@ -153,6 +189,7 @@ mod tests {
             trust: *mut *mut SecTrust,
         ) -> i32;
         fn SecTrustSetVerifyDate(trust: *const SecTrust, date: &NSDate) -> i32;
+        fn SecTrustSetAnchorCertificates(trust: *const SecTrust, anchors: &NSArray) -> i32;
     }
 
     const CERTIFICATE: &[u8] =
@@ -160,12 +197,20 @@ mod tests {
     /// 2027-06-01, while the test certificate is valid.
     const VALID: f64 = 1_811_808_000.;
 
+    /// The same, but made for 900 days, which is too long for a site's certificate.
+    const LONG: &[u8] =
+        include_bytes!("../../../perihelion-engine/src/browser_certificates_long_test.der");
+
     /// A trust as a connection to `host` at `unix` would have it. Leaks; a test.
     fn trust(host: &str, unix: f64) -> NonNull<SecTrust> {
+        trust_of(CERTIFICATE, host, unix)
+    }
+
+    fn trust_of(der: &[u8], host: &str, unix: f64) -> NonNull<SecTrust> {
         // SAFETY: the calls take the objects the earlier ones made.
         unsafe {
             let certificate =
-                SecCertificateCreateWithData(std::ptr::null(), &NSData::with_bytes(CERTIFICATE));
+                SecCertificateCreateWithData(std::ptr::null(), &NSData::with_bytes(der));
             let policy = SecPolicyCreateSSL(1, &NSString::from_str(host));
             let mut trust = std::ptr::null_mut();
             assert_eq!(
@@ -194,6 +239,22 @@ mod tests {
         // Each other fault is one of the three, or nothing that may be trusted.
         assert!(fault(trust("other.example.test", VALID)).is_some());
         assert!(fault(trust("dev.example.test", VALID + 3.0e8)).is_some());
+    }
+
+    #[test]
+    fn a_certificate_made_for_too_long_is_asked_about_unless_its_root_is_trusted() {
+        let long = trust_of(LONG, "dev.example.test", VALID);
+        assert_eq!(fault(long), Some(CertificateFault::Authority));
+        // The question's check leaves the trust as it found it.
+        assert_eq!(fault(long), Some(CertificateFault::Authority));
+        // With its root trusted, what is left is the certificate itself: never offered.
+        // SAFETY: a live certificate from the trust, in an array for the trust to copy.
+        unsafe {
+            let root: *const AnyObject = SecTrustGetCertificateAtIndex(long.as_ptr(), 0).cast();
+            let anchors = NSArray::from_slice(&[&*root]);
+            assert_eq!(SecTrustSetAnchorCertificates(long.as_ptr(), &anchors), 0);
+        }
+        assert_eq!(fault(long), None);
     }
 
     #[test]
