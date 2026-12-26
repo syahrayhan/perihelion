@@ -156,6 +156,10 @@ impl SettingsView {
         self.select_tab(super::SettingsTab::SourceControl, window, cx);
     }
 
+    pub(crate) fn show_scheduled_tasks(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.select_tab(super::SettingsTab::ScheduledTasks, window, cx);
+    }
+
     /// Forgets the sign-ins found so far and asks each host's program again.
     pub(super) fn refresh_source_hosts(&mut self, cx: &mut Context<Self>) {
         match self.engine.sign_in_saved() {
