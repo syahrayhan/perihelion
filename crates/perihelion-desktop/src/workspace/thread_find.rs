@@ -562,6 +562,8 @@ impl Workspace {
         let id = open.items[ix].id.clone();
         find.selected = Some((id.clone(), occurrence));
         find.reveal.set(true);
+        self.unfold_message(&id);
+        let Some(open) = &self.open else { return };
         let list = &self.transcript_scroll;
         let rows = open.transcript.sync(open, list);
         let view = list.viewport_bounds();
