@@ -69,10 +69,7 @@ impl Workspace {
             return true;
         }
         for key in keys {
-            self.key_chips.next += 1;
-            let id = self.key_chips.next;
-            let chips = self.key_chips.chats.entry(thread.clone()).or_default();
-            chips.push(Chip { id, key });
+            self.hold_key(&thread, key);
         }
         if !rest.is_empty() {
             let composer = self.composer.clone();
@@ -83,6 +80,40 @@ impl Workspace {
         }
         cx.notify();
         true
+    }
+
+    fn hold_key(&mut self, thread: &ThreadId, key: PastedKey) {
+        self.key_chips.next += 1;
+        let id = self.key_chips.next;
+        let chips = self.key_chips.chats.entry(thread.clone()).or_default();
+        chips.push(Chip { id, key });
+    }
+
+    pub(super) fn pending_key_names(&self) -> impl Iterator<Item = String> + '_ {
+        self.chips().iter().map(|chip| chip.key.name.clone())
+    }
+
+    /// A key from the "Add a secret" dialog: held as a pasted one and secured at once, to
+    /// go where the dialog opened.
+    pub(super) fn add_secret(
+        &mut self,
+        thread: ThreadId,
+        key: PastedKey,
+        at: (SharedString, usize),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.hold_key(&thread, key);
+        cx.notify();
+        if self.open.as_ref().is_none_or(|o| o.thread.id != thread) {
+            return;
+        }
+        // Keys under one name are sorted out before any is written.
+        let text = self.composer.read(cx).value();
+        let chips = self.chips();
+        if (0..chips.len()).all(|ix| !duplicate(chips, ix, &text)) {
+            self.secure_keys(Some(at), window, cx);
+        }
     }
 
     fn chips(&self) -> &[Chip] {
@@ -185,8 +216,14 @@ impl Workspace {
         self.schedule_composer_draft_save(cx);
     }
 
-    /// Writes each key to a private file and puts the paths in the message.
-    fn secure_keys(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Writes each key to a private file and puts the paths in the message, at `at` while
+    /// the message is still as it was there, else at its end.
+    fn secure_keys(
+        &mut self,
+        at: Option<(SharedString, usize)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(thread) = self.open.as_ref().map(|open| open.thread.id.clone()) else {
             return;
         };
@@ -227,7 +264,7 @@ impl Workspace {
                         }
                     }
                     if !references.is_empty() {
-                        this.add_references(&thread, references.join(" "), window, cx);
+                        this.add_references(&thread, references.join(" "), at, window, cx);
                     }
                     cx.notify();
                 })
@@ -241,6 +278,7 @@ impl Workspace {
         &mut self,
         thread: &ThreadId,
         references: String,
+        at: Option<(SharedString, usize)>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -250,8 +288,24 @@ impl Workspace {
         };
         // The chat may have been left while the files were written.
         if self.open.as_ref().is_some_and(|o| o.thread.id == *thread) {
-            let text = joined(&self.composer.read(cx).value());
-            self.write_draft_text(text, window, cx);
+            let now = self.composer.read(cx).value();
+            let at = at.filter(|(then, at)| *then == now && now.is_char_boundary(*at));
+            match at {
+                Some((_, at)) => {
+                    let before = &now[..at];
+                    let space = if before.is_empty() || before.ends_with(char::is_whitespace) {
+                        ""
+                    } else {
+                        " "
+                    };
+                    let with = format!("{space}{references} ");
+                    self.composer.update(cx, |state, cx| {
+                        state.set_selected_range(at..at, cx);
+                        state.replace(with, window, cx);
+                    });
+                }
+                None => self.write_draft_text(joined(&now), window, cx),
+            }
             self.schedule_composer_draft_save(cx);
         } else {
             let draft = self.drafts.entry(thread.clone()).or_default();
@@ -292,7 +346,7 @@ impl Workspace {
                 count => format!("Secure all ({count})"),
             })
             .disabled(any_duplicate || self.key_chips.saving)
-            .on_click(cx.listener(|this, _, window, cx| this.secure_keys(window, cx)));
+            .on_click(cx.listener(|this, _, window, cx| this.secure_keys(None, window, cx)));
         let details = self.key_chips.open.as_ref().and_then(|open| {
             let ix = chips.iter().position(|chip| chip.id == open.id)?;
             Some(self.render_key_details(&chips[ix], open, duplicate(ix), cx))
@@ -525,7 +579,7 @@ mod tests {
                     "{text}"
                 );
                 assert_eq!(this.chips()[0].key.name, "GITHUB_TOKEN");
-                this.secure_keys(window, cx);
+                this.secure_keys(None, window, cx);
             });
         })
         .unwrap();

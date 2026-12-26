@@ -2398,6 +2398,7 @@ impl Workspace {
             SlashCommand::Terminal => self.toggle_terminal(window, cx),
             SlashCommand::Settings => self.open_settings(window, cx),
             SlashCommand::UsageLimits => self.show_usage_limits(window, cx),
+            SlashCommand::Secret => self.open_add_secret(0, window, cx),
             SlashCommand::Fork => self.fork(window, cx),
             SlashCommand::Push => self.push_branch(cx),
             SlashCommand::New => self.new_chat(window, cx),
@@ -2517,15 +2518,19 @@ impl Workspace {
         }
     }
 
-    /// Asks for files to attach to the next message.
-    pub(super) fn attach_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Asks for files, or for folders, to attach to the next message.
+    pub(super) fn attach_files(
+        &mut self,
+        folders: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(open) = &self.open else { return };
         let workdir = open.workdir.clone();
         let origin = open.thread.id.clone();
         let paths = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            // Elsewhere a folder chooser can't also pick files.
-            directories: cfg!(target_os = "macos"),
+            files: !folders,
+            directories: folders,
             multiple: true,
             prompt: Some("Attach".into()),
         });

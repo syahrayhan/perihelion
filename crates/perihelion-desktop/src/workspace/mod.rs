@@ -972,6 +972,7 @@ mod scheduled_tasks;
 mod scratch;
 mod scripts;
 pub(crate) use scripts::rows as command_rows;
+mod add_secret;
 mod scroll;
 mod secret_cards;
 mod secret_keys;

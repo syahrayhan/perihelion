@@ -322,11 +322,17 @@ impl Workspace {
                 description,
                 pick: Pick::Agent(slash),
             });
-        // Only skills and the model picker work in the middle of a message.
+        // Only skills, the model picker and "Add a secret" work in the middle of a message.
         let rows = commands
             .chain(workflows.iter().cloned())
             .chain(agent)
-            .filter(|row| at_start || row.pick == Pick::Command(SlashCommand::Model))
+            .filter(|row| {
+                at_start
+                    || matches!(
+                        row.pick,
+                        Pick::Command(SlashCommand::Model | SlashCommand::Secret)
+                    )
+            })
             .chain(skills.filter(|_| self.settings.show_skills_in_slash_menu));
         ranked(rows, &query, |row| match &row.pick {
             Pick::Skill(skill) => slash_skill_score(&skill.name, &skill.description, &query),
@@ -359,7 +365,7 @@ impl Workspace {
         self.chosen_suggestion(trigger, rows).or_else(|| {
             let first = rows.first()?;
             let fits = match (trigger.kind, &first.pick) {
-                (TriggerKind::Slash, Pick::Command(SlashCommand::Model))
+                (TriggerKind::Slash, Pick::Command(SlashCommand::Model | SlashCommand::Secret))
                     if !self.starts_message(trigger, cx) =>
                 {
                     first.starts_with(&trigger.query)
@@ -480,6 +486,12 @@ impl Workspace {
             Pick::Command(SlashCommand::Model) if run => {
                 self.replace_composer_word(trigger.range, "", window, cx);
                 return self.open_model_menu(cx);
+            }
+            // The key goes where the command was typed.
+            Pick::Command(SlashCommand::Secret) if run => {
+                let at = trigger.range.start;
+                self.replace_composer_word(trigger.range, "", window, cx);
+                return self.open_add_secret(at, window, cx);
             }
             Pick::Command(command) if alone && !command.needs_text() => {
                 return self.run_slash(command, "", window, cx);

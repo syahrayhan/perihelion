@@ -966,6 +966,8 @@ mod tests {
             workspace.update(app, |ws, cx| ws.open_thread(&thread.id, w, cx));
             w.render_frame(app);
             w.click("attach", app);
+            w.render_frame(app);
+            crate::settings_view::choose_menu_item(w, "Files…", app);
         })
         .unwrap();
         cx.simulate_path_prompt_response(|_| Some(vec![local.clone(), linked]));
@@ -1126,6 +1128,8 @@ mod tests {
                 app,
             );
             w.click("attach", app);
+            w.render_frame(app);
+            crate::settings_view::choose_menu_item(w, "Files…", app);
         })
         .unwrap();
         cx.simulate_path_prompt_response(|_| {
@@ -1351,6 +1355,8 @@ mod tests {
                     .update(cx, |state, cx| state.set_value("Keep this draft", w, cx));
             });
             w.click("attach", app);
+            w.render_frame(app);
+            crate::settings_view::choose_menu_item(w, "Files…", app);
         })
         .unwrap();
         assert!(cx.did_prompt_for_paths());
