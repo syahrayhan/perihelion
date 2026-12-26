@@ -831,6 +831,18 @@ impl Workspace {
                 let ix = upsert(&mut open.items, item.clone());
                 open.transcript.changed(ix);
             }
+            // The turn stores the branch it starts on. A new one was read from
+            // the checkout, which may have moved since the branches were listed.
+            if let Ok(Some(thread)) = self.engine.store().get_thread(&plan.thread_id)
+                && thread.branch != open.thread.branch
+            {
+                if let Some(branch) = &thread.branch
+                    && thread.worktree_path.is_none()
+                {
+                    open.mark_current(branch);
+                }
+                open.thread.branch = thread.branch;
+            }
         }
 
         let late = self.late_picks.remove(&key);

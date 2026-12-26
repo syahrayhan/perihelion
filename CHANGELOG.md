@@ -13,6 +13,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Open a terminal from the Welcome page for an agent Perihelion can't install.
 - When Perihelion can't start, copy the details or open the releases page.
 - Right-click a misspelled word in the message box for suggestions.
+- Copy a table in a reply as Markdown, CSV, HTML or aligned text for chat apps.
+- Copy a proposed plan, download it as Markdown or save it to the workspace. Long plans fold.
+- A notice says when the checkout moved off a chat's branch and offers to restore it.
+- When a chat's worktree can't be made or is stopped, Work locally sends the message in the project folder.
+- Usage limits show whether use is ahead of, on or under pace, with a mark for even use.
 - `perihelion thread` gains `configure`, `unsettle`, `send --fresh`, answering a waiting question, `--option` and `--worktree BASE`. Unknown commands print the usage instead of opening the app.
 - `perihelion triage`, `perihelion doctor --dry-run` and `perihelion trace summary --since`.
 - `perihelion policy check`, `show`, `settings`, `sign` and `templates`. A managed policy can come from a macOS device profile, or be hosted on the web and signed.

@@ -1455,3 +1455,45 @@ fn a_quote_is_written_out_for_a_box_without_chips(cx: &mut TestAppContext) {
     let prompts = fake.prompts();
     assert!(prompts[0].contains("drop use a cache"), "{}", prompts[0]);
 }
+
+#[gpui_kit::test]
+fn a_started_turn_shows_the_branch_it_starts_on(cx: &mut TestAppContext) {
+    let fake = Fake::new(cx);
+    for args in [
+        &["init", "-q", "-b", "main"][..],
+        &["commit", "-qm", "first", "--allow-empty"],
+    ] {
+        let git = std::process::Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+            .args(["-c", "commit.gpgsign=false"])
+            .args(args)
+            .current_dir(fake.folder.path())
+            .status();
+        assert!(git.unwrap().success());
+    }
+    // The turn stays at work: the agent never starts a session.
+    fake.how("mute");
+    fake.act(cx, |ws, w, cx| {
+        ws.engine
+            .store()
+            .set_thread_branch(&fake.thread, "before")
+            .unwrap();
+        ws.open_thread(&fake.thread, w, cx);
+        ws.agent_ix = ws
+            .agents
+            .iter()
+            .position(|a| a.provider == fake.choice.provider)
+            .unwrap();
+    });
+    fake.type_message(cx, "go");
+    fake.act(cx, |ws, w, cx| {
+        ws.send(w, cx);
+    });
+    fake.wait(cx, |ws| {
+        ws.open.as_ref().is_some_and(|open| open.running.is_some())
+    });
+    fake.workspace.read_with(cx, |ws, _| {
+        let open = ws.open.as_ref().unwrap();
+        assert_eq!(open.thread.branch.as_deref(), Some("main"));
+    });
+}

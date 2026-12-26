@@ -34,6 +34,7 @@ fn copies(text: String) -> impl Fn(&mut Window, &mut App) + 'static {
 /// What a menu reads of its chat besides the [`ThreadFlags`].
 struct Chat {
     branch: Option<String>,
+    worktree: bool,
     /// The folder it works in.
     path: Option<String>,
     project: Option<Project>,
@@ -59,6 +60,7 @@ impl Workspace {
         };
         Chat {
             branch: found.and_then(|(_, thread)| thread.branch.clone()),
+            worktree: found.is_some_and(|(_, thread)| thread.worktree_path.is_some()),
             path: found.and_then(|(_, thread)| self.folder_of(thread)),
             project: found.map(|(project, _)| project.clone()),
             unread: self.unread(id),
@@ -345,7 +347,9 @@ impl Workspace {
             .run(on(owner, id, |this, _, window, cx| {
                 this.open_thread_find(window, cx)
             }));
-        let on_branch = chat.branch.clone().map(|branch| {
+        // In the project's checkout a new chat starts on what is checked out,
+        // whatever branch this one stored.
+        let on_branch = chat.branch.clone().filter(|_| chat.worktree).map(|branch| {
             Entry::new(format!("New thread on {branch}"))
                 .icon(IconName::MessageSquarePlus)
                 .run(on(owner, id, |this, id, window, cx| {
@@ -600,6 +604,7 @@ mod tests {
                     .find(|thread| thread.id == id)
                     .unwrap();
                 thread.branch = Some("topic".into());
+                thread.worktree_path = Some("/topic".into());
             })
         });
     }
@@ -851,6 +856,23 @@ mod tests {
         cx.update_window(fixture.window, |_, window, app| run(window, app))
             .unwrap();
         cx.run_until_parked();
+    }
+
+    #[gpui_kit::test]
+    fn the_projects_checkout_offers_no_new_thread_on_its_stored_branch(cx: &mut TestAppContext) {
+        let fixture = fixture(cx);
+        set_branch(cx, &fixture, 0);
+        cx.update(|app| {
+            fixture.owner.update(app, |this, _| {
+                for entry in &mut this.projects {
+                    for thread in &mut entry.threads {
+                        thread.worktree_path = None;
+                    }
+                }
+            })
+        });
+        let all = rows(&entries(cx, &fixture, 0, ThreadFlags::default(), true));
+        assert!(!all.iter().any(|row| row.starts_with("New thread on")));
     }
 
     #[gpui_kit::test]

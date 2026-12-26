@@ -63,6 +63,7 @@ impl Workspace {
             return false;
         }
         let thread_id = target.thread_id.clone();
+        self.setup_failed.remove(&thread_id);
         self.late_picks.remove(&turn::live_key(&thread_id, &choice));
         let stop = Arc::new(AtomicBool::new(false));
         self.strip
@@ -214,6 +215,8 @@ impl Workspace {
                         let task = task_of(&message);
                         this.engine
                             .agent_turn_failed(&thread_id, &error.to_string());
+                        let why = (!stop.load(Ordering::Relaxed)).then(|| error.to_string());
+                        this.setup_failed.insert(thread_id.clone(), why);
                         if stop.load(Ordering::Relaxed) {
                             this.notice = Some("Stopped. No worktree was made.".into());
                         } else {
@@ -295,6 +298,9 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let in_use = self.terminal_folders();
+        if let Some(open) = &self.open {
+            self.setup_failed.remove(&open.thread.id);
+        }
         self.change_workspace(
             "Couldn't change the workspace",
             move |engine, thread_id| engine.set_workspace_choice(thread_id, choice, &in_use),

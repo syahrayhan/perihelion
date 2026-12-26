@@ -137,6 +137,27 @@ fn freshness_is_checked_against_the_given_workdir() {
 }
 
 #[test]
+fn a_branch_memory_from_the_checkout_takes_what_is_checked_out() {
+    let fx = Fixture::new();
+    let thread = fx.thread("Local work", Isolation::ProjectRoot);
+    fx.engine
+        .store()
+        .set_thread_branch(&thread.id, "moved-off")
+        .unwrap();
+    let memory = fx
+        .engine
+        .add_memory(
+            &fx.project.id,
+            "work in progress",
+            None,
+            MemoryScope::Branch,
+            Some(&thread.id),
+        )
+        .unwrap();
+    assert_eq!(memory.branch.as_deref(), Some("main"));
+}
+
+#[test]
 fn memory_scopes_and_bad_anchors() {
     let fx = Fixture::new();
     let user = fx
