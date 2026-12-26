@@ -15,6 +15,6 @@ mod keys;
 mod screen;
 mod terminal;
 
-pub use keys::{Modifiers, encode_key};
+pub use keys::{Modifiers, encode_key, line_editing_key};
 pub use screen::{Row, Screen, StyledRun, TermColor, ansi_palette};
 pub use terminal::{Matches, Terminal, TerminalConfig, TerminalEvent};

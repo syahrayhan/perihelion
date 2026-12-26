@@ -19,7 +19,7 @@ use gpui_kit::component::menu::ContextMenuExt as _;
 use gpui_kit::*;
 use perihelion_terminal::{
     Matches, Modifiers as KeyModifiers, Row, Screen, StyledRun, TermColor, Terminal,
-    TerminalConfig, TerminalEvent, ansi_palette, encode_key,
+    TerminalConfig, TerminalEvent, ansi_palette, encode_key, line_editing_key,
 };
 
 mod find;
@@ -752,6 +752,23 @@ impl TerminalView {
 
     fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let keystroke = &event.keystroke;
+        // Keys that edit the shell's line, one of them a command shortcut.
+        let editing = self.terminal.as_ref().and_then(|terminal| {
+            line_editing_key(
+                &keystroke.key,
+                key_modifiers(keystroke),
+                terminal.alternate_screen(),
+                cfg!(target_os = "macos"),
+            )
+        });
+        if let Some(bytes) = editing.filter(|_| matches!(self.status, Status::Running)) {
+            self.clear_selection();
+            self.scroll_to_bottom();
+            self.write_bytes(bytes);
+            cx.notify();
+            cx.stop_propagation();
+            return;
+        }
         // Command shortcuts belong to the application (copy and paste are
         // bound as actions).
         if keystroke.modifiers.platform {
@@ -1032,17 +1049,21 @@ impl Focusable for TerminalView {
 /// The terminal bytes for a key press, or `None` when it is not terminal
 /// input.
 ///
+fn key_modifiers(keystroke: &Keystroke) -> KeyModifiers {
+    KeyModifiers {
+        ctrl: keystroke.modifiers.control,
+        alt: keystroke.modifiers.alt,
+        shift: keystroke.modifiers.shift,
+        cmd: keystroke.modifiers.platform,
+    }
+}
+
 /// Printable keys send the text the platform produced for them, so layouts
 /// and shifted symbols work. Control combinations, Alt as a meta key (when it
 /// did not compose a different character) and named keys go through
 /// [`encode_key`].
 fn key_bytes(keystroke: &Keystroke, app_cursor_mode: bool) -> Option<Vec<u8>> {
-    let modifiers = KeyModifiers {
-        ctrl: keystroke.modifiers.control,
-        alt: keystroke.modifiers.alt,
-        shift: keystroke.modifiers.shift,
-        cmd: keystroke.modifiers.platform,
-    };
+    let modifiers = key_modifiers(keystroke);
     let named = keystroke.key.chars().count() > 1;
     if !named
         && !modifiers.ctrl
@@ -2366,5 +2387,46 @@ mod tests {
         window.run_until_parked();
         assert!(left.get() > 40, "{} events left", left.get());
         assert!(events.is_empty());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[gpui_kit::test]
+    fn command_keys_edit_the_shells_line(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::{KeyDownEvent, Keystroke};
+        use std::time::Duration;
+
+        cx.executor().allow_parking();
+        cx.update(gpui_kit::init);
+        let dir = tempfile::tempdir().unwrap();
+        // `cat -v` of a raw terminal shows the bytes each key sends.
+        let script = "stty raw -echo; echo ready; exec cat -v";
+        let (view, window) = cx.add_window_view(|window, cx| {
+            super::TerminalView::with_command(
+                dir.path().into(),
+                "/bin/sh",
+                &["-c", script],
+                window,
+                cx,
+            )
+        });
+        let wait_for = |text: &str, window: &mut gpui_kit::VisualTestContext| {
+            let deadline = std::time::Instant::now() + Duration::from_secs(30);
+            while !window.read(|app| view.read(app).recent_text(10).contains(text)) {
+                assert!(std::time::Instant::now() < deadline, "no {text}");
+                std::thread::sleep(Duration::from_millis(20));
+                window.run_until_parked();
+            }
+        };
+        wait_for("ready", window);
+        for chord in ["cmd-left", "cmd-right", "cmd-backspace", "alt-left"] {
+            let keystroke = Keystroke::parse(chord).unwrap();
+            let event = KeyDownEvent {
+                keystroke,
+                is_held: false,
+                prefer_character_input: false,
+            };
+            window.update(|w, app| view.update(app, |view, cx| view.on_key_down(&event, w, cx)));
+        }
+        wait_for("^A^E^U^[b", window);
     }
 }
