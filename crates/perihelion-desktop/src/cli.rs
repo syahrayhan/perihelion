@@ -17,9 +17,11 @@ const USAGE: &str = "Usage:
   perihelion                              Open Perihelion
   perihelion app [FOLDER]                 Open a folder as a project in the app
   perihelion project add FOLDER           Add a project
+      [--track FOLDER]                    Also work in a repository outside it (repeatable)
   perihelion thread start FOLDER MESSAGE  Start a chat in a project (prints its id)
       [--title TITLE] [--provider ID] [--model ID] [--option id=value]
-      [--worktree [BASE]] [--wait] [--json]
+      [--worktree [BASE] | --local] [--wait] [--json]
+      Without either, the chat starts where the project's new chats do.
   perihelion thread send ID MESSAGE       Send a message, or answer the waiting question
       [--fresh] [--wait] [--json]
   perihelion thread configure ID          Print a chat's agent, or set it
@@ -117,7 +119,8 @@ fn parse_command(
     let mut words = Vec::new();
     let mut limit = 25;
     let (mut wait, mut json, mut fix, mut worktree) = (false, false, false, false);
-    let (mut fresh, mut dry_run) = (false, false);
+    let (mut fresh, mut dry_run, mut local) = (false, false, false);
+    let mut track = Vec::new();
     let (mut since, mut agent) = (None, None);
     let (mut key, mut url, mut policy) = (None, None, None);
     let (mut title, mut provider, mut model) = (None, None, None);
@@ -143,6 +146,8 @@ fn parse_command(
             "--json" => json = true,
             "--fix" => fix = true,
             "--fresh" => fresh = true,
+            "--local" => local = true,
+            "--track" => track.push(value()?),
             "--option" => {
                 let entry = value()?;
                 let (id, value) = entry
@@ -199,6 +204,9 @@ fn parse_command(
     {
         base = Some(words.remove(at).to_owned());
     }
+    if local && worktree {
+        return Err("--local can't be combined with --worktree.".into());
+    }
     // As T3 Code: options are a model's, so both are named.
     let sets = matches!(words.first(), Some(&"start" | &"configure"));
     if command == "thread" && sets {
@@ -226,6 +234,9 @@ fn parse_command(
         },
         ("project", ["add", path]) => AppCommand::ProjectAdd {
             path: folder(path)?,
+            track: (track.iter())
+                .map(|path| folder(path))
+                .collect::<Result<_, _>>()?,
         },
         ("thread", ["start", path, prompt]) => AppCommand::ThreadStart {
             path: folder(path)?,
@@ -234,6 +245,7 @@ fn parse_command(
             provider,
             model,
             worktree,
+            local,
             base,
             options,
         },
@@ -597,6 +609,7 @@ mod tests {
             &["thread", "start", ".", "hi", "--option", "effort=high"],
             &["thread", "configure", "id", "--model", "m"],
             &["thread", "configure", "id", "--option", "effort"],
+            &["thread", "start", ".", "hi", "--local", "--worktree"],
             &["policy"],
             &["policy", "sign", "p.json", "--url", "https://a.example"],
             &["policy", "templates", ""],
