@@ -1002,6 +1002,7 @@ mod storage_cleanup;
 mod subagent_view;
 mod subagents_panel;
 mod suggestions;
+mod table_copy;
 mod terminal_context;
 mod terminal_groups;
 mod terminal_panes;

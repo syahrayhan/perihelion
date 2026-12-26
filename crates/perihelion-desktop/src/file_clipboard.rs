@@ -51,6 +51,40 @@ pub(crate) fn save_copy(
     })
 }
 
+/// Puts `text` on the clipboard with `html` beside it, for targets that take
+/// rich text.
+// shortcut: the other systems get the text alone, since their programs hold one kind.
+pub(crate) fn copy_rich(text: &str, html: &str, cx: &mut App) {
+    // A test's clipboard is its own; the system one is the user's.
+    #[cfg(all(target_os = "macos", not(test)))]
+    {
+        let _ = cx;
+        write_rich(
+            &objc2_app_kit::NSPasteboard::generalPasteboard(),
+            text,
+            html,
+        );
+    }
+    #[cfg(any(not(target_os = "macos"), test))]
+    {
+        let _ = html;
+        cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(text.to_owned()));
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn write_rich(board: &objc2_app_kit::NSPasteboard, text: &str, html: &str) {
+    use objc2_app_kit::{NSPasteboardTypeHTML, NSPasteboardTypeString};
+    use objc2_foundation::NSString;
+
+    board.clearContents();
+    // SAFETY: AppKit's constant names of the two kinds.
+    let kinds = unsafe { [(text, NSPasteboardTypeString), (html, NSPasteboardTypeHTML)] };
+    for (value, kind) in kinds {
+        board.setString_forType(&NSString::from_str(value), kind);
+    }
+}
+
 fn downloads() -> Option<PathBuf> {
     let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })?;
     let downloads = Path::new(&home).join("Downloads");
@@ -140,5 +174,20 @@ mod tests {
             .unwrap()
             .to_string();
         assert!(held.starts_with("file://"), "{held}");
+    }
+
+    #[test]
+    fn rich_text_goes_on_the_pasteboard_as_both_kinds() {
+        let board = objc2_app_kit::NSPasteboard::pasteboardWithUniqueName();
+        write_rich(&board, "plain", "<b>rich</b>");
+        let held = |kind| board.stringForType(kind).unwrap().to_string();
+        // SAFETY: AppKit's constant names of the two kinds.
+        let (text, html) = unsafe {
+            (
+                held(objc2_app_kit::NSPasteboardTypeString),
+                held(objc2_app_kit::NSPasteboardTypeHTML),
+            )
+        };
+        assert_eq!((text.as_str(), html.as_str()), ("plain", "<b>rich</b>"));
     }
 }
