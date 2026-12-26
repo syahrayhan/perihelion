@@ -624,6 +624,22 @@ mod tests {
                 this.run_workflow_here("a workflow".into(), window, cx);
                 assert_eq!(composer.read(cx).value(), "/plan go");
                 assert!(this.open.as_ref().unwrap().items.is_empty());
+                // A workflow that stays is not listed as run.
+                this.settings
+                    .workflows
+                    .push(perihelion_engine::WorkflowConfig {
+                        id: "w".into(),
+                        name: "Deploy".into(),
+                        trigger: "/shipit".into(),
+                        prompt: "deploy".into(),
+                        enabled: true,
+                        schedule: None,
+                        project_id: None,
+                    });
+                composer.update(cx, |state, cx| state.set_value("/shipit", window, cx));
+                this.submit(window, cx);
+                assert_eq!(this.notice.take(), waits);
+                assert!(this.engine.listed_runs().unwrap().is_empty());
                 // Comparing and remembering take the words along too.
                 for typed in ["/compare build it", "/remember the token is set"] {
                     composer.update(cx, |state, cx| state.set_value(typed, window, cx));

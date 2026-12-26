@@ -497,7 +497,8 @@ impl Workspace {
                 return self.run_slash(command, "", window, cx);
             }
             Pick::Workflow(_, prompt) if alone => {
-                return self.run_workflow_here(prompt, window, cx);
+                self.run_workflow_here(prompt, window, cx);
+                return;
             }
             Pick::Command(command) => command.name().to_owned(),
             Pick::Workflow(slash, _) | Pick::Agent(slash) => slash,

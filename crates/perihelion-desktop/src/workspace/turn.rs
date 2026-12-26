@@ -91,8 +91,8 @@ impl Workspace {
         {
             let prompt = workflow.expand(&args);
             let name = workflow.name.clone();
-            self.run_workflow_here(prompt, window, cx);
-            if let Some(open) = &self.open
+            if self.run_workflow_here(prompt, window, cx)
+                && let Some(open) = &self.open
                 && let Err(error) = self.engine.record_workflow_run(&name, &open.thread.id)
             {
                 log::warn!("listing a workflow run: {error}");
@@ -111,15 +111,16 @@ impl Workspace {
     }
 
     /// Sends a workflow's prompt in the open thread, as if typed: it queues
-    /// behind a running turn and keeps any attached files.
+    /// behind a running turn and keeps any attached files. `false` when it
+    /// stays unsent.
     pub(super) fn run_workflow_here(
         &mut self,
         prompt: String,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         if prompt.trim().is_empty() || self.dictation_refuses_prompt(cx) || self.held_by_keys(cx) {
-            return;
+            return false;
         }
         // A workflow is its own generated prompt, not an implicit send of
         // the quote selected for an ordinary reply.
@@ -130,13 +131,14 @@ impl Workspace {
             .update(cx, |list, _| std::mem::take(list));
         self.composer
             .update(cx, |state, cx| state.set_value(prompt, window, cx));
-        self.send(window, cx);
+        let sent = self.send(window, cx);
         self.reply_draft = reply;
         self.review_comments.update(cx, |list, cx| {
             *list = comments;
             cx.notify();
         });
         cx.notify();
+        sent
     }
 
     /// Sends or queues the composer's message. `false` when it stays unsent.
