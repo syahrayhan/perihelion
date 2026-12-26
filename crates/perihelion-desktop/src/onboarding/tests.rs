@@ -291,6 +291,32 @@ fn an_agent_perihelion_cannot_install_gets_a_terminal(cx: &mut TestAppContext) {
     on_frame(cx, window, |w, app| {
         let terminal = view.read(app).setup.terminal.as_ref().unwrap();
         assert!(terminal.view.read(app).is_alive());
+        terminal.view.read(app).send_text("sleep 30\n");
+        w.render_frame(app);
+    });
+    // While a program runs there, nothing closes the terminal unasked.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while cx.read(|app| view.read(app).busy_terminal(app).is_none()) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the program never ran"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    cx.update(|app| {
+        view.update(app, |view, cx| {
+            view.left(cx);
+            assert_eq!(view.test_open_row(), Some("muse"));
+            assert!(view.has_work(cx));
+            view.test_agents = vec![agent("muse", WelcomeState::Ready)];
+            view.advance(cx);
+            assert_eq!(view.test_open_row(), Some("muse"));
+            view.open_row("codex", cx);
+            view.open_row("muse", cx);
+            assert!(view.busy_terminal(cx).is_some());
+        })
+    });
+    on_frame(cx, window, |w, app| {
         w.click("welcome-terminal-close-muse", app);
     });
     on_frame(cx, window, |_, app| {

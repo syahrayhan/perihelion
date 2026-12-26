@@ -92,7 +92,7 @@ pub(super) fn to_set_up(main: &[WelcomeAgent]) -> Vec<&WelcomeAgent> {
 impl OnboardingView {
     /// Whether installs, "Set up all", a sign-in or an import are still on the page, or
     /// an install failed: leaving it then keeps it for the next opening.
-    pub(crate) fn has_work(&self) -> bool {
+    pub(crate) fn has_work(&self, cx: &App) -> bool {
         let setup = &self.setup;
         setup.running.is_some()
             || !setup.queue.is_empty()
@@ -102,6 +102,7 @@ impl OnboardingView {
                 .open
                 .as_ref()
                 .is_some_and(|id| setup.begun.contains(id))
+            || self.busy_terminal(cx).is_some()
             || self.importing()
     }
 
@@ -137,7 +138,9 @@ impl OnboardingView {
 
     pub(super) fn open_row(&mut self, id: &str, cx: &mut Context<Self>) {
         self.setup.open = Some(id.to_owned());
-        self.setup.terminal = None;
+        if self.busy_terminal(cx).is_none() {
+            self.setup.terminal = None;
+        }
         self.setup.begun.remove(id);
         self.setup.show_command = false;
         self.setup.other_ways = false;
@@ -146,7 +149,7 @@ impl OnboardingView {
 
     fn close_row(&mut self, id: &str, cx: &mut Context<Self>) {
         self.setup.open = None;
-        self.setup.terminal = None;
+        self.setup.terminal.take_if(|terminal| terminal.id == id);
         self.setup.all = false;
         self.cancel_install(id);
         let id = id.to_owned();
@@ -174,10 +177,11 @@ impl OnboardingView {
 
     /// The page is no longer on screen, so no sign-in follows by itself:
     /// nobody would see it, or be there to cancel it. One under way goes on.
-    pub(crate) fn left(&mut self) {
+    pub(crate) fn left(&mut self, cx: &App) {
         self.setup.all = false;
         if let Some(open) = &self.setup.open
             && !self.setup.begun.contains(open)
+            && self.busy_terminal(cx) != Some(open)
         {
             self.setup.open = None;
         }
@@ -198,6 +202,7 @@ impl OnboardingView {
         if !main
             .iter()
             .any(|a| a.id == open && a.state == WelcomeState::Ready)
+            || self.busy_terminal(cx) == Some(&open)
         {
             return;
         }
@@ -592,6 +597,7 @@ impl OnboardingView {
             .gap_3()
             .child(header)
             .child(install)
+            .children(self.terminal_box(&id, cx))
             .children(sign_in)
             .child(
                 h_flex().child(

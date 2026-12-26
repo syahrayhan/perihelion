@@ -5,6 +5,8 @@ use super::*;
 use crate::terminal_view::{TerminalExited, TerminalView};
 
 pub(super) struct SetupTerminal {
+    /// The agent whose row it was opened in.
+    pub(super) id: String,
     pub(super) view: Entity<TerminalView>,
     /// Whether a program ran at the last change: its end is read for an install.
     busy: bool,
@@ -13,7 +15,16 @@ pub(super) struct SetupTerminal {
 }
 
 impl OnboardingView {
-    fn open_install_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// The agent whose terminal runs a program, an install perhaps: it is not closed unasked.
+    pub(super) fn busy_terminal(&self, cx: &App) -> Option<&str> {
+        self.setup
+            .terminal
+            .as_ref()
+            .filter(|terminal| terminal.view.read(cx).is_busy())
+            .map(|terminal| &terminal.id[..])
+    }
+
+    fn open_install_terminal(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let cwd = self
             .computer
             .home
@@ -53,6 +64,7 @@ impl OnboardingView {
         });
         window.focus(&view.read(cx).focus_handle(), cx);
         self.setup.terminal = Some(SetupTerminal {
+            id: id.to_owned(),
             view,
             busy: false,
             _changed: changed,
@@ -61,6 +73,7 @@ impl OnboardingView {
         cx.notify();
     }
 
+    /// What the row of an agent Perihelion cannot install says.
     pub(super) fn terminal_step(
         &self,
         id: &str,
@@ -68,35 +81,48 @@ impl OnboardingView {
         look: &Look,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let terminal = self.setup.terminal.as_ref();
+        let open = self.setup.terminal.as_ref().is_some_and(|t| t.id == id);
+        let agent = id.to_owned();
         v_flex()
             .gap_2()
             .child(muted(
                 look,
                 format!("Perihelion cannot install {name} for you. Install it in a terminal here, following its own instructions, then press Check again."),
             ))
-            .child(match terminal {
-                None => h_flex().child(
+            .when(!open, |this| {
+                this.child(h_flex().child(
                     Button::new(SharedString::from(format!("welcome-terminal-{id}")))
                         .primary()
                         .small()
                         .label("Open terminal")
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.open_install_terminal(window, cx)
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.open_install_terminal(&agent, window, cx)
                         })),
-                ),
-                Some(_) => h_flex().justify_end().child(
-                    Button::new(SharedString::from(format!("welcome-terminal-close-{id}")))
-                        .ghost()
-                        .xsmall()
-                        .label("Close terminal")
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.setup.terminal = None;
-                            cx.notify();
-                        })),
-                ),
+                ))
             })
-            .children(terminal.map(|terminal| div().h(px(260.)).child(terminal.view.clone())))
             .into_any_element()
+    }
+
+    /// The terminal of the row, shown for as long as it is open, whatever the agent became.
+    pub(super) fn terminal_box(&self, id: &str, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let terminal = self.setup.terminal.as_ref().filter(|t| t.id == id)?;
+        Some(
+            v_flex()
+                .gap_2()
+                .child(
+                    h_flex().justify_end().child(
+                        Button::new(SharedString::from(format!("welcome-terminal-close-{id}")))
+                            .ghost()
+                            .xsmall()
+                            .label("Close terminal")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.setup.terminal = None;
+                                cx.notify();
+                            })),
+                    ),
+                )
+                .child(div().h(px(260.)).child(terminal.view.clone()))
+                .into_any_element(),
+        )
     }
 }
