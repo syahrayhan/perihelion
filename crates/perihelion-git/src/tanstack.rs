@@ -1134,6 +1134,9 @@ impl Forge for TanStack {
             IssueAction::React { .. } => Err(unsupported(
                 "TanStack Source reactions are not written here.",
             )),
+            IssueAction::SetLabels(_) | IssueAction::SetAssignees(_) => Err(unsupported(
+                "Perihelion sets no labels or assignees on TanStack Source.",
+            )),
         }
     }
 

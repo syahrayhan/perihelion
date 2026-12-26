@@ -449,6 +449,19 @@ pub(super) fn change(site: &Site<'_>, key: &str, action: &TrackerAction) -> Resu
             site.call("PUT", &path, Some(&json!({ "fields": fields })))
         }
         TrackerAction::React { .. } => return Err("Jira has no reactions.".to_owned()),
+        TrackerAction::SetLabels(labels) => {
+            site.call("PUT", &path, Some(&json!({ "fields": { "labels": labels } })))
+        }
+        TrackerAction::SetAssignees(names) => {
+            let project = key.split_once('-').map_or(key, |(project, _)| project);
+            let account = match names.as_slice() {
+                [] => Value::Null,
+                [named] => json!(account_id(site, project, named)?),
+                _ => return Err("A Jira issue has one assignee at most.".to_owned()),
+            };
+            let body = json!({ "accountId": account });
+            site.call("PUT", &format!("{path}/assignee"), Some(&body))
+        }
         TrackerAction::SetState(transition) => {
             let body = json!({ "transition": { "id": transition } });
             site.call("POST", &format!("{path}/transitions"), Some(&body))

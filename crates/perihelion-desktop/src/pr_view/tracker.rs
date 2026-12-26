@@ -2,6 +2,9 @@
 //! issue with commenting, editing and moving it. What a tracker returns is written by
 //! other people.
 
+use std::rc::Rc;
+use std::sync::Arc;
+
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Sizable as _, StyledExt as _,
@@ -21,6 +24,7 @@ use perihelion_core::ProjectId;
 use perihelion_engine::{TrackerAction, TrackerIssueDetail};
 use perihelion_git::Reaction;
 
+use super::issue_pickers::{Field, IssueField};
 use super::reactions::reaction_bar;
 use super::{PrView, PrViewEvent};
 use crate::motion::Button;
@@ -371,6 +375,42 @@ impl PrView {
                 detail.author
             )))
             .child(actions);
+        let account = self.shown_tracker_pane()?.account.clone();
+        let of = SharedString::from(format!("{account}/{}", info.key));
+        let held = [
+            (Field::Labels, info.labels.clone()),
+            (Field::Assignees, info.facts.assignees.clone()),
+        ];
+        for (field, held) in held {
+            let (engine, account) = (self.engine.clone(), account.clone());
+            // A team's or project's key leads each of its issues' keys.
+            let scope = info
+                .key
+                .split_once('-')
+                .map_or("", |(scope, _)| scope)
+                .to_owned();
+            let row = IssueField {
+                field,
+                of: of.clone(),
+                held,
+                allowed: true,
+                single: field == Field::Assignees,
+                busy,
+                choices: Arc::new(move || {
+                    engine
+                        .tracker_choices(&account, &scope)
+                        .map_err(|error| error.to_string())
+                }),
+                apply: Rc::new(move |this, next, cx| {
+                    let action = match field {
+                        Field::Labels => TrackerAction::SetLabels(next),
+                        Field::Assignees => TrackerAction::SetAssignees(next),
+                    };
+                    this.change_tracker_issue(Some(action), cx);
+                }),
+            };
+            column = column.child(self.render_issue_field(row, cx));
+        }
         for (ix, (title, url)) in detail.linked_prs.iter().enumerate() {
             let url = url.clone();
             column = column.child(

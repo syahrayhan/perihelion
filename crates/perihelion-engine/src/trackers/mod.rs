@@ -176,6 +176,10 @@ pub enum TrackerAction {
     },
     /// The id of a [`TrackerState`].
     SetState(String),
+    /// The labels the issue has from now on, by name.
+    SetLabels(Vec<String>),
+    /// Whom it is assigned to from now on, by name; at most one.
+    SetAssignees(Vec<String>),
     /// On the issue, or on its comment of this id (Linear).
     React {
         comment: Option<String>,

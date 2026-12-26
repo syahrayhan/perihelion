@@ -106,10 +106,11 @@ pub use git::{
 };
 pub use hosts::{HostCaps, host_caps, repo_caps};
 pub use issues::{
-    Assignee, IssueAction, IssueChoices, IssueComment, IssueDetail, IssueFacts, IssueFilter,
-    IssueInfo, IssueState, Mine, NewIssue, Person, change_issue, create_issue, issue_choices,
-    issue_comment_counts, issue_detail, list_issues, list_issues_in, list_open_issues,
-    parse_github_issue_list, parse_gitlab_issue_list,
+    Assignee, ClosingPull, IssueAction, IssueChoices, IssueComment, IssueDetail, IssueFacts,
+    IssueFilter, IssueInfo, IssueState, Mine, NewIssue, Person, change_issue, create_issue,
+    issue_choices, issue_closing_pulls, issue_comment_counts, issue_detail, issue_triage,
+    list_issues, list_issues_in, list_open_issues, parse_github_issue_list,
+    parse_gitlab_issue_list,
 };
 pub use items::{
     ItemRef, alias_refusal, origin_alias_refusal, origin_repo, origin_unsupported, page_repo,

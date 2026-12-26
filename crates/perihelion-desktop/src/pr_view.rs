@@ -18,6 +18,7 @@ mod drafts;
 mod guide;
 mod header;
 mod issue;
+mod issue_pickers;
 mod list;
 mod new_issue;
 mod page;
@@ -252,6 +253,7 @@ pub struct PrView {
     /// The boxes open on diff lines.
     line_boxes: HashMap<u64, code::LineBox>,
     picker: Option<pickers::Picker>,
+    issue_picker: Option<issue_pickers::IssuePicker>,
     /// Open editors by pull request and field: `true` is the title.
     editors: HashMap<(u64, bool), Editor>,
     /// Comments being edited, by the host's id of the comment.
@@ -484,6 +486,7 @@ impl PrView {
             stack: stack::Stack::default(),
             line_boxes: HashMap::new(),
             picker: None,
+            issue_picker: None,
             editors: HashMap::new(),
             note_editors: HashMap::new(),
             reactions: Default::default(),

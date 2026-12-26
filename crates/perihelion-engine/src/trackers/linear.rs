@@ -91,9 +91,8 @@ pub(super) fn new_issue(key: &str, scope: &str, issue: &NewIssue) -> Result<Valu
     variables(&team(key, scope)?, issue)
 }
 
-fn variables(team: &Team, issue: &NewIssue) -> Result<Value, String> {
-    let labels = issue
-        .labels
+fn label_ids(team: &Team, names: &[String]) -> Result<Vec<String>, String> {
+    names
         .iter()
         .map(|name| {
             let name = name.trim();
@@ -103,25 +102,34 @@ fn variables(team: &Team, issue: &NewIssue) -> Result<Value, String> {
                 .map(|(id, _)| id.clone())
                 .ok_or_else(|| format!("Linear has no label named \"{name}\" for this team."))
         })
-        .collect::<Result<Vec<_>, _>>()?;
-    let mut input = json!({ "teamId": team.id, "title": issue.title,
-        "description": issue.body, "labelIds": labels });
-    match issue.assignees.as_slice() {
-        [] => {}
-        [named] => {
-            let member = team
-                .members
-                .iter()
-                .find(|who| {
-                    who["id"] == named.as_str()
-                        || ["email", "displayName"]
-                            .iter()
-                            .any(|field| text(who, field).eq_ignore_ascii_case(named))
-                })
-                .ok_or_else(|| format!("\"{named}\" is not a member of this Linear team."))?;
-            input["assigneeId"] = member["id"].clone();
-        }
+        .collect()
+}
+
+/// The member `named` by id, email or display name; `None` for nobody.
+fn assignee_id(team: &Team, named: &[String]) -> Result<Option<Value>, String> {
+    let named = match named {
+        [] => return Ok(None),
+        [named] => named,
         _ => return Err("A Linear issue has one assignee at most.".to_owned()),
+    };
+    let member = team
+        .members
+        .iter()
+        .find(|who| {
+            who["id"] == named.as_str()
+                || ["email", "displayName"]
+                    .iter()
+                    .any(|field| text(who, field).eq_ignore_ascii_case(named))
+        })
+        .ok_or_else(|| format!("\"{named}\" is not a member of this Linear team."))?;
+    Ok(Some(member["id"].clone()))
+}
+
+fn variables(team: &Team, issue: &NewIssue) -> Result<Value, String> {
+    let mut input = json!({ "teamId": team.id, "title": issue.title,
+        "description": issue.body, "labelIds": label_ids(team, &issue.labels)? });
+    if let Some(member) = assignee_id(team, &issue.assignees)? {
+        input["assigneeId"] = member;
     }
     Ok(json!({ "input": input }))
 }
@@ -452,6 +460,11 @@ fn detail_from(account: &str, value: &Value) -> Result<TrackerIssueDetail, Strin
     })
 }
 
+/// `ENG` of `ENG-123`.
+fn team_key(issue: &str) -> &str {
+    issue.split_once('-').map_or(issue, |(team, _)| team)
+}
+
 fn applied(data: &Value, mutation: &str) -> Result<(), String> {
     if data[mutation]["success"] == true {
         Ok(())
@@ -504,6 +517,14 @@ pub(super) fn change(key: &str, issue: &str, action: &TrackerAction) -> Result<(
             update(Value::Object(input))
         }
         TrackerAction::SetState(state) => update(json!({ "stateId": state })),
+        TrackerAction::SetLabels(names) => {
+            let team = team(key, team_key(issue))?;
+            update(json!({ "labelIds": label_ids(&team, names)? }))
+        }
+        TrackerAction::SetAssignees(names) => {
+            let team = team(key, team_key(issue))?;
+            update(json!({ "assigneeId": assignee_id(&team, names)? }))
+        }
         TrackerAction::React {
             comment,
             content,

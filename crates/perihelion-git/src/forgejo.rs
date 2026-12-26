@@ -1817,6 +1817,13 @@ impl Forge for Forgejo {
             }
             IssueAction::Close => server.write("PATCH", &path, Some(json!({ "state": "closed" }))),
             IssueAction::Reopen => server.write("PATCH", &path, Some(json!({ "state": "open" }))),
+            IssueAction::SetLabels(labels) => {
+                let body = json!({ "labels": server.label_ids(labels)? });
+                server.write("PUT", &format!("{path}/labels"), Some(body))
+            }
+            IssueAction::SetAssignees(logins) => {
+                server.write("PATCH", &path, Some(json!({ "assignees": logins })))
+            }
             IssueAction::React {
                 subject,
                 content,
