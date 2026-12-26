@@ -102,7 +102,7 @@ impl Workspace {
     }
 
     /// Has the list measure the row of `id` again.
-    fn remeasure(&self, id: &ItemId) {
+    pub(super) fn remeasure(&self, id: &ItemId) {
         let Some(open) = &self.open else { return };
         if let Some(ix) = open.items.iter().position(|item| item.id == *id) {
             open.transcript.changed(ix);
@@ -179,5 +179,56 @@ mod tests {
         assert!(is_long(&"x".repeat(900), wide));
         // Wider bubbles wrap less.
         assert!(!is_long(&"x".repeat(900), px(1200.)));
+    }
+
+    #[gpui_kit::test]
+    fn files_past_four_fold_behind_show_more(cx: &mut TestAppContext) {
+        use perihelion_core::{SENT_ATTACHMENTS_DETAIL_KEY, SentAttachment, SentAttachments};
+        let (owner, window, ids, _dirs) = memory_window(cx, &["One"]);
+        let engine = owner.read_with(cx, |view, _| view.engine.clone());
+        let id = ItemId::generate();
+        let sent = SentAttachments {
+            thread_id: ids[0].clone(),
+            message_id: id.clone(),
+            entries: (0..6)
+                .map(|n| SentAttachment {
+                    name: format!("notes{n}.txt"),
+                    locator: None,
+                    captured: None,
+                })
+                .collect(),
+            more: 0,
+        };
+        engine
+            .store()
+            .insert_item(&Item {
+                id: id.clone(),
+                thread_id: ids[0].clone(),
+                run_id: None,
+                run_ordinal: 0,
+                session_id: None,
+                kind: ItemKind::UserMessage,
+                text: "files".into(),
+                detail: Some(serde_json::json!({ (SENT_ATTACHMENTS_DETAIL_KEY): sent })),
+                status: perihelion_core::ItemStatus::Completed,
+                run_status: None,
+                created_at: 1,
+            })
+            .unwrap();
+        cx.update_window(window, |_, w, app| {
+            owner.update(app, |view, cx| view.open_thread(&ids[0], w, cx));
+            w.render_frame(app);
+            let chip = |n| SharedString::from(format!("sent-attachment-{id}-{n}"));
+            let toggle = SharedString::from(format!("sent-files-toggle-{id}"));
+            assert!(w.try_find(chip(2)).is_some());
+            assert!(w.try_find(chip(3)).is_none());
+            w.click(toggle.clone(), app);
+            w.render_frame(app);
+            assert!(w.try_find(chip(5)).is_some());
+            w.click(toggle, app);
+            w.render_frame(app);
+            assert!(w.try_find(chip(3)).is_none());
+        })
+        .unwrap();
     }
 }
