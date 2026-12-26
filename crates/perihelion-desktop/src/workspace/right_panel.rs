@@ -222,13 +222,27 @@ impl Tabs {
         }
     }
 
-    /// Puts `moved` where `target` is.
-    fn move_to(&mut self, moved: Surface, target: Surface) {
-        let place = |tab| self.all.iter().position(|other| *other == tab);
-        if let (Some(from), Some(to)) = (place(moved), place(target)) {
-            let tab = self.all.remove(from);
-            self.all.insert(to, tab);
+    /// Puts the tabs `moving`, in their order, where `target` is.
+    pub(super) fn move_to(&mut self, moving: &[Surface], target: Surface) {
+        let first = self.all.iter().position(|tab| moving.contains(tab));
+        let to = self.all.iter().position(|tab| *tab == target);
+        let (Some(first), Some(to)) = (first, to) else {
+            return;
+        };
+        if moving.contains(&target) {
+            return;
         }
+        let (moved, mut rest): (Vec<_>, Vec<_>) =
+            self.all.drain(..).partition(|tab| moving.contains(tab));
+        let at = rest
+            .iter()
+            .position(|tab| *tab == target)
+            .unwrap_or_default();
+        rest.splice(
+            at + usize::from(first < to)..at + usize::from(first < to),
+            moved,
+        );
+        self.all = rest;
     }
 }
 
@@ -258,6 +272,8 @@ pub(super) struct RightPanel {
     tab_focus: HashMap<Surface, FocusHandle>,
     /// A dialog is open, as of the last frame.
     dialog: bool,
+    /// The chat, the tab on show and the other end of a selection of tabs.
+    pub(super) selection: Option<(ThreadId, Surface, Surface)>,
 }
 
 impl RightPanel {
@@ -295,6 +311,7 @@ impl RightPanel {
             highlighted: None,
             tab_focus: HashMap::new(),
             dialog: false,
+            selection: None,
         }
     }
 
@@ -618,7 +635,7 @@ impl Workspace {
     }
 
     /// Closes the tabs `keep` turns down, and remembers them for reopening.
-    fn close_surfaces(
+    pub(super) fn close_surfaces(
         &mut self,
         keep: impl Fn(Surface) -> bool,
         window: &mut Window,
@@ -792,6 +809,9 @@ impl Workspace {
             }
             return;
         }
+        if self.close_selected_tabs(window, cx) {
+            return;
+        }
         match self.surface() {
             Some(surface) => self.close_surface(surface, window, cx),
             None if self.right_panel_shown() => self.close_right_panel(window, cx),
@@ -834,6 +854,10 @@ impl Workspace {
             .is_some_and(|menu| Some(&menu.thread) != shown);
         if stale {
             self.right.menu = None;
+        }
+        // A selection of tabs ends once another tab or chat is on show.
+        if self.selected_tabs().is_empty() {
+            self.right.selection = None;
         }
         self.right.dialog = window.has_active_dialog(cx);
         // The panel's own shell was in the drawer's area until this frame.
@@ -1115,7 +1139,8 @@ impl Workspace {
     ) -> impl IntoElement + use<> {
         let theme = cx.theme();
         let title = self.surface_title(tab, cx);
-        let active = tabs.active == Some(tab);
+        let selected = self.selected_tabs().contains(&tab);
+        let active = selected || tabs.active == Some(tab);
         let (icon, preview, unsaved) = match tab {
             Surface::File(id) => (
                 crate::file_explorer::file_icon(&title),
@@ -1227,6 +1252,10 @@ impl Workspace {
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 cx.stop_propagation();
+                if event.modifiers().shift {
+                    return this.select_tabs_to(tab, window, cx);
+                }
+                this.right.selection = None;
                 if let (Surface::File(id), true) = (tab, event.click_count() > 1)
                     && let Some(tabs) = this.tabs_mut()
                 {
@@ -1248,14 +1277,11 @@ impl Workspace {
             .on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
             .drag_over::<DraggedTab>(move |style, _, _, _| style.border_l_2().border_color(line))
             .on_drop(cx.listener(move |this, dragged: &DraggedTab, _, cx| {
-                if let Some(tabs) = this.tabs_mut() {
-                    tabs.move_to(dragged.surface, tab);
-                }
-                cx.notify();
+                this.drop_tab(dragged.surface, tab, cx)
             }))
     }
 
-    fn focus_tab(&self, tab: Surface, window: &mut Window, cx: &mut App) {
+    pub(super) fn focus_tab(&self, tab: Surface, window: &mut Window, cx: &mut App) {
         if let Some(focus) = self.right.tab_focus.get(&tab) {
             focus.focus(window, cx);
         }
@@ -1278,6 +1304,11 @@ impl Workspace {
         };
         let (key, len) = (&event.keystroke, all.len());
         let to = match key.key.as_str() {
+            "escape" if !self.selected_tabs().is_empty() => {
+                self.right.selection = None;
+                cx.notify();
+                return cx.stop_propagation();
+            }
             "f10" if key.modifiers.shift => {
                 let strip = &self.right.strip;
                 let at = strip.bounds_for_item(ix).unwrap_or_default().bottom_left();
@@ -1518,7 +1549,7 @@ impl Workspace {
     }
 
     /// The rows of a tab's menu, as T3 Code orders them.
-    fn tab_entries(&self, tab: Surface, owner: &WeakEntity<Self>) -> Vec<Entry> {
+    pub(super) fn tab_entries(&self, tab: Surface, owner: &WeakEntity<Self>) -> Vec<Entry> {
         let Some(tabs) = self.shown_tabs() else {
             return Vec::new();
         };
@@ -1556,8 +1587,18 @@ impl Workspace {
             let path = root.unwrap_or_default().join(&file.path);
             rows.push(Entry::copy("Copy path", path.display().to_string()));
         }
+        let selected = self.selected_tabs();
+        let first = if selected.contains(&tab) {
+            let selected = Rc::new(selected);
+            close(
+                "Close selected tabs",
+                Rc::new(move |other| !selected.contains(&other)),
+            )
+        } else {
+            close("Close", Rc::new(move |other| other != tab))
+        };
         rows.extend([
-            close("Close", Rc::new(move |other| other != tab)),
+            first,
             close("Close others", Rc::new(move |other| other == tab)).disabled(alone),
             close(
                 "Close to the right",
@@ -1718,11 +1759,11 @@ mod tests {
     fn a_dragged_tab_takes_the_place_of_the_one_it_lands_on() {
         use Surface::*;
         let mut open = tabs(&[Browser, Files, Diff], Files);
-        open.move_to(Browser, Diff);
+        open.move_to(&[Browser], Diff);
         assert_eq!(open.all, [Files, Diff, Browser]);
-        open.move_to(Browser, Files);
+        open.move_to(&[Browser], Files);
         assert_eq!(open.all, [Browser, Files, Diff]);
-        open.move_to(Device(1), Files);
+        open.move_to(&[Device(1)], Files);
         assert_eq!(open.all, [Browser, Files, Diff]);
     }
 
