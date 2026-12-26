@@ -10,9 +10,11 @@ use gpui_kit::Task;
 
 use super::{BrowserEvent, BrowserView};
 
-/// How often the page is asked whether it plays sound.
+/// How often the page is asked whether it plays sound: less often while hidden.
 #[cfg(target_os = "macos")]
-const WATCH: Duration = Duration::from_millis(500);
+fn watch_every(shown: bool) -> Duration {
+    Duration::from_millis(if shown { 500 } else { 2_000 })
+}
 
 #[derive(Default)]
 pub(super) struct Audio {
@@ -38,6 +40,19 @@ impl BrowserView {
     /// Whether the page plays sound, muted or not.
     pub(crate) fn playing_sound(&self) -> bool {
         self.audio.playing
+    }
+
+    /// Stops asking a page that is gone; the user's mute stays for the next one.
+    pub(super) fn forget_audio(&mut self, cx: &mut Context<Self>) {
+        let heard = self.audio.supported || self.audio.playing;
+        (self.audio.supported, self.audio.playing) = (false, false);
+        #[cfg(target_os = "macos")]
+        {
+            self.audio.watch = None;
+        }
+        if heard {
+            cx.emit(BrowserEvent::AudioChanged);
+        }
     }
 
     pub(crate) fn set_muted(&mut self, muted: bool, cx: &mut Context<Self>) {
@@ -70,8 +85,11 @@ mod native {
         pub(in super::super) fn watch_audio(&mut self, cx: &mut Context<Self>) {
             self.apply_muted(cx);
             self.audio.watch = Some(cx.spawn(async move |this, cx| {
-                while this.update(cx, |this, cx| this.read_audio(cx)).is_ok() {
-                    cx.background_executor().timer(WATCH).await;
+                while let Ok(every) = this.update(cx, |this, cx| {
+                    this.read_audio(cx);
+                    watch_every(this.shown)
+                }) {
+                    cx.background_executor().timer(every).await;
                 }
             }));
         }
@@ -113,5 +131,15 @@ mod native {
                 cx.notify();
             }
         }
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_hidden_page_is_asked_less_often() {
+        assert!(watch_every(false) > watch_every(true));
     }
 }

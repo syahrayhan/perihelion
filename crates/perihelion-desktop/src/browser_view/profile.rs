@@ -154,6 +154,7 @@ impl BrowserView {
             self.requested = None;
             self.find = None;
         }
+        self.forget_audio(cx);
         self.page_error = None;
         self.failure = None;
         // An agent that waits for its page goes on waiting for the new one.
