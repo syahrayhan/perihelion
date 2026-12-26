@@ -1155,13 +1155,17 @@ impl Workspace {
         let title = self.surface_title(tab, cx);
         let selected = self.selected_tabs().contains(&tab);
         let active = selected || tabs.active == Some(tab);
+        let mark = (tab == Surface::PullRequest)
+            .then(|| self.pull_request_state(cx))
+            .flatten()
+            .map(|state| crate::pr_view::state_mark(state, cx));
         let (icon, preview, unsaved) = match tab {
             Surface::File(id) => (
                 crate::file_explorer::file_icon(&title),
                 tabs.files.get(&id).is_some_and(|file| file.preview),
                 self.file_tab_unsaved(id, cx),
             ),
-            _ => (tab.icon(), false, false),
+            _ => (mark.map_or(tab.icon(), |(icon, _)| icon), false, false),
         };
         let hover = SharedString::from(format!("panel-tab-group-{}", tab.id()));
         let (line, ring) = (theme.primary, theme.ring);
@@ -1174,13 +1178,19 @@ impl Workspace {
         let field = self.rename_field(tab, cx);
         let renaming = field.is_some();
         let detail = self.device_tab_detail(tab, cx);
+        let activity = self.tab_activity(tab);
+        let name: SharedString = match activity {
+            Some(activity) => format!("{title}, {}", activity.words()).into(),
+            None => title.clone(),
+        };
+        let dot = activity.map(|activity| activity.color(cx));
         let theme = cx.theme();
         h_flex()
             .id(SharedString::from(format!("panel-tab-{}", tab.id())))
             .test_support()
             .group(hover.clone())
             .role(gpui_kit::Role::Tab)
-            .aria_label(title.clone())
+            .aria_label(name)
             .aria_selected(active)
             .when_some(self.right.tab_focus.get(&tab), |this, focus| {
                 this.track_focus(focus)
@@ -1221,7 +1231,11 @@ impl Workspace {
                             .items_center()
                             .justify_center()
                             .group_hover(hover.clone(), |style| style.invisible())
-                            .child(Icon::new(icon).size(px(12.))),
+                            .child(
+                                Icon::new(icon)
+                                    .size(px(12.))
+                                    .when_some(mark, |icon, (_, color)| icon.text_color(color)),
+                            ),
                     )
                     .child(
                         div()
@@ -1246,7 +1260,18 @@ impl Workspace {
                                     },
                                 )),
                             ),
-                    ),
+                    )
+                    .when_some(dot, |this, color| {
+                        this.child(
+                            div()
+                                .absolute()
+                                .top_0()
+                                .right_0()
+                                .size(px(6.))
+                                .rounded_full()
+                                .bg(color),
+                        )
+                    }),
             )
             .children(speaker)
             .children(field)

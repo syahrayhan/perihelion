@@ -1004,6 +1004,7 @@ mod suggestions;
 mod tab_audio;
 mod tab_profiles;
 mod tab_selection;
+mod tab_state;
 mod table_copy;
 mod terminal_context;
 mod terminal_groups;

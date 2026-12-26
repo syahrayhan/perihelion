@@ -140,6 +140,12 @@ enum Load<T> {
     Failed(SharedString),
 }
 
+/// Icon and colour of a pull request's state, for what names one outside this view.
+pub(crate) fn state_mark(state: PrState, cx: &App) -> (gpui_kit::assets::IconName, gpui_kit::Hsla) {
+    let (icon, color, _) = header::state_look(state, cx);
+    (icon, color)
+}
+
 /// What one load found.
 struct Loaded {
     host: PrHost,
@@ -733,6 +739,14 @@ impl PrView {
     pub(crate) fn shown_link(&self) -> Option<(u64, String)> {
         match &self.detail {
             Load::Ready(detail) => Some((detail.info.number, detail.info.url.clone())),
+            _ => None,
+        }
+    }
+
+    /// The state of the pull request on show, once it was read.
+    pub(crate) fn shown_state(&self) -> Option<PrState> {
+        match (&self.detail, self.tab) {
+            (Load::Ready(detail), list::ListTab::PullRequests) => Some(detail.state),
             _ => None,
         }
     }
