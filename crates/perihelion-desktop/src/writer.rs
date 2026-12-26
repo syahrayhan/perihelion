@@ -48,6 +48,11 @@ impl Writer {
             .map_err(|error| format!("Couldn't write a commit message: {error}"))
     }
 
+    /// Blocking: a branch name for a commit with this message.
+    pub(crate) fn branch_name(&self, message: &str) -> Option<String> {
+        self.engine.write_branch_name(&self.thread, message)
+    }
+
     /// Blocking: a title and a body for the branch's pull request.
     pub(crate) fn pull_request(
         &self,

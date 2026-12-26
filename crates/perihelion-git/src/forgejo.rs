@@ -1431,6 +1431,8 @@ impl Forge for Forgejo {
             commits,
             commits_truncated,
             auto_merge: auto_merge.then(|| methods.first().copied().unwrap_or(MergeMethod::Merge)),
+            merge_queue: None,
+            maintainer_edits: None,
             can_auto_merge: open_now && pending,
             merge_methods: methods,
             can_write,
@@ -1585,6 +1587,10 @@ impl Forge for Forgejo {
                 server.write("PATCH", &path, Some(json!({ "body": body })))
             }
             PrAction::Revert => Err(unsupported("Forgejo cannot revert a pull request.")),
+            PrAction::Dequeue => Err(unsupported("Only GitHub has a merge queue.")),
+            PrAction::MaintainerEdits(_) => Err(unsupported(
+                "Perihelion sets maintainer edits on GitHub only.",
+            )),
             PrAction::ResolveThread { .. } => Err(unsupported(
                 "Forgejo resolves conversations only on its own pages.",
             )),
@@ -1811,6 +1817,13 @@ impl Forge for Forgejo {
             }
             IssueAction::Close => server.write("PATCH", &path, Some(json!({ "state": "closed" }))),
             IssueAction::Reopen => server.write("PATCH", &path, Some(json!({ "state": "open" }))),
+            IssueAction::SetLabels(labels) => {
+                let body = json!({ "labels": server.label_ids(labels)? });
+                server.write("PUT", &format!("{path}/labels"), Some(body))
+            }
+            IssueAction::SetAssignees(logins) => {
+                server.write("PATCH", &path, Some(json!({ "assignees": logins })))
+            }
             IssueAction::React {
                 subject,
                 content,

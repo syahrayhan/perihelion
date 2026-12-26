@@ -14,6 +14,7 @@ mod model_picker;
 pub(super) mod permission_menu;
 mod question_row;
 pub(super) mod timeline;
+mod tool_diff;
 mod tool_images;
 mod transcript_actions;
 
