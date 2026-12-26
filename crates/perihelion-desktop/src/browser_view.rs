@@ -35,9 +35,12 @@ mod navigation;
 mod profile;
 #[cfg(target_os = "macos")]
 mod record;
+mod tab;
 #[cfg(target_os = "macos")]
 pub(crate) mod trust;
 mod unreachable;
+#[cfg(target_os = "macos")]
+mod windows;
 #[cfg(target_os = "macos")]
 pub(crate) use record::finish_recordings_on_quit;
 pub(crate) mod size_fields;
@@ -164,6 +167,8 @@ pub enum BrowserEvent {
     Forget(String),
     /// Go back to the worktree's own app.
     Home,
+    /// The user's click asked for `url` in a tab of its own.
+    NewTab { url: String, background: bool },
     /// The user took or released an agent's tab.
     ControlChanged,
     /// The page started or stopped playing sound, or was muted or unmuted.
@@ -205,6 +210,16 @@ enum PageMessage {
     Stopped,
     /// The page asked for a new window; it opens in the pane instead.
     OpenHere(String),
+    /// A new window or tab was asked for, with what WebKit knows of the asking.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    Window {
+        url: String,
+        by_user: bool,
+        /// Cmd or the middle button: behind the tab on show.
+        aside: bool,
+        /// The page gave a size, as a sign-in popup does.
+        sized: bool,
+    },
     /// A browser shortcut pressed while the page had the keyboard.
     Shortcut(keys::PageKey),
     /// What a find on page reported.
@@ -243,6 +258,7 @@ pub struct BrowserView {
     address: gpui_kit::Entity<InputState>,
     /// The page shown or waited for.
     url: Option<String>,
+    title: Option<String>,
     phase: Phase,
     loading: bool,
     /// Errors the current page reported, oldest first.
@@ -278,6 +294,8 @@ pub struct BrowserView {
     /// Holds the delegate the page reports failures to, which it holds weakly.
     #[cfg(target_os = "macos")]
     navigation_guard: Option<objc2::rc::Retained<navigation::NavigationGuard>>,
+    #[cfg(target_os = "macos")]
+    window_guard: Option<objc2::rc::Retained<windows::WindowGuard>>,
     #[cfg(target_os = "macos")]
     preview_scope: Option<PreviewScope>,
     #[cfg(target_os = "macos")]
@@ -358,6 +376,7 @@ impl BrowserView {
         Self {
             address,
             url: None,
+            title: None,
             phase: Phase::Empty,
             loading: false,
             errors: Vec::new(),
@@ -379,6 +398,8 @@ impl BrowserView {
             failure_details: false,
             #[cfg(target_os = "macos")]
             navigation_guard: None,
+            #[cfg(target_os = "macos")]
+            window_guard: None,
             #[cfg(target_os = "macos")]
             preview_scope: None,
             #[cfg(target_os = "macos")]
@@ -449,6 +470,7 @@ impl BrowserView {
             return;
         }
         self.failure = None;
+        self.title = None;
         self.declined = 0;
         self.reset_element_pick(cx);
         self.pause_visual_review();
@@ -695,6 +717,7 @@ impl BrowserView {
                 self.came_to(url, cx);
             }
             PageMessage::Title(title) => {
+                self.title = (!title.is_empty()).then(|| title.clone());
                 // The page's own address: a title can come before the load is reported.
                 #[cfg(target_os = "macos")]
                 let url = self.address_on_show(cx).or_else(|| self.url.clone());
@@ -747,6 +770,21 @@ impl BrowserView {
                 self.navigate(url.clone(), cx);
                 self.declined = declined;
                 cx.emit(BrowserEvent::Navigated(url));
+            }
+            // Only a click or key of the user's own makes a tab, and never from an agent's page.
+            PageMessage::Window {
+                url,
+                by_user: true,
+                aside,
+                sized: false,
+            } if self.agent.is_none() && self.phase == Phase::Showing && is_web(&url) => {
+                cx.emit(BrowserEvent::NewTab {
+                    url,
+                    background: aside,
+                });
+            }
+            PageMessage::Window { url, .. } => {
+                return self.on_message(PageMessage::OpenHere(url), cx);
             }
             PageMessage::External(url) => self.ask_to_leave(url, cx),
             PageMessage::Human => self.human_input(),
@@ -859,6 +897,9 @@ impl BrowserView {
                     .agent
                     .is_none()
                     .then(|| self.profiles.current().to_owned());
+                if self.agent.is_none() {
+                    self.window_guard = windows::guard(page.raw(), self.messages.clone());
+                }
                 self.navigation_guard =
                     navigation::guard(page.raw(), self.messages.clone(), profile);
                 let page = cx.new(|_| page);
@@ -1328,6 +1369,10 @@ async fn listen(
     }
 }
 
+fn is_web(url: &str) -> bool {
+    url::Url::parse(url).is_ok_and(|url| matches!(url.scheme(), "http" | "https"))
+}
+
 /// The site of `url`, to name the pane by.
 pub(crate) fn host(url: &str) -> Option<SharedString> {
     let host = url.split_once("://")?.1.split(['/', '?', '#']).next()?;
@@ -1382,6 +1427,58 @@ mod tests {
         );
         assert_eq!(page_error(r#"{"kind":"console","text":"  "}"#), None);
         assert_eq!(page_error("not json"), None);
+    }
+
+    #[gpui_kit::test]
+    fn a_page_gets_a_tab_only_for_the_users_click(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::{AppContext as _, base::Root, size};
+        use std::cell::RefCell;
+
+        cx.update(gpui_kit::init);
+        let mut owner = None;
+        let _frame = cx.open_window(size(px(600.), px(400.)), |window, app| {
+            let view = app.new(|cx| BrowserView::new(window, cx));
+            owner = Some(view.clone());
+            Root::new(view, window, app)
+        });
+        let view = owner.unwrap();
+        let asked: Rc<RefCell<Vec<(String, bool)>>> = Rc::default();
+        let seen = asked.clone();
+        let _events = cx.update(|app| {
+            app.subscribe(&view, move |_, event: &BrowserEvent, _| {
+                if let BrowserEvent::NewTab { url, background } = event {
+                    seen.borrow_mut().push((url.clone(), *background));
+                }
+            })
+        });
+        let wish = |cx: &mut gpui_kit::TestAppContext, url: &str, by_user, aside, sized| {
+            cx.update(|app| {
+                view.update(app, |view, cx| {
+                    view.navigate("https://a.invalid/".into(), cx);
+                    let url = url.to_owned();
+                    let wish = PageMessage::Window {
+                        url,
+                        by_user,
+                        aside,
+                        sized,
+                    };
+                    view.on_message(wish, cx);
+                })
+            });
+            cx.run_until_parked();
+            std::mem::take(&mut *asked.borrow_mut())
+        };
+        let b = "https://b.invalid/";
+        assert_eq!(wish(cx, b, true, false, false), [(b.to_owned(), false)]);
+        assert_eq!(wish(cx, b, true, true, false), [(b.to_owned(), true)]);
+        // A script alone, a sign-in popup and addresses that are not the web's stay here.
+        assert_eq!(wish(cx, b, false, true, false), []);
+        assert_eq!(wish(cx, b, true, false, true), []);
+        for url in ["file:///etc/hosts", "data:text/html,x", "about:blank"] {
+            assert_eq!(wish(cx, url, true, false, false), [], "{url}");
+        }
+        cx.update(|app| view.update(app, |view, _| view.for_agent()));
+        assert_eq!(wish(cx, b, true, false, false), []);
     }
 
     #[test]

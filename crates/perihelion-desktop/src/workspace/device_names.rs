@@ -71,14 +71,17 @@ impl Workspace {
     }
 
     /// Takes the field away; with `keep`, its text names the tab.
-    pub(super) fn finish_rename(&mut self, keep: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn finish_rename(
+        &mut self,
+        keep: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(renaming) = self.right.renaming.take() else {
             return;
         };
         let name = renaming.input.read(cx).value().trim().to_owned();
-        if keep
-            && let Some(tabs) = self.right.tabs.get_mut(&renaming.thread)
-        {
+        if keep && let Some(tabs) = self.right.tabs.get_mut(&renaming.thread) {
             // An empty name goes back to the device's.
             if name.is_empty() {
                 tabs.device_names.remove(&renaming.slot);

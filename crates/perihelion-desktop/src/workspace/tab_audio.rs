@@ -7,12 +7,12 @@ use crate::browser_view::BrowserView;
 use crate::menus::Entry;
 
 impl Workspace {
-    fn tab_page(&self, tab: Surface) -> Option<&Entity<BrowserView>> {
+    fn tab_page(&self, tab: Surface) -> Option<Entity<BrowserView>> {
         match tab {
-            Surface::Browser => self.browser.as_ref().map(|(view, _)| view),
+            Surface::Browser(slot) => self.browser_view(slot),
             Surface::AgentBrowser(slot) => {
                 let thread = self.open.as_ref()?.thread.id.clone();
-                self.agent_browsers.view(&(thread, slot))
+                self.agent_browsers.view(&(thread, slot)).cloned()
             }
             _ => None,
         }
@@ -20,20 +20,18 @@ impl Workspace {
 
     /// "Mute tab" or "Unmute tab" for a tab that shows a page.
     pub(super) fn mute_entry(&self, tab: Surface, cx: &App) -> Option<Entry> {
-        if !matches!(tab, Surface::Browser | Surface::AgentBrowser(_)) {
+        if !matches!(tab, Surface::Browser(_) | Surface::AgentBrowser(_)) {
             return None;
         }
         let page = self.tab_page(tab);
-        let muted = page.is_some_and(|page| page.read(cx).muted());
+        let muted = page.as_ref().is_some_and(|page| page.read(cx).muted());
         let entry = Entry::new(if muted { "Unmute tab" } else { "Mute tab" });
-        Some(
-            match page.filter(|page| page.read(cx).can_mute()).cloned() {
-                Some(page) => entry.run(move |_, cx| {
-                    page.update(cx, |page, cx| page.set_muted(!muted, cx));
-                }),
-                None => entry.disabled(true),
-            },
-        )
+        Some(match page.filter(|page| page.read(cx).can_mute()) {
+            Some(page) => entry.run(move |_, cx| {
+                page.update(cx, |page, cx| page.set_muted(!muted, cx));
+            }),
+            None => entry.disabled(true),
+        })
     }
 
     /// The speaker of a tab whose page plays sound, which mutes and unmutes it.
@@ -43,7 +41,7 @@ impl Workspace {
         title: &str,
         cx: &mut Context<Self>,
     ) -> Option<Button> {
-        let page = self.tab_page(tab)?.clone();
+        let page = self.tab_page(tab)?;
         if !page.read(cx).playing_sound() {
             return None;
         }
@@ -81,15 +79,15 @@ mod tests {
         let (owner, window, _ids, _dirs) = window_with_chats(cx, &["One"]);
         cx.update_window(window, |_, window, app| {
             owner.update(app, |view, cx| {
-                view.open_surface(Surface::Browser, window, cx)
+                view.open_surface(Surface::Browser(0), window, cx)
             });
             window.render_frame(app);
             assert!(window.try_find("panel-tab-mute-browser").is_none());
-            let page = owner.read(app).browser.as_ref().unwrap().0.clone();
+            let page = owner.read(app).browser_view(0).unwrap();
             let outline = |app: &mut App| {
                 owner.update(app, |view, cx| {
                     let entity = cx.entity().downgrade();
-                    crate::menus::outline(&view.tab_entries(Surface::Browser, &entity, cx))
+                    crate::menus::outline(&view.tab_entries(Surface::Browser(0), &entity, cx))
                 })
             };
             assert!(outline(app).contains(&"Mute tab (off)".to_owned()));

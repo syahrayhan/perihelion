@@ -1242,7 +1242,7 @@ impl Render for Workspace {
         }
         self.areas.note_focused_row(window, cx);
         self.note_focused_shell(window, cx);
-        let browser = self.surface() == Some(Surface::Browser);
+        let browser = matches!(self.surface(), Some(Surface::Browser(_)));
         let split_frame = self.motion.split.frame(
             (self.page() == Panel::Chat && self.open.is_some() && self.split.is_some())
                 .then_some(()),
@@ -1481,7 +1481,7 @@ impl Render for Workspace {
                 this.surface_key(Surface::Files, window, cx)
             }))
             .on_action(cx.listener(|this, _: &ToggleBrowser, window, cx| {
-                this.surface_key(Surface::Browser, window, cx)
+                this.surface_key(Surface::Browser(0), window, cx)
             }))
             .on_action(cx.listener(|this, _: &OpenRootThreadFind, window, cx| {
                 let page = this.shown_page().is_some() && this.panel != Panel::Settings;

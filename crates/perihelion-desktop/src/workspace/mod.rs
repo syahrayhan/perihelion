@@ -50,7 +50,6 @@ use perihelion_engine::{
 };
 use perihelion_git::{BranchInfo, FileChange, PullRequestInfo};
 
-use crate::browser_view::BrowserView;
 use crate::command_palette::{CommandPaletteView, PaletteContext, PaletteEvent, SearchMode};
 use crate::device_view::{DeviceEvent, DeviceView};
 use crate::file_explorer::{FileExplorerEvent, FileExplorerView};
@@ -513,7 +512,7 @@ pub struct Workspace {
     key_chips: secret_keys::KeyChips,
     visuals: visuals::Visuals,
     /// The browser pane beside the chat, created when first opened.
-    browser: Option<(Entity<BrowserView>, Subscription)>,
+    browsers: user_browsers::UserBrowsers,
     right: right_panel::RightPanel,
     /// Widths of the sidebar, the chat and the right panel.
     columns: Entity<ResizableState>,
@@ -522,7 +521,7 @@ pub struct Workspace {
     terminal_heights: terminal_area::TerminalHeights,
     /// Pages the user chose in the browser pane, per working directory; a
     /// directory without one shows its own app.
-    browser_urls: HashMap<PathBuf, String>,
+    browser_urls: HashMap<(ThreadId, PathBuf), String>,
     /// Dev server addresses the Run tab printed, per working directory.
     browser_run_urls: HashMap<PathBuf, String>,
     /// Directories whose Run was just started: the pane opens once the
@@ -1042,6 +1041,7 @@ mod unsaved_tests;
 mod update_button;
 mod usage_overview;
 mod usage_page;
+mod user_browsers;
 pub(crate) use usage_page::{
     CONTEXT as USAGE_CONTEXT, PastDay, PastMonth, PastQuarter, PastWeek, ShowCost, ShowLimits,
     ShowTokens,
@@ -1380,7 +1380,7 @@ impl Workspace {
             secret_cards: Default::default(),
             key_chips: Default::default(),
             visuals: Default::default(),
-            browser: None,
+            browsers: Default::default(),
             right: right_panel::RightPanel::new(cx),
             columns: sidebar.columns(cx),
             rows: {

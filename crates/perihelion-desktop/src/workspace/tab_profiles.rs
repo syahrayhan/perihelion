@@ -1,7 +1,6 @@
 //! "Open browser in a profile" in the panel's launcher and its "+" menu, as in
 //! T3 Code. The browser itself opens the default profile.
 
-use super::right_panel::Surface;
 use super::*;
 use crate::menus::{self, Entry};
 
@@ -57,15 +56,13 @@ impl Workspace {
     }
 
     fn open_browser_in_profile(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_surface(Surface::Browser, window, cx);
-        if let Some((view, _)) = &self.browser {
-            view.update(cx, |view, cx| view.choose_profile(id, cx));
-        }
+        self.open_new_browser_tab(Some(id), None, window, cx);
     }
 }
 
 #[cfg(all(test, target_os = "macos"))]
 mod tests {
+    use super::super::right_panel::Surface;
     use super::super::shortcuts::tests::window_with_chats;
     use super::*;
     use gpui_kit::{TestAppContext, test::TestWindowExt as _};
@@ -88,18 +85,19 @@ mod tests {
             let row = rows.iter().find(|row| row.label == "Work").unwrap();
             row.run.as_ref().unwrap()(window, app);
             window.render_frame(app);
-            assert_eq!(owner.read(app).surface(), Some(Surface::Browser));
-            let page = owner.read(app).browser.as_ref().unwrap().0.clone();
+            assert_eq!(owner.read(app).surface(), Some(Surface::Browser(0)));
+            let page = owner.read(app).browser_view(0).unwrap();
             assert_eq!(page.read(app).profile(), work);
 
             // A new Browser tab takes the default profile again.
             owner.update(app, |view, cx| {
-                view.close_surface(Surface::Browser, window, cx);
+                view.close_surface(Surface::Browser(0), window, cx);
                 view.toggle_right_panel(window, cx);
             });
             window.render_frame(app);
             window.click("surface-browser", app);
             window.render_frame(app);
+            let page = owner.read(app).browser_view(0).unwrap();
             assert_eq!(page.read(app).profile(), perihelion_engine::DEFAULT_PROFILE);
         })
         .unwrap();

@@ -143,24 +143,29 @@ impl BrowserView {
     fn use_profile(&mut self, id: String, cx: &mut Context<Self>) {
         self.reset_element_pick(cx);
         self.pause_visual_review();
-        #[cfg(target_os = "macos")]
-        self.stop_recording(cx);
+        self.drop_page(cx);
         self.profiles.current = id;
-        #[cfg(target_os = "macos")]
-        {
-            self.page = None;
-            self.panel_guard = None;
-            self.navigation_guard = None;
-            self.requested = None;
-            self.find = None;
-        }
-        self.forget_audio(cx);
         self.page_error = None;
         self.failure = None;
         // An agent that waits for its page goes on waiting for the new one.
         self.loading = self.agent.is_some() && self.url.is_some();
         self.errors.clear();
         cx.notify();
+    }
+
+    /// Ends the web view and what hangs on it; the next render makes a new one.
+    pub(super) fn drop_page(&mut self, cx: &mut Context<Self>) {
+        #[cfg(target_os = "macos")]
+        {
+            self.stop_recording(cx);
+            self.page = None;
+            self.panel_guard = None;
+            self.navigation_guard = None;
+            self.window_guard = None;
+            self.requested = None;
+            self.find = None;
+        }
+        self.forget_audio(cx);
     }
 
     pub(crate) fn choose_profile(&mut self, id: String, cx: &mut Context<Self>) {
@@ -170,15 +175,6 @@ impl BrowserView {
             self.use_profile(id, cx);
         }
         cx.notify();
-    }
-
-    /// Drops the pick, for a tab that is opened anew.
-    pub(crate) fn use_default_profile(&mut self, settings: &AppSettings, cx: &mut Context<Self>) {
-        self.profiles.chosen = None;
-        let default = settings.browser_default_profile_id().to_owned();
-        if default != self.profiles.current() {
-            self.use_profile(default, cx);
-        }
     }
 
     /// Named once it is not Default, as T3 Code badges a tab outside the default profile.
