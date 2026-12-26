@@ -624,6 +624,35 @@ mod tests {
                 this.run_workflow_here("a workflow".into(), window, cx);
                 assert_eq!(composer.read(cx).value(), "/plan go");
                 assert!(this.open.as_ref().unwrap().items.is_empty());
+                // Comparing and remembering take the words along too.
+                for typed in ["/compare build it", "/remember the token is set"] {
+                    composer.update(cx, |state, cx| state.set_value(typed, window, cx));
+                    this.submit(window, cx);
+                    assert_eq!(this.notice.take(), waits, "{typed}");
+                    assert_eq!(composer.read(cx).value(), typed);
+                }
+                let item = |kind, text: String| Item {
+                    id: ItemId::generate(),
+                    thread_id: ids[0].clone(),
+                    run_id: None,
+                    run_ordinal: 1,
+                    session_id: None,
+                    kind,
+                    text,
+                    detail: None,
+                    status: ItemStatus::Completed,
+                    run_status: None,
+                    created_at: 0,
+                };
+                let asked = item(ItemKind::UserMessage, format!("{PLAN_PREFIX}plan it"));
+                let plan = item(ItemKind::ProposedPlan, "1. Do it".into());
+                this.open.as_mut().unwrap().items = vec![asked, plan];
+                composer.update(cx, |state, cx| state.set_value("with notes", window, cx));
+                this.compare_plan(window, cx);
+                assert_eq!(this.notice.take(), waits);
+                assert_eq!(composer.read(cx).value(), "with notes");
+                assert!(!this.compare_bar_open);
+                this.open.as_mut().unwrap().items.clear();
 
                 // A second key of the same name, or one the message already names.
                 assert!(this.paste_secret_keys(&key(), window, cx));

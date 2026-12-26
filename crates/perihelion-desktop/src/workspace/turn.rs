@@ -2320,7 +2320,9 @@ impl Workspace {
         // Whatever takes words out of the composer waits for the keys.
         let carries = match command {
             SlashCommand::Goal => !matches!(args.trim(), "" | "clear" | "pause"),
-            SlashCommand::Btw => !args.trim().is_empty(),
+            SlashCommand::Btw | SlashCommand::Compare | SlashCommand::Remember => {
+                !args.trim().is_empty()
+            }
             _ => sends,
         };
         if carries && self.held_by_keys(cx) {
