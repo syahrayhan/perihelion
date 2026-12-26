@@ -1352,6 +1352,7 @@ fn scheme_from(colors: &ThemeColors, dark: bool) -> Scheme {
 
 /// The further roles `colors` chose. A copy of a hand-written theme holds
 /// values nobody picked ([`preset_colors`] fills every role), which don't count.
+/// Only a theme on the same canvas can be what it was copied from.
 fn chosen_roles(colors: &ThemeColors, dark: bool, canvas: u32) -> Roles {
     use ThemePreset as P;
     let written = [
@@ -1364,7 +1365,11 @@ fn chosen_roles(colors: &ThemeColors, dark: bool, canvas: u32) -> Roles {
         P::GruvboxDark,
         P::SolarizedLight,
     ];
-    let filled: Vec<ThemeColors> = written.map(|p| preset_colors(p, dark)).into();
+    let filled: Vec<ThemeColors> = written
+        .map(|p| preset_colors(p, dark))
+        .into_iter()
+        .filter(|copy| copy.get("canvas") == colors.get("canvas"))
+        .collect();
     let chosen = |role: &str| {
         let value = colors.get(role)?;
         let copied = filled.iter().any(|copy| copy.get(role) == Some(value));
@@ -2149,6 +2154,11 @@ mod tests {
         assert_eq!(painted.error_surface, Some(solid(0x405060)));
         assert_eq!(painted.update_foreground, None);
         assert_eq!(painted.warning_surface, as_copied.warning_surface);
+        // A value another built-in theme holds is still one somebody chose.
+        let mut colors = preset_colors(ThemePreset::OneDark, true);
+        colors.insert("toolbar".into(), "#000000".into());
+        let painted = palette_of(&scheme_from(&colors, true));
+        assert_eq!(painted.toolbar, Some(solid(0x000000)));
     }
 
     #[test]
