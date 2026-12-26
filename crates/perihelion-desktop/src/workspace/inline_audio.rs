@@ -10,7 +10,7 @@ use gpui_kit::base::Disableable as _;
 use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex};
 use gpui_kit::{
-    AnyElement, App, Context, Entity, Global, IntoElement as _, ParentElement as _, SharedString,
+    AnyElement, App, Context, Entity, IntoElement as _, ParentElement as _, SharedString,
     Styled as _, Task, Window, base::Root, div,
 };
 use perihelion_core::ThreadId;
@@ -54,13 +54,12 @@ struct Playing {
     _tick: Task<()>,
 }
 
+/// The window's, so that its sound ends with it.
 #[derive(Default)]
-struct Player {
+pub(super) struct Player {
     playing: Option<Playing>,
     turns: u64,
 }
-
-impl Global for Player {}
 
 /// The bytes of `path`, when it is a file within `folder`, links and all.
 fn read_within(folder: &Path, path: &Path) -> Result<Vec<u8>, String> {
@@ -109,9 +108,9 @@ pub(super) fn render(
     let path = workspace
         .as_ref()
         .and_then(|workspace| Some(workspace.read(cx).file_of_link(&file.url)?.0));
-    let current = cx
-        .try_global::<Player>()
-        .and_then(|player| player.playing.as_ref())
+    let current = workspace
+        .as_ref()
+        .and_then(|workspace| workspace.read(cx).sound.playing.as_ref())
         .filter(|playing| Some(&playing.path) == path.as_ref());
     let playing = current.is_some_and(|current| !current.paused);
     let time = current.and_then(|current| {
@@ -158,7 +157,7 @@ impl Workspace {
     fn toggle_sound(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         let Some(open) = &self.open else { return };
         let (folder, chat) = (open.workdir.clone(), open.thread.id.clone());
-        let player = cx.default_global::<Player>();
+        let player = &mut self.sound;
         if let Some(current) = &mut player.playing
             && current.path == path
         {
@@ -193,7 +192,7 @@ impl Workspace {
                 }
             }
         });
-        cx.default_global::<Player>().playing = Some(Playing {
+        self.sound.playing = Some(Playing {
             path,
             chat,
             sound: None,
@@ -212,8 +211,7 @@ impl Workspace {
     ) -> bool {
         let sound = bytes.and_then(|bytes| voice::devices(cx).play(&bytes));
         cx.notify();
-        let player = cx.default_global::<Player>();
-        let Some(current) = player.playing.as_mut().filter(|now| now.turn == turn) else {
+        let Some(current) = self.sound.playing.as_mut().filter(|now| now.turn == turn) else {
             return false;
         };
         match sound {
@@ -231,15 +229,14 @@ impl Workspace {
     /// Redraws the time, until the sound ends or its chat is left.
     fn follow_sound(&mut self, turn: u64, cx: &mut Context<Self>) -> bool {
         let chat = self.open.as_ref().map(|open| open.thread.id.clone());
-        let player = cx.default_global::<Player>();
-        let Some(current) = player.playing.as_ref().filter(|now| now.turn == turn) else {
+        let Some(current) = self.sound.playing.as_ref().filter(|now| now.turn == turn) else {
             return false;
         };
         let over = chat.as_ref() != Some(&current.chat)
             || (current.sound.as_ref()).is_none_or(|sound| sound.word().is_none());
         cx.notify();
         if over {
-            cx.default_global::<Player>().playing = None;
+            self.sound.playing = None;
         }
         !over
     }
@@ -352,5 +349,27 @@ mod tests {
         .unwrap();
         cx.run_until_parked();
         assert_eq!(fake.0.lock().unwrap().played, [b"sound".to_vec()]);
+    }
+
+    #[gpui_kit::test]
+    fn a_sound_ends_with_its_window(cx: &mut gpui_kit::TestAppContext) {
+        let (owner, window, _ids, _dirs) = window_with_chats(cx, &["One"]);
+        let fake = voice::fake::Fake::default();
+        cx.update(|app| voice::install(Arc::new(fake.clone()), app));
+        let folder = cx.read(|app| owner.read(app).open.as_ref().unwrap().workdir.clone());
+        std::fs::write(folder.join("take.wav"), "sound").unwrap();
+        cx.update_window(window, |_, _, app| {
+            owner.update(app, |this, cx| {
+                this.toggle_sound(folder.join("take.wav"), cx)
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(fake.0.lock().unwrap().speaking, 1);
+        drop(owner);
+        cx.update_window(window, |_, window, _| window.remove_window())
+            .unwrap();
+        cx.run_until_parked();
+        assert_eq!(fake.0.lock().unwrap().speaking, 0);
     }
 }
