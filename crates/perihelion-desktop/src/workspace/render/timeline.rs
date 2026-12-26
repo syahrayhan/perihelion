@@ -386,7 +386,7 @@ impl Workspace {
                 )
             })
             .when(!text.is_empty(), |this| {
-                let callouts = perihelion_engine::reply_markdown(&text);
+                let callouts = reply_text::markdown(&text, cx);
                 // Large replacements parse after the first layout. Keep
                 // their placeholder height provisional so a cold message
                 // can't make the outer list move the reading anchor.
@@ -422,7 +422,7 @@ impl Workspace {
                             ))
                             .accessibility_label("Copy reply")
                             .tooltip("Copy the original reply as Markdown")
-                            .value(perihelion_engine::codex_marks(&text).into_owned()),
+                            .value(reply_text::words(&text, cx).into_owned()),
                         )
                         .children(self.read_aloud_button(item, cx))
                         .children(self.reply_action(item, cx))

@@ -8,6 +8,10 @@ use crate::callouts::{closes_fence, opens_fence};
 
 const FOLLOW_UP: &str = ":codex-followup[";
 const TEMPLATE: &str = "::artifact-template{";
+/// How far the end of a follow-up's label, and of its attributes, is looked
+/// for: an unclosed mark must not cost a scan of the whole reply.
+const MOST_LABEL: usize = 500;
+const MOST_ATTRIBUTES: usize = 8 * 1024;
 const TEMPLATE_KINDS: [(&str, &str); 10] = [
     ("document", "Document template"),
     ("presentation", "Presentation template"),
@@ -119,39 +123,73 @@ fn follow_ups(line: &str, out: &mut String) {
         ticks += before.matches('`').count();
         out.push_str(before);
         rest = &rest[at..];
-        let read = (ticks % 2 == 0 && !before.ends_with(['\\', ':']))
-            .then(|| follow_up(&rest[FOLLOW_UP.len()..]))
-            .flatten();
+        let read = if ticks % 2 == 0 && !before.ends_with(['\\', ':']) {
+            follow_up(&rest[FOLLOW_UP.len()..])
+        } else {
+            Read::Not
+        };
         match read {
-            Some((label, after)) => {
+            Read::Words(label, after) => {
                 out.push_str(label);
                 rest = after;
             }
-            None => {
+            // A whole mark that says nothing: kept, and not looked into.
+            Read::Kept(after) => {
+                let mark = &rest[..rest.len() - after.len()];
+                ticks += mark.matches('`').count();
+                out.push_str(mark);
+                rest = after;
+            }
+            Read::Not => {
                 out.push(':');
                 rest = &rest[1..];
             }
+            Read::Unclosed => break,
         }
     }
     out.push_str(rest);
 }
 
-/// The label and what follows the mark, when it has a label and a prompt.
-fn follow_up(text: &str) -> Option<(&str, &str)> {
+enum Read<'a> {
+    /// The label, and what follows the mark.
+    Words(&'a str, &'a str),
+    /// A mark without a label or a prompt, and what follows it.
+    Kept(&'a str),
+    Not,
+    /// Its label or attributes have no end within reach.
+    Unclosed,
+}
+
+/// The mark `text` is inside of, from its label on.
+fn follow_up(text: &str) -> Read<'_> {
     let mut depth = 0;
-    let end = text.find(|c| {
-        match c {
-            '[' => depth += 1,
-            ']' if depth == 0 => return true,
-            ']' => depth -= 1,
+    let reach = &text.as_bytes()[..text.len().min(MOST_LABEL + 1)];
+    let end = reach.iter().position(|byte| {
+        match byte {
+            b'[' => depth += 1,
+            b']' if depth == 0 => return true,
+            b']' => depth -= 1,
             _ => {}
         }
         false
-    })?;
+    });
+    let Some(end) = end else {
+        return Read::Unclosed;
+    };
     let label = &text[..end];
-    let (found, rest) = attributes(text[end + 1..].strip_prefix('{')?)?;
-    value_of(&found, "prompt")?;
-    (!label.trim().is_empty()).then_some((label, rest))
+    let Some(body) = text[end + 1..].strip_prefix('{') else {
+        return Read::Not;
+    };
+    let reach = &body[..body.floor_char_boundary(MOST_ATTRIBUTES)];
+    let Some((found, rest)) = attributes(reach) else {
+        return Read::Unclosed;
+    };
+    let after = &body[reach.len() - rest.len()..];
+    if value_of(&found, "prompt").is_some() && !label.trim().is_empty() {
+        Read::Words(label, after)
+    } else {
+        Read::Kept(after)
+    }
 }
 
 #[cfg(test)]
@@ -180,5 +218,25 @@ mod tests {
         ] {
             assert!(matches!(codex_marks(kept), Cow::Borrowed(_)), "{kept}");
         }
+    }
+
+    #[test]
+    fn a_hostile_reply_is_rewritten_in_no_time() {
+        let many = (1 << 20) / FOLLOW_UP.len();
+        let started = std::time::Instant::now();
+        for hostile in [
+            FOLLOW_UP.repeat(many),
+            FOLLOW_UP.repeat(many) + &"]".repeat(many),
+            ":codex-followup[[]".repeat(many),
+            ":codex-followup[a]{x=\"".repeat(many),
+            ":codex-followup[a]{x=\"\\\"".repeat(many),
+        ] {
+            assert_eq!(codex_marks(&hostile), hostile.as_str());
+        }
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(20),
+            "{:?}",
+            started.elapsed()
+        );
     }
 }

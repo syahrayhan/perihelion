@@ -979,6 +979,7 @@ mod read_state;
 mod references;
 mod render;
 mod reply;
+mod reply_text;
 mod repos;
 mod resume;
 mod review;
