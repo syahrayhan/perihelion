@@ -53,6 +53,7 @@ impl Workspace {
                     BrowserEvent::SendToChat(text) => this.append_to_composer(text, window, cx),
                     // Only an agent's tab changes hands.
                     BrowserEvent::ControlChanged => {}
+                    BrowserEvent::AudioChanged => {}
                     BrowserEvent::Refused(reason) => this.notice = Some(reason.clone().into()),
                     #[cfg(target_os = "macos")]
                     BrowserEvent::Failed(message) => this.notice = Some((*message).into()),

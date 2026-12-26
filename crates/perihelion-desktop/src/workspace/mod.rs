@@ -1000,6 +1000,7 @@ mod storage_cleanup;
 mod subagent_view;
 mod subagents_panel;
 mod suggestions;
+mod tab_audio;
 mod tab_selection;
 mod table_copy;
 mod terminal_context;

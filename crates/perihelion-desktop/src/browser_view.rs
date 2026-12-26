@@ -15,6 +15,7 @@
 mod agent_native;
 #[cfg(any(target_os = "macos", test))]
 mod annotate;
+mod audio;
 mod automation;
 pub(crate) use automation::Picture;
 #[cfg(target_os = "macos")]
@@ -145,6 +146,8 @@ pub enum BrowserEvent {
     Home,
     /// The user took or released an agent's tab.
     ControlChanged,
+    /// The page started or stopped playing sound, or was muted or unmuted.
+    AudioChanged,
 }
 
 /// What the pane is doing with its address.
@@ -281,6 +284,7 @@ pub struct BrowserView {
     /// The device list is open.
     picking_device: bool,
     profiles: profile::Profiles,
+    audio: audio::Audio,
     _wait: Task<()>,
     _listen: Task<()>,
     _subscriptions: Vec<Subscription>,
@@ -364,6 +368,7 @@ impl BrowserView {
             size_fields: size_fields::SizeFields::new(window, cx, Self::set_viewport),
             picking_device: false,
             profiles: Default::default(),
+            audio: Default::default(),
             _wait: Task::ready(()),
             _listen: listen,
             _subscriptions: vec![subscription],
@@ -679,6 +684,7 @@ impl BrowserView {
                 self.requested = None;
                 self.applied_appearance = None;
                 self.applied_zoom = None;
+                self.watch_audio(cx);
             }
             Err(error) => {
                 log::warn!("creating the browser pane's web view: {error}");

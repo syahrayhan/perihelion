@@ -113,9 +113,9 @@ mod tests {
 
             owner.update(app, |view, cx| {
                 let entity = cx.entity().downgrade();
-                let rows = view.tab_entries(Subagents, &entity);
+                let rows = view.tab_entries(Subagents, &entity, cx);
                 assert_eq!(crate::menus::outline(&rows)[0], "Close selected tabs");
-                let rows = view.tab_entries(Files, &entity);
+                let rows = view.tab_entries(Files, &entity, cx);
                 assert_eq!(crate::menus::outline(&rows)[0], "Close");
                 view.close_tab(window, cx);
             });

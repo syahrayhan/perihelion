@@ -1156,6 +1156,8 @@ impl Workspace {
             surface: tab,
             title: title.clone(),
         };
+        let speaker = self.tab_speaker(tab, &title, cx);
+        let theme = cx.theme();
         h_flex()
             .id(SharedString::from(format!("panel-tab-{}", tab.id())))
             .test_support()
@@ -1229,6 +1231,7 @@ impl Workspace {
                             ),
                     ),
             )
+            .children(speaker)
             .child(
                 div()
                     .min_w_0()
@@ -1549,7 +1552,12 @@ impl Workspace {
     }
 
     /// The rows of a tab's menu, as T3 Code orders them.
-    pub(super) fn tab_entries(&self, tab: Surface, owner: &WeakEntity<Self>) -> Vec<Entry> {
+    pub(super) fn tab_entries(
+        &self,
+        tab: Surface,
+        owner: &WeakEntity<Self>,
+        cx: &App,
+    ) -> Vec<Entry> {
         let Some(tabs) = self.shown_tabs() else {
             return Vec::new();
         };
@@ -1587,6 +1595,7 @@ impl Workspace {
             let path = root.unwrap_or_default().join(&file.path);
             rows.push(Entry::copy("Copy path", path.display().to_string()));
         }
+        rows.extend(self.mute_entry(tab, cx));
         let selected = self.selected_tabs();
         let first = if selected.contains(&tab) {
             let selected = Rc::new(selected);
@@ -1617,7 +1626,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let rows = self.tab_entries(tab, &cx.entity().downgrade());
+        let rows = self.tab_entries(tab, &cx.entity().downgrade(), cx);
         if rows.is_empty() {
             return;
         }
@@ -2136,7 +2145,7 @@ mod tests {
             let entity = owner.downgrade();
             let view = owner.read(app);
             let tab = view.surface().unwrap();
-            let rows = view.tab_entries(tab, &entity);
+            let rows = view.tab_entries(tab, &entity, app);
             let file = view.open.as_ref().unwrap().workdir.join("a.txt");
             assert_eq!(
                 crate::menus::outline(&rows),
