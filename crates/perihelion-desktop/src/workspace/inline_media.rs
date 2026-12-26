@@ -1,6 +1,6 @@
 //! Opt-in, native Mermaid blocks in assistant Markdown. Only the fenced source
 //! is read; neither diagrams nor image syntax grant file or URL access.
-use super::{callout, code_block, fence_preview, table_copy};
+use super::{callout, code_block, fence_preview, inline_audio, table_copy};
 use crate::{math, mermaid, theme};
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::ActiveTheme as _;
@@ -28,7 +28,7 @@ pub(super) fn reply_style(view: TextView, cx: &App) -> TextView {
     static EXTENSIONS: OnceLock<MarkdownExtensions> = OnceLock::new();
     let extensions = EXTENSIONS.get_or_init(|| {
         fence_preview::extend(callout::extend(math::extend(MarkdownExtensions::default())))
-            .parser_revision(5)
+            .parser_revision(6)
             .plugin(InertImage)
             .block_parser(parse_diagram)
             .block_renderer(DIAGRAM, |node, _, cx| {
@@ -150,6 +150,23 @@ impl MarkdownPlugin for InertImage {
     }
 
     fn parse(&self, node: &Node, cx: &MarkdownParseContext<'_>) -> Option<MarkdownNode> {
+        if let Node::Image(image) = node
+            && inline_audio::is_sound(&image.url)
+        {
+            let file = inline_audio::SoundFile {
+                url: image.url.clone(),
+            };
+            let name = match image.alt.trim() {
+                "" => image.url.rsplit('/').next().unwrap_or(&image.url),
+                alt => alt,
+            };
+            let name: String = name.chars().filter(|c| !c.is_control()).take(100).collect();
+            let mut result = MarkdownNode::new(self.name(), file).text(name);
+            if let Some(source) = cx.node_source(node) {
+                result = result.markdown(source);
+            }
+            return Some(result);
+        }
         let alt = image_alt(node)?.trim();
         let label: String = alt
             .chars()
@@ -176,13 +193,17 @@ impl MarkdownPlugin for InertImage {
         Some(result)
     }
 
-    fn render(&self, node: &MarkdownNode, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(&self, node: &MarkdownNode, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        if let Some(file) = node.data::<inline_audio::SoundFile>() {
+            return inline_audio::render(file, node.as_text(), window, cx);
+        }
         div()
             .text_xs()
             .px_1()
             .rounded_sm()
             .text_color(theme::palette(cx).text_secondary)
             .child(node.as_text().to_owned())
+            .into_any_element()
     }
 }
 

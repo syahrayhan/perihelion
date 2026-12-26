@@ -1,0 +1,356 @@
+//! A sound file of the chat's folder that a reply shows, `![name](take.mp3)`,
+//! played where it stands. Nothing is read or played before the reader asks.
+
+use std::io::Read as _;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use gpui_kit::assets::IconName;
+use gpui_kit::base::Disableable as _;
+use gpui_kit::component::button::ButtonVariants as _;
+use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex};
+use gpui_kit::{
+    AnyElement, App, Context, Entity, Global, IntoElement as _, ParentElement as _, SharedString,
+    Styled as _, Task, Window, base::Root, div,
+};
+use perihelion_core::ThreadId;
+
+use super::Workspace;
+use crate::motion::Button;
+use crate::theme;
+use crate::voice::{self, Sound};
+
+/// The most a sound file may hold; it is played from memory.
+const MOST_BYTES: u64 = 64 * 1024 * 1024;
+
+/// A sound a reply shows, as its image syntax writes it.
+pub(super) struct SoundFile {
+    pub url: String,
+}
+
+/// Whether `url` names a local file of a format the player reads.
+pub(super) fn is_sound(url: &str) -> bool {
+    perihelion_engine::parse_file_link(url).is_some_and(|link| {
+        Path::new(&link.path)
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .is_some_and(|extension| {
+                ["wav", "mp3", "m4a", "aac", "aif", "aiff", "caf", "flac"]
+                    .iter()
+                    .any(|known| extension.eq_ignore_ascii_case(known))
+            })
+    })
+}
+
+/// The one sound of the app's replies that is loading, playing or paused.
+struct Playing {
+    path: PathBuf,
+    chat: ThreadId,
+    /// Nothing while the file is read.
+    sound: Option<Box<dyn Sound>>,
+    paused: bool,
+    /// Which request this is, so an older one's answer is dropped.
+    turn: u64,
+    _tick: Task<()>,
+}
+
+#[derive(Default)]
+struct Player {
+    playing: Option<Playing>,
+    turns: u64,
+}
+
+impl Global for Player {}
+
+/// The bytes of `path`, when it is a file within `folder`, links and all.
+fn read_within(folder: &Path, path: &Path) -> Result<Vec<u8>, String> {
+    let folder = folder.canonicalize().map_err(|error| error.to_string())?;
+    let path = path.canonicalize().map_err(|error| error.to_string())?;
+    if !path.starts_with(&folder) {
+        return Err("it is outside the chat's folder".into());
+    }
+    // Asked before opening: opening a pipe waits for someone to write to it.
+    if !path
+        .metadata()
+        .map_err(|error| error.to_string())?
+        .is_file()
+    {
+        return Err("it is not a file".into());
+    }
+    let file = std::fs::File::open(&path).map_err(|error| error.to_string())?;
+    let mut bytes = Vec::new();
+    file.take(MOST_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| error.to_string())?;
+    if bytes.len() as u64 > MOST_BYTES {
+        return Err("it is too large".into());
+    }
+    Ok(bytes)
+}
+
+fn clock(seconds: f64) -> String {
+    let seconds = seconds.max(0.) as u64;
+    format!("{}:{:02}", seconds / 60, seconds % 60)
+}
+
+fn workspace(window: &mut Window, cx: &App) -> Option<Entity<Workspace>> {
+    let root = window.root::<Root>().flatten()?;
+    root.read(cx).view().clone().downcast::<Workspace>().ok()
+}
+
+/// The play button, the file's name and how far it is.
+pub(super) fn render(
+    file: &SoundFile,
+    name: &str,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let workspace = workspace(window, cx);
+    let path = workspace
+        .as_ref()
+        .and_then(|workspace| Some(workspace.read(cx).file_of_link(&file.url)?.0));
+    let current = cx
+        .try_global::<Player>()
+        .and_then(|player| player.playing.as_ref())
+        .filter(|playing| Some(&playing.path) == path.as_ref());
+    let playing = current.is_some_and(|current| !current.paused);
+    let time = current.and_then(|current| {
+        let sound = current.sound.as_ref()?;
+        Some(format!(
+            "{} / {}",
+            clock(sound.seconds()),
+            clock(sound.duration())
+        ))
+    });
+    let (icon, label) = if playing {
+        (IconName::Pause, "Pause")
+    } else {
+        (IconName::Play, "Play")
+    };
+    let id = SharedString::from(format!("reply-sound-{}", file.url));
+    let button = Button::new(id)
+        .ghost()
+        .xsmall()
+        .icon(icon)
+        .accessibility_label(format!("{label} {name}"))
+        .tooltip(label)
+        .disabled(path.is_none());
+    let button = match (workspace, path) {
+        (Some(workspace), Some(path)) => button.on_click(move |_, _, cx| {
+            workspace.update(cx, |this, cx| this.toggle_sound(path.clone(), cx));
+        }),
+        _ => button,
+    };
+    h_flex()
+        .gap_1p5()
+        .px_1()
+        .rounded(cx.theme().radius)
+        .bg(theme::palette(cx).inset)
+        .text_xs()
+        .child(button)
+        .child(div().max_w_64().truncate().child(name.to_owned()))
+        .children(time.map(|time| div().text_color(cx.theme().muted_foreground).child(time)))
+        .into_any_element()
+}
+
+impl Workspace {
+    /// Plays `path`, or holds it when it plays already. Only one plays at once.
+    fn toggle_sound(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        let Some(open) = &self.open else { return };
+        let (folder, chat) = (open.workdir.clone(), open.thread.id.clone());
+        let player = cx.default_global::<Player>();
+        if let Some(current) = &mut player.playing
+            && current.path == path
+        {
+            if let Some(sound) = &current.sound {
+                current.paused = !current.paused;
+                sound.set_paused(current.paused);
+                cx.notify();
+            }
+            return;
+        }
+        player.turns += 1;
+        let turn = player.turns;
+        // Stops whatever played.
+        player.playing = None;
+        let read = path.clone();
+        let bytes = cx
+            .background_executor()
+            .spawn(async move { read_within(&folder, &read) });
+        let tick = cx.spawn(async move |this, cx| {
+            let bytes = bytes.await;
+            let started = this.update(cx, |this, cx| this.start_sound(turn, bytes, cx));
+            if !started.unwrap_or(false) {
+                return;
+            }
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(250))
+                    .await;
+                let going = this.update(cx, |this, cx| this.follow_sound(turn, cx));
+                if !going.unwrap_or(false) {
+                    return;
+                }
+            }
+        });
+        cx.default_global::<Player>().playing = Some(Playing {
+            path,
+            chat,
+            sound: None,
+            paused: false,
+            turn,
+            _tick: tick,
+        });
+        cx.notify();
+    }
+
+    fn start_sound(
+        &mut self,
+        turn: u64,
+        bytes: Result<Vec<u8>, String>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let sound = bytes.and_then(|bytes| voice::devices(cx).play(&bytes));
+        cx.notify();
+        let player = cx.default_global::<Player>();
+        let Some(current) = player.playing.as_mut().filter(|now| now.turn == turn) else {
+            return false;
+        };
+        match sound {
+            Ok(sound) => {
+                current.sound = Some(sound);
+                true
+            }
+            Err(error) => {
+                self.error_line(format!("Can't play the sound: {error}"));
+                false
+            }
+        }
+    }
+
+    /// Redraws the time, until the sound ends or its chat is left.
+    fn follow_sound(&mut self, turn: u64, cx: &mut Context<Self>) -> bool {
+        let chat = self.open.as_ref().map(|open| open.thread.id.clone());
+        let player = cx.default_global::<Player>();
+        let Some(current) = player.playing.as_ref().filter(|now| now.turn == turn) else {
+            return false;
+        };
+        let over = chat.as_ref() != Some(&current.chat)
+            || (current.sound.as_ref()).is_none_or(|sound| sound.word().is_none());
+        cx.notify();
+        if over {
+            cx.default_global::<Player>().playing = None;
+        }
+        !over
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::workspace::shortcuts::tests::window_with_chats;
+    use gpui_kit::AppContext as _;
+    use std::sync::Arc;
+
+    #[test]
+    fn only_local_files_of_a_sound_format_get_a_player() {
+        assert!(is_sound("take.mp3") && is_sound("./out/a%20b.WAV"));
+        assert!(!is_sound("https://example.com/take.mp3"));
+        assert!(!is_sound("//server/take.mp3"));
+        assert!(!is_sound("take.ogg") && !is_sound("picture.png"));
+        assert_eq!(clock(72.9), "1:12");
+    }
+
+    #[test]
+    fn a_link_out_of_the_folder_is_not_read() {
+        let folder = tempfile::tempdir().unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        std::fs::write(folder.path().join("in.wav"), "in").unwrap();
+        std::fs::write(elsewhere.path().join("out.wav"), "out").unwrap();
+        assert_eq!(
+            read_within(folder.path(), &folder.path().join("in.wav")).unwrap(),
+            b"in"
+        );
+        assert!(read_within(folder.path(), &elsewhere.path().join("out.wav")).is_err());
+        #[cfg(unix)]
+        {
+            let link = folder.path().join("link.wav");
+            std::os::unix::fs::symlink(elsewhere.path().join("out.wav"), &link).unwrap();
+            assert!(read_within(folder.path(), &link).is_err());
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_sound_plays_when_asked_and_holds_on_the_second_ask(cx: &mut gpui_kit::TestAppContext) {
+        let (owner, window, _ids, _dirs) = window_with_chats(cx, &["One"]);
+        let fake = voice::fake::Fake::default();
+        cx.update(|app| voice::install(Arc::new(fake.clone()), app));
+        let folder = cx.read(|app| owner.read(app).open.as_ref().unwrap().workdir.clone());
+        std::fs::write(folder.join("take.wav"), "sound").unwrap();
+        let path = folder.join("take.wav");
+        cx.update_window(window, |_, _, app| {
+            owner.update(app, |this, cx| this.toggle_sound(path.clone(), cx));
+        })
+        .unwrap();
+        assert!(fake.0.lock().unwrap().played.is_empty(), "read first");
+        cx.run_until_parked();
+        assert_eq!(fake.0.lock().unwrap().played, [b"sound".to_vec()]);
+        cx.update_window(window, |_, _, app| {
+            owner.update(app, |this, cx| this.toggle_sound(path.clone(), cx));
+        })
+        .unwrap();
+        assert!(fake.0.lock().unwrap().paused);
+        assert_eq!(fake.0.lock().unwrap().played.len(), 1);
+        fake.0.lock().unwrap().ended = true;
+        cx.executor().advance_clock(Duration::from_millis(300));
+        cx.run_until_parked();
+        assert_eq!(fake.0.lock().unwrap().speaking, 0, "let go");
+    }
+
+    #[gpui_kit::test]
+    fn the_button_in_a_reply_plays_its_file(cx: &mut gpui_kit::TestAppContext) {
+        use crate::workspace::{Item, ItemKind, ItemStatus, upsert};
+        use gpui_kit::test::TestWindowExt as _;
+        let (owner, window, ids, _dirs) = window_with_chats(cx, &["One"]);
+        let fake = voice::fake::Fake::default();
+        cx.update(|app| voice::install(Arc::new(fake.clone()), app));
+        let folder = cx.read(|app| owner.read(app).open.as_ref().unwrap().workdir.clone());
+        std::fs::write(folder.join("take.wav"), "sound").unwrap();
+        cx.update_window(window, |_, _, app| {
+            owner.update(app, |this, cx| {
+                let open = this.open.as_mut().unwrap();
+                let changed = upsert(
+                    &mut open.items,
+                    Item {
+                        id: perihelion_core::ItemId::generate(),
+                        thread_id: ids[0].clone(),
+                        run_id: None,
+                        run_ordinal: 0,
+                        session_id: None,
+                        kind: ItemKind::AssistantMessage,
+                        text: "Listen:\n\n![The take](take.wav)".into(),
+                        detail: None,
+                        status: ItemStatus::Completed,
+                        run_status: None,
+                        created_at: 1,
+                    },
+                );
+                open.transcript.changed(changed);
+                cx.notify();
+            });
+        })
+        .unwrap();
+        for _ in 0..2 {
+            cx.run_until_parked();
+            cx.update_window(window, |_, window, app| window.render_frame(app))
+                .unwrap();
+        }
+        assert!(fake.0.lock().unwrap().played.is_empty(), "never by itself");
+        cx.update_window(window, |_, window, app| {
+            window.click("reply-sound-take.wav", app);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(fake.0.lock().unwrap().played, [b"sound".to_vec()]);
+    }
+}
