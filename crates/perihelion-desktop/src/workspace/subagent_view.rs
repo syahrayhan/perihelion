@@ -29,6 +29,17 @@ impl OpenThread {
         for branch in &mut self.branches {
             branch.is_current = !branch.is_remote && branch.name == name;
         }
+        // One that was made just now.
+        if !self.branches.iter().any(|branch| branch.is_current) {
+            self.branches.push(BranchInfo {
+                name: name.to_owned(),
+                is_current: true,
+                is_remote: false,
+                upstream: None,
+                ahead: 0,
+                behind: 0,
+            });
+        }
     }
 
     /// The branch of [`Self::worktree`], or of the chat itself. A chat in the

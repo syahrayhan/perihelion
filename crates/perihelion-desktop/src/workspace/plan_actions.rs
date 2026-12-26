@@ -139,10 +139,15 @@ impl Workspace {
         });
         // Why the last try failed: the dialog stays with what was typed.
         let failed = Rc::new(RefCell::new(None::<String>));
+        let shown = Rc::new(Cell::new(None));
+        let writing = Rc::new(Cell::new(false));
         let save = Rc::new({
             let (owner, input) = (cx.entity().downgrade(), input.clone());
-            let (workdir, failed) = (workdir.clone(), failed.clone());
+            let (workdir, failed, shown) = (workdir.clone(), failed.clone(), shown.clone());
             move |window: &mut Window, cx: &mut App| {
+                if writing.get() {
+                    return;
+                }
                 let path = input.read(cx).value().trim().to_owned();
                 if path.is_empty() {
                     failed.replace(Some("Enter a workspace path.".into()));
@@ -152,13 +157,19 @@ impl Workspace {
                 let saved = cx.background_spawn(async move {
                     crate::file_explorer::write_in_root(&workdir, &path, &plan)
                 });
+                writing.set(true);
                 let (owner, failed) = (owner.clone(), failed.clone());
+                let (shown, writing) = (shown.clone(), writing.clone());
                 window
                     .spawn(cx, async move |cx| {
                         let saved = saved.await;
+                        writing.set(false);
                         let _ = cx.update(|window, cx| match saved {
                             Ok(path) => {
-                                window.close_dialog(cx);
+                                // Another dialog may be on top by now.
+                                if let Some(id) = shown.get() {
+                                    window.close_dialog_by_id(id, cx);
+                                }
                                 let _ = owner.update(cx, |this, cx| {
                                     this.notice =
                                         Some(format!("Plan saved to workspace: {path}").into());
@@ -184,7 +195,7 @@ impl Workspace {
         })
         .detach();
         let description = format!("Enter a path relative to {}.", workdir.display());
-        crate::dialogs::form(window, cx, move |form, _, cx| {
+        let id = crate::dialogs::form(window, cx, move |form, _, cx| {
             let save = save.clone();
             let mut form = form
                 .title("Save plan to workspace")
@@ -218,6 +229,7 @@ impl Workspace {
                     ),
             )
         });
+        shown.set(Some(id));
     }
 
     /// The row of the agent's plan in the transcript: its steps, what to do with

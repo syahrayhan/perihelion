@@ -165,6 +165,11 @@ mod tests {
                 });
                 // The card names what is checked out, not what the chat last ran on.
                 assert_eq!(open.branch(), Some("main"));
+                // One made just now is not in the list yet.
+                open.mark_current("fresh");
+                assert_eq!(open.branch(), Some("fresh"));
+                open.mark_current("main");
+                assert_eq!(open.branch(), Some("main"));
                 cx.notify();
             })
         });
