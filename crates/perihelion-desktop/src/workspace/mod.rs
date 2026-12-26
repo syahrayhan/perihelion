@@ -875,6 +875,7 @@ mod composer_limits;
 mod composer_paste;
 pub(crate) use composer_format::{ToggleBold, ToggleCode, ToggleItalic, ToggleStrikethrough};
 mod composer_rich;
+mod composer_spelling;
 mod conflicts;
 mod cross_review;
 mod delivery_marker;

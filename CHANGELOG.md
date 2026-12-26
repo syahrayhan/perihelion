@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Preview spreadsheets (`.xlsx`, `.ods`), presentations (`.pptx`, `.odp`), SQLite databases, TAR archives, WOFF fonts, and TIFF and HEIC pictures.
+- HEIC pictures are attached as JPEG or PNG.
+- Open a terminal from the Welcome page for an agent Perihelion can't install.
+- When Perihelion can't start, copy the details or open the releases page.
+- Right-click a misspelled word in the message box for suggestions.
 - A scheduled task can have a gate: a script that runs first; the agent starts only if it exits 0. Agents can set one only from a chat with full access.
 - A model you add yourself can say which options it takes (such as effort), and the composer offers them.
 - A theme can colour the toolbar, errors, warnings and the update button.

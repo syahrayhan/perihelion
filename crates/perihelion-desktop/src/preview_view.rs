@@ -2,15 +2,21 @@
 //! native Mermaid diagrams, extracted document text (macOS), bounded tables,
 //! and static notebooks. The owner handles the preview’s events.
 
+mod database;
+pub use database::run as run_database_reader;
 mod font;
 pub(crate) mod offline_html;
+mod package;
 mod pdf_find;
 mod rich_data;
+mod slides;
+mod spreadsheet;
 mod static_svg;
+mod tar;
 mod zip_directory;
 
 mod native;
-pub(crate) use native::{play_video, video_seconds};
+pub(crate) use native::{convert_picture, play_video, video_seconds};
 #[cfg(target_os = "macos")]
 mod wav;
 #[cfg(all(test, target_os = "macos"))]
@@ -24,7 +30,7 @@ use crate::menus::{self, Entry};
 use crate::{mermaid, motion::Button};
 use std::collections::HashSet;
 use std::fs::File;
-use std::io::Read as _;
+use std::io::{Read as _, Seek as _};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
@@ -71,6 +77,9 @@ pub enum PreviewKind {
     Mermaid,
     Document,
     Table,
+    Spreadsheet,
+    Presentation,
+    Sqlite,
     Notebook,
     Svg,
     Archive,
@@ -81,7 +90,9 @@ pub enum PreviewKind {
 /// Picks the preview for `path` from its extension (case-insensitive).
 pub fn detect_preview_kind(path: &Path) -> PreviewKind {
     match extension(path).as_str() {
-        "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" => PreviewKind::Image,
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "tif" | "tiff" | "heic" | "heif" => {
+            PreviewKind::Image
+        }
         "md" | "markdown" | "mdx" => PreviewKind::Markdown,
         "html" | "htm" => PreviewKind::Html,
         "mmd" | "mermaid" => PreviewKind::Mermaid,
@@ -93,10 +104,19 @@ pub fn detect_preview_kind(path: &Path) -> PreviewKind {
         }
         "docx" | "rtf" | "odt" | "epub" => PreviewKind::Document,
         "csv" | "tsv" => PreviewKind::Table,
+        "xlsx" | "ods" => PreviewKind::Spreadsheet,
+        "pptx" | "odp" => PreviewKind::Presentation,
+        "sqlite" | "sqlite3" | "db" => PreviewKind::Sqlite,
         "ipynb" => PreviewKind::Notebook,
         "svg" => PreviewKind::Svg,
-        "zip" => PreviewKind::Archive,
-        "ttf" | "otf" | "ttc" => PreviewKind::Font,
+        "zip" | "tar" | "tgz" => PreviewKind::Archive,
+        "gz" if path
+            .file_stem()
+            .is_some_and(|stem| extension(Path::new(stem)) == "tar") =>
+        {
+            PreviewKind::Archive
+        }
+        "ttf" | "otf" | "ttc" | "woff" | "woff2" => PreviewKind::Font,
         _ => PreviewKind::Code,
     }
 }
@@ -105,6 +125,21 @@ fn extension(path: &Path) -> String {
     path.extension()
         .map(|e| e.to_string_lossy().to_lowercase())
         .unwrap_or_default()
+}
+
+/// The name of a picture only ImageIO reads here, which is converted to be shown.
+fn converted_label(path: &Path) -> Option<&'static str> {
+    match extension(path).as_str() {
+        "tif" | "tiff" => Some("TIFF"),
+        "heic" | "heif" => Some("HEIC"),
+        _ => None,
+    }
+}
+
+/// Whether it is a HEIC picture this computer can convert. Elsewhere one is attached as the file
+/// it is.
+pub(crate) fn is_heic(path: &Path) -> bool {
+    cfg!(target_os = "macos") && converted_label(path) == Some("HEIC")
 }
 
 /// Capped text lines of a file.
@@ -161,6 +196,9 @@ enum Content {
         note: Option<String>,
     },
     Table(rich_data::Table),
+    Sheets(spreadsheet::Book),
+    Slides(slides::Deck),
+    Database(database::Database),
     Notebook(rich_data::Notebook),
     Archive(zip_directory::Archive),
     Font(font::Font),
@@ -189,6 +227,9 @@ pub struct PreviewView {
     mermaid_source: bool,
     /// The folder of an archive on show, ending in `/`; empty at the top.
     zip_folder: String,
+    /// Which sheet of a workbook is on show, and the cells chosen there.
+    sheet: usize,
+    selection: Option<(spreadsheet::At, spreadsheet::At)>,
     /// Where a locked PDF's password is typed.
     password: Option<(Entity<InputState>, Subscription)>,
     /// Image zoom factor; `None` fits the image to the panel.
@@ -199,7 +240,7 @@ pub struct PreviewView {
     revision: u64,
     pdf_loading: bool,
     find: Option<pdf_find::PdfFind>,
-    /// Of the PDF viewer, made when it is first drawn.
+    /// Of the PDF viewer or a sheet, made when it is first drawn.
     focus: Option<FocusHandle>,
     _load_task: Task<()>,
     #[cfg(target_os = "macos")]
@@ -226,6 +267,8 @@ impl PreviewView {
             markdown_source: false,
             mermaid_source: false,
             zip_folder: String::new(),
+            sheet: 0,
+            selection: None,
             password: None,
             zoom: None,
             status: None,
@@ -258,6 +301,8 @@ impl PreviewView {
             markdown_source: true,
             mermaid_source: false,
             zip_folder: String::new(),
+            sheet: 0,
+            selection: None,
             password: None,
             zoom: None,
             status: None,
@@ -348,6 +393,8 @@ impl PreviewView {
         self.zoom = None;
         self.mermaid_source = false;
         self.zip_folder.clear();
+        self.sheet = 0;
+        self.selection = None;
         self.password = None;
         self.status = None;
         self.pdf_loading = false;
@@ -663,6 +710,9 @@ impl PreviewView {
             }
             Content::Html(_)
             | Content::Table(_)
+            | Content::Sheets(_)
+            | Content::Slides(_)
+            | Content::Database(_)
             | Content::Notebook(_)
             | Content::Archive(_)
             | Content::Font(_)
@@ -676,6 +726,9 @@ impl PreviewView {
             self.content,
             Content::Html(_)
                 | Content::Table(_)
+                | Content::Sheets(_)
+                | Content::Slides(_)
+                | Content::Database(_)
                 | Content::Notebook(_)
                 | Content::Archive(_)
                 | Content::Code(_)
@@ -733,6 +786,11 @@ impl PreviewView {
                     table.rows.len(),
                     table.columns
                 ));
+            }
+            Content::Sheets(book) => parts.push(format!("{} sheets", book.sheets.len())),
+            Content::Slides(deck) => parts.push(format!("{} slides", deck.slides.len())),
+            Content::Database(database) => {
+                parts.push(format!("{} tables", database.tables.len()));
             }
             Content::Notebook(notebook) => parts.push(format!("{} cells", notebook.total_cells)),
             Content::Archive(archive) => parts.push(format!("{} entries", archive.total)),
@@ -868,6 +926,9 @@ impl PreviewView {
                     .into_any_element(),
             },
             Content::Table(table) => rich_data::render_table(table, palette, mono, cx),
+            Content::Sheets(book) => self.render_sheets(book, palette, mono, cx),
+            Content::Slides(deck) => slides::render(deck, palette, cx),
+            Content::Database(database) => self.render_database(database, palette, mono, cx),
             Content::Notebook(notebook) => rich_data::render_notebook(notebook, palette, mono, cx),
             Content::Font(font) => font::render(font, palette),
             Content::Locked { wrong, .. } => self.render_locked(*wrong, palette, cx),
@@ -964,6 +1025,14 @@ impl PreviewView {
 impl PreviewView {
     /// T3 Code's menu of a picture or video, with the rows that apply here.
     fn media_entries(&self, owner: &WeakEntity<Self>) -> Vec<Entry> {
+        if matches!(self.content, Content::Sheets(_)) {
+            let owner = owner.clone();
+            return vec![Entry::new("Copy").disabled(self.selection.is_none()).run(
+                move |_, cx| {
+                    let _ = owner.update(cx, |this, cx| this.copy_cells(cx));
+                },
+            )];
+        }
         let file =
             |label: &'static str, path: &Path, run: fn(&mut Self, PathBuf, &mut Context<Self>)| {
                 let (owner, path) = (owner.clone(), path.to_owned());
@@ -1042,6 +1111,9 @@ impl Render for PreviewView {
             });
             self.password = Some((input, entered));
         }
+        if matches!(self.content, Content::Sheets(_)) && self.focus.is_none() {
+            self.focus = Some(cx.focus_handle());
+        }
         let palette = theme::palette(cx);
         let toolbar = self.render_toolbar(palette, cx);
         let body = self.render_body(palette, cx);
@@ -1054,7 +1126,7 @@ impl Render for PreviewView {
             .child(body);
         // An attachment has no file on disk, so only its picture can be copied.
         let media = match self.content {
-            Content::Image { .. } => true,
+            Content::Image { .. } | Content::Sheets(_) => true,
             Content::Media { .. } | Content::Pdf { .. } => !self.attachment && self.path.is_some(),
             _ => false,
         };
@@ -1171,8 +1243,10 @@ fn render_archive(
                                             div().text_color(palette.warning).child("Encrypted"),
                                         )
                                     })
-                                    .child(size_cell(human_size(u64::from(entry.packed))))
-                                    .child(size_cell(human_size(u64::from(entry.unpacked))))
+                                    .children(
+                                        entry.packed.map(|packed| size_cell(human_size(packed))),
+                                    )
+                                    .child(size_cell(human_size(entry.unpacked)))
                             }
                         }
                     })
@@ -1193,7 +1267,7 @@ fn render_archive(
                 .px_3()
                 .py_1()
                 .text_color(palette.text_secondary)
-                .child("ZIP directory · contents aren’t opened or extracted"),
+                .child(archive.label),
         )
         .when(archive.entries.is_empty(), |this| {
             this.child(div().px_3().child("This archive is empty."))
@@ -1339,6 +1413,7 @@ pub(crate) fn attachment_kind(path: &Path) -> Option<PreviewKind> {
     match detect_preview_kind(path) {
         #[cfg(target_os = "macos")]
         PreviewKind::Audio if extension(path) == "wav" => Some(PreviewKind::Audio),
+        PreviewKind::Image if converted_label(path).is_some() => Some(PreviewKind::Image),
         PreviewKind::Image
         | PreviewKind::Audio
         | PreviewKind::Video
@@ -1369,6 +1444,7 @@ fn load_bound(
 ) -> Result<Content, String> {
     match kind {
         PreviewKind::Pdf => native::pdf_from(file),
+        PreviewKind::Image => load_converted(file, name),
         #[cfg(target_os = "macos")]
         PreviewKind::Audio if attachment && extension(name) == "wav" => {
             wav::load(file).map(Content::Wav)
@@ -1394,18 +1470,57 @@ fn load_bound(
             rich_data::load_table_from(file, if extension(name) == "tsv" { '\t' } else { ',' })
                 .map(Content::Table)
         }
+        PreviewKind::Spreadsheet => {
+            let ods = extension(name) == "ods";
+            on_big_stack(|| spreadsheet::load(file, ods)).map(Content::Sheets)
+        }
+        PreviewKind::Presentation => {
+            let odp = extension(name) == "odp";
+            on_big_stack(|| slides::load(file, odp)).map(Content::Slides)
+        }
+        PreviewKind::Sqlite => load_database(file),
         PreviewKind::Notebook => rich_data::load_notebook_from(file).map(Content::Notebook),
         PreviewKind::Svg => static_svg::load(file).map(|(image, dims)| Content::Image {
             image,
             format: "Static SVG",
             dims: Some(dims),
         }),
-        PreviewKind::Archive => zip_directory::load(file).map(Content::Archive),
+        PreviewKind::Archive if extension(name) == "zip" => {
+            zip_directory::load(file).map(Content::Archive)
+        }
+        PreviewKind::Archive => tar::load(file).map(Content::Archive),
         PreviewKind::Font => font::load(file).map(Content::Font),
         PreviewKind::Code => {
             read_text(file).map(|(text, cut)| Content::Code(text_body(&text, cut)))
         }
         _ => Err("This file type needs a separate viewer.".into()),
+    }
+}
+
+/// Parsers of untrusted files may recurse, and a background worker has 512 KiB of stack.
+fn on_big_stack<T: Send>(read: impl FnOnce() -> Result<T, String> + Send) -> Result<T, String> {
+    std::thread::scope(|scope| {
+        std::thread::Builder::new()
+            .stack_size(8 << 20)
+            .spawn_scoped(scope, read)
+            .map_err(|error| error.to_string())?
+            .join()
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    })
+}
+
+/// A `.db` file that is no SQLite database is shown as any other file.
+fn load_database(mut file: File) -> Result<Content, String> {
+    let mut head = Vec::new();
+    (&file)
+        .take(database::MAGIC.len() as u64)
+        .read_to_end(&mut head)
+        .and_then(|_| file.rewind())
+        .map_err(|error| error.to_string())?;
+    if head == database::MAGIC {
+        database::load(file).map(Content::Database)
+    } else {
+        read_text(file).map(|(text, cut)| Content::Code(text_body(&text, cut)))
     }
 }
 
@@ -1444,6 +1559,10 @@ fn image_format(ext: &str) -> Option<(ImageFormat, &'static str)> {
 }
 
 fn load_image(path: &Path, size: u64) -> Result<Content, String> {
+    if converted_label(path).is_some() {
+        let file = File::open(path).map_err(|error| error.to_string())?;
+        return load_converted(file, path);
+    }
     let (format, label) = image_format(&extension(path)).ok_or("Unsupported image type")?;
     if size > IMAGE_CAP {
         return Err(format!(
@@ -1460,6 +1579,32 @@ fn load_image(path: &Path, size: u64) -> Result<Content, String> {
         dims: image_dimensions(&bytes),
         image: Arc::new(Image::from_bytes(format, bytes)),
         format: label,
+    })
+}
+
+/// A TIFF or HEIC picture, converted to be drawn.
+fn load_converted(file: File, path: &Path) -> Result<Content, String> {
+    /// T3 Code's limit on the file of one, and on its pixels.
+    const CAP: u64 = 50 * 1024 * 1024;
+    const PIXELS: usize = 32_000_000;
+    let format = converted_label(path).ok_or("Unsupported image type")?;
+    let mut bytes = Vec::new();
+    file.take(CAP + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| error.to_string())?;
+    if bytes.len() as u64 > CAP {
+        return Err(format!("Image is over the {} limit", human_size(CAP)));
+    }
+    let picture = native::convert_picture(&bytes, PIXELS, usize::MAX)?;
+    let kind = if picture.jpeg {
+        ImageFormat::Jpeg
+    } else {
+        ImageFormat::Png
+    };
+    Ok(Content::Image {
+        dims: Some((picture.width, picture.height)),
+        image: Arc::new(Image::from_bytes(kind, picture.bytes)),
+        format,
     })
 }
 
@@ -2425,6 +2570,9 @@ mod tests {
         assert_eq!(kind("a.HTM"), PreviewKind::Html);
         assert_eq!(kind("a.mmd"), PreviewKind::Mermaid);
         assert_eq!(kind("a.mermaid"), PreviewKind::Mermaid);
+        for name in ["a.tif", "a.TIFF", "a.heic", "a.HEIF"] {
+            assert_eq!(kind(name), PreviewKind::Image, "{name}");
+        }
         assert_eq!(kind("p.PDF"), PreviewKind::Pdf);
         assert_eq!(kind("tone.WAV"), PreviewKind::Audio);
         assert_eq!(kind("clip.MP4"), PreviewKind::Video);
@@ -2434,9 +2582,21 @@ mod tests {
         assert_eq!(kind("a.CSV"), PreviewKind::Table);
         assert_eq!(kind("a.tsv"), PreviewKind::Table);
         assert_eq!(kind("lab.ipynb"), PreviewKind::Notebook);
+        assert_eq!(kind("a.XLSX"), PreviewKind::Spreadsheet);
+        assert_eq!(kind("a.ods"), PreviewKind::Spreadsheet);
+        assert_eq!(kind("a.pptx"), PreviewKind::Presentation);
+        assert_eq!(kind("a.ODP"), PreviewKind::Presentation);
+        for name in ["a.sqlite", "a.sqlite3", "a.DB"] {
+            assert_eq!(kind(name), PreviewKind::Sqlite, "{name}");
+        }
         assert_eq!(kind("image.SVG"), PreviewKind::Svg);
         assert_eq!(kind("a.zip"), PreviewKind::Archive);
-        for name in ["main.rs", "Makefile", ".gitignore", "a.tar.gz"] {
+        assert_eq!(kind("a.woff"), PreviewKind::Font);
+        assert_eq!(kind("a.WOFF2"), PreviewKind::Font);
+        for name in ["a.tar", "a.TGZ", "a.tar.gz", "dir/a.Tar.GZ"] {
+            assert_eq!(kind(name), PreviewKind::Archive, "{name}");
+        }
+        for name in ["main.rs", "Makefile", ".gitignore", "a.gz"] {
             assert_eq!(kind(name), PreviewKind::Code, "{name}");
         }
     }
@@ -2587,6 +2747,65 @@ mod tests {
             Content::Failed(_)
         ));
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn tiff_and_heic_pictures_are_converted_within_limits() {
+        let folder = tempfile::tempdir().unwrap();
+        let tiff = folder.path().join("a.tiff");
+        image::RgbImage::new(40, 20).save(&tiff).unwrap();
+        match load(&tiff, PreviewKind::Image).1 {
+            Content::Image {
+                format,
+                dims,
+                image,
+            } => {
+                assert_eq!((format, dims), ("TIFF", Some((40, 20))));
+                assert_eq!(image.format(), ImageFormat::Jpeg);
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+        let heic = folder.path().join("a.heic");
+        let made = Command::new("sips")
+            .args(["-s", "format", "heic"])
+            .arg(&tiff)
+            .arg("--out")
+            .arg(&heic)
+            .output()
+            .unwrap();
+        assert!(made.status.success());
+        assert!(matches!(
+            load(&heic, PreviewKind::Image).1,
+            Content::Image {
+                format: "HEIC",
+                dims: Some((40, 20)),
+                ..
+            }
+        ));
+        let bytes = std::fs::read(&tiff).unwrap();
+        // Scaled to the edge asked for; refused past the pixels allowed.
+        let small = native::convert_picture(&bytes, 800, 10).unwrap();
+        assert_eq!((small.width, small.height), (10, 5));
+        assert!(
+            native::convert_picture(&bytes, 799, 10)
+                .err()
+                .unwrap()
+                .contains("megapixels")
+        );
+        assert!(native::convert_picture(&bytes[..bytes.len() / 8], 800, 10).is_err());
+        // Another kind under the name is not handed to its decoder.
+        let mut png = Vec::new();
+        image::RgbImage::new(4, 4)
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        assert!(native::convert_picture(&png, 800, 10).is_err());
+        // 4 channels of 32 bits take four times the memory of 8, so four times the pixels.
+        let deep = folder.path().join("deep.tiff");
+        image::Rgba32FImage::new(40, 20).save(&deep).unwrap();
+        let deep = std::fs::read(deep).unwrap();
+        assert!(native::convert_picture(&deep, 3200, 10).is_ok());
+        assert!(native::convert_picture(&deep, 3199, 10).is_err());
     }
 
     #[test]

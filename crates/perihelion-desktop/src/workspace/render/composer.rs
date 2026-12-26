@@ -148,9 +148,22 @@ impl Workspace {
                     .pt_2()
                     .min_h(px(64.))
                     .font_family(theme::prompt_font(cx))
+                    .on_action(cx.listener(Self::replace_misspelling))
                     .child(
                         Textarea::new(&self.composer)
                             .appearance(false)
+                            .context_menu({
+                                let composer = self.composer.clone();
+                                move |menu, _, cx| {
+                                    let state = composer.read(cx);
+                                    composer_spelling::menu(
+                                        menu,
+                                        &state.value(),
+                                        state.context_menu_offset(),
+                                        state.context_menu_capabilities(),
+                                    )
+                                }
+                            })
                             .when_some(theme::prompt_font_size(), |input, size| {
                                 input.text_size(size)
                             })

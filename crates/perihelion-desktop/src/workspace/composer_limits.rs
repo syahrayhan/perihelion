@@ -6,6 +6,7 @@ use std::path::Path;
 
 use super::*;
 use crate::attachment_preview::{image_format, is_animated_file};
+use crate::preview_view::{convert_picture, is_heic};
 use image::{DynamicImage, ImageDecoder as _, ImageReader, codecs::jpeg::JpegEncoder};
 
 pub(super) const MAX_FILES: usize = 100;
@@ -123,9 +124,40 @@ fn shrink_within(
     None
 }
 
+/// A JPEG (or PNG, to keep transparency) copy of a HEIC picture, in the folder
+/// pastes go to: agents do not take HEIC, so T3 Code converts it as well.
+fn from_heic(path: &Path, max_edge: Option<u32>) -> Option<PathBuf> {
+    /// T3 Code's limit on the pixels of one it converts.
+    const PIXELS: usize = 64_000_000;
+    let meta = std::fs::metadata(path).ok()?;
+    if !meta.is_file() || meta.len() > MAX_SOURCE {
+        return None;
+    }
+    let edge = max_edge.map_or(usize::MAX, |edge| edge as usize);
+    let picture = convert_picture(&std::fs::read(path).ok()?, PIXELS, edge).ok()?;
+    let dir = crate::attachment_preview::pasted_root().join(ItemId::generate().to_string());
+    std::fs::create_dir_all(&dir).ok()?;
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+    let kind = if picture.jpeg { "jpg" } else { "png" };
+    let to = dir.join(format!("{stem}.{kind}"));
+    std::fs::write(&to, picture.bytes).ok()?;
+    if std::fs::metadata(&to).ok()?.len() <= MAX_IMAGE {
+        return Some(to);
+    }
+    let smaller = shrink(&to, MAX_IMAGE, max_edge);
+    crate::snapshot::discard(&to);
+    smaller
+}
+
 /// `path`, or a smaller copy that replaces it when it is past the limits of
-/// an attached picture.
+/// an attached picture. A HEIC picture is converted.
 pub(super) fn fitted(path: PathBuf, resize: bool) -> PathBuf {
+    if is_heic(&path) {
+        let _one = SHRINKING
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        return from_heic(&path, resize.then_some(MAX_EDGE)).unwrap_or(path);
+    }
     let size = std::fs::metadata(&path).map_or(0, |meta| meta.len());
     if size <= MAX_IMAGE && !(resize && too_wide(&path)) {
         return path;
@@ -210,7 +242,9 @@ impl Workspace {
             }
             let size = std::fs::metadata(path).map_or(0, |m| if m.is_file() { m.len() } else { 0 });
             let picture = image_format(path).is_some();
-            if picture && (size > MAX_IMAGE || resize && size > 0 && too_wide(path)) {
+            if is_heic(path) && size > 0
+                || picture && (size > MAX_IMAGE || resize && size > 0 && too_wide(path))
+            {
                 // Its place is before whatever was given after it.
                 let later: Vec<String> = paths[at + 1..]
                     .iter()
@@ -284,6 +318,9 @@ impl Workspace {
                 let small = cx
                     .background_spawn(async move {
                         let _one = SHRINKING.lock();
+                        if is_heic(&source) {
+                            return from_heic(&source, max_edge);
+                        }
                         shrink(&source, MAX_IMAGE, max_edge).or_else(|| {
                             // One that only failed to resize goes as it is.
                             let size = std::fs::metadata(&source).ok()?.len();
@@ -304,13 +341,12 @@ impl Workspace {
                             }
                         }
                         None => {
-                            this.notice = Some(
-                                format!(
-                                    "'{}' is too large to attach, even after compression.",
-                                    file_name(&path)
-                                )
-                                .into(),
-                            );
+                            let why = if is_heic(&path) {
+                                "could not be converted from HEIC, so it was not attached."
+                            } else {
+                                "is too large to attach, even after compression."
+                            };
+                            this.notice = Some(format!("'{}' {why}", file_name(&path)).into());
                         }
                     }
                     cx.notify();
@@ -443,6 +479,49 @@ mod tests {
             let expected = if resize { (2000, 1000) } else { (2400, 1200) };
             assert_eq!(size, expected);
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[gpui_kit::test]
+    fn a_heic_picture_is_attached_as_a_jpeg_and_a_tiff_as_it_is(cx: &mut TestAppContext) {
+        let (owner, window, ids, _dirs) = window_with_chats(cx, &["One"]);
+        let dir = tempfile::tempdir().unwrap();
+        let tiff = dir.path().join("scan.tiff");
+        image::RgbImage::new(40, 20).save(&tiff).unwrap();
+        let heic = dir.path().join("photo.heic");
+        let made = std::process::Command::new("sips")
+            .args(["-s", "format", "heic"])
+            .arg(&tiff)
+            .arg("--out")
+            .arg(&heic)
+            .output()
+            .unwrap();
+        assert!(made.status.success());
+        let broken = sized(dir.path(), "broken.heic", 100);
+        cx.executor().allow_parking();
+        cx.update_window(window, |_, w, app| {
+            owner.update(app, |view, cx| {
+                view.open_thread(&ids[0], w, cx);
+                let workdir = view.open.as_ref().unwrap().workdir.clone();
+                view.attach_to_draft(&ids[0], &[heic, tiff, broken], &workdir, false, cx);
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update(|app| {
+            let view = owner.read(app);
+            let names: Vec<_> = view
+                .attached_files
+                .iter()
+                .map(|file| file_name(Path::new(file)))
+                .collect();
+            assert_eq!(names, ["photo.jpg", "scan.tiff"]);
+            assert!(
+                view.notice
+                    .as_deref()
+                    .is_some_and(|notice| notice.contains("broken.heic"))
+            );
+        });
     }
 
     #[gpui_kit::test]

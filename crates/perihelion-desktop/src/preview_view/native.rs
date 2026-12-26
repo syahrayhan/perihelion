@@ -61,6 +61,25 @@ mod mac {
             out_length: *mut usize,
         ) -> i32;
         fn perihelion_preview_free(ptr: *mut c_void);
+        fn perihelion_picture_convert(
+            bytes: *const u8,
+            length: usize,
+            max_pixels: usize,
+            max_side: usize,
+            max_edge: usize,
+            output: *mut *mut c_void,
+            out_length: *mut usize,
+            width: *mut usize,
+            height: *mut usize,
+            jpeg: *mut i32,
+        ) -> i32;
+        fn perihelion_font_sfnt(
+            bytes: *const u8,
+            length: usize,
+            cap: usize,
+            output: *mut *mut c_void,
+            out_length: *mut usize,
+        ) -> i32;
         fn perihelion_media_probe(path: *const c_char, video: i32, seconds: *mut f64) -> i32;
         fn perihelion_media_sheet(view: *mut c_void, path: *const c_char) -> i32;
         fn perihelion_wav_make(bytes: *const u8, length: usize) -> *mut c_void;
@@ -113,6 +132,60 @@ mod mac {
             // SAFETY: consume this unique retain and stop playback.
             unsafe { perihelion_wav_drop(self.0.as_ptr()) }
         }
+    }
+
+    pub(super) fn convert(
+        bytes: &[u8],
+        max_pixels: usize,
+        max_edge: usize,
+    ) -> Result<Converted, &'static str> {
+        let (mut output, mut length) = (std::ptr::null_mut(), 0usize);
+        let (mut width, mut height, mut jpeg) = (0usize, 0usize, 0);
+        // SAFETY: the input is valid for the synchronous call. The bridge either
+        // returns an owned malloc buffer on success or no buffer on failure.
+        let rc = unsafe {
+            perihelion_picture_convert(
+                bytes.as_ptr(),
+                bytes.len(),
+                max_pixels,
+                MAX_SIDE,
+                max_edge,
+                &mut output,
+                &mut length,
+                &mut width,
+                &mut height,
+                &mut jpeg,
+            )
+        };
+        if rc == 2 {
+            return Err(TOO_LARGE);
+        }
+        if rc != 0 || output.is_null() {
+            return Err("Could not decode this image.");
+        }
+        let bytes = unsafe { std::slice::from_raw_parts(output.cast::<u8>(), length).to_vec() };
+        unsafe { perihelion_preview_free(output) };
+        Ok(Converted {
+            bytes,
+            width: width as u32,
+            height: height as u32,
+            jpeg: jpeg != 0,
+        })
+    }
+
+    pub(super) fn sfnt(bytes: &[u8], cap: usize) -> Option<Vec<u8>> {
+        let (mut output, mut length) = (std::ptr::null_mut(), 0usize);
+        // SAFETY: the input is valid for the synchronous call. The bridge either
+        // returns an owned malloc buffer on success or no buffer on failure.
+        let rc = unsafe {
+            perihelion_font_sfnt(bytes.as_ptr(), bytes.len(), cap, &mut output, &mut length)
+        };
+        if rc != 0 || output.is_null() {
+            return None;
+        }
+        let font = unsafe { std::slice::from_raw_parts(output.cast::<u8>(), length).to_vec() };
+        unsafe { perihelion_preview_free(output) };
+        Some(font)
     }
 
     pub(super) fn pdf(file: File) -> Result<Content, String> {
@@ -246,6 +319,53 @@ mod mac {
 
 #[cfg(target_os = "macos")]
 pub(super) use mac::WavPlayer;
+
+/// T3 Code's limit on one side of a picture it decodes.
+const MAX_SIDE: usize = 16_384;
+const TOO_LARGE: &str = "Image previews are limited to 32 megapixels (fewer for deep colour) \
+     and 16,384 pixels per side.";
+
+/// A picture re-encoded as one every part of the app and every agent takes.
+pub(crate) struct Converted {
+    pub(crate) bytes: Vec<u8>,
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    /// A JPEG, else a PNG.
+    pub(crate) jpeg: bool,
+}
+
+/// A TIFF or HEIF picture of at most `max_pixels`, as JPEG or PNG no longer than
+/// `max_edge` on a side.
+pub(crate) fn convert_picture(
+    bytes: &[u8],
+    max_pixels: usize,
+    max_edge: usize,
+) -> Result<Converted, &'static str> {
+    let max_edge = max_edge.min(MAX_SIDE);
+    #[cfg(target_os = "macos")]
+    {
+        mac::convert(bytes, max_pixels, max_edge)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (bytes, max_pixels, max_edge);
+        Err("Image decoding is unavailable.")
+    }
+}
+
+/// A web font (WOFF or WOFF2) as the plain font file inside it, at most `cap`
+/// bytes of tables.
+pub(super) fn sfnt(bytes: &[u8], cap: usize) -> Option<Vec<u8>> {
+    #[cfg(target_os = "macos")]
+    {
+        mac::sfnt(bytes, cap)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (bytes, cap);
+        None
+    }
+}
 
 /// How long the video at `path` is, or why the player can't play it.
 pub(crate) fn video_seconds(path: &Path) -> Result<Option<u64>, String> {

@@ -46,17 +46,71 @@ fn tempa_is_open() -> bool {
     !objc2_app_kit::NSRunningApplication::runningApplicationsWithBundleIdentifier(id).is_empty()
 }
 
+/// The alert of [`give_up`]; it prints the pressed button. The reason is an argument, never code.
+const STARTUP_ALERT: &str = "on run argv
+return button returned of (display alert \"Perihelion can\u{2019}t start\" message (item 1 of argv) buttons {\"Open releases\", \"Copy details\", \"Quit\"} default button \"Quit\")
+end run";
+
 /// Says why Perihelion cannot start, and ends it. A Finder launch has no terminal, and there is no
-/// window yet: macOS shows it then.
+/// window yet: macOS shows it then, with the releases page and the details to copy, as T3 Code.
 fn give_up(why: &str) -> ! {
     eprintln!("{why}");
     if cfg!(target_os = "macos") && !std::io::stderr().is_terminal() {
-        let alert = "display alert \"Perihelion can\u{2019}t start\" message (item 1 of argv)";
-        let _ = std::process::Command::new("/usr/bin/osascript")
-            .args(["-e", "on run argv", "-e", alert, "-e", "end run", why])
-            .status();
+        answer_startup_alert(
+            || {
+                let asked = std::process::Command::new("/usr/bin/osascript")
+                    .args(["-e", STARTUP_ALERT, why])
+                    .output()
+                    .ok()?;
+                Some(String::from_utf8_lossy(&asked.stdout).trim().to_owned())
+            },
+            || copy_text(&startup_details(why)),
+            || {
+                let page = concat!(env!("CARGO_PKG_REPOSITORY"), "/releases");
+                let _ = std::process::Command::new("/usr/bin/open")
+                    .arg(page)
+                    .status();
+            },
+        );
     }
     std::process::exit(1);
+}
+
+/// Copying leaves the alert up; anything else ends it.
+fn answer_startup_alert(
+    mut ask: impl FnMut() -> Option<String>,
+    mut copy: impl FnMut(),
+    open: impl FnOnce(),
+) {
+    loop {
+        match ask().as_deref() {
+            Some("Copy details") => copy(),
+            Some("Open releases") => return open(),
+            _ => return,
+        }
+    }
+}
+
+fn startup_details(why: &str) -> String {
+    format!(
+        "Perihelion {} can\u{2019}t start\n{why}\n",
+        env!("CARGO_PKG_VERSION")
+    )
+}
+
+fn copy_text(text: &str) {
+    use std::io::Write as _;
+    let copy = std::process::Command::new("/usr/bin/pbcopy")
+        // Without it a Finder launch copies anything but ASCII wrong.
+        .env("LC_CTYPE", "UTF-8")
+        .stdin(std::process::Stdio::piped())
+        .spawn();
+    if let Ok(mut copy) = copy {
+        if let Some(mut input) = copy.stdin.take() {
+            let _ = input.write_all(text.as_bytes());
+        }
+        let _ = copy.wait();
+    }
 }
 
 /// Appends every panic to `crash.log` in the data folder, then runs the default
@@ -176,6 +230,10 @@ fn main() {
     // An agent on these pipes: nothing else of the app is opened for it.
     if let Some(rest) = perihelion_acp::muse::adapter_args(&args) {
         std::process::exit(perihelion_acp::muse::run(rest));
+    }
+    // A database preview reads in a process of its own, which opens nothing of the app.
+    if let Some(code) = perihelion_desktop::preview_view::run_database_reader(&args) {
+        std::process::exit(code);
     }
     let home = std::env::var_os("HOME")
         .map(PathBuf::from)
@@ -446,6 +504,20 @@ fn open_main_window(engine: Engine, data_dir: PathBuf, cx: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_startup_alert_stays_for_a_copy_and_ends_otherwise() {
+        let run = |answers: &[&str]| {
+            let mut answers = answers.iter().map(|a| (*a).to_owned());
+            let (mut copies, mut opened) = (0, false);
+            super::answer_startup_alert(|| answers.next(), || copies += 1, || opened = true);
+            (copies, opened)
+        };
+        assert_eq!(run(&["Copy details", "Copy details", "Quit"]), (2, false));
+        assert_eq!(run(&["Copy details", "Open releases"]), (1, true));
+        assert_eq!(run(&[]), (0, false));
+        assert!(super::startup_details("no disk").ends_with("start\nno disk\n"));
+    }
 
     #[test]
     fn data_from_when_the_app_was_called_tempa_is_used_in_place() {

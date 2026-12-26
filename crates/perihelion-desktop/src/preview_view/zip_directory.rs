@@ -1,4 +1,5 @@
-//! Read ZIP central-directory metadata only. Never inspect or expand entries.
+//! Read ZIP central-directory metadata. The archive listing never expands entries;
+//! the Office previews expand the parts they name, within a limit, with [`member`].
 
 use std::io::{Read, Seek, SeekFrom};
 
@@ -12,6 +13,7 @@ const MAX_NAMES: usize = 10_000;
 const MAX_NAME_CHARS: usize = 240;
 type ZipResult<T> = Result<T, &'static str>;
 const INVALID: &str = "Invalid or incomplete ZIP directory.";
+pub(super) const EXPANDED_TOO_LARGE: &str = "The expanded document is too large to preview safely.";
 const UNSUPPORTED: &str = "ZIP64 and split archives are not supported by this preview.";
 const TOO_LARGE: &str = "ZIP central directory exceeds the 1 MiB preview limit.";
 
@@ -19,15 +21,21 @@ const TOO_LARGE: &str = "ZIP central directory exceeds the 1 MiB preview limit."
 pub(super) struct Archive {
     pub total: usize,
     pub entries: Vec<Entry>,
+    /// Says what kind of listing this is.
+    pub label: &'static str,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Entry {
     pub name: String,
-    pub packed: u32,
-    pub unpacked: u32,
+    /// Unknown where the whole archive is compressed as one.
+    pub packed: Option<u64>,
+    pub unpacked: u64,
     pub directory: bool,
     pub encrypted: bool,
+    /// How the bytes are stored, and where their local header starts.
+    pub method: u16,
+    pub offset: u32,
 }
 
 fn u16_at(bytes: &[u8], offset: usize) -> u16 {
@@ -118,10 +126,12 @@ fn directory(mut data: &[u8], total: usize, offset: u32) -> ZipResult<Archive> {
         if ix < MAX_NAMES {
             entries.push(Entry {
                 name: display_name(name),
-                packed,
-                unpacked,
+                packed: Some(packed.into()),
+                unpacked: unpacked.into(),
                 directory: name.ends_with(b"/"),
                 encrypted: u16_at(header, 8) & 1 != 0,
+                method: u16_at(header, 10),
+                offset: start,
             });
         }
         data = data.get(next..).ok_or(INVALID)?;
@@ -129,7 +139,50 @@ fn directory(mut data: &[u8], total: usize, offset: u32) -> ZipResult<Archive> {
     if !data.is_empty() {
         return Err(INVALID);
     }
-    Ok(Archive { total, entries })
+    Ok(Archive {
+        total,
+        entries,
+        label: "ZIP directory · contents aren’t opened or extracted",
+    })
+}
+
+/// The bytes of `entry`, at most `cap` of them, whatever sizes the file claims.
+pub(super) fn member(
+    input: &mut (impl Read + Seek),
+    entry: &Entry,
+    cap: usize,
+) -> Result<Vec<u8>, &'static str> {
+    if entry.encrypted {
+        return Err("This file is encrypted.");
+    }
+    let size = entry.packed.ok_or(INVALID)?;
+    if size > cap as u64 {
+        return Err(EXPANDED_TOO_LARGE);
+    }
+    let mut header = [0; 30];
+    input
+        .seek(SeekFrom::Start(entry.offset.into()))
+        .map_err(|_| INVALID)?;
+    input.read_exact(&mut header).map_err(|_| INVALID)?;
+    if !header.starts_with(b"PK\x03\x04") {
+        return Err(INVALID);
+    }
+    let skip = i64::from(u16_at(&header, 26)) + i64::from(u16_at(&header, 28));
+    input.seek(SeekFrom::Current(skip)).map_err(|_| INVALID)?;
+    let packed = input.take(size);
+    let mut bytes = Vec::new();
+    match entry.method {
+        0 => { packed }.read_to_end(&mut bytes),
+        8 => flate2::read::DeflateDecoder::new(packed)
+            .take(cap as u64 + 1)
+            .read_to_end(&mut bytes),
+        _ => return Err("This file uses a compression the preview cannot read."),
+    }
+    .map_err(|_| INVALID)?;
+    if bytes.len() > cap {
+        return Err(EXPANDED_TOO_LARGE);
+    }
+    Ok(bytes)
 }
 
 /// What `folder` (`""` for the top, else ending in `/`) holds: its folders' names, then
@@ -156,7 +209,7 @@ pub(super) fn children<'a>(entries: &'a [Entry], folder: &str) -> (Vec<&'a str>,
     (folders.into_iter().collect(), files)
 }
 
-fn display_name(name: &[u8]) -> String {
+pub(super) fn display_name(name: &[u8]) -> String {
     // Neither path normalization nor interpreting legacy name encodings can
     // make this a filesystem path: only a bounded, inert label leaves here.
     let text = String::from_utf8_lossy(name);
