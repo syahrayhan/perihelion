@@ -983,6 +983,7 @@ mod selection;
 mod selection_menu;
 mod send_keys;
 use send_keys::SendKey;
+mod folder_drop;
 pub(crate) mod row_badges;
 mod row_card;
 #[cfg(test)]

@@ -109,7 +109,19 @@ impl Workspace {
         })
         .drag_over::<ExternalPaths>(move |style, _, _, _| style.bg(fill))
         .on_drop(cx.listener(move |this, paths: &ExternalPaths, window, cx| {
-            this.attach_to_thread(&files_to, paths, window, cx)
+            // Files go to the chat, folders become projects.
+            let (folders, files): (Vec<_>, Vec<_>) = paths
+                .paths()
+                .iter()
+                .cloned()
+                .partition(|path| path.is_dir());
+            if !files.is_empty() {
+                let files = ExternalPaths(files.into_iter().collect());
+                this.attach_to_thread(&files_to, &files, window, cx)
+            }
+            if !folders.is_empty() {
+                this.add_dropped_folders(folders, window, cx)
+            }
         }))
         .when(takes_drops, |row| {
             row.drag_over::<DraggedThread>(move |style, _, _, _| {

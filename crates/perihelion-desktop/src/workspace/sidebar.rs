@@ -8,6 +8,7 @@ use gpui_kit::{DragMoveEvent, KeyDownEvent, base::TestSupportExt as _};
 
 use perihelion_engine::{RowLayout, SidebarList};
 
+use super::folder_drop;
 use super::folders::{Folder, folder_key, more_key};
 use super::header::icon_button;
 use super::row_badges;
@@ -18,6 +19,7 @@ use super::thread_groups::{GroupHead, GroupList};
 use super::thread_row::{ChatRow, RowAction, RowKind, RowStatus};
 use super::*;
 use crate::menus;
+use gpui_kit::ExternalPaths;
 use gpui_kit::component::tooltip::Tooltip;
 
 /// Settled chats listed before "Show more".
@@ -372,6 +374,11 @@ impl Workspace {
             .size_full()
             .min_w_0()
             .min_h_0()
+            .relative()
+            .group(folder_drop::DROP_GROUP)
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
+                this.add_dropped_folders(paths.paths().to_vec(), window, cx)
+            }))
             .text_color(cx.theme().sidebar_foreground)
             .track_focus(&self.areas.sidebar)
             .on_key_down(cx.listener(Self::browse_key))
@@ -397,6 +404,7 @@ impl Workspace {
                     .children(rows),
             )
             .child(self.render_sidebar_footer(cx))
+            .child(self.folder_drop_hint(cx))
             .into_any_element()
     }
 
