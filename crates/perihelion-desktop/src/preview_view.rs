@@ -11,6 +11,7 @@ mod rich_data;
 mod slides;
 mod spreadsheet;
 mod static_svg;
+mod tar;
 mod zip_directory;
 
 mod native;
@@ -105,7 +106,13 @@ pub fn detect_preview_kind(path: &Path) -> PreviewKind {
         "sqlite" | "sqlite3" | "db" => PreviewKind::Sqlite,
         "ipynb" => PreviewKind::Notebook,
         "svg" => PreviewKind::Svg,
-        "zip" => PreviewKind::Archive,
+        "zip" | "tar" | "tgz" => PreviewKind::Archive,
+        "gz" if path
+            .file_stem()
+            .is_some_and(|stem| extension(Path::new(stem)) == "tar") =>
+        {
+            PreviewKind::Archive
+        }
         "ttf" | "otf" | "ttc" => PreviewKind::Font,
         _ => PreviewKind::Code,
     }
@@ -1218,8 +1225,10 @@ fn render_archive(
                                             div().text_color(palette.warning).child("Encrypted"),
                                         )
                                     })
-                                    .child(size_cell(human_size(u64::from(entry.packed))))
-                                    .child(size_cell(human_size(u64::from(entry.unpacked))))
+                                    .children(
+                                        entry.packed.map(|packed| size_cell(human_size(packed))),
+                                    )
+                                    .child(size_cell(human_size(entry.unpacked)))
                             }
                         }
                     })
@@ -1240,7 +1249,7 @@ fn render_archive(
                 .px_3()
                 .py_1()
                 .text_color(palette.text_secondary)
-                .child("ZIP directory · contents aren’t opened or extracted"),
+                .child(archive.label),
         )
         .when(archive.entries.is_empty(), |this| {
             this.child(div().px_3().child("This archive is empty."))
@@ -1454,7 +1463,10 @@ fn load_bound(
             format: "Static SVG",
             dims: Some(dims),
         }),
-        PreviewKind::Archive => zip_directory::load(file).map(Content::Archive),
+        PreviewKind::Archive if extension(name) == "zip" => {
+            zip_directory::load(file).map(Content::Archive)
+        }
+        PreviewKind::Archive => tar::load(file).map(Content::Archive),
         PreviewKind::Font => font::load(file).map(Content::Font),
         PreviewKind::Code => {
             read_text(file).map(|(text, cut)| Content::Code(text_body(&text, cut)))
@@ -2512,7 +2524,10 @@ mod tests {
         }
         assert_eq!(kind("image.SVG"), PreviewKind::Svg);
         assert_eq!(kind("a.zip"), PreviewKind::Archive);
-        for name in ["main.rs", "Makefile", ".gitignore", "a.tar.gz"] {
+        for name in ["a.tar", "a.TGZ", "a.tar.gz", "dir/a.Tar.GZ"] {
+            assert_eq!(kind(name), PreviewKind::Archive, "{name}");
+        }
+        for name in ["main.rs", "Makefile", ".gitignore", "a.gz"] {
             assert_eq!(kind(name), PreviewKind::Code, "{name}");
         }
     }
