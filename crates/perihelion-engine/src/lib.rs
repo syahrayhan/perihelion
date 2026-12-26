@@ -312,8 +312,9 @@ pub use compare::{
     MIN_COMPARE_AGENTS,
 };
 pub use composer_text::{
-    ComposerEdit, Style as ComposerStyle, enter_stays_in_code, indent as indent_composer,
-    new_line as composer_new_line, styles as composer_styles,
+    ComposerEdit, FormatMark, Style as ComposerStyle, enter_stays_in_code,
+    indent as indent_composer, new_line as composer_new_line, styles as composer_styles,
+    surround as composer_surround, toggle_format,
 };
 pub use conflicts::{BaseUpdate, conflict_prompt};
 pub use delegation::{
