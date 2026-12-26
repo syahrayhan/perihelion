@@ -226,6 +226,7 @@ impl Workspace {
             text,
             asked: request.text.clone(),
             fresh: request.fresh,
+            by_app: !request.user || request.wake,
         };
         if !self.launch_turn(target, choice, message, Vec::new(), window, cx) {
             if let Err(error) = self.engine.requeue_agent_request(&request) {
@@ -454,5 +455,71 @@ mod tests {
             });
         })
         .unwrap();
+    }
+
+    /// Wrapped counts what the user sent, so the rest is marked as it is stored.
+    #[gpui_kit::test]
+    fn messages_sent_without_the_user_are_marked(cx: &mut gpui_kit::TestAppContext) {
+        use super::super::shortcuts::tests::window_with_chats;
+        let (owner, window, chats, _dirs) = window_with_chats(cx, &["a", "b", "c", "d", "e"]);
+        // The offline agent answers on a thread of its own.
+        cx.executor().allow_parking();
+        let engine = owner.read_with(cx, |ws, _| ws.engine.clone());
+        for chat in &chats {
+            engine
+                .set_chat_runtime_mode(chat, RuntimeMode::FullAccess)
+                .unwrap();
+        }
+        let from_agent = engine
+            .request_turn(&chats[0], "from an agent", None, Some(&chats[4]))
+            .unwrap();
+        let from_user = engine
+            .request_user_turn(&chats[1], "from a terminal", None, None)
+            .unwrap();
+        cx.update_window(window, |_, w, app| {
+            owner.update(app, |ws, cx| {
+                let offline = ws.agents.iter().find(|a| a.offline).unwrap().clone();
+                let hint = Some((offline.provider_scope(), String::new()));
+                for request in [from_agent, from_user] {
+                    ws.run_agent_request(request, hint.clone(), w, cx);
+                }
+                let queued = ComposerDraft {
+                    text: "goal retry".into(),
+                    ..ComposerDraft::default()
+                };
+                let sent = [
+                    TurnMessage::App("watch news".into()),
+                    TurnMessage::Queued(queued, false, None, true),
+                    TurnMessage::Typed("typed".into()),
+                ];
+                for (chat, message) in chats[2..].iter().zip(sent) {
+                    let thread = engine.store().get_thread(chat).unwrap().unwrap();
+                    let (choice, model) = ws.agent_for(&thread.project_id, hint.clone()).unwrap();
+                    let target = TurnTarget {
+                        thread_id: chat.clone(),
+                        workdir: engine.workdir(&thread).unwrap(),
+                        model,
+                        options: Vec::new(),
+                    };
+                    assert!(ws.launch_turn(target, choice, message, Vec::new(), w, cx));
+                }
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let marked: Vec<bool> = chats
+            .iter()
+            .map(|chat| {
+                let items = engine.store().list_items(chat).unwrap();
+                let sent = items
+                    .iter()
+                    .find(|item| item.kind == perihelion_core::ItemKind::UserMessage)
+                    .unwrap_or_else(|| panic!("nothing was sent: {items:?}"));
+                sent.detail
+                    .as_ref()
+                    .is_some_and(|d| d.get("by_app").is_some())
+            })
+            .collect();
+        assert_eq!(marked, [true, false, true, true, false]);
     }
 }

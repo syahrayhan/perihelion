@@ -708,6 +708,7 @@ mod tests {
             fresh: false,
             agent: None,
             steer: None,
+            by_app: false,
             id: 1,
             thread_id: "a".into(),
             draft,

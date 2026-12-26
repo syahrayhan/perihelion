@@ -971,13 +971,21 @@ fn build(history: &History, zone: TimeZone) -> WrappedReport {
 fn written(head: &str, detail: Option<&str>) -> Option<bool> {
     let detail: Option<serde_json::Value> = detail.and_then(|d| serde_json::from_str(d).ok());
     let sent_by_app = detail.is_some_and(|detail| {
-        // A scheduled task, an idle chat's compaction, or a message that never left.
-        ["automation", crate::IDLE_COMPACTION_DETAIL_KEY, "delivery"]
-            .iter()
-            .any(|key| detail.get(key).is_some())
+        // The app or an agent, a scheduled task, an idle chat's compaction, or a message
+        // that never left.
+        [
+            crate::turn::BY_APP_DETAIL_KEY,
+            "automation",
+            crate::IDLE_COMPACTION_DETAIL_KEY,
+            "delivery",
+        ]
+        .iter()
+        .any(|key| detail.get(key).is_some())
     });
-    // The wake of a delegated task, and a part of `/multitask`.
+    // The wake of a delegated task or of a watched pull request, which older messages do not
+    // mark, and a part of `/multitask`.
     let from_agents = head.starts_with("Delegated task \"")
+        || head.starts_with("Perihelion is watching pull request ")
         || head.starts_with("You are one of ") && head.contains(" agents working in parallel");
     let command = head.starts_with('/') || {
         let split = crate::multitask::prompt_head();

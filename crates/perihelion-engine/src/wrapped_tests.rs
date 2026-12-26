@@ -389,6 +389,19 @@ fn the_database_tells_who_wrote_each_message() {
             Some(serde_json::json!({"automation": {"id": "a", "title": "b"}})),
             ran,
         ),
+        // Another agent's `send`, and a watched pull request's news as older rows hold it.
+        message(
+            5,
+            "from an agent",
+            Some(serde_json::json!({"by_app": true})),
+            Some(run.id.clone()),
+        ),
+        message(
+            6,
+            "Perihelion is watching pull request https://x/1 (head a), and something happened:",
+            None,
+            Some(run.id.clone()),
+        ),
         // Imported history has no run.
         message(4, "typed elsewhere", None, None),
     ] {
