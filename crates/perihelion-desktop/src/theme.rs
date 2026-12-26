@@ -757,10 +757,35 @@ struct Scheme {
     error_text: u32,
     /// The line around the composer.
     outline: u32,
+    roles: Roles,
 }
+
+/// T3 Code's further roles. Each is `None` unless a theme chose it, and what is
+/// painted with it then stays as it is without.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Roles {
+    toolbar: Option<u32>,
+    toolbar_foreground: Option<u32>,
+    toolbar_control_foreground: Option<u32>,
+    error_surface: Option<u32>,
+    warning_surface: Option<u32>,
+    update_surface: Option<u32>,
+    update_foreground: Option<u32>,
+}
+
+const NO_ROLES: Roles = Roles {
+    toolbar: None,
+    toolbar_foreground: None,
+    toolbar_control_foreground: None,
+    error_surface: None,
+    warning_surface: None,
+    update_surface: None,
+    update_foreground: None,
+};
 
 /// Filled in by [`preset_scheme`] for the hand-written schemes.
 const DERIVED: Scheme = Scheme {
+    roles: NO_ROLES,
     dark: false,
     background: 0,
     foreground: 0,
@@ -1313,6 +1338,7 @@ fn scheme_from(colors: &ThemeColors, dark: bool) -> Scheme {
         ),
         error_text: readable(flat("errorForeground", base.removed), canvas),
         outline: 0,
+        roles: chosen_roles(colors, dark, canvas),
     };
     Scheme {
         outline: if dark {
@@ -1321,6 +1347,38 @@ fn scheme_from(colors: &ThemeColors, dark: bool) -> Scheme {
             wash("toolbarBorder", scheme.border)
         },
         ..scheme
+    }
+}
+
+/// The further roles `colors` chose. A copy of a hand-written theme holds
+/// values nobody picked ([`preset_colors`] fills every role), which don't count.
+fn chosen_roles(colors: &ThemeColors, dark: bool, canvas: u32) -> Roles {
+    use ThemePreset as P;
+    let written = [
+        P::Perihelion,
+        P::PerihelionForge,
+        P::PerihelionNeutral,
+        P::OneDark,
+        P::TokyoNight,
+        P::CatppuccinMocha,
+        P::GruvboxDark,
+        P::SolarizedLight,
+    ];
+    let filled: Vec<ThemeColors> = written.map(|p| preset_colors(p, dark)).into();
+    let chosen = |role: &str| {
+        let value = colors.get(role)?;
+        let copied = filled.iter().any(|copy| copy.get(role) == Some(value));
+        let (color, alpha) = channels(value).filter(|_| !copied)?;
+        Some(composite(color, alpha, canvas))
+    };
+    Roles {
+        toolbar: chosen("toolbar"),
+        toolbar_foreground: chosen("toolbarForeground"),
+        toolbar_control_foreground: chosen("toolbarControlForeground"),
+        error_surface: chosen("errorSurface"),
+        warning_surface: chosen("warningSurface"),
+        update_surface: chosen("updateSurface"),
+        update_foreground: chosen("updateForeground"),
     }
 }
 
@@ -1581,6 +1639,16 @@ pub struct Palette {
     pub removed: Hsla,
     pub warning: Hsla,
     pub warning_surface: Hsla,
+    /// Behind an error, when a theme has its own.
+    pub error_surface: Option<Hsla>,
+    /// The headers over the chat and the right panel, when a theme has its own.
+    pub toolbar: Option<Hsla>,
+    pub toolbar_foreground: Option<Hsla>,
+    /// The icons of their buttons.
+    pub toolbar_control_foreground: Option<Hsla>,
+    /// The update button's fill and label, when a theme has its own.
+    pub update_surface: Option<Hsla>,
+    pub update_foreground: Option<Hsla>,
     pub added_surface: Hsla,
     /// File glyphs.
     pub file: Hsla,
@@ -1658,7 +1726,16 @@ fn palette_of(s: &Scheme) -> Palette {
         added: solid(s.added),
         removed: solid(s.removed),
         warning: solid(s.warning),
-        warning_surface: hsla(rgba((s.warning << 8) | alpha)),
+        warning_surface: s
+            .roles
+            .warning_surface
+            .map_or_else(|| hsla(rgba((s.warning << 8) | alpha)), solid),
+        error_surface: s.roles.error_surface.map(solid),
+        toolbar: s.roles.toolbar.map(solid),
+        toolbar_foreground: s.roles.toolbar_foreground.map(solid),
+        toolbar_control_foreground: s.roles.toolbar_control_foreground.map(solid),
+        update_surface: s.roles.update_surface.map(solid),
+        update_foreground: s.roles.update_foreground.map(solid),
         added_surface: hsla(rgba((s.added << 8) | alpha)),
         file: solid(s.file),
         terminal: solid(s.terminal),
@@ -2049,6 +2126,29 @@ mod tests {
             assert_eq!(to.primary, from.primary, "{}", preset.id());
             assert_eq!(to.added, from.added, "{}", preset.id());
         }
+    }
+
+    #[test]
+    fn a_further_role_is_painted_only_when_a_theme_chose_it() {
+        for preset in ThemePreset::all() {
+            let dark = preset.default_mode().is_dark();
+            if preset.roles(dark).is_none() {
+                // A copy of a hand-written theme paints as the theme does.
+                let copy = scheme_from(&preset_colors(*preset, dark), dark);
+                assert_eq!(copy.roles, NO_ROLES, "{}", preset.id());
+            }
+        }
+        let mut colors = preset_colors(ThemePreset::Perihelion, true);
+        let as_copied = palette_of(&scheme_from(&colors, true));
+        assert_eq!(as_copied.toolbar, None);
+        colors.insert("toolbar".into(), "#102030".into());
+        colors.insert("errorSurface".into(), "#405060".into());
+        colors.insert("updateForeground".into(), "not a colour".into());
+        let painted = palette_of(&scheme_from(&colors, true));
+        assert_eq!(painted.toolbar, Some(solid(0x102030)));
+        assert_eq!(painted.error_surface, Some(solid(0x405060)));
+        assert_eq!(painted.update_foreground, None);
+        assert_eq!(painted.warning_surface, as_copied.warning_surface);
     }
 
     #[test]

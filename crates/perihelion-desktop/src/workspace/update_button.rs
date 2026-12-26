@@ -1,11 +1,16 @@
 //! The sidebar's update button: there while an agent CLI or Perihelion is behind,
 //! as T3 Code's. Hovering says what; a click updates the agents.
 
-use gpui_kit::component::{IconName, Sizable as _, button::ButtonVariants as _, spinner::Spinner};
+use gpui_kit::component::{
+    ActiveTheme as _, IconName, Sizable as _,
+    button::{ButtonCustomVariant, ButtonVariants as _},
+    spinner::Spinner,
+};
 use gpui_kit::{AnyElement, Context, IntoElement as _, ParentElement as _, Styled as _};
 use perihelion_engine::{AppSettings, ProviderAccount};
 
 use crate::motion::Button;
+use crate::theme;
 use crate::updates::{self, Run, Updates, provider_name};
 
 use super::Workspace;
@@ -122,7 +127,20 @@ impl Workspace {
         let button = if pill.failed {
             super::project_filter::filled(button.icon(IconName::TriangleAlert), cx)
         } else {
-            button.primary()
+            let palette = theme::palette(cx);
+            match (palette.update_surface, palette.update_foreground) {
+                (None, None) => button.primary(),
+                (surface, text) => {
+                    let theme = cx.theme();
+                    let surface = surface.unwrap_or(theme.primary);
+                    let face = ButtonCustomVariant::new(cx)
+                        .color(surface)
+                        .foreground(text.unwrap_or(theme.primary_foreground))
+                        .hover(surface.opacity(0.9))
+                        .active(surface.opacity(0.9));
+                    button.custom(face)
+                }
+            }
         };
         Some(
             gpui_kit::component::h_flex()

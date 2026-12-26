@@ -194,7 +194,12 @@ pub(super) fn root_css(dark: bool, cx: &App) -> String {
         ("accent-surface-foreground", theme.foreground),
         ("destructive", theme.danger),
         ("destructive-foreground", theme.danger_foreground),
-        ("destructive-surface", theme.danger.opacity(0.13)),
+        (
+            "destructive-surface",
+            palette
+                .error_surface
+                .unwrap_or_else(|| theme.danger.opacity(0.13)),
+        ),
         ("warning", palette.warning),
         ("warning-foreground", theme.foreground),
         ("warning-surface", palette.warning_surface),

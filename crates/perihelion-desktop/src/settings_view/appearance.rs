@@ -98,7 +98,7 @@ fn terminal_sample(cx: &App) -> AnyElement {
 
 /// The editor's colours, grouped as T3 Code groups them. Picking one recolours
 /// the roles that follow it (`update_theme_color`).
-const FAMILIES: [(&str, &[(&str, &str)]); 5] = [
+const FAMILIES: [(&str, &[(&str, &str)]); 6] = [
     (
         "Foundation",
         &[
@@ -140,10 +140,24 @@ const FAMILIES: [(&str, &[(&str, &str)]); 5] = [
         ],
     ),
     (
+        "Toolbar",
+        &[
+            ("Toolbar background", "toolbar"),
+            ("Toolbar text", "toolbarForeground"),
+            ("Toolbar control text", "toolbarControlForeground"),
+        ],
+    ),
+    (
         "Status",
         &[
             ("Error", "error"),
+            ("Error text", "errorForeground"),
+            ("Error background", "errorSurface"),
             ("Warning", "warning"),
+            ("Warning text", "warningForeground"),
+            ("Warning background", "warningSurface"),
+            ("Update text", "updateForeground"),
+            ("Update background", "updateSurface"),
             ("Added lines", "diffAdded"),
             ("Removed lines", "diffRemoved"),
             ("File icons", "fileIcon"),
