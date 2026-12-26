@@ -87,6 +87,8 @@ pub(super) enum Run {
     Open(List),
     Search(SearchMode),
     Link(String),
+    /// Puts a folder's path in the field.
+    Browse(String),
 }
 
 #[derive(Clone)]
@@ -212,6 +214,9 @@ fn project_detail(project: &Project, current: Option<&ProjectId>) -> String {
         path
     }
 }
+
+/// The settings row where another app is connected to Perihelion.
+const OUTSIDE_APP_SETTING: &str = "Add an outside agent";
 
 fn actions(engine: &Engine, context: &PaletteContext, current: Option<&Project>) -> Vec<Item> {
     let mut out = Vec::new();
@@ -394,6 +399,68 @@ fn actions(engine: &Engine, context: &PaletteContext, current: Option<&Project>)
                 &["git init", "repository"],
             );
         }
+    }
+    if let Some(thread) = &context.thread {
+        add(
+            "Link pull request or issue to thread",
+            IconName::Link,
+            emit(PaletteEvent::LinkItem(thread.clone())),
+            None,
+            &[
+                "link",
+                "pull request",
+                "pr",
+                "merge request",
+                "mr",
+                "attach",
+                "stack",
+            ],
+        );
+        // There is nothing to show before something is linked.
+        if engine
+            .linked_items(thread)
+            .is_ok_and(|items| !items.is_empty())
+        {
+            add(
+                "Show linked items",
+                IconName::GitPullRequest,
+                emit(PaletteEvent::ShowLinked(thread.clone())),
+                None,
+                &[
+                    "pull requests",
+                    "merge requests",
+                    "issues",
+                    "linked",
+                    "stack",
+                    "prs",
+                    "mrs",
+                ],
+            );
+        }
+    }
+    if let Some(outside) = setting_entries()
+        .into_iter()
+        .find(|entry| entry.title == OUTSIDE_APP_SETTING)
+    {
+        add(
+            "Use Perihelion in another app (MCP)",
+            IconName::Link,
+            emit(PaletteEvent::OpenSetting(outside.key)),
+            None,
+            &[
+                "mcp",
+                "connector",
+                "another app",
+                "poke",
+                "claude",
+                "chatgpt",
+                "grok",
+                "muse",
+                "instinct",
+                "openclaw",
+                "hermes",
+            ],
+        );
     }
     add(
         "Go to file",
@@ -825,7 +892,11 @@ fn add_sources() -> Vec<Item> {
     ]
     .into_iter()
     .map(|(title, icon, source, words)| {
-        let run = Run::Emit(PaletteEvent::AddProjectFrom(source));
+        // Walked through here, with the system's picker a row away.
+        let run = match source {
+            AddSource::Folder => Run::Browse("~/".into()),
+            _ => Run::Emit(PaletteEvent::AddProjectFrom(source)),
+        };
         Item::new(Row::new(title, icon, run), &words)
     })
     .collect()

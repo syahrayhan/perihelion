@@ -365,6 +365,8 @@ pub(super) fn project_order(keys: &[ProjectKey], order: ProjectOrder) -> Vec<usi
         ProjectOrder::Oldest => ix.sort_by_key(|&i| keys[i].created_at),
         ProjectOrder::Name => ix.sort_by(|&a, &b| keys[a].name.cmp(&keys[b].name)),
         ProjectOrder::Recent => ix.sort_by_key(|&i| std::cmp::Reverse(keys[i].last_used)),
+        // What was never dragged follows, the oldest first.
+        ProjectOrder::Manual => ix.sort_by_key(|&i| (keys[i].place, keys[i].created_at)),
     }
     // Pinned folders stay above the others and archived ones go below.
     ix.sort_by_key(|&i| (keys[i].meta.archived, !keys[i].meta.pinned));
@@ -1421,6 +1423,7 @@ mod tests {
             created_at,
             last_used,
             meta: Default::default(),
+            place: usize::MAX,
         };
         let mut keys = [key("beta", 1, 50), key("alpha", 3, 10), key("gamma", 2, 90)];
         assert_eq!(project_order(&keys, ProjectOrder::Oldest), [0, 2, 1]);

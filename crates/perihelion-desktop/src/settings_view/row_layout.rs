@@ -24,6 +24,7 @@ use perihelion_engine::{RowItem, RowLayout, RowLine, RowPlace, RowToken};
 use super::{Look, SettingsView, managed_note, setting_row};
 use crate::motion::Button;
 use crate::theme;
+use crate::workspace::row_badges::Badge;
 use crate::workspace::thread_row::{ChatRow, RowKind, RowStatus};
 
 /// How wide the sample rows are: the sidebar's own first width.
@@ -611,6 +612,8 @@ fn face(token: RowToken, cx: &App) -> AnyElement {
         RowItem::ProjectName => IconName::Folder,
         RowItem::Branch => IconName::GitBranch,
         RowItem::Terminals => IconName::Terminal,
+        RowItem::PullRequest => IconName::GitPullRequest,
+        RowItem::Issues => IconName::CircleDot,
         RowItem::Subagents => IconName::Bot,
         RowItem::Provider => IconName::Cpu,
         RowItem::Time => IconName::Clock,
@@ -754,6 +757,18 @@ fn sample(title: usize, status: usize, branch: Option<usize>, age: &str, cx: &Ap
         worktree: title.is_multiple_of(2),
         terminals: usize::from(status == 0),
         subagents: if status == 0 { title % 3 } else { 0 },
+        pull: (status == 2).then(|| Badge {
+            icon: IconName::GitPullRequest,
+            color: palette.added,
+            text: "128".into(),
+            label: "PR #128 - Open".into(),
+        }),
+        issues: (status == 1).then(|| Badge {
+            icon: IconName::CircleDot,
+            color: palette.sidebar_secondary,
+            text: "57".into(),
+            label: "Issue #57".into(),
+        }),
         provider: Some(["claude-code", "codex"][title % 2].into()),
         pinned: title == 0,
         draft: title == 5,

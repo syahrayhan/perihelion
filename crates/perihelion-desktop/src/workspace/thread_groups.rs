@@ -96,6 +96,38 @@ impl Workspace {
         self.thread_groups.get(*at)
     }
 
+    /// How many pull requests the chats `members` have between them.
+    fn group_pull_requests(&self, members: &[ThreadId]) -> usize {
+        let links = members.iter().filter_map(|id| self.engine.row_links(id));
+        // A fork keeps its source's pull requests, so each counts once.
+        let urls = links.flat_map(|links| {
+            let urls = links.pulls.iter().map(|(item, _)| item.url.clone());
+            urls.collect::<Vec<_>>()
+        });
+        urls.collect::<HashSet<_>>().len()
+    }
+
+    /// When `members` wake, if they all wake at once.
+    pub(super) fn group_wake(&self, members: &[ThreadId]) -> Option<i64> {
+        let mut wakes = members
+            .iter()
+            .map(|id| self.settings.snooze_marks.get(id.as_str())?.until);
+        let first = wakes.next()??;
+        wakes.all(|wake| wake == Some(first)).then_some(first)
+    }
+
+    /// The snoozed chats of the group of `id`.
+    pub(super) fn snoozed_with(&self, id: &ThreadId) -> Vec<ThreadId> {
+        let Some(group) = self.group_of(id) else {
+            return Vec::new();
+        };
+        let threads = self.projects.iter().flat_map(|entry| &entry.threads);
+        threads
+            .filter(|thread| group.members.contains(&thread.id) && self.is_snoozed(thread))
+            .map(|thread| thread.id.clone())
+            .collect()
+    }
+
     /// Takes the chats of `list` that are in a group out of `chats`, and puts
     /// each group with its chats at the top of `out`. What is left is returned.
     pub(super) fn groups_first<'a>(
@@ -260,10 +292,23 @@ impl Workspace {
         let status = (!head.open)
             .then(|| self.group_status(&head.members, cx))
             .flatten();
-        let label = match &status {
+        let mut label = match &status {
             Some(status) => format!("{}, {}", head.name, status.label),
             None => format!("{}, {}", head.name, head.count),
         };
+        let wake = (head.list == GroupList::Snoozed)
+            .then(|| self.group_wake(&head.members))
+            .flatten()
+            .map(|until| perihelion_engine::wake_label(now_ms(), until));
+        // "N+" while more of the group waits behind "Show more".
+        let pulls = match self.group_pull_requests(&head.members) {
+            0 => None,
+            count if head.count.ends_with('+') => Some(format!("{count}+")),
+            count => Some(count.to_string()),
+        };
+        if let Some(pulls) = &pulls {
+            label = format!("{label}, Pull requests: {pulls}");
+        }
         let GroupHead {
             list,
             id,
@@ -322,6 +367,26 @@ impl Workspace {
                     .font_medium()
                     .child(name),
             )
+            .children(wake.map(|wake| {
+                h_flex()
+                    .flex_none()
+                    .gap_1()
+                    .items_center()
+                    .text_xs()
+                    .text_color(theme::palette(cx).info)
+                    .child(Icon::new(IconName::AlarmClock).size_3())
+                    .child(wake)
+            }))
+            .children(pulls.map(|pulls| {
+                h_flex()
+                    .flex_none()
+                    .gap_0p5()
+                    .items_center()
+                    .text_xs()
+                    .text_color(muted)
+                    .child(Icon::new(IconName::GitPullRequest).size_3())
+                    .child(pulls)
+            }))
             .child(match status {
                 Some(status) => h_flex()
                     .flex_none()
@@ -1126,6 +1191,44 @@ mod tests {
         owner.read_with(cx, |view, _| {
             let until = |id: &ThreadId| view.settings.snooze_marks[id.as_str()].until;
             assert_eq!(until(&ids[1]), until(&ids[0]));
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_heading_counts_pull_requests_and_says_when_it_wakes(cx: &mut TestAppContext) {
+        let (owner, window, ids, dirs) = window_with_chats(cx, &["One", "Two"]);
+        for args in [
+            vec!["init", "-q"],
+            vec!["remote", "add", "origin", "git@github.com:o/r.git"],
+        ] {
+            let done = std::process::Command::new("git")
+                .args(args)
+                .current_dir(dirs[1].path())
+                .status()
+                .unwrap();
+            assert!(done.success());
+        }
+        change(cx, window, &owner, |view, _, _| {
+            // Both chats have the same one, as after a fork.
+            for id in &ids {
+                view.engine.link_item(id, "#7", "").unwrap();
+            }
+            assert_eq!(view.group_pull_requests(&ids), 1);
+            let mark = |until| perihelion_engine::SnoozeMark {
+                at: 0,
+                until: Some(until),
+            };
+            view.settings
+                .snooze_marks
+                .insert(ids[0].to_string(), mark(5));
+            view.settings
+                .snooze_marks
+                .insert(ids[1].to_string(), mark(5));
+            assert_eq!(view.group_wake(&ids), Some(5));
+            view.settings
+                .snooze_marks
+                .insert(ids[1].to_string(), mark(6));
+            assert_eq!(view.group_wake(&ids), None);
         });
     }
 }

@@ -516,6 +516,19 @@ impl Workspace {
         self.notice = Some(said);
     }
 
+    /// A line that warns, and goes by itself.
+    pub(super) fn warn_line(&mut self, said: impl Into<SharedString>) {
+        let said = said.into();
+        self.toasts.told = Some(Told {
+            said: said.clone(),
+            kind: Kind::Warning,
+            parts: None,
+            stays: false,
+            thread: None,
+        });
+        self.notice = Some(said);
+    }
+
     /// A line about a git step that worked.
     pub(super) fn succeed(&mut self, said: impl Into<SharedString>) {
         let said = said.into();

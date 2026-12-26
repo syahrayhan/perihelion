@@ -10,6 +10,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - Perihelion Wrapped 2026: a short story about your year with your agents, counted on this computer.
 - Open it from the gift in the sidebar, the command palette or `/wrapped`, and copy or save the last card as a picture.
+- Double-click a chat's row to rename it; clicking elsewhere saves.
+- Pointing at a chat's row shows a card with its project, branch, worktree, agent, terminals and problems.
+- A chat's row can show its pull request and issue (Settings → Appearance).
+- Pull request groups say how many there are, and snoozed groups when they wake.
+- Folders dropped on the sidebar become projects.
+- Projects can be put in an order of your own by dragging.
+- The sidebar says when an agent was updated or still needs an update, and asks before it updates everything.
+- The command palette links a pull request or issue to the chat, shows its linked items, opens the settings of connected apps, and adds a local folder by typing its path.
 - Each chat can have several browser tabs, each with its own page, profile and zoom.
 - Browser tabs can be duplicated, and links that ask for a new window open in a new tab; Cmd-click or a middle click opens it in the background.
 - Tabs of the browser show the title of their page, tabs of a pull request show its state, and the Subagents tab shows that subagents run or wait.
@@ -374,6 +382,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `/side`, "Ask in side chat" for text selected in a reply, "Add to chat" on a side chat answer, and "Fork from this response".
 
 ### Changed
+- Pointing at a pinned chat's pin turns it into Unpin.
 - Closing a browser tab returns to the tab that opened it, and opening it again keeps its address and profile.
 - In a new installation, replies appear by paragraph, chats do not go on by themselves after a usage limit, and projects are sorted by last use. Installations that already have settings keep theirs.
 - Committing or pushing on the default branch asks first and can go on a new branch.
