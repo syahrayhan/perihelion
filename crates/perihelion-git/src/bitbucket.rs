@@ -576,6 +576,7 @@ impl Forge for Cloud {
             mergeable,
             behind_base: false,
             checks_truncated,
+            merge_queue: None,
             can_auto_merge: false,
             checks,
             commits,

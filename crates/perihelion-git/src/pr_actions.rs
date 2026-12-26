@@ -28,6 +28,8 @@ pub enum PrAction {
         head: String,
     },
     DisableAutoMerge,
+    /// Takes it out of the merge queue (GitHub).
+    Dequeue,
     /// Marks a draft ready for review.
     Ready,
     /// Turns it back into a draft.
@@ -325,6 +327,11 @@ fn github_command(repo: &RepoId, number: u64, action: &PrAction, live: &Live) ->
             graphql_call(repo, &query, &variables)
         }
         PrAction::DisableAutoMerge => pr("merge", &["--disable-auto"]),
+        PrAction::Dequeue => graphql_call(
+            repo,
+            "mutation($id: ID!) { dequeuePullRequest(input: {id: $id}) { clientMutationId } }",
+            &[format!("id={}", filled(&live.id, "pull request id")?)],
+        ),
         PrAction::Ready => pr("ready", &[]),
         PrAction::Draft => pr("ready", &["--undo"]),
         PrAction::Close => pr("close", &[]),
@@ -514,6 +521,7 @@ fn gitlab_command(repo: &RepoId, number: u64, action: &PrAction, live: &Live) ->
             )
         }
         PrAction::Revert => return Err(invalid("revert is not supported on GitLab")),
+        PrAction::Dequeue => return Err(invalid("only GitHub has a merge queue")),
         PrAction::ApproveWorkflows { .. } => {
             return Err(invalid("only GitHub holds workflows back for approval"));
         }
@@ -727,7 +735,7 @@ pub fn run_pr_change_with(
         return crate::pr_workflows::approve(&dir, repository, number, head);
     }
     let mut live = match action {
-        PrAction::EnableAutoMerge { .. } if github => Live {
+        PrAction::EnableAutoMerge { .. } | PrAction::Dequeue if github => Live {
             id: opt_str(&read_live(&dir, repository, number)?, "id"),
             ..Live::default()
         },

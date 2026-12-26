@@ -314,18 +314,25 @@ impl PrView {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let control = primary_control(detail);
-        let armed_badge = detail
-            .auto_merge
+        let armed = detail
+            .merge_queue
+            .map(|entry| (entry.label(), "Queued"))
+            .or_else(|| {
+                detail.auto_merge.map(|method| {
+                    let label = format!("Auto-merge ({})", method_label(method).to_lowercase());
+                    (label, "Auto")
+                })
+            });
+        let armed_badge = armed
             .filter(|_| matches!(detail.state, PrState::Open | PrState::Draft))
-            .map(|method| {
-                let label = format!("Auto-merge ({})", method_label(method).to_lowercase());
+            .map(|(label, short)| {
                 let tip = format!(
                     "{label}: the host will merge this on its own once its requirements \
                              are met"
                 );
                 badge(
                     IconName::GitMerge,
-                    if self.compact() { "Auto" } else { &label },
+                    if self.compact() { short } else { &label },
                     cx.theme().magenta,
                     cx,
                 )
@@ -725,7 +732,18 @@ impl PrView {
                     cx,
                 ));
             }
-            if detail.auto_merge.is_some() {
+            if detail.merge_queue.is_some() {
+                rows.push(self.confirm_row(
+                    Row::new(
+                        "pr-menu-dequeue",
+                        "Remove from queue",
+                        IconName::CircleSlash,
+                    ),
+                    "Confirm remove?",
+                    PrAction::Dequeue,
+                    cx,
+                ));
+            } else if detail.auto_merge.is_some() {
                 rows.push(self.confirm_row(
                     Row::new(
                         "pr-menu-auto-off",

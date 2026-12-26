@@ -294,12 +294,44 @@ pub struct PrDetail {
     pub commits_truncated: bool,
     /// Set while the host waits to merge this on its own.
     pub auto_merge: Option<MergeMethod>,
+    /// Where it stands in the base branch's merge queue (GitHub).
+    pub merge_queue: Option<QueueEntry>,
     /// Auto-merge can be turned on now and would wait rather than merge at once.
     pub can_auto_merge: bool,
     pub merge_methods: Vec<MergeMethod>,
     pub can_write: bool,
     /// Workflow runs of the head that wait for a maintainer to approve them.
     pub workflows_waiting: u32,
+}
+
+/// A pull request's place in a merge queue.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct QueueEntry {
+    pub position: u32,
+    pub state: QueueState,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum QueueState {
+    Queued,
+    AwaitingChecks,
+    Mergeable,
+    Unmergeable,
+    Locked,
+}
+
+impl QueueEntry {
+    /// "Queued (#2, awaiting checks)", as T3 Code words it.
+    pub fn label(self) -> String {
+        let state = match self.state {
+            QueueState::Queued => "waiting",
+            QueueState::AwaitingChecks => "awaiting checks",
+            QueueState::Mergeable => "ready to merge",
+            QueueState::Unmergeable => "cannot merge",
+            QueueState::Locked => "locked",
+        };
+        format!("Queued (#{}, {state})", self.position)
+    }
 }
 
 /// The one prominent control of the header.
@@ -389,7 +421,7 @@ pub fn primary_control(detail: &PrDetail) -> PrimaryControl {
             PrimaryControl::None
         };
     }
-    if detail.auto_merge.is_some() {
+    if detail.auto_merge.is_some() || detail.merge_queue.is_some() {
         return PrimaryControl::AutoMergeArmed;
     }
     if detail.merge_methods.is_empty() || !detail.can_write {
@@ -474,10 +506,12 @@ const GITHUB_VIEW: &str = "number,title,url,state,isDraft,body,author,createdAt,
 /// What `gh pr view` cannot say: repository settings and the signed-in user (`gh repo view` has
 /// no auto-merge field), the commit of each latest review, the newest commits with their total,
 /// and the event behind each check run.
-const GITHUB_QUERY: &str = "query=query($owner: String!, $repo: String!, $number: Int!) { \
+// GitHub Enterprise servers may not know the merge queue, and would refuse the whole query.
+const GITHUB_QUERY: &str = "query=query($owner: String!, $repo: String!, $number: Int!, $queue: Boolean!) { \
     viewer { login } repository(owner: $owner, name: $repo) { isPrivate mergeCommitAllowed \
     squashMergeAllowed rebaseMergeAllowed autoMergeAllowed viewerPermission \
     pullRequest(number: $number) { \
+    mergeQueueEntry @include(if: $queue) { state position } \
     latestReviews(first: 100) { nodes { state author { login } commit { oid } } } \
     commits(last: 100) { totalCount nodes { commit { oid messageHeadline committedDate \
     authors(first: 1) { nodes { name user { login } } } } } } \
@@ -553,6 +587,21 @@ pub(crate) fn github_checks(v: &Value, events: &HashMap<String, String>) -> Vec<
         }
     }
     runs.into_iter().map(|run| run.2).collect()
+}
+
+fn queue_entry(pr: &Value) -> Option<QueueEntry> {
+    let entry = pr.get("mergeQueueEntry").filter(|e| !e.is_null())?;
+    let state = match opt_str(entry, "state").as_str() {
+        "AWAITING_CHECKS" => QueueState::AwaitingChecks,
+        "MERGEABLE" => QueueState::Mergeable,
+        "UNMERGEABLE" => QueueState::Unmergeable,
+        "LOCKED" => QueueState::Locked,
+        _ => QueueState::Queued,
+    };
+    Some(QueueEntry {
+        position: count(entry, "position"),
+        state,
+    })
 }
 
 /// `v` is what `gh pr view` said and `pr` the pull request of [`GITHUB_QUERY`].
@@ -682,6 +731,7 @@ fn github_detail(view: &str, repo_answer: &str) -> Result<PrDetail> {
                 _ => MergeMethod::Merge,
             }
         }),
+        merge_queue: queue_entry(pr),
         // Only states that do wait; `UNKNOWN` may turn out mergeable.
         can_auto_merge: flag(repo, "autoMergeAllowed")
             && matches!(merge_state.as_str(), "BLOCKED" | "BEHIND"),
@@ -879,6 +929,7 @@ fn gitlab_detail(raw: &GitLabAnswers<'_>) -> Result<PrDetail> {
                 base_method
             }
         }),
+        merge_queue: None,
         can_auto_merge: checks_state(&checks) == Some(ChecksState::Pending),
         checks,
         checks_truncated,
@@ -947,6 +998,8 @@ pub fn pr_detail_in(dir: &Path, other: Option<&RepoId>, number: u64) -> Result<P
                     &format!("repo={name}"),
                     "-F",
                     &format!("number={number}"),
+                    "-F",
+                    &format!("queue={}", repo.domain == "github.com"),
                 ],
             )?;
             let mut detail = github_detail(&view, &answer)?;

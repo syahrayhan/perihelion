@@ -54,6 +54,7 @@ fn every_action(text: &str) -> Vec<PrAction> {
             resolved: true,
         },
         PrAction::DeleteBranch(text()),
+        PrAction::Dequeue,
     ]
 }
 
@@ -114,6 +115,9 @@ fn every_github_action() {
             "gh api --hostname github.com graphql -f query={DELETE_REF} -f repo=PR_x \
              -f ref=refs/heads/x -f head={SHA}"
         ),
+        "gh api --hostname github.com graphql -f query=mutation($id: ID!) \
+         { dequeuePullRequest(input: {id: $id}) { clientMutationId } } -f id=PR_x"
+            .to_string(),
     ];
     assert_eq!(got, want);
 }
@@ -153,6 +157,7 @@ fn every_gitlab_action() {
         format!("{} --reviewer=+x", mr("update")),
         format!("{} --reviewer=-x", mr("update")),
         format!("{api} PUT {base}/discussions/PRRT_abc=?resolved=true"),
+        "refused".to_string(),
         "refused".to_string(),
     ];
     assert_eq!(got, want);

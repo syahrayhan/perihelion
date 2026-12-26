@@ -1431,6 +1431,7 @@ impl Forge for Forgejo {
             commits,
             commits_truncated,
             auto_merge: auto_merge.then(|| methods.first().copied().unwrap_or(MergeMethod::Merge)),
+            merge_queue: None,
             can_auto_merge: open_now && pending,
             merge_methods: methods,
             can_write,
@@ -1585,6 +1586,7 @@ impl Forge for Forgejo {
                 server.write("PATCH", &path, Some(json!({ "body": body })))
             }
             PrAction::Revert => Err(unsupported("Forgejo cannot revert a pull request.")),
+            PrAction::Dequeue => Err(unsupported("Only GitHub has a merge queue.")),
             PrAction::ResolveThread { .. } => Err(unsupported(
                 "Forgejo resolves conversations only on its own pages.",
             )),

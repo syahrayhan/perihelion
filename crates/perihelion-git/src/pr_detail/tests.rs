@@ -106,6 +106,23 @@ fn github_other_states() {
     assert!(github(r#"{"mergeStateStatus":"BLOCKED"}"#).can_auto_merge);
 }
 
+#[test]
+fn a_queued_pull_request_says_where_it_stands() {
+    let entry = queue_entry(&serde_json::json!({
+        "mergeQueueEntry": { "state": "AWAITING_CHECKS", "position": 2 }
+    }))
+    .unwrap();
+    assert_eq!(entry.label(), "Queued (#2, awaiting checks)");
+    assert_eq!(
+        queue_entry(&serde_json::json!({ "mergeQueueEntry": null })),
+        None
+    );
+    // Queued without auto-merge is waiting on the host all the same.
+    let mut pr = github("{}");
+    pr.merge_queue = Some(entry);
+    assert_eq!(primary_control(&pr), PrimaryControl::AutoMergeArmed);
+}
+
 /// The fixtures with `event` as the event of the first `build` run.
 fn github_with_first_run_on(event: &str) -> PrDetail {
     let repo = fixture("gh_repo.json").replacen(

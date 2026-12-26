@@ -161,6 +161,7 @@ fn detail(head: &str) -> PrDetail {
         commits: Vec::new(),
         commits_truncated: false,
         auto_merge: None,
+        merge_queue: None,
         can_auto_merge: false,
         merge_methods: Vec::new(),
         can_write: true,

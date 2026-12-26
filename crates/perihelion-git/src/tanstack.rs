@@ -742,6 +742,7 @@ impl Forge for TanStack {
             commits,
             commits_truncated,
             auto_merge: auto,
+            merge_queue: None,
             can_auto_merge: state == PrState::Open,
             merge_methods: match may_merge {
                 true => vec![MergeMethod::Merge, MergeMethod::Squash],
