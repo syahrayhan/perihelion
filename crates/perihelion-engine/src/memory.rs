@@ -140,15 +140,20 @@ impl Engine {
             None => detect_anchor(root, text),
         };
         let branch = if scope == MemoryScope::Branch {
-            let from_thread = match source_thread {
-                Some(id) => self.thread_of(id)?.branch,
-                None => None,
-            };
-            from_thread.or_else(|| {
+            let thread = source_thread.map(|id| self.thread_of(id)).transpose()?;
+            let checked_out = || {
                 perihelion_git::Repo::discover(root)
                     .ok()
                     .and_then(|repo| repo.current_branch().ok().flatten())
-            })
+            };
+            match thread {
+                // A worktree's chat keeps its own branch.
+                Some(thread) if thread.worktree_path.is_some() => {
+                    thread.branch.or_else(checked_out)
+                }
+                // The project's checkout may have moved on from the stored one.
+                thread => checked_out().or_else(|| thread.and_then(|thread| thread.branch)),
+            }
         } else {
             None
         };

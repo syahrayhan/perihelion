@@ -97,7 +97,6 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let palette = theme::palette(cx);
         let expanded = open.expanded.contains(&item.id);
         let item_id = item.id.clone();
         crate::broadcast::note(item.id.as_str(), &item.text, cx);
@@ -125,76 +124,7 @@ impl Workspace {
             | ItemKind::ToolCall
             | ItemKind::FileChange => self.render_step(item, expanded, toggle, window, cx),
             ItemKind::Question => self.render_question_row(item, expanded, toggle, cx),
-            ItemKind::ProposedPlan => {
-                let entries: Vec<(String, String)> = item
-                    .detail
-                    .as_ref()
-                    .and_then(|detail| detail.get("entries"))
-                    .and_then(|entries| entries.as_array())
-                    .map(|entries| {
-                        entries
-                            .iter()
-                            .map(|entry| {
-                                let field = |name: &str| {
-                                    entry
-                                        .get(name)
-                                        .and_then(|value| value.as_str())
-                                        .unwrap_or_default()
-                                        .to_string()
-                                };
-                                (field("content"), field("status"))
-                            })
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                if entries.is_empty() {
-                    return div()
-                        .text_sm()
-                        .text_color(palette.text_secondary)
-                        .child(self.found_text(item, &item.text, 0, &mut 0, cx))
-                        .into_any_element();
-                }
-                let mut seen = 0;
-                v_flex()
-                    .gap_1()
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child("Plan"),
-                    )
-                    .children(
-                        entries
-                            .into_iter()
-                            .enumerate()
-                            .map(|(part, (content, status))| {
-                                let content = self.found_text(item, &content, part, &mut seen, cx);
-                                let done = status == "completed";
-                                h_flex()
-                                    .items_start()
-                                    .gap_2()
-                                    .text_sm()
-                                    .text_color(if done {
-                                        cx.theme().muted_foreground
-                                    } else {
-                                        palette.text_secondary
-                                    })
-                                    .child(
-                                        Icon::new(if done {
-                                            IconName::CircleCheck
-                                        } else if status == "in_progress" {
-                                            IconName::CircleDot
-                                        } else {
-                                            IconName::Circle
-                                        })
-                                        .small()
-                                        .mt_0p5(),
-                                    )
-                                    .child(div().min_w_0().child(content))
-                            }),
-                    )
-                    .into_any_element()
-            }
+            ItemKind::ProposedPlan => self.render_plan_row(open, item, expanded, toggle, cx),
             ItemKind::Error => h_flex()
                 .items_start()
                 .gap_2()
@@ -565,6 +495,8 @@ impl Workspace {
         if let Some(stop) = self.render_run_stop(open, cx) {
             out.push(stop);
         }
+        out.extend(self.render_branch_notice(open, cx));
+        out.extend(self.render_setup_failed(open, cx));
 
         if let Some(queue) = self.render_queue(open, cx) {
             out.push(queue);

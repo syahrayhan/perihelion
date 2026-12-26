@@ -1217,6 +1217,30 @@ fn create_dirs_confined(root: &Path, dir: &Path) -> Result<(), String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("Can't create folder: {e}"))
 }
 
+/// Writes `contents` to `input`, a path the user typed, under `root`: a file that is
+/// there is written over. Refused when a link would lead the write outside `root`.
+pub(crate) fn write_in_root(root: &Path, input: &str, contents: &str) -> Result<String, String> {
+    let rel = validate_new_path(input)?;
+    let target = root.join(&rel);
+    if let Some(parent) = target.parent() {
+        create_dirs_confined(root, parent)?;
+    }
+    if target
+        .symlink_metadata()
+        .is_ok_and(|meta| meta.is_symlink())
+    {
+        let real_root = root.canonicalize().map_err(|e| e.to_string())?;
+        let real = target
+            .canonicalize()
+            .map_err(|e| format!("Can't resolve path: {e}"))?;
+        if !real.starts_with(&real_root) || real.starts_with(real_root.join(".git")) {
+            return Err("Path leaves the project root.".to_string());
+        }
+    }
+    std::fs::write(&target, contents).map_err(|e| format!("Can't save the file: {e}"))?;
+    Ok(rel)
+}
+
 /// Looks up `input` (a user-typed relative path) under `root` without following a final
 /// symlink. Returns the normalised path, the absolute path and its metadata. Fails for
 /// `.git` paths, a missing entry, or a parent that resolves outside `root`.

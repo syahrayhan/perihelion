@@ -24,12 +24,37 @@ impl OpenThread {
             })
     }
 
-    /// The branch of [`Self::worktree`], or of the chat itself.
+    /// Marks `name` as what is checked out, until git is asked again.
+    pub(super) fn mark_current(&mut self, name: &str) {
+        for branch in &mut self.branches {
+            branch.is_current = !branch.is_remote && branch.name == name;
+        }
+        // One that was made just now.
+        if !self.branches.iter().any(|branch| branch.is_current) {
+            self.branches.push(BranchInfo {
+                name: name.to_owned(),
+                is_current: true,
+                is_remote: false,
+                upstream: None,
+                ahead: 0,
+                behind: 0,
+            });
+        }
+    }
+
+    /// The branch of [`Self::worktree`], or of the chat itself. A chat in the
+    /// project's own checkout shows what is checked out there, as in T3 Code.
     pub(super) fn branch(&self) -> Option<&str> {
-        self.thread.branch.as_deref().or(match &self.workspace {
-            WorkspaceChoice::Existing { branch, .. } => branch.as_deref(),
-            _ => None,
-        })
+        let checked_out = (self.worktree().is_none() && self.workspace == WorkspaceChoice::Current)
+            .then(|| self.branches.iter().find(|branch| branch.is_current))
+            .flatten();
+        checked_out
+            .map(|branch| branch.name.as_str())
+            .or(self.thread.branch.as_deref())
+            .or(match &self.workspace {
+                WorkspaceChoice::Existing { branch, .. } => branch.as_deref(),
+                _ => None,
+            })
     }
 }
 
