@@ -46,6 +46,42 @@ pub struct UsageWindow {
     pub resets_at: Option<i64>,
 }
 
+/// How the use of a window stands against its time, as T3 Code reckons it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Pace {
+    /// "Ahead of pace", "On pace" or "Under pace".
+    pub label: &'static str,
+    /// The share of the window still to come, in percent: where even use would
+    /// stand on a bar of what is left.
+    pub time_left: u8,
+    /// The window runs out before it refills if the use goes on like this.
+    pub ahead: bool,
+}
+
+/// `None` for a window that says no length or no reset.
+pub fn pace(used_percent: f64, window_minutes: u64, resets_at: i64, now: i64) -> Option<Pace> {
+    let length = (window_minutes as f64) * 60.;
+    if length <= 0. || !used_percent.is_finite() {
+        return None;
+    }
+    let elapsed = ((length - (resets_at - now) as f64) / length).clamp(0., 1.);
+    let time_left = ((1. - elapsed) * 100.).round() as u8;
+    let gap = used_percent - elapsed * 100.;
+    let label = if gap > 5. {
+        "Ahead of pace"
+    } else if gap < -5. {
+        "Under pace"
+    } else {
+        "On pace"
+    };
+    let left = (100. - used_percent).round();
+    Some(Pace {
+        label,
+        time_left,
+        ahead: gap > 5. && left > 0. && left < f64::from(time_left) && time_left < 100,
+    })
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum UsageAmount {
     UsedPercent(f64),
@@ -629,3 +665,24 @@ fn codex_credits(summary: &Value) -> Option<ResetCredits> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod pace_tests {
+    use super::pace;
+
+    #[test]
+    fn the_pace_compares_use_with_the_time_gone() {
+        // A window of 100 minutes, with 60 still to come.
+        let at = |used| pace(used, 100, 3_600, 0).unwrap();
+        let fast = at(80.);
+        assert_eq!(
+            (fast.label, fast.time_left, fast.ahead),
+            ("Ahead of pace", 60, true)
+        );
+        assert_eq!((at(42.).label, at(42.).ahead), ("On pace", false));
+        assert_eq!(at(10.).label, "Under pace");
+        // Nothing left is not "running out".
+        assert!(!at(100.).ahead);
+        assert_eq!(pace(10., 0, 3_600, 0), None);
+    }
+}

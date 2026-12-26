@@ -781,6 +781,9 @@ pub struct Workspace {
     /// Threads in goal mode.
     goals: HashMap<ThreadId, checks::Goal>,
     rename_input: Entity<InputState>,
+    branch_notice: branch_notice::BranchNotice,
+    /// Chats whose worktree was not made, with why; `None` after Stop.
+    setup_failed: HashMap<ThreadId, Option<String>>,
     /// The new-branch bar above the composer is open.
     branch_bar_open: bool,
     branch_input: Entity<InputState>,
@@ -834,6 +837,7 @@ mod background;
 mod background_activity;
 pub(crate) use background_activity::background_work;
 mod board;
+mod branch_notice;
 mod browser;
 #[cfg(target_os = "macos")]
 mod browser_cleanup;
@@ -918,6 +922,7 @@ mod opened_pages;
 mod palette_extras;
 mod panels;
 mod plan;
+mod plan_actions;
 mod proactive;
 mod question_card;
 pub(crate) use app_menu::{
@@ -970,6 +975,7 @@ mod send_keys;
 use send_keys::SendKey;
 #[cfg(test)]
 mod settings_tests;
+mod setup_failed;
 mod ship;
 mod shortcuts;
 mod side_actions;
@@ -987,6 +993,7 @@ mod storage_cleanup;
 mod subagent_view;
 mod subagents_panel;
 mod suggestions;
+mod table_copy;
 mod terminal_context;
 mod terminal_groups;
 mod terminal_panes;
@@ -1502,6 +1509,8 @@ impl Workspace {
             checks: HashMap::new(),
             goals: HashMap::new(),
             rename_input,
+            branch_notice: Default::default(),
+            setup_failed: HashMap::new(),
             branch_bar_open: false,
             branch_input,
             delegate_bar_open: false,

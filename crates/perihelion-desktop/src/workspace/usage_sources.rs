@@ -132,6 +132,7 @@ impl Workspace {
                         provenance: freshness(Some(at), now, false),
                         lines,
                         used: Vec::new(),
+                        marks: Vec::new(),
                     }],
                     reset: None,
                 });

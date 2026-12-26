@@ -1,6 +1,6 @@
 //! Opt-in, native Mermaid blocks in assistant Markdown. Only the fenced source
 //! is read; neither diagrams nor image syntax grant file or URL access.
-use super::code_block;
+use super::{code_block, table_copy};
 use crate::{math, mermaid, theme};
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::ActiveTheme as _;
@@ -54,6 +54,7 @@ pub(super) fn reply_style(view: TextView, cx: &App) -> TextView {
         .text_color(cx.theme().foreground)
         .font_semibold();
     code_block::with_bar(view, None)
+        .table_actions(table_copy::actions)
         .style(TextViewStyle {
             table,
             table_cell: cell,

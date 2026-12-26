@@ -439,7 +439,15 @@ impl Engine {
             store.insert_run(&run)?;
             self.claim_begun(thread_id)?;
         }
+        // A chat in the project's own checkout goes on with the branch that is there now.
+        let branch = thread
+            .worktree_path
+            .is_none()
+            .then(|| perihelion_git::Repo::discover(&workdir).ok())
+            .flatten()
+            .and_then(|repo| repo.current_branch().ok().flatten());
         thread = store.modify_thread(thread_id, |thread| {
+            thread.branch = branch.or_else(|| thread.branch.take());
             thread.status = ThreadStatus::Running;
             thread.active_session_id = Some(session.id.clone());
             thread.updated_at = started;
