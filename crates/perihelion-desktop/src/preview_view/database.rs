@@ -21,6 +21,7 @@ use rusqlite::{Connection, config::DbConfig, limits::Limit, types::ValueRef};
 use super::rich_data::{self, CELL_W, NUMBER_W, printable};
 use super::{Content, Palette, PreviewView, centered};
 use crate::motion::Button;
+use crate::workspace::scrolls_sideways;
 
 /// What a SQLite file starts with.
 pub(super) const MAGIC: &[u8] = b"SQLite format 3\0";
@@ -253,6 +254,7 @@ impl PreviewView {
             .px_3()
             .py_1()
             .overflow_x_scroll()
+            .on_scroll(scrolls_sideways)
             .children(
                 database
                     .tables
@@ -374,7 +376,7 @@ impl PreviewView {
                     .min_h_0()
                     .font_family(mono)
                     .overflow_scroll()
-                    .on_scroll(crate::workspace::scrolls_sideways)
+                    .on_scroll(scrolls_sideways)
                     .child(grid),
             )
             .into_any_element()

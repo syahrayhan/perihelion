@@ -730,6 +730,7 @@ impl PreviewView {
             .px_3()
             .py_1()
             .overflow_x_scroll()
+            .on_scroll(scrolls_sideways)
             .children(book.sheets.iter().enumerate().map(|(ix, sheet)| {
                 Button::new(("preview-sheet", ix))
                     .ghost()
