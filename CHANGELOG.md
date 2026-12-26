@@ -8,6 +8,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Each chat can have several browser tabs, each with its own page, profile and zoom.
+- Browser tabs can be duplicated, and links that ask for a new window open in a new tab; Cmd-click or a middle click opens it in the background.
+- Tabs of the browser show the title of their page, tabs of a pull request show its state, and the Subagents tab shows that subagents run or wait.
+- Shift-click selects a range of right panel tabs, to close or drag together.
+- A browser tab that plays sound shows a speaker and can be muted.
+- The panel's launcher and "+" menu can open the browser in a chosen profile.
+- Device tabs can be renamed, and their hover text shows the host and system version.
+- Side chat and subagent tabs show when they run or need you, and the pull request tab shows its state.
+- The terminal drawer keeps a height per chat, and says so when it has no shell.
 - Preview spreadsheets (`.xlsx`, `.ods`), presentations (`.pptx`, `.odp`), SQLite databases, TAR archives, WOFF fonts, and TIFF and HEIC pictures.
 - HEIC pictures are attached as JPEG or PNG.
 - Open a terminal from the Welcome page for an agent Perihelion can't install.
@@ -363,6 +372,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `/side`, "Ask in side chat" for text selected in a reply, "Add to chat" on a side chat answer, and "Fork from this response".
 
 ### Changed
+- Closing a browser tab returns to the tab that opened it, and opening it again keeps its address and profile.
 - In a new installation, replies appear by paragraph, chats do not go on by themselves after a usage limit, and projects are sorted by last use. Installations that already have settings keep theirs.
 - Committing or pushing on the default branch asks first and can go on a new branch.
 - Agents and the command line can only set the options of an agent that the composer offers; the permission mode follows the chat's own.
@@ -450,6 +460,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - CI runs `cargo clippy` and `cargo test` with `--locked`.
 
 ### Fixed
+- A device tab that was being renamed keeps its new name when you change the chat.
 - A check, layout command or gate script that prints without end no longer fills the memory, and running ones end when the app quits.
 - Cookies imported from another browser are no longer lost now and then on a busy Mac.
 - A page in the browser pane no longer gets the microphone or camera without asking (macOS).

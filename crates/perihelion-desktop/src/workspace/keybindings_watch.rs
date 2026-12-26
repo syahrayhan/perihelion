@@ -75,7 +75,9 @@ impl Workspace {
             "draftThreadRoute" => {
                 open.is_some_and(|open| open.items.is_empty() && open.running.is_none())
             }
-            "previewOpen" => self.right_panel_shown() && self.surface() == Some(Surface::Browser),
+            "previewOpen" => {
+                self.right_panel_shown() && matches!(self.surface(), Some(Surface::Browser(_)))
+            }
             "rightPanelOpen" => self.right_panel_shown(),
             "terminalOpen" => self.terminal_open || self.surface() == Some(Surface::Terminal),
             "turnRunning" => self.turn_running(),

@@ -467,9 +467,18 @@ impl Workspace {
     /// In the browser already on screen, else in a chat of no project with the
     /// browser over the whole window.
     fn show_outside_page(&mut self, url: String, window: &mut Window, cx: &mut Context<Self>) {
-        let on_screen = self.panel == Panel::Chat && self.surface() == Some(Surface::Browser);
-        if on_screen {
-            return self.load_page(url, window, cx);
+        // The tab on screen takes it, as it did when there was one.
+        if let Some(Surface::Browser(slot)) = self.surface()
+            && self.panel == Panel::Chat
+            && let Some(view) = self.browser_view(slot)
+        {
+            if slot == 0
+                && let Some(key) = self.app_page_key()
+            {
+                self.browser_urls.insert(key, url.clone());
+            }
+            view.update(cx, |view, cx| view.navigate(url, cx));
+            return;
         }
         self.in_scratch_chat(window, cx, move |this, window, cx| {
             this.load_page(url, window, cx);
@@ -512,9 +521,7 @@ impl Workspace {
     }
 
     fn load_page(&mut self, url: String, window: &mut Window, cx: &mut Context<Self>) {
-        self.browser_urls.insert(self.terminal_dir(), url);
-        self.show_browser(window, cx);
-        self.sync_browser(cx);
+        self.open_in_app_browser(&url, window, cx);
     }
 
     fn take_link_ask(
@@ -737,13 +744,13 @@ mod tests {
         });
         open(cx, "https://example.invalid/page");
         let chat = fixture.owner.read_with(cx, |view, _| {
-            assert_eq!(view.surface(), Some(Surface::Browser));
+            assert_eq!(view.surface(), Some(Surface::Browser(0)));
             assert!(view.right_panel_maximized());
             let open = view.open.as_ref().unwrap();
             assert!(open.items.is_empty());
             assert_eq!(
-                view.browser_urls
-                    .get(&view.terminal_dir())
+                view.app_page_key()
+                    .and_then(|key| view.browser_urls.get(&key))
                     .map(String::as_str),
                 Some("https://example.invalid/page")
             );
@@ -754,8 +761,8 @@ mod tests {
         fixture.owner.read_with(cx, |view, _| {
             assert_eq!(view.open.as_ref().unwrap().thread.id, chat);
             assert_eq!(
-                view.browser_urls
-                    .get(&view.terminal_dir())
+                view.app_page_key()
+                    .and_then(|key| view.browser_urls.get(&key))
                     .map(String::as_str),
                 Some("https://example.invalid/next")
             );
@@ -792,8 +799,10 @@ mod tests {
             cx.run_until_parked();
             owner.read_with(cx, |view, _| {
                 assert!(view.open.is_some(), "with a project: {with_project}");
-                assert_eq!(view.surface(), Some(Surface::Browser));
-                let page = view.browser_urls.get(&view.terminal_dir());
+                assert_eq!(view.surface(), Some(Surface::Browser(0)));
+                let page = view
+                    .app_page_key()
+                    .and_then(|key| view.browser_urls.get(&key));
                 assert_eq!(page.map(String::as_str), Some("file:///a.html"));
             });
             // The next round starts without a window again.

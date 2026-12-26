@@ -5,6 +5,7 @@ use std::time::Instant;
 use perihelion_engine::INCOGNITO_PROFILE;
 
 use super::*;
+use crate::browser_view::BrowserView;
 use crate::browser_view::empty::Suggestions;
 
 /// How often the servers are looked for while the pane shows no page.
@@ -18,15 +19,28 @@ pub(super) struct Recents {
 }
 
 impl Workspace {
-    /// The open project, when the pane's profile keeps what it opens.
-    fn history_project(&self, cx: &App) -> Option<ProjectId> {
-        let (view, _) = self.browser.as_ref()?;
-        (view.read(cx).profile() != INCOGNITO_PROFILE)
-            .then(|| self.open.as_ref().map(|open| open.project.id.clone()))?
+    /// The project of `chat`, when the profile of `view` keeps what it opens.
+    fn history_project(
+        &self,
+        chat: &ThreadId,
+        view: &Entity<BrowserView>,
+        cx: &App,
+    ) -> Option<ProjectId> {
+        if view.read(cx).profile() == INCOGNITO_PROFILE {
+            return None;
+        }
+        let thread = self.engine.store().get_thread(chat).ok()??;
+        Some(thread.project_id)
     }
 
-    pub(super) fn record_visit(&mut self, url: &str, cx: &mut Context<Self>) {
-        let Some(project) = self.history_project(cx) else {
+    pub(super) fn record_visit(
+        &mut self,
+        chat: &ThreadId,
+        view: &Entity<BrowserView>,
+        url: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(project) = self.history_project(chat, view, cx) else {
             return;
         };
         if let Err(error) = self.engine.record_browser_visit(&project, url) {
@@ -35,8 +49,15 @@ impl Workspace {
         self.refresh_suggestions(cx);
     }
 
-    pub(super) fn record_title(&mut self, url: &str, title: &str, cx: &mut Context<Self>) {
-        let Some(project) = self.history_project(cx) else {
+    pub(super) fn record_title(
+        &mut self,
+        chat: &ThreadId,
+        view: &Entity<BrowserView>,
+        url: &str,
+        title: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(project) = self.history_project(chat, view, cx) else {
             return;
         };
         if let Err(error) = self.engine.set_browser_title(&project, url, title) {
@@ -44,11 +65,11 @@ impl Workspace {
         }
     }
 
-    pub(super) fn forget_visit(&mut self, url: &str, cx: &mut Context<Self>) {
-        let Some(project) = self.open.as_ref().map(|open| open.project.id.clone()) else {
+    pub(super) fn forget_visit(&mut self, chat: &ThreadId, url: &str, cx: &mut Context<Self>) {
+        let Ok(Some(thread)) = self.engine.store().get_thread(chat) else {
             return;
         };
-        if let Err(error) = self.engine.remove_browser_history(&project, url) {
+        if let Err(error) = self.engine.remove_browser_history(&thread.project_id, url) {
             self.notice = Some(format!("Couldn't remove it from history: {error}").into());
         }
         self.refresh_suggestions(cx);
@@ -56,10 +77,9 @@ impl Workspace {
 
     /// Fills the pane's empty tab; nothing is read while a page is on show.
     pub(super) fn refresh_suggestions(&mut self, cx: &mut Context<Self>) {
-        let Some((view, _)) = &self.browser else {
+        let Some((_, view)) = self.current_browser() else {
             return;
         };
-        let view = view.clone();
         if view.read(cx).shows_page() {
             return;
         }
@@ -133,8 +153,8 @@ mod tests {
             owner.update(app, |this, cx| {
                 // Nothing names a page, so the pane is on its empty tab.
                 this.show_browser(window, cx);
-                let (view, _) = this.browser.as_ref().unwrap();
-                view.clone()
+                this.browser_view(0)
+                    .unwrap()
                     .update(cx, |_, cx| cx.emit(BrowserEvent::Visited(url.into())));
             });
         })

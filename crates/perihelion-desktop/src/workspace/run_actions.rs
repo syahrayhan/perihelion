@@ -163,7 +163,7 @@ impl Workspace {
         {
             let url = normalize_address(url);
             if url.starts_with("http://") || url.starts_with("https://") {
-                self.open_in_app_browser(&url, window, cx);
+                self.show_app_page(&url, window, cx);
             }
         }
     }
@@ -736,7 +736,8 @@ mod tests {
             let dir = workdir.clone();
             update(cx, &owner, move |ws, window, cx| {
                 ws.run_action(id, window, cx);
-                ws.browser_urls.get(&dir).cloned()
+                let chat = ws.open.as_ref()?.thread.id.clone();
+                ws.browser_urls.get(&(chat, dir)).cloned()
             })
         };
         assert_eq!(shown(cx, "quiet"), None);
