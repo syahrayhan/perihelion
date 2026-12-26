@@ -1062,6 +1062,13 @@ impl Engine {
         self.keep_branch(thread_id, name)
     }
 
+    /// Fast-forwards the thread's branch to its upstream.
+    pub fn pull(&self, thread_id: &perihelion_core::ThreadId) -> Result<perihelion_git::Pulled> {
+        let _use = self.use_thread_folder(thread_id)?;
+        let dir = self.workdir_of(thread_id)?;
+        Ok(perihelion_git::pull(&dir)?)
+    }
+
     /// Stages and commits all working-tree changes with `message`.
     pub fn commit_all(
         &self,

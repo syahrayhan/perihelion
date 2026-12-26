@@ -2,8 +2,9 @@
 //! conflicts, and finish the merge once the conflicts are resolved.
 
 use std::path::Path;
+use std::time::Duration;
 
-use crate::git::{Git, NETWORK_TIMEOUT, absolute, head_sha};
+use crate::git::{Git, NETWORK_TIMEOUT, absolute, head_branch, head_sha};
 use crate::{Error, Result};
 
 /// What merging the base branch in did.
@@ -15,6 +16,110 @@ pub enum BaseMerge {
     Merged { commit: String },
     /// The merge stopped on conflicts in these files and is still in progress.
     Conflicts { files: Vec<String> },
+}
+
+/// No deadline short of this: killing git mid-checkout strands a half-updated tree.
+const PULL_TIMEOUT: Duration = Duration::from_secs(60 * 60);
+
+/// What [`pull`] did to the checked-out branch.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Pulled {
+    /// False when the branch already had everything its upstream has.
+    pub moved: bool,
+    pub branch: String,
+    pub upstream: String,
+}
+
+/// Fast-forwards the checked-out branch to its upstream (`git pull --ff-only`, as
+/// T3 Code): never a merge commit, a rebase or a stash, and git refuses before
+/// it touches a file with uncommitted changes in the way.
+///
+/// # Errors
+/// [`Error::Refused`] for a detached `HEAD`, no upstream, a diverged branch,
+/// changes in the way or a remote that cannot be reached.
+pub fn pull(dir: &Path) -> Result<Pulled> {
+    let dir = absolute(dir)?;
+    let Some(branch) = head_branch(&dir)? else {
+        return Err(Error::Refused("Cannot pull from detached HEAD.".into()));
+    };
+    let config = |key: &str| -> Result<String> {
+        Ok(Git::new(&dir, ["config", "--get"])
+            .arg(format!("branch.{branch}.{key}"))
+            .allow_exit(1)
+            .run()?
+            .text())
+    };
+    let (remote, merge) = (config("remote")?, config("merge")?);
+    if remote.is_empty() || merge.is_empty() {
+        return Err(Error::Refused(
+            "Current branch has no upstream configured. Push with upstream first.".into(),
+        ));
+    }
+    let merge_branch = merge.strip_prefix("refs/heads/").unwrap_or(&merge);
+    let upstream = if remote == "." {
+        merge_branch.to_owned()
+    } else {
+        format!("{remote}/{merge_branch}")
+    };
+    let before = head_sha(&dir)?;
+    let run = |args: &[&str]| {
+        Git::new(&dir, ["pull", "--ff-only"])
+            .args(args)
+            .timeout(PULL_TIMEOUT)
+            .run()
+    };
+    let mut pulled = run(&[]);
+    // A full fetch can fail on another branch's lock: fetch only the upstream.
+    if matches!(&pulled, Err(Error::Git { stderr, .. }) if stderr.contains("cannot lock ref"))
+        && head_sha(&dir)? == before
+        && head_branch(&dir)?.as_deref() == Some(branch.as_str())
+    {
+        pulled = run(&["--", &remote, &merge]);
+    }
+    match pulled {
+        Ok(_) => Ok(Pulled {
+            moved: head_sha(&dir)? != before,
+            branch,
+            upstream,
+        }),
+        Err(Error::Git { stderr, .. }) => Err(Error::Refused(pull_refusal(&stderr))),
+        Err(error) => Err(error),
+    }
+}
+
+/// Why `git pull --ff-only` did not go through, in words.
+fn pull_refusal(stderr: &str) -> String {
+    let has = |part: &str| stderr.contains(part);
+    if has("Not possible to fast-forward") || has("diverg") {
+        "Branch has diverged from upstream. Rebase/merge first.".into()
+    } else if has("would be overwritten") {
+        // Git lists the files in the way, one per indented line.
+        let files: Vec<_> = stderr
+            .lines()
+            .filter_map(|line| line.strip_prefix('\t'))
+            .collect();
+        format!(
+            "Uncommitted changes are in the way: {}. Commit or discard them first.",
+            files.join(", ")
+        )
+    } else if has("Authentication failed")
+        || has("Permission denied (publickey")
+        || has("could not read Username")
+    {
+        "Git could not authenticate with the remote. Check Git credentials or SSH access, then retry."
+            .into()
+    } else if has("Could not resolve host")
+        || has("Failed to connect")
+        || has("ssh: connect to host")
+    {
+        "Git could not reach the remote. Check the network connection and remote host, then retry."
+            .into()
+    } else {
+        let line = stderr
+            .lines()
+            .find(|line| line.starts_with("fatal:") || line.starts_with("error:"));
+        line.unwrap_or("git pull failed").to_owned()
+    }
 }
 
 /// Whether a merge is in progress (`MERGE_HEAD` exists).
@@ -182,4 +287,87 @@ pub fn finish_merge(dir: &Path) -> Result<String> {
     Git::new(&dir, ["add", "-A"]).run()?;
     Git::new(&dir, ["commit", "--quiet", "--no-edit"]).run()?;
     head_sha(&dir)?.ok_or_else(|| Error::Parse("HEAD is missing after commit".to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn git(dir: &Path, args: &[&str]) {
+        Git::new(dir, args).run().unwrap();
+    }
+
+    fn write(dir: &Path, name: &str, text: &str) {
+        std::fs::write(dir.join(name), text).unwrap();
+        git(dir, &["add", "-A"]);
+        git(dir, &["commit", "-q", "-m", name]);
+    }
+
+    fn configure(dir: &Path) {
+        for (key, value) in [
+            ("user.name", "T"),
+            ("user.email", "t@e"),
+            ("commit.gpgsign", "false"),
+        ] {
+            git(dir, &["config", key, value]);
+        }
+    }
+
+    /// A clone and its remote, which is one commit ahead of the clone.
+    fn behind() -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let (remote, clone) = (dir.path().join("remote"), dir.path().join("clone"));
+        std::fs::create_dir(&remote).unwrap();
+        git(&remote, &["init", "-q", "-b", "main"]);
+        configure(&remote);
+        write(&remote, "a.txt", "one");
+        git(dir.path(), &["clone", "-q", "remote", "clone"]);
+        configure(&clone);
+        write(&remote, "a.txt", "two");
+        (dir, remote, clone)
+    }
+
+    fn refusal(dir: &Path) -> String {
+        match pull(dir) {
+            Err(Error::Refused(why)) => why,
+            other => panic!("not refused: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_pull_fast_forwards_and_then_has_nothing_left() {
+        let (_dir, _, clone) = behind();
+        let pulled = pull(&clone).unwrap();
+        assert_eq!(
+            (
+                pulled.moved,
+                pulled.branch.as_str(),
+                pulled.upstream.as_str()
+            ),
+            (true, "main", "origin/main")
+        );
+        assert_eq!(std::fs::read_to_string(clone.join("a.txt")).unwrap(), "two");
+        assert!(!pull(&clone).unwrap().moved);
+    }
+
+    #[test]
+    fn a_pull_loses_no_change_and_says_why_it_does_not_go() {
+        let (_dir, _, clone) = behind();
+        std::fs::write(clone.join("a.txt"), "mine").unwrap();
+        assert!(refusal(&clone).contains("in the way: a.txt"));
+        assert_eq!(
+            std::fs::read_to_string(clone.join("a.txt")).unwrap(),
+            "mine"
+        );
+
+        write(&clone, "b.txt", "own commit");
+        let head = head_sha(&clone).unwrap();
+        assert!(refusal(&clone).contains("diverged"));
+        assert_eq!(head_sha(&clone).unwrap(), head);
+
+        git(&clone, &["checkout", "-q", "-b", "loose"]);
+        assert!(refusal(&clone).contains("no upstream"));
+        git(&clone, &["checkout", "-q", "--detach"]);
+        assert_eq!(refusal(&clone), "Cannot pull from detached HEAD.");
+    }
 }

@@ -172,8 +172,8 @@ pub use setup::{Checkout, committed_file, init_submodules};
 pub use spotlight::{SpotlightRecord, spotlight_off, spotlight_on};
 pub use submodules::held_below;
 pub use sync::{
-    BaseMerge, conflicted_files, files_with_conflict_markers, finish_merge, merge_base_in,
-    merge_in_progress,
+    BaseMerge, Pulled, conflicted_files, files_with_conflict_markers, finish_merge, merge_base_in,
+    merge_in_progress, pull,
 };
 pub use writing::{
     ChangeContext, commit_context, is_secret_path, pull_request_template, range_context,
