@@ -2,12 +2,19 @@
 //! together. A group never changes a chat's project or folder.
 
 use perihelion_core::{ThreadId, now_ms};
+use serde_json::{Value, json};
 
+use crate::agent_tools::{AgentAnswer, AgentEffect};
 use crate::{Engine, Error, Result};
 
 pub use perihelion_store::ThreadGroup;
 
 const NAME_MAX: usize = 80;
+/// Characters of a group id an agent may bring.
+const ID_MAX: usize = 64;
+
+pub(crate) const GROUPS_OFF: &str = "Thread groups is off on this machine. The user can turn it on \
+    in its Settings → Labs.";
 
 /// `text` as a group's name: one line within the length limit. Empty when
 /// nothing is left of it.
@@ -62,6 +69,66 @@ impl Engine {
 
     pub fn dissolve_thread_group(&self, id: &str) -> Result<()> {
         Ok(self.inner.store.dissolve_thread_group(id)?)
+    }
+
+    /// `thread_group`, after T3 Code's: puts `chat` in the group it names,
+    /// making that one when there is none, or takes it out. Moving a chat
+    /// from one group to another is two calls.
+    pub(crate) fn group_for_agent(
+        &self,
+        chat: &ThreadId,
+        action: &str,
+        args: &Value,
+    ) -> std::result::Result<AgentAnswer, String> {
+        let failed = |e: Error| e.to_string();
+        if !matches!(action, "group" | "ungroup") {
+            return Err("action is group or ungroup.".into());
+        }
+        if self.subagent(chat).map_err(failed)?.is_some() {
+            return Err("A delegated task stays under its parent; it joins no group.".into());
+        }
+        let groups = self.thread_groups().map_err(failed)?;
+        let current = groups.iter().find(|group| group.members.contains(chat));
+        let chats = std::slice::from_ref(chat);
+        let group = if action == "ungroup" {
+            self.leave_thread_group(chats).map_err(failed)?;
+            Value::Null
+        } else {
+            let id = args["group"]["id"].as_str().unwrap_or("");
+            let name = thread_group_name(args["group"]["name"].as_str().unwrap_or(""));
+            let plain = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
+            if id.is_empty() || id.len() > ID_MAX || !id.chars().all(plain) || name.is_empty() {
+                return Err("group requires `group` with an id and name; the id is a UUID.".into());
+            }
+            let name = match (current, groups.iter().find(|group| group.id == id)) {
+                (Some(current), _) if current.id != id => {
+                    return Err(format!(
+                        "Chat is already in the group \"{}\" ({}). Use ungroup first to move it.",
+                        current.name, current.id
+                    ));
+                }
+                (Some(_), _) => {
+                    self.rename_thread_group(id, &name).map_err(failed)?;
+                    name
+                }
+                (None, Some(joined)) => {
+                    self.join_thread_group(id, chats).map_err(failed)?;
+                    joined.name.clone()
+                }
+                (None, None) => {
+                    self.inner
+                        .store
+                        .create_thread_group(id, &name, chats, now_ms())
+                        .map_err(|e| e.to_string())?;
+                    name
+                }
+            };
+            json!({"id": id, "name": name})
+        };
+        Ok(AgentAnswer::with(
+            json!({"chatId": chat.to_string(), "group": group}),
+            vec![AgentEffect::Reload],
+        ))
     }
 
     /// `members` without the agents' own subagents, which stay under their

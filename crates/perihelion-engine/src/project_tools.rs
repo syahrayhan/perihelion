@@ -8,7 +8,9 @@ use perihelion_core::{Project, ProjectId, ThreadId, ThreadStatus};
 use serde_json::{Value, json};
 
 use crate::agent_tools::{AgentAnswer, AgentEffect};
+use crate::delegation::{AgentCatalog, options_of};
 use crate::engine::Engine;
+use crate::project_defaults::{ProjectChatDefault, valid_model_id};
 use crate::project_meta::ProjectIcon;
 use crate::projects::expand_home;
 use crate::settings::RuntimeMode;
@@ -37,6 +39,7 @@ impl Engine {
         caller: &ThreadId,
         tool: &str,
         args: &Value,
+        catalog: &AgentCatalog,
     ) -> Result<AgentAnswer, String> {
         match tool {
             "project_list" => self.list_projects_for_agent(args).map(AgentAnswer::said),
@@ -45,7 +48,7 @@ impl Engine {
                 self.project_for_agent(&project).map(AgentAnswer::said)
             }
             "project_create" => self.create_project_for_agent(caller, args),
-            "project_update" => self.update_project_for_agent(caller, args),
+            "project_update" => self.update_project_for_agent(caller, args, catalog),
             "project_delete" => self.delete_project_for_agent(caller, args),
             other => Err(format!("unknown tool: {other}")),
         }
@@ -105,6 +108,9 @@ impl Engine {
             "archived": meta.archived,
             "projectIcon": icon,
             "autoPull": own.auto_pull,
+            "defaultModelSelection": own.chat.as_ref().map(|chat| {
+                json!({"instanceId": chat.scope(), "model": chat.model})
+            }),
             "defaultThreadEnvMode": own.new_worktree.map(|new| if new { "worktree" } else { "local" }),
             // Of perihelion.json in the repository.
             "scripts": scripts,
@@ -122,7 +128,9 @@ impl Engine {
             return Err("title is required.".into());
         }
         if !args["defaultModelSelection"].is_null() {
-            return Err("Creating a project does not set its default model.".into());
+            return Err("Creating a project does not set its default model; set \
+                        defaultModelSelection afterwards with project_update."
+                .into());
         }
         let (project, commit_error) = match args["workspaceRoot"].as_str() {
             None => {
@@ -166,6 +174,7 @@ impl Engine {
         &self,
         caller: &ThreadId,
         args: &Value,
+        catalog: &AgentCatalog,
     ) -> Result<AgentAnswer, String> {
         self.require_full_access(caller)?;
         let project = self.named_project(args)?;
@@ -195,10 +204,16 @@ impl Engine {
             })),
         };
         let auto_pull = args["autoPull"].as_bool();
+        let chat = match args.get("defaultModelSelection") {
+            None => None,
+            Some(Value::Null) => Some(None),
+            Some(selection) => Some(Some(self.project_model(selection, catalog)?)),
+        };
         let locked = self.locked_overrides();
         for (asked, field) in [
             (auto_pull.is_some(), "auto_pull"),
             (env.is_some(), "new_worktree"),
+            (chat.is_some(), "chat"),
         ] {
             if asked && locked.contains(&field) {
                 return Err("A policy of this machine locks that setting.".into());
@@ -220,11 +235,14 @@ impl Engine {
         if let Some(icon) = icon {
             self.set_project_icon(id, icon).map_err(failed)?;
         }
-        if auto_pull.is_some() || env.is_some() {
+        if auto_pull.is_some() || env.is_some() || chat.is_some() {
             let mut own = self.project_defaults(id).map_err(failed)?;
             own.auto_pull = auto_pull.or(own.auto_pull);
             if let Some(env) = env {
                 own.new_worktree = env;
+            }
+            if let Some(chat) = chat {
+                own.chat = chat;
             }
             self.save_project_defaults(id, &own).map_err(failed)?;
         }
@@ -237,6 +255,45 @@ impl Engine {
         let project = self.project_of(id).map_err(failed)?;
         let reply = self.project_for_agent(&project)?;
         Ok(AgentAnswer::with(reply, vec![AgentEffect::Reload]))
+    }
+
+    /// T3 Code's `defaultModelSelection` as a project keeps it: a named
+    /// account whose sign-in was verified, and a model of it.
+    fn project_model(
+        &self,
+        selection: &Value,
+        catalog: &AgentCatalog,
+    ) -> Result<ProjectChatDefault, String> {
+        const NAMED: &str = "A project's default model needs a named Codex or Claude account \
+            whose sign-in was verified.";
+        let name = selection["instanceId"].as_str().unwrap_or("");
+        let agent = catalog
+            .find(name)
+            .ok_or_else(|| format!("Provider instance {name} is not available."))?;
+        let (provider, account) = agent.id.split_once('@').ok_or(NAMED)?;
+        if !self
+            .supported_account_last_verified(provider, account)
+            .map_err(|e| e.to_string())?
+        {
+            return Err(NAMED.into());
+        }
+        if options_of(&selection["options"])?.is_some_and(|options| !options.is_empty()) {
+            return Err("A project's default keeps a provider and a model, not options.".into());
+        }
+        let model = selection["model"].as_str().ok_or("model is required.")?;
+        let listed = agent.models.iter().any(|(id, _)| id == model);
+        if !valid_model_id(model) || (!listed && !agent.models.is_empty()) {
+            return Err(format!(
+                "Model {} is not listed for {}. Ask orchestrator_capabilities.",
+                crate::untrusted::label(model, 80),
+                agent.id
+            ));
+        }
+        Ok(ProjectChatDefault {
+            provider: provider.to_owned(),
+            account_id: account.to_owned(),
+            model: Some(model.to_owned()),
+        })
     }
 
     /// Checked here; the app removes it, as it stops what runs for its chats.

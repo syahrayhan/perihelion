@@ -59,7 +59,9 @@ impl Engine {
                 match self.outside_step(token.as_str(), tool, args, false) {
                     OutsideStep::Answer(answer) => answer,
                     // A dialog, or a turn to stop: both are the window's.
-                    OutsideStep::Ask { .. } | OutsideStep::Stop(_) => return None,
+                    OutsideStep::Ask { .. }
+                    | OutsideStep::Stop(_)
+                    | OutsideStep::ForceStop { .. } => return None,
                 }
             }
         })

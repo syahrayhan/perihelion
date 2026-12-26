@@ -59,6 +59,7 @@ impl Engine {
             "configure_chat" => self.configure_chat(caller, &chat, args, catalog),
             "organize_chat" => self.organize_chat(caller, &chat, action, args),
             "rename_chat" => self.rename_chat(&chat, action, args),
+            "thread_group" => self.group_for_agent(&chat, action, args),
             "chat_queue" => {
                 if !matches!(
                     action,
