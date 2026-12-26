@@ -227,6 +227,7 @@ impl Workspace {
             .and_then(|key| self.live.get(key))
             .is_some_and(|live| live.stop_requested);
         let round = |id: &'static str| Button::new(id).size(px(32.)).rounded_full();
+        let waiting = self.pending_key_reason(cx);
         crate::motion::ChangeFade::new(
             SharedString::from(format!("primary-action-{}", open.thread.id)),
             (controls.primary, stop_requested),
@@ -265,15 +266,18 @@ impl Workspace {
                         None => "Send",
                     })
                     .disabled(
-                        !controls.has_draft
-                            && !self.recording()
-                            && !self
-                                .attached_files
-                                .iter()
-                                .any(|file| util::is_wav(std::path::Path::new(file))),
+                        waiting.is_some()
+                            || !controls.has_draft
+                                && !self.recording()
+                                && !self
+                                    .attached_files
+                                    .iter()
+                                    .any(|file| util::is_wav(std::path::Path::new(file))),
                     )
                     .tooltip(
-                        self.compaction_send_hint(open)
+                        waiting
+                            .map(str::to_owned)
+                            .or_else(|| self.compaction_send_hint(open))
                             .map_or_else(|| hint.into(), SharedString::from),
                     )
                     .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),

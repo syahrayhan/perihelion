@@ -118,7 +118,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if prompt.trim().is_empty() || self.dictation_refuses_prompt(cx) {
+        if prompt.trim().is_empty() || self.dictation_refuses_prompt(cx) || self.held_by_keys(cx) {
             return;
         }
         // A workflow is its own generated prompt, not an implicit send of
@@ -150,6 +150,9 @@ impl Workspace {
             self.notice =
                 Some("This subagent is read-only. Message the parent thread instead.".into());
             cx.notify();
+            return false;
+        }
+        if self.held_by_keys(cx) {
             return false;
         }
         let mut draft = self.current_draft(cx);
@@ -2312,6 +2315,15 @@ impl Workspace {
             _ => false,
         };
         if sends && self.dictation_refuses_prompt(cx) {
+            return;
+        }
+        // Whatever takes words out of the composer waits for the keys.
+        let carries = match command {
+            SlashCommand::Goal => !matches!(args.trim(), "" | "clear" | "pause"),
+            SlashCommand::Btw => !args.trim().is_empty(),
+            _ => sends,
+        };
+        if carries && self.held_by_keys(cx) {
             return;
         }
         self.suggestion_menu.dismissed = None;
