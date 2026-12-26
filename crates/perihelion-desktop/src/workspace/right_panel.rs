@@ -742,6 +742,9 @@ impl Workspace {
                 Surface::PullRequest => self.pr_view = None,
                 Surface::Browser(slot) => {
                     self.browsers.close(&(thread.clone(), *slot), cx);
+                    if *slot == 0 {
+                        self.browser_urls.retain(|(chat, _), _| *chat != thread);
+                    }
                     self.agent_browsers.unfloat_pane(&thread, *slot);
                 }
                 Surface::Device(slot) => self.drop_device_view(&(thread.clone(), *slot), cx),

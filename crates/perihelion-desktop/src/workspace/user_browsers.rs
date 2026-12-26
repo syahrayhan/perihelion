@@ -167,14 +167,12 @@ impl Workspace {
     ) -> Option<Entity<BrowserView>> {
         let chat = self.open.as_ref()?.thread.id.clone();
         let slot = self.new_browser_slot(&chat, cx)?;
-        let view = self.make_browser(chat, slot, window, cx);
+        let view = self.make_browser(chat.clone(), slot, window, cx);
         if let Some(profile) = profile {
             view.update(cx, |view, cx| view.choose_profile(profile, cx));
         }
         if let Some(url) = url {
-            if slot == 0 {
-                self.browser_urls.insert(self.app_page_key()?, url.clone());
-            }
+            self.keep_choice(&chat, slot, &url);
             view.update(cx, |view, cx| view.navigate(url, cx));
         }
         self.open_surface(Surface::Browser(slot), window, cx);
@@ -185,6 +183,25 @@ impl Workspace {
     pub(super) fn app_page_key(&self) -> Option<(ThreadId, PathBuf)> {
         let chat = self.open.as_ref()?.thread.id.clone();
         Some((chat, self.terminal_dir()))
+    }
+
+    /// The folder whose app tab 0 of `chat` follows.
+    fn app_dir(&self, chat: &ThreadId) -> Option<PathBuf> {
+        match &self.open {
+            Some(open) if &open.thread.id == chat => Some(self.terminal_dir()),
+            _ => self.engine.workdir_of(chat).ok(),
+        }
+    }
+
+    /// Tab 0 follows the worktree's app, so an address it is given has to be kept
+    /// as the choice there, or showing the tab would lead it away.
+    fn keep_choice(&mut self, chat: &ThreadId, slot: u8, url: &str) {
+        if slot == 0
+            && let Some(dir) = self.app_dir(chat)
+        {
+            self.browser_urls
+                .insert((chat.clone(), dir), url.to_owned());
+        }
     }
 
     /// A tab of the same page, profile, zoom and viewport, right after `slot`.
@@ -209,6 +226,7 @@ impl Workspace {
             return;
         };
         let view = self.make_browser(chat.clone(), new, window, cx);
+        self.keep_choice(&chat, new, &url);
         view.update(cx, |view, cx| {
             view.choose_profile(profile, cx);
             view.copy_look(look);
@@ -242,14 +260,10 @@ impl Workspace {
             },
             false => slot,
         };
-        let view = self.make_browser(chat, slot, window, cx);
+        let view = self.make_browser(chat.clone(), slot, window, cx);
         view.update(cx, |view, cx| view.choose_profile(profile, cx));
         if let Some(url) = url {
-            if slot == 0
-                && let Some(key) = self.app_page_key()
-            {
-                self.browser_urls.insert(key, url.clone());
-            }
+            self.keep_choice(&chat, slot, &url);
             view.update(cx, |view, cx| view.navigate(url, cx));
         }
         self.open_surface(Surface::Browser(slot), window, cx);
@@ -272,6 +286,7 @@ impl Workspace {
             return;
         };
         let view = self.make_browser(chat.clone(), slot, window, cx);
+        self.keep_choice(chat, slot, url);
         view.update(cx, |view, cx| {
             view.choose_profile(profile, cx);
             view.navigate(url.to_owned(), cx);
@@ -297,12 +312,13 @@ impl Workspace {
             .open
             .as_ref()
             .is_some_and(|open| &open.thread.id == chat);
-        let dir = match open {
-            true => Some(self.terminal_dir()),
-            false => self.engine.workdir_of(chat).ok(),
+        let Some(dir) = self.app_dir(chat) else {
+            return;
         };
-        let Some(dir) = dir else { return };
-        let auto = open.then(|| self.browser_auto_url(cx)).flatten();
+        let auto = match open {
+            true => self.browser_auto_url(cx),
+            false => self.browser_run_urls.get(&dir).cloned(),
+        };
         let key = (chat.clone(), dir);
         if auto.is_some_and(|auto| perihelion_engine::same_page(&auto, url)) {
             self.browser_urls.remove(&key);
@@ -556,6 +572,102 @@ mod tests {
         assert_eq!(back, ids[0]);
         let view = on(cx, at, |this, _, _| this.browser_view(0).unwrap());
         assert_eq!(shown(cx, &view), one);
+    }
+
+    #[gpui_kit::test]
+    fn a_tab_in_the_place_of_a_closed_first_one_shows_its_own_page(cx: &mut TestAppContext) {
+        let (owner, window, ids, _dirs) = window_with_chats(cx, &["One", "Two"]);
+        let at = (&owner, window);
+        let open = |cx: &mut TestAppContext, url: &str, profile: Option<&str>| {
+            on(cx, at, |this, window, cx| {
+                let profile = profile.map(str::to_owned);
+                (this.open_new_browser_tab(profile, Some(url.into()), window, cx)).unwrap()
+            })
+        };
+        let shown = |cx: &mut TestAppContext| {
+            on(cx, at, |this, window, cx| {
+                this.open_surface(Surface::Browser(0), window, cx);
+                this.sync_browser(cx);
+                let view = this.browser_view(0).unwrap();
+                view.read(cx).url().map(str::to_owned)
+            })
+        };
+        let close = |cx: &mut TestAppContext| {
+            on(cx, at, |this, window, cx| {
+                this.close_surface(Surface::Browser(0), window, cx)
+            })
+        };
+        on(cx, at, |this, window, cx| {
+            this.open_thread(&ids[0], window, cx);
+            // The worktree's app, which an empty first tab shows.
+            let dir = this.terminal_dir();
+            let app = "http://127.0.0.1:4000/".to_owned();
+            this.browser_run_urls.insert(dir, app);
+        });
+        open(cx, "https://zero.invalid/", Some("incognito"));
+        let one = open(cx, "https://one.invalid/", None);
+
+        close(cx);
+        on(cx, at, |this, window, cx| {
+            this.duplicate_browser_tab(1, window, cx)
+        });
+        assert_eq!(shown(cx).as_deref(), Some("https://one.invalid/"));
+
+        for background in [false, true] {
+            close(cx);
+            let url = "https://link.invalid/".into();
+            emit(cx, &one, BrowserEvent::NewTab { url, background });
+            assert_eq!(shown(cx).as_deref(), Some("https://link.invalid/"));
+        }
+
+        // The same while another chat is open.
+        close(cx);
+        on(cx, at, |this, window, cx| {
+            this.open_thread(&ids[1], window, cx)
+        });
+        let url = "https://away.invalid/".into();
+        emit(
+            cx,
+            &one,
+            BrowserEvent::NewTab {
+                url,
+                background: true,
+            },
+        );
+        on(cx, at, |this, window, cx| {
+            this.open_thread(&ids[0], window, cx)
+        });
+        assert_eq!(shown(cx).as_deref(), Some("https://away.invalid/"));
+
+        // Nothing of a closed tab is left for a new one.
+        close(cx);
+        on(cx, at, |this, window, cx| {
+            this.open_new_browser_tab(None, None, window, cx).unwrap();
+        });
+        assert_eq!(shown(cx).as_deref(), Some("http://127.0.0.1:4000/"));
+    }
+
+    #[gpui_kit::test]
+    fn the_apps_own_page_is_no_choice_in_a_chat_that_is_away_either(cx: &mut TestAppContext) {
+        let (owner, window, ids, _dirs) = window_with_chats(cx, &["One", "Two"]);
+        let at = (&owner, window);
+        let app = "http://127.0.0.1:4000/";
+        let first = on(cx, at, |this, window, cx| {
+            this.open_thread(&ids[0], window, cx);
+            let dir = this.terminal_dir();
+            this.browser_run_urls.insert(dir, app.into());
+            let view = this.open_new_browser_tab(None, None, window, cx).unwrap();
+            this.open_thread(&ids[1], window, cx);
+            view
+        });
+        emit(cx, &first, BrowserEvent::Navigated(app.into()));
+        on(cx, at, |this, _, _| assert!(this.browser_urls.is_empty()));
+        emit(
+            cx,
+            &first,
+            BrowserEvent::Navigated("https://x.invalid/".into()),
+        );
+        on(cx, at, |this, _, _| assert_eq!(this.browser_urls.len(), 1));
     }
 
     #[gpui_kit::test]
