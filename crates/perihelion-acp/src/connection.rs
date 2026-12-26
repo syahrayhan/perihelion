@@ -32,8 +32,6 @@ use crate::wire::{self, PROTOCOL_VERSION};
 const INITIALIZE_TIMEOUT: Duration = Duration::from_secs(60);
 /// JSON-RPC error code agents use for "authentication required".
 const AUTH_REQUIRED_CODE: i64 = -32000;
-/// How long a force stopped agent gets to leave before it is killed.
-const KILL_GRACE: Duration = Duration::from_secs(1);
 /// How long a shut down agent gets to exit on stdin EOF before it is killed.
 const SHUTDOWN_GRACE: Duration = Duration::from_millis(1500);
 /// How long the reader waits for the child to be reaped after stdout closed.
@@ -2086,14 +2084,13 @@ impl AgentConnection {
         self.core.shutdown();
     }
 
-    /// Kills the agent and everything it started, without waiting for it to
-    /// answer. Setting `hurry` cuts short the grace it gives. Blocking.
-    pub fn kill_tree(&self, hurry: &AtomicBool) -> std::result::Result<(), String> {
+    /// Kills the agent and everything it started, unasked. Blocking.
+    pub fn kill_tree(&self) -> std::result::Result<(), String> {
         let pid = self.pid();
         // Not collected yet, so its number is still its own.
         let running = matches!(lock(&self.core.child).try_wait(), Ok(None));
         let mut ended = if running {
-            crate::processes::stop_child(pid, KILL_GRACE, hurry)
+            crate::processes::stop_child(pid, Duration::ZERO)
         } else {
             Ok(())
         };

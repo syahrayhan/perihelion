@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 /// A process Perihelion started, directly or through one it started.
@@ -237,58 +237,52 @@ const FREEZE_ROUNDS: u32 = 20;
 ///
 /// Blocking.
 pub fn stop_process(pid: u32, started: &str) -> Result<(), String> {
-    let hurry = AtomicBool::new(false);
-    stop(|p| p.pid == pid && p.started == started, STOP_GRACE, &hurry)
+    stop(|p| p.pid == pid && p.started == started, STOP_GRACE)
 }
 
 /// [`stop_process`] for a command this process started and has not collected
 /// yet, so that its number is still its own; `grace` is how long it gets.
-/// Once `hurry` is set, what is left is killed without waiting out the grace.
-pub(crate) fn stop_child(pid: u32, grace: Duration, hurry: &AtomicBool) -> Result<(), String> {
-    stop(|p| p.pid == pid, grace, hurry)
+/// Without any it is killed unasked.
+pub(crate) fn stop_child(pid: u32, grace: Duration) -> Result<(), String> {
+    stop(|p| p.pid == pid, grace)
 }
 
 pub(crate) const ALREADY_ENDED: &str = "That process has already ended.";
 
-fn stop(
-    target: impl Fn(&Process) -> bool,
-    grace: Duration,
-    hurry: &AtomicBool,
-) -> Result<(), String> {
+fn stop(target: impl Fn(&Process) -> bool, grace: Duration) -> Result<(), String> {
     let all = child_processes()?;
     let Some(target) = all.into_iter().find(|p| target(p)) else {
         return Err(ALREADY_ENDED.into());
     };
     let mut tree = vec![target];
-    // Held still first: a process that leaves takes the link to its children
-    // with it, and one that stays may start new ones.
-    let frozen = freeze(&mut tree);
-    for process in &tree {
-        send(process, "-TERM");
-    }
-    for process in &tree {
-        send(process, "-CONT");
-    }
-    frozen?;
-    let deadline = Instant::now() + grace;
-    while Instant::now() < deadline && !hurry.load(Ordering::Relaxed) && tree.iter().any(running) {
-        std::thread::sleep(Duration::from_millis(100));
-        // One may start another while it leaves.
-        let known = tree.len();
-        adopt(&mut tree)?;
-        for process in &tree[known..] {
-            send(process, "-TERM");
-        }
-    }
-    if tree.iter().any(running) {
-        // Killed whatever holding it still says.
+    if !grace.is_zero() {
+        // Held still first: a process that leaves takes the link to its children
+        // with it, and one that stays may start new ones.
         let frozen = freeze(&mut tree);
         for process in &tree {
-            send(process, "-KILL");
+            send(process, Signal::Term);
         }
+        release(&tree, Signal::Continue);
         frozen?;
-        std::thread::sleep(Duration::from_millis(100));
+        let deadline = Instant::now() + grace;
+        while Instant::now() < deadline && tree.iter().any(running) {
+            std::thread::sleep(Duration::from_millis(100));
+            // One may start another while it leaves.
+            let known = tree.len();
+            adopt(&mut tree)?;
+            for process in &tree[known..] {
+                send(process, Signal::Term);
+            }
+        }
+        if !tree.iter().any(running) {
+            return Ok(());
+        }
     }
+    // Killed whatever holding it still says.
+    let frozen = freeze(&mut tree);
+    release(&tree, Signal::Kill);
+    frozen?;
+    std::thread::sleep(Duration::from_millis(100));
     if tree.iter().any(running) {
         return Err("Some processes below it are still running.".into());
     }
@@ -297,20 +291,60 @@ fn stop(
 
 /// Stops `tree` where it is, parents first, and everything below it.
 fn freeze(tree: &mut Vec<Process>) -> Result<(), String> {
-    for process in tree.iter() {
-        send(process, "-STOP");
-    }
+    tree.iter().for_each(hold);
     for _ in 0..FREEZE_ROUNDS {
         let known = tree.len();
         adopt(tree)?;
         if tree.len() == known {
             return Ok(());
         }
-        for process in &tree[known..] {
-            send(process, "-STOP");
-        }
+        tree[known..].iter().for_each(hold);
     }
     Err("It kept starting new processes.".into())
+}
+
+/// The processes held still at this moment, `None` once the app quits. One left
+/// so when the app is gone would keep its memory and never run again.
+static HELD: Mutex<Option<Vec<u32>>> = Mutex::new(Some(Vec::new()));
+
+fn held() -> MutexGuard<'static, Option<Vec<u32>>> {
+    HELD.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Holds `process` still, or kills it once the app quits.
+fn hold(process: &Process) {
+    if !running(process) {
+        return;
+    }
+    match held().as_mut() {
+        Some(held) => {
+            signal(process.pid, Signal::Stop);
+            held.push(process.pid);
+        }
+        None => signal(process.pid, Signal::Kill),
+    }
+}
+
+/// Sends `last` to what is held still of `tree` and lets go of it. A held process
+/// can't end by itself, so its number is still its own.
+fn release(tree: &[Process], last: Signal) {
+    if let Some(held) = held().as_mut() {
+        for process in tree {
+            if let Some(at) = held.iter().position(|pid| *pid == process.pid) {
+                held.swap_remove(at);
+                signal(process.pid, last);
+            }
+        }
+    }
+}
+
+/// Kills every process that is held still right now, and has every later one
+/// killed instead of held. For the moment the app quits, which can cut a stop
+/// short at any point. Does not block.
+pub fn kill_held() {
+    for pid in held().take().into_iter().flatten() {
+        signal(pid, Signal::Kill);
+    }
 }
 
 /// Adds the processes now listed below a member of `tree`. One whose parent
@@ -340,7 +374,7 @@ fn running(process: &Process) -> bool {
 }
 
 /// Signals `process` if its number still means it.
-fn send(process: &Process, name: &str) {
+fn send(process: &Process, name: Signal) {
     if running(process) {
         signal(process.pid, name);
     }
@@ -365,14 +399,31 @@ pub fn started_at(pid: u32) -> Option<String> {
     Some(fields.collect::<Vec<_>>().join(" "))
 }
 
-fn signal(pid: u32, signal: &str) {
-    // A failure means it ended in the meantime.
-    let _ = Command::new("kill")
-        .args([signal, &pid.to_string()])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
+#[derive(Clone, Copy)]
+enum Signal {
+    Term,
+    Stop,
+    Continue,
+    Kill,
 }
+
+#[cfg(unix)]
+fn signal(pid: u32, signal: Signal) {
+    let signal = match signal {
+        Signal::Term => libc::SIGTERM,
+        Signal::Stop => libc::SIGSTOP,
+        Signal::Continue => libc::SIGCONT,
+        Signal::Kill => libc::SIGKILL,
+    };
+    // Zero and below would name a group.
+    if let Some(pid) = libc::pid_t::try_from(pid).ok().filter(|pid| *pid > 0) {
+        // SAFETY: takes two numbers. A failure means it ended in the meantime.
+        unsafe { libc::kill(pid, signal) };
+    }
+}
+
+#[cfg(not(unix))]
+fn signal(_pid: u32, _signal: Signal) {}
 
 #[cfg(all(test, unix))]
 mod tests {
@@ -453,6 +504,36 @@ mod tests {
         assert!(!child.wait().expect("ended").success());
     }
 
+    /// Quitting is for good, so this runs in a process of its own.
+    #[test]
+    #[ignore = "started by `a_quit_leaves_nothing_held_still`"]
+    fn quits_with_one_held_still() {
+        let start = || {
+            let child = Command::new("sleep").arg("30").spawn().expect("sleep");
+            let all = child_processes().expect("list");
+            let listed = all.into_iter().find(|p| p.pid == child.id());
+            (child, listed.expect("the child is listed"))
+        };
+        let ((mut before, held), (mut after, late)) = (start(), start());
+        hold(&held);
+        kill_held();
+        assert!(!before.wait().expect("ended").success());
+        // One a stop in the background comes to only now.
+        hold(&late);
+        assert!(!after.wait().expect("ended").success());
+    }
+
+    #[test]
+    fn a_quit_leaves_nothing_held_still() {
+        let name = "processes::tests::quits_with_one_held_still";
+        let run = Command::new(std::env::current_exe().expect("this test"))
+            .args([name, "--exact", "--ignored"])
+            .output()
+            .expect("run");
+        let said = String::from_utf8_lossy(&run.stdout);
+        assert!(run.status.success() && said.contains("1 passed"), "{said}");
+    }
+
     #[test]
     fn stopping_a_process_ends_those_below_it_too() {
         // One leaves when asked, one has to be killed.
@@ -517,7 +598,7 @@ mod tests {
         std::thread::sleep(Duration::from_millis(300));
         let left = sleeps();
         for pid in &left {
-            signal(pid.parse().expect("a pid"), "-KILL");
+            signal(pid.parse().expect("a pid"), Signal::Kill);
         }
         let _ = child.kill();
         let _ = child.wait();

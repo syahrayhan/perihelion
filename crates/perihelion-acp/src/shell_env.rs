@@ -319,7 +319,7 @@ impl Cancel {
 fn end_tree(pid: u32, grace: Duration) {
     #[cfg(unix)]
     {
-        let _ = crate::processes::stop_child(pid, grace, &Default::default());
+        let _ = crate::processes::stop_child(pid, grace);
         // What had already left the tree but not the group.
         kill_group(pid);
     }

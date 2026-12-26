@@ -1096,9 +1096,8 @@ mod tests {
                     error.contains("No agent of this chat is running"),
                     "{error}"
                 );
-                // A quit while it is killing hurries it and waits for it.
-                ws.end_kills_for_quit(cx).detach();
-                assert!(ws.hurry_kills.load(std::sync::atomic::Ordering::Relaxed));
+                // A quit waits for it.
+                assert_eq!(std::sync::Arc::strong_count(&ws.running_kills), 2);
             })
         })
         .unwrap();

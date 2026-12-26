@@ -2,7 +2,6 @@
 //! says it is stopping and then offers to kill the agent's processes.
 
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use gpui_kit::component::{
@@ -162,14 +161,15 @@ impl Workspace {
             // Gone before the kill, so the next message gets a new agent.
             self.live.remove(key);
         }
-        let hurry = self.hurry_kills.clone();
+        let running = self.running_kills.clone();
         let kill = cx.background_spawn(async move {
+            let _running = running;
             // Every one is killed, also after one of them fails.
             let errors: Vec<_> = mine
                 .into_iter()
                 .map(|(_, _, connection)| connection)
                 .chain(side)
-                .filter_map(|connection| connection.kill_tree(&hurry).err())
+                .filter_map(|connection| connection.kill_tree().err())
                 .collect();
             errors.into_iter().next()
         });
@@ -186,15 +186,18 @@ impl Workspace {
         Ok(())
     }
 
-    /// At quit, the force stops still killing skip their grace, so that no
-    /// tree is left held still. Done when they are; gpui gives a quit 200 ms.
+    /// Leaves no process held still by a force stop at quit. Done when those
+    /// still killing are; gpui gives a quit 200 ms.
     pub(super) fn end_kills_for_quit(&mut self, cx: &mut Context<Self>) -> Task<()> {
-        self.hurry_kills.store(true, Ordering::Relaxed);
-        let hurry = self.hurry_kills.clone();
+        // For good, and every test's app quits in the same process.
+        if !cfg!(test) {
+            perihelion_acp::processes::kill_held();
+        }
+        let running = self.running_kills.clone();
         let timers = cx.background_executor().clone();
         cx.background_spawn(async move {
             // The window's and this one; each kill holds another.
-            while Arc::strong_count(&hurry) > 2 {
+            while Arc::strong_count(&running) > 2 {
                 timers.timer(Duration::from_millis(10)).await;
             }
         })
