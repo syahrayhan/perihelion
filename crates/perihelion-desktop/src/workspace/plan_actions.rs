@@ -139,31 +139,39 @@ impl Workspace {
         });
         // Why the last try failed: the dialog stays with what was typed.
         let failed = Rc::new(RefCell::new(None::<String>));
-        // shortcut: a plan is small, so it is written on the UI thread.
         let save = Rc::new({
             let (owner, input) = (cx.entity().downgrade(), input.clone());
             let (workdir, failed) = (workdir.clone(), failed.clone());
             move |window: &mut Window, cx: &mut App| {
                 let path = input.read(cx).value().trim().to_owned();
-                let saved = if path.is_empty() {
-                    Err("Enter a workspace path.".to_owned())
-                } else {
-                    crate::file_explorer::write_in_root(&workdir, &path, &plan)
-                        .map_err(|error| format!("Could not save plan: {error}"))
-                };
-                match saved {
-                    Ok(path) => {
-                        window.close_dialog(cx);
-                        let _ = owner.update(cx, |this, cx| {
-                            this.notice = Some(format!("Plan saved to workspace: {path}").into());
-                            cx.notify();
-                        });
-                    }
-                    Err(error) => {
-                        failed.replace(Some(error));
-                        window.refresh();
-                    }
+                if path.is_empty() {
+                    failed.replace(Some("Enter a workspace path.".into()));
+                    return window.refresh();
                 }
+                let (workdir, plan) = (workdir.clone(), plan.clone());
+                let saved = cx.background_spawn(async move {
+                    crate::file_explorer::write_in_root(&workdir, &path, &plan)
+                });
+                let (owner, failed) = (owner.clone(), failed.clone());
+                window
+                    .spawn(cx, async move |cx| {
+                        let saved = saved.await;
+                        let _ = cx.update(|window, cx| match saved {
+                            Ok(path) => {
+                                window.close_dialog(cx);
+                                let _ = owner.update(cx, |this, cx| {
+                                    this.notice =
+                                        Some(format!("Plan saved to workspace: {path}").into());
+                                    cx.notify();
+                                });
+                            }
+                            Err(error) => {
+                                failed.replace(Some(format!("Could not save plan: {error}")));
+                                window.refresh();
+                            }
+                        });
+                    })
+                    .detach();
             }
         });
         let pressed = save.clone();
