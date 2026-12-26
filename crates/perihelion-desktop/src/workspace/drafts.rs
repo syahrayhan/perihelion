@@ -95,7 +95,7 @@ pub(super) enum TurnMessage {
     /// The user decided to send earlier, but automatic dispatch is not a fresh
     /// scroll gesture and must not move a reader who has since navigated.
     /// `true` when it was sent with `/clear` armed.
-    Queued(ComposerDraft, bool),
+    Queued(ComposerDraft, bool, Option<perihelion_engine::Steer>),
 }
 
 impl From<String> for TurnMessage {
@@ -123,7 +123,7 @@ impl TurnMessage {
             Self::Task(dispatch) => (dispatch.task.prompt, None, false),
             Self::Compact(_) => (perihelion_engine::COMPACT_COMMAND.into(), None, false),
             Self::Composer(draft) => (draft.prompt(), Some(draft), true),
-            Self::Queued(draft, _) => (draft.prompt(), Some(draft), false),
+            Self::Queued(draft, ..) => (draft.prompt(), Some(draft), false),
         }
     }
 }

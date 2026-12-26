@@ -70,6 +70,31 @@ fn helper_state(status: ThreadStatus) -> &'static str {
     }
 }
 
+/// How many are in each state, as T3 Code's footer sums them up.
+fn summed_states<'a>(states: impl Iterator<Item = &'a str>) -> String {
+    let mut counts = [
+        ("working", 0),
+        ("done", 0),
+        ("failed", 0),
+        ("stopped", 0),
+        ("ended", 0),
+    ];
+    for state in states {
+        let at = match state {
+            "Running" | "Waiting" => 0,
+            "Done" => 1,
+            "Failed" => 2,
+            "Stopped" => 3,
+            _ => 4,
+        };
+        counts[at].1 += 1;
+    }
+    (counts.iter().filter(|(_, n)| *n > 0))
+        .map(|(word, n)| format!("{n} {word}"))
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
+
 impl Workspace {
     pub(super) fn refresh_subagent_list(&mut self) {
         let Some(open) = &self.open else { return };
@@ -237,6 +262,7 @@ impl Workspace {
             })
             .collect();
         let count = list.rows.len();
+        let states = summed_states(list.rows.iter().map(|row| row.state));
         body.when(!lineage.is_empty(), |body| {
             body.child(h_flex().w_full().flex_wrap().gap_1().children(lineage))
         })
@@ -273,10 +299,24 @@ impl Workspace {
                 .text_color(palette.text_secondary)
                 .child(match count {
                     0 => "No subagents in this thread yet.".to_owned(),
-                    1 => "1 subagent".to_owned(),
-                    n => format!("{n} subagents"),
+                    1 => format!("{states} · 1 subagent"),
+                    n => format!("{states} · {n} subagents"),
                 }),
         )
         .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_footer_sums_up_the_states() {
+        let states = ["Done", "Running", "Waiting", "Failed", "Done", "Ended"];
+        assert_eq!(
+            summed_states(states.into_iter()),
+            "2 working · 2 done · 1 failed · 1 ended"
+        );
     }
 }

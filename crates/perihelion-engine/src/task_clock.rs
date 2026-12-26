@@ -613,6 +613,7 @@ impl Engine {
         if let Some(refusal) = self.task_turn_refusal(run, thread_id, &choice.provider)? {
             return Err(Error::Invalid(refusal));
         }
+        let context = context.sent_by_task(&dispatch.task.id, &dispatch.task.name);
         let plan =
             self.begin_turn_with_context(thread_id, choice, user_text, native_alive, context)?;
         self.record_task_turn(dispatch, &plan)?;
@@ -1320,6 +1321,10 @@ mod tests {
             .unwrap();
         let run = read(&f, &due.task.id).runs.remove(0);
         assert_eq!((run.state, run.turn), (RunState::Running, Some(1)));
+        // The message names its task, so the chat can fold it away.
+        let items = f.engine.store().list_items(&chat).unwrap();
+        let sent = crate::turn::automation_of(&items[0]).unwrap();
+        assert_eq!((sent.id, sent.title), (due.task.id, due.task.name));
     }
 
     #[test]

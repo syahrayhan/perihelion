@@ -244,7 +244,7 @@ impl Workspace {
         }
         let (images, _) = split_images(&item.draft.files, &workdir);
         if !self.start_turn(
-            TurnMessage::Queued(item.draft.clone(), item.fresh),
+            TurnMessage::Queued(item.draft.clone(), item.fresh, item.steer),
             images,
             window,
             cx,
@@ -401,6 +401,7 @@ impl Workspace {
         match &message {
             TurnMessage::CarryOn(_) => context = context.carrying_on(),
             TurnMessage::Request { asked, .. } => context = context.answering(asked.clone()),
+            TurnMessage::Queued(_, _, Some(how)) => context = context.steering(*how),
             _ => {}
         }
         let compaction = match &message {
@@ -441,7 +442,7 @@ impl Workspace {
         let key = live_key(&thread_id, &choice);
         let fresh = match &message {
             TurnMessage::Composer(_) => self.fresh_session_due(&thread_id),
-            TurnMessage::Queued(_, fresh) | TurnMessage::Request { fresh, .. } => *fresh,
+            TurnMessage::Queued(_, fresh, _) | TurnMessage::Request { fresh, .. } => *fresh,
             TurnMessage::Task(dispatch) => {
                 dispatch.task.destination == perihelion_engine::TaskDestination::FreshSession
             }

@@ -15,6 +15,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The effort control shows when "Ultrathink" in a message raises the effort (Claude).
 - `Cmd+Backspace`, `Cmd+Left/Right` and `Option+Left/Right` edit the line in the terminal.
 - Files named in terminal output open with a click.
+- Long sent messages fold behind Show full message.
+- The queue has Move down and folds past three rows.
+- Sent messages say Steer, Not sent or Cancelled.
+- More than four sent files fold behind Show N more.
+- A scheduled task's message folds under Automation, with Open automation.
+- Finished agents fold under Previous agents in the thread details, and headings say how many run.
+- Empty replies say so, a chat's chip has a hover card, and an agent reading another chat shows as a row with a link.
 - The browser pane's empty tab lists recently used addresses and the chat's running local servers.
 - A page that does not load says why, with Details and Reload.
 - An untrusted certificate can be trusted and remembered per browser profile.

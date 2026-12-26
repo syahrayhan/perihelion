@@ -476,6 +476,12 @@ pub struct Workspace {
     memory_query: String,
     transcript_scroll: gpui_kit::ListState,
     transcript_wheel_revision: u64,
+    /// Long sent messages the reader shows in full.
+    unfolded: HashSet<ItemId>,
+    /// Sent messages whose folded files the reader shows.
+    unfolded_files: HashSet<ItemId>,
+    /// The width of the chat as of its last frame.
+    chat_width: std::cell::Cell<Pixels>,
     /// One cancellable animation for both the bottom button and the prompt rail.
     scroll_anim: Option<(scroll::Destination, gpui_kit::Task<()>)>,
     deferred_upward_wheel: Option<scroll::DeferredUpwardWheel>,
@@ -839,8 +845,10 @@ mod archive;
 mod asking;
 mod at_mentions;
 mod auto_pull;
+mod automation_message;
 mod background;
 mod background_activity;
+mod chat_chip_card;
 pub(crate) use background_activity::background_work;
 mod board;
 mod branch_notice;
@@ -867,6 +875,7 @@ pub(crate) use composer_format::{ToggleBold, ToggleCode, ToggleItalic, ToggleStr
 mod composer_rich;
 mod conflicts;
 mod cross_review;
+mod delivery_marker;
 pub(crate) mod details_rows;
 mod devices;
 mod snapshot_card;
@@ -913,6 +922,7 @@ mod last_run;
 mod linked;
 mod linked_panel;
 mod list_pages;
+mod long_message;
 pub(crate) use list_pages::sidebar_order;
 mod markers;
 mod mcp_apps;
@@ -957,6 +967,7 @@ mod push_hooks;
 mod queue;
 mod quit;
 mod read_aloud;
+mod read_chat_row;
 mod recent_threads;
 mod restart_session;
 pub(crate) use recent_threads::{RecentThreadNext, RecentThreadPrevious};
@@ -1348,6 +1359,9 @@ impl Workspace {
             },
             scroll_anim: None,
             transcript_wheel_revision: 0,
+            unfolded: HashSet::new(),
+            unfolded_files: HashSet::new(),
+            chat_width: Default::default(),
             deferred_upward_wheel: None,
             hovered_marker: None,
             marker_wheel: markers::MarkerWheel::default(),
