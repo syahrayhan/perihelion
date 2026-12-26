@@ -561,6 +561,7 @@ mod tests {
                     provider: Some("codex".into()),
                     model: None,
                     worktree: false,
+                    local: false,
                     base: None,
                     options: Vec::new(),
                 },
