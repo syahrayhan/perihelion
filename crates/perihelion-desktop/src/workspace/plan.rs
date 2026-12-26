@@ -152,7 +152,7 @@ impl Workspace {
         open: &OpenThread,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        self.plan_to_approve(open)?;
+        let (_, plan) = self.plan_to_approve(open)?;
         let palette = theme::palette(cx);
         let has_notes = !self.composer.read(cx).value().trim().is_empty();
         let hint = if has_notes {
@@ -179,7 +179,13 @@ impl Workspace {
                                 .text_color(palette.text_secondary)
                                 .child("The agent proposed a plan"),
                         )
-                        .child(div().text_color(cx.theme().muted_foreground).child(hint)),
+                        .child(div().text_color(cx.theme().muted_foreground).child(hint))
+                        .child(plan_actions::menu_button(
+                            "plan-approval-actions",
+                            &plan,
+                            open.workdir.clone(),
+                            cx,
+                        )),
                 )
                 .child(
                     h_flex()

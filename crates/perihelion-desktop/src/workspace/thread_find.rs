@@ -72,7 +72,7 @@ struct Mark {
 }
 
 pub(super) struct Finder {
-    thread: ThreadId,
+    pub(super) thread: ThreadId,
     query: String,
     /// The message and which of its occurrences.
     selected: Option<(ItemId, usize)>,
