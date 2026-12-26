@@ -67,6 +67,28 @@ impl CheckOutcome {
     }
 }
 
+/// Bytes kept of each pipe while it is read: a little over what [`keep_tail`]
+/// shows, so it still sees that the text was longer.
+const PIPE_KEEP: usize = OUTPUT_TAIL + 4;
+
+/// Reads `pipe` to its end, holding only the last [`PIPE_KEEP`] bytes, so a
+/// script that prints without end does not fill the memory.
+fn read_tail(mut pipe: impl Read) -> Vec<u8> {
+    let mut kept = Vec::new();
+    let mut chunk = [0; 8192];
+    loop {
+        match pipe.read(&mut chunk) {
+            Ok(0) => return kept,
+            Ok(read) => {
+                kept.extend_from_slice(&chunk[..read]);
+                kept.drain(..kept.len().saturating_sub(PIPE_KEEP));
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => return kept,
+        }
+    }
+}
+
 /// Keeps the last [`OUTPUT_TAIL`] characters of `text`, on a character
 /// boundary.
 fn keep_tail(text: &str) -> String {
@@ -142,10 +164,7 @@ pub(crate) fn run_shell(
     let reader = |pipe: Option<Box<dyn Read + Send>>| {
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let mut bytes = Vec::new();
-            if let Some(mut pipe) = pipe {
-                let _ = pipe.read_to_end(&mut bytes);
-            }
+            let bytes = pipe.map_or_else(Vec::new, read_tail);
             let _ = tx.send(String::from_utf8_lossy(&bytes).into_owned());
         });
         rx
@@ -346,6 +365,16 @@ mod tests {
             done.duration
         );
         assert_eq!(done.output.trim(), "ok");
+    }
+
+    #[test]
+    fn output_without_end_is_held_to_a_bound() {
+        let endless = std::io::repeat(b'y').take(10_000_000);
+        assert_eq!(read_tail(endless).len(), PIPE_KEEP);
+        let dir = tempfile::tempdir().unwrap();
+        let yes = run_check_script("yes", dir.path(), &[], Duration::from_millis(300));
+        assert!(yes.timed_out);
+        assert!(yes.output.starts_with('…') && yes.output.len() <= OUTPUT_TAIL + 4);
     }
 
     #[test]
