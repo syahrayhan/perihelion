@@ -191,7 +191,9 @@ impl Workspace {
 
     pub(super) fn render_terminal(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let cwd = self.terminal_dir();
-        let active = self.active_terminal_view()?.entity_id();
+        let Some(active) = self.active_terminal_view().map(Entity::entity_id) else {
+            return self.render_no_terminal(cx);
+        };
         let ids = self.terminal_ids(&cwd);
         let groups = self.terminal_groups.get(&cwd).cloned().unwrap_or_default();
         let groups = groups.of(&ids);

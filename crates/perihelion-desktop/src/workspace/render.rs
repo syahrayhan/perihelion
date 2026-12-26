@@ -1257,7 +1257,7 @@ impl Render for Workspace {
         }
         self.areas.note_focused_row(window, cx);
         self.note_focused_shell(window, cx);
-        let browser = self.surface() == Some(Surface::Browser);
+        let browser = matches!(self.surface(), Some(Surface::Browser(_)));
         let split_frame = self.motion.split.frame(
             (self.page() == Panel::Chat && self.open.is_some() && self.split.is_some())
                 .then_some(()),
@@ -1337,6 +1337,8 @@ impl Render for Workspace {
         // two join the layout only when they first open.
         let dock_mounted = right_dock.is_some() || self.columns.read(cx).sizes().len() > 2;
         let terminal_mounted = terminal.is_some() || self.rows.read(cx).sizes().len() > 1;
+        let terminal_h = self.terminal_height(window, cx);
+        let terminal_range = terminal_area::height_range(window);
         let sidebar_w = self.sidebar_on_screen(window, cx);
         let dock_max_w = (window.viewport_size().width - sidebar_w - CHAT_MIN_W)
             .max(theme::layout::right_dock_min_w());
@@ -1438,8 +1440,8 @@ impl Render for Workspace {
                                 rows.child(
                                     resizable_panel()
                                         .visible(terminal.is_some())
-                                        .size(px(280.))
-                                        .size_range(px(140.)..px(560.))
+                                        .size(terminal_h)
+                                        .size_range(terminal_range)
                                         .children(terminal.map(|body| {
                                             div()
                                                 .size_full()
@@ -1494,7 +1496,7 @@ impl Render for Workspace {
                 this.surface_key(Surface::Files, window, cx)
             }))
             .on_action(cx.listener(|this, _: &ToggleBrowser, window, cx| {
-                this.surface_key(Surface::Browser, window, cx)
+                this.surface_key(Surface::Browser(0), window, cx)
             }))
             .on_action(cx.listener(|this, _: &OpenRootThreadFind, window, cx| {
                 let page = this.shown_page().is_some() && this.panel != Panel::Settings;

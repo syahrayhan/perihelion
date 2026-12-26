@@ -5,7 +5,6 @@
 //! they press the pane's Play button again.
 
 use super::*;
-use crate::browser_view::{BrowserEvent, BrowserView};
 use crate::links::LinkOpener;
 use gpui_kit::component::WindowExt as _;
 
@@ -14,105 +13,12 @@ const WATCH_INTERVAL: Duration = Duration::from_secs(1);
 
 impl Workspace {
     pub(super) fn toggle_browser(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.toggle_surface(Surface::Browser, window, cx);
+        self.toggle_surface(Surface::Browser(0), window, cx);
     }
 
-    /// Opens the pane (if closed) on the worktree's own app.
+    /// Opens the panel (if closed) on the tab of the worktree's own app.
     pub(super) fn show_browser(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_surface(Surface::Browser, window, cx);
-    }
-
-    pub(super) fn ensure_browser(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.browser.is_some() {
-            return;
-        }
-        let view = cx.new(|cx| BrowserView::new(window, cx));
-        view.update(cx, |view, cx| view.apply_settings(&self.settings, cx));
-        #[cfg(target_os = "macos")]
-        view.update(cx, |view, _| {
-            view.set_recording_folder(self.data_dir.join("screenshots"))
-        });
-        #[cfg(target_os = "macos")]
-        crate::browser_view::trust::load(self.engine.certificate_approvals());
-        let subscription = cx.subscribe_in(
-            &view,
-            window,
-            |this, _, event: &BrowserEvent, window, cx| {
-                match event {
-                    BrowserEvent::Close => this.close_surface(Surface::Browser, window, cx),
-                    BrowserEvent::Navigated(url) => {
-                        let dir = this.terminal_dir();
-                        let auto = this.browser_auto_url(cx);
-                        if auto
-                            .as_deref()
-                            .is_some_and(|auto| perihelion_engine::same_page(auto, url))
-                        {
-                            this.browser_urls.remove(&dir);
-                        } else {
-                            this.browser_urls.insert(dir, url.clone());
-                        }
-                    }
-                    BrowserEvent::SendToChat(text) => this.append_to_composer(text, window, cx),
-                    BrowserEvent::Visited(url) => this.record_visit(url, cx),
-                    BrowserEvent::Titled { url, title } => this.record_title(url, title, cx),
-                    BrowserEvent::Forget(url) => this.forget_visit(url, cx),
-                    BrowserEvent::External(url) => this.ask_to_open_external(url, window, cx),
-                    #[cfg(target_os = "macos")]
-                    BrowserEvent::Certificate(ask) => this.ask_about_certificate(ask, window, cx),
-                    // Only an agent's tab changes hands.
-                    BrowserEvent::ControlChanged => {}
-                    BrowserEvent::Refused(reason) => this.notice = Some(reason.clone().into()),
-                    #[cfg(target_os = "macos")]
-                    BrowserEvent::Failed(message) => this.notice = Some((*message).into()),
-                    #[cfg(target_os = "macos")]
-                    BrowserEvent::InsertElementContext {
-                        thread,
-                        origin,
-                        text,
-                    } => {
-                        if this.surface() == Some(Surface::Browser)
-                            && this.local_preview_scope(cx).is_some_and(|scope| {
-                                scope.thread == *thread && scope.origin == *origin
-                            })
-                        {
-                            this.append_to_composer(text, window, cx);
-                        }
-                    }
-                    #[cfg(target_os = "macos")]
-                    BrowserEvent::Annotation {
-                        thread,
-                        origin,
-                        png,
-                        text,
-                    } => {
-                        if this.surface() == Some(Surface::Browser)
-                            && this.local_preview_scope(cx).is_some_and(|scope| {
-                                scope.thread == *thread && scope.origin == *origin
-                            })
-                        {
-                            this.attach_annotation(
-                                thread.clone(),
-                                png.clone(),
-                                text.clone(),
-                                window,
-                                cx,
-                            );
-                        }
-                    }
-                    #[cfg(target_os = "macos")]
-                    BrowserEvent::RecordingStarted(written) => {
-                        this.recording_started(written.clone(), cx);
-                    }
-                    BrowserEvent::Home => {
-                        let dir = this.terminal_dir();
-                        this.browser_urls.remove(&dir);
-                        this.sync_browser(cx);
-                    }
-                }
-                cx.notify();
-            },
-        );
-        self.browser = Some((view, subscription));
+        self.open_surface(Surface::Browser(0), window, cx);
     }
 
     /// Where a clicked chat or terminal link goes.
@@ -155,18 +61,32 @@ impl Workspace {
         }
     }
 
-    /// Shows `url` in the embedded browser, whatever "Open links in" says.
+    /// Shows `url` in a new browser tab, whatever "Open links in" says.
     pub(super) fn open_in_app_browser(
         &mut self,
         url: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.browser_urls
-            .insert(self.terminal_dir(), url.to_owned());
+        let view = self.open_new_browser_tab(None, Some(url.to_owned()), window, cx);
+        if let (Some(view), Some(open)) = (view, &self.open) {
+            let chat = open.thread.id.clone();
+            self.record_visit(&chat, &view, url, cx);
+        }
+    }
+
+    /// Shows `url`, the worktree's app, in tab 0.
+    pub(super) fn show_app_page(&mut self, url: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(key) = self.app_page_key() else {
+            return;
+        };
+        let chat = key.0.clone();
+        self.browser_urls.insert(key, url.to_owned());
         self.show_browser(window, cx);
         self.sync_browser(cx);
-        self.record_visit(url, cx);
+        if let Some(view) = self.browser_view(0) {
+            self.record_visit(&chat, &view, url, cx);
+        }
     }
 
     /// [`Self::open_link`] for chat Markdown and terminals to call on click.
@@ -186,7 +106,7 @@ impl Workspace {
     /// Saves an annotated region beside the device screenshots and adds it,
     /// with its note, to the draft of the thread it was drawn for.
     #[cfg(target_os = "macos")]
-    fn attach_annotation(
+    pub(super) fn attach_annotation(
         &mut self,
         thread: ThreadId,
         png: Vec<u8>,
@@ -247,7 +167,7 @@ impl Workspace {
 
     /// The worktree's own app: the address its Run tab printed, else
     /// `previewUrl` from `perihelion.json`, else its `PERIHELION_PORT`.
-    fn browser_auto_url(&self, _cx: &App) -> Option<String> {
+    pub(super) fn browser_auto_url(&self, _cx: &App) -> Option<String> {
         let dir = self.terminal_dir();
         if let Some(url) = self.browser_run_urls.get(&dir) {
             return Some(url.clone());
@@ -260,7 +180,10 @@ impl Workspace {
     }
 
     #[cfg(target_os = "macos")]
-    fn local_preview_scope(&self, cx: &App) -> Option<crate::browser_view::PreviewScope> {
+    pub(super) fn local_preview_scope(
+        &self,
+        cx: &App,
+    ) -> Option<crate::browser_view::PreviewScope> {
         let open = self.open.as_ref()?;
         let address = self.browser_auto_url(cx)?;
         let origin = crate::browser_view::element_context::origin(&address)?;
@@ -274,18 +197,14 @@ impl Workspace {
 
     /// The open worktree's page: the one the user chose there, else its own app.
     pub(super) fn browser_target(&self, cx: &App) -> Option<String> {
-        self.browser_urls
-            .get(&self.terminal_dir())
-            .cloned()
+        self.app_page_key()
+            .and_then(|key| self.browser_urls.get(&key).cloned())
             .or_else(|| self.browser_auto_url(cx))
     }
 
-    /// Points the pane at the open worktree's page.
+    /// Points tab 0 at the open worktree's page, while it is on screen.
     pub(super) fn sync_browser(&mut self, cx: &mut Context<Self>) {
-        if self.surface() != Some(Surface::Browser) && !self.pane_floats() {
-            return;
-        }
-        let Some((view, _)) = &self.browser else {
+        let Some((slot, view)) = self.current_browser() else {
             return;
         };
         #[cfg(target_os = "macos")]
@@ -293,8 +212,8 @@ impl Workspace {
             let scope = self.local_preview_scope(cx);
             view.update(cx, |view, cx| view.set_preview_scope(scope, cx));
         }
-        let view = view.clone();
-        if let Some(target) = self.browser_target(cx)
+        if slot == 0
+            && let Some(target) = self.browser_target(cx)
             && !(view.read(cx).url()).is_some_and(|url| perihelion_engine::same_page(url, &target))
         {
             view.update(cx, |view, cx| view.navigate(target, cx));
@@ -349,26 +268,7 @@ impl Workspace {
     pub(super) fn sync_browser_visibility(&mut self, cx: &mut Context<Self>) {
         self.sync_device_visibility(cx);
         self.sync_agent_browser_visibility(cx);
-        let shown = match self.pane_floats() {
-            true => !self.float_covered(),
-            false => self.surface() == Some(Surface::Browser) && !self.native_views_covered(),
-        };
-        if let Some((view, _)) = &self.browser {
-            #[cfg(target_os = "macos")]
-            let scope = self.local_preview_scope(cx);
-            #[cfg(target_os = "macos")]
-            let full = self.open.as_ref().and_then(|open| {
-                self.full_pane_for(Surface::Browser, &open.thread.id, self.pane_floats())
-            });
-            view.update(cx, |view, cx| {
-                view.apply_settings(&self.settings, cx);
-                #[cfg(target_os = "macos")]
-                view.follow_screen(full, cx);
-                #[cfg(target_os = "macos")]
-                view.set_preview_scope(scope, cx);
-                view.set_shown(shown, cx);
-            });
-        }
+        self.sync_user_browsers(cx);
     }
 
     /// The chat, when `surface` of it is the pane the panel shows in full. Menus and popups
@@ -418,8 +318,9 @@ impl Workspace {
             return;
         }
         let dir = self.terminal_dir();
-        let browser_active = self.surface() == Some(Surface::Browser);
-        let wants_url = browser_active || self.browser_open_on_url.contains(&dir);
+        let browser_active = self.surface() == Some(Surface::Browser(0));
+        let wants_url = matches!(self.surface(), Some(Surface::Browser(_)))
+            || self.browser_open_on_url.contains(&dir);
         if wants_url
             && let Some(view) = self.run_tab(cx)
             && view.read(cx).is_alive()
@@ -440,6 +341,7 @@ impl Workspace {
 #[cfg(all(test, target_os = "macos"))]
 mod tests {
     use super::*;
+    use crate::browser_view::BrowserEvent;
     use gpui_kit::{TestAppContext, base::Root, size};
 
     #[gpui_kit::test]
@@ -521,7 +423,7 @@ mod tests {
                 workspace.composer.update(cx, |state, cx| {
                     state.set_value("Existing text", window, cx);
                 });
-                let (browser, _) = workspace.browser.as_ref().unwrap();
+                let browser = workspace.browser_view(0).unwrap();
                 browser.update(cx, |_, cx| cx.emit(event(&first, "http://127.0.0.1:43822")));
             });
         })
@@ -530,7 +432,7 @@ mod tests {
         cx.update_window(frame.into(), |_, _, cx| {
             let view = workspace.read(cx);
             assert_eq!(view.current_draft(cx).text, "Existing text");
-            let browser = view.browser.as_ref().unwrap().0.clone();
+            let browser = view.browser_view(0).unwrap();
             browser.update(cx, |_, cx| cx.emit(event(&first, origin)));
         })
         .unwrap();
@@ -544,8 +446,9 @@ mod tests {
                 assert!(workspace.live.is_empty());
                 assert!(workspace.preparing.is_empty());
                 assert!(workspace.open.as_ref().unwrap().items.is_empty());
+                // The tab of the thread left behind says it late.
+                let browser = workspace.browser_view(0).unwrap();
                 workspace.open_thread(&second, window, cx);
-                let (browser, _) = workspace.browser.as_ref().unwrap();
                 browser.update(cx, |_, cx| cx.emit(event(&first, origin)));
             });
         })
@@ -571,7 +474,7 @@ mod tests {
                 workspace.show_browser(window, cx);
                 let dir = workspace.terminal_dir();
                 workspace.browser_run_urls.insert(dir, origin.into());
-                let (browser, _) = workspace.browser.as_ref().unwrap();
+                let browser = workspace.browser_view(0).unwrap();
                 browser.update(cx, |_, cx| cx.emit(annotation(&first)));
                 browser.update(cx, |_, cx| cx.emit(annotation(&second)));
             });
@@ -590,7 +493,7 @@ mod tests {
 
         // A failed capture is said to the user, not written into the prompt.
         cx.update_window(frame.into(), |_, _, cx| {
-            let browser = workspace.read(cx).browser.as_ref().unwrap().0.clone();
+            let browser = workspace.read(cx).browser_view(0).unwrap();
             browser.update(cx, |_, cx| cx.emit(BrowserEvent::Failed("No capture")));
         })
         .unwrap();
@@ -637,13 +540,13 @@ mod tests {
                 workspace.open_thread(&thread, window, cx);
                 // The default is the default browser.
                 workspace.open_link(url, false, window, cx);
-                assert_ne!(workspace.surface(), Some(Surface::Browser));
+                assert_ne!(workspace.surface(), Some(Surface::Browser(0)));
                 workspace.settings.browser_link_target = perihelion_engine::BrowserLinkTarget::App;
                 workspace.open_link(url, true, window, cx);
-                assert_ne!(workspace.surface(), Some(Surface::Browser));
+                assert_ne!(workspace.surface(), Some(Surface::Browser(0)));
                 workspace.open_link(url, false, window, cx);
-                assert_eq!(workspace.surface(), Some(Surface::Browser));
-                let (browser, _) = workspace.browser.as_ref().unwrap();
+                assert_eq!(workspace.surface(), Some(Surface::Browser(0)));
+                let browser = workspace.browser_view(0).unwrap();
                 assert_eq!(browser.read(cx).url(), Some(url));
             });
         })
