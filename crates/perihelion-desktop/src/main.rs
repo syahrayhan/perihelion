@@ -422,7 +422,9 @@ fn open_main_window(engine: Engine, data_dir: PathBuf, cx: &mut App) {
     let opening = gpui_kit::open_window(options, cx, move |window, cx| {
         cx.new(|cx| {
             window_place::keep(engine.clone(), window, cx);
-            Workspace::at_home(engine, data_dir, window, cx)
+            let mut workspace = Workspace::at_home(engine, data_dir, window, cx);
+            workspace.watch_pressure(cx);
+            workspace
         })
     });
     cx.spawn(async move |cx| {

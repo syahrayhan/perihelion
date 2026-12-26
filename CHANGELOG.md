@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Force stop an agent that does not respond to Stop.
+- Perihelion warns when this computer is short on memory, CPU or disk space, names the chats that use most, and can force stop them. Thread details can show the computer's load.
+- Agents can group chats, change environment preferences and set a project's default model. Outside clients can force stop a chat.
 - Copy a table in a reply as Markdown, CSV, HTML or aligned text for chat apps.
 - Copy a proposed plan, download it as Markdown or save it to the workspace. Long plans fold.
 - A notice says when the checkout moved off a chat's branch and offers to restore it.

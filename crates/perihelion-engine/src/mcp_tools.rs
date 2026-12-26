@@ -10,7 +10,17 @@ use serde_json::{Map, Value, json};
 use crate::agent_tools::{AgentAnswer, AgentEffect};
 use crate::engine::Engine;
 use crate::secrets::EnvVar;
-use crate::settings::{McpOauthClient, McpServerConfig};
+use crate::settings::{AppSettings, McpOauthClient, McpServerConfig};
+
+fn preferences(settings: &AppSettings) -> Value {
+    json!({
+        "defaultThreadEnvMode": settings
+            .default_worktree
+            .map(|worktree| if worktree { "worktree" } else { "local" }),
+        "newWorktreesStartFromOrigin": settings.start_worktree_from_remote,
+        "enableProviderUpdateChecks": settings.check_provider_releases,
+    })
+}
 
 impl Engine {
     pub(crate) fn environment_tool(
@@ -27,6 +37,7 @@ impl Engine {
                     .map(AgentAnswer::said)
             }
             "mcp_server_update" => self.update_mcp_for_agent(caller, args),
+            "environment_preferences_update" => self.update_preferences_for_agent(caller, args),
             other => Err(format!("unknown tool: {other}")),
         }
     }
@@ -47,17 +58,68 @@ impl Engine {
             "label": "This computer",
             "serverVersion": env!("CARGO_PKG_VERSION"),
             "platform": {"os": std::env::consts::OS, "arch": std::env::consts::ARCH},
-            "preferences": {
-                "defaultThreadEnvMode": settings
-                    .default_worktree
-                    .map(|worktree| if worktree { "worktree" } else { "local" }),
-                "newWorktreesStartFromOrigin": settings.start_worktree_from_remote,
-                "enableProviderUpdateChecks": settings.check_provider_releases,
-            },
+            "preferences": preferences(&settings),
             "machine": {
                 "cpuCount": std::thread::available_parallelism().map_or(1, usize::from),
             },
         }))
+    }
+
+    /// The preferences `environment_read` shows, and no other setting: never
+    /// a permission. A value that does not fit changes nothing.
+    fn update_preferences_for_agent(
+        &self,
+        caller: &ThreadId,
+        args: &Value,
+    ) -> Result<AgentAnswer, String> {
+        self.require_full_access(caller)?;
+        let asked = args.as_object().cloned().unwrap_or_default();
+        let (mut env, mut from_origin, mut releases) = (None, None, None);
+        for (name, value) in &asked {
+            let flag = || value.as_bool().ok_or(format!("{name} is true or false."));
+            let path = match name.as_str() {
+                "defaultThreadEnvMode" => {
+                    env = Some(match value.as_str() {
+                        Some("local") => Some(false),
+                        Some("worktree") => Some(true),
+                        Some("") => None,
+                        _ => return Err("defaultThreadEnvMode is local, worktree or ''.".into()),
+                    });
+                    "new_thread_worktree"
+                }
+                "newWorktreesStartFromOrigin" => {
+                    from_origin = Some(flag()?);
+                    "start_worktree_from_remote"
+                }
+                "enableProviderUpdateChecks" => {
+                    releases = Some(flag()?);
+                    "check_provider_releases"
+                }
+                _ => {
+                    return Err(format!(
+                        "Perihelion has no {} preference.",
+                        crate::untrusted::label(name, 60)
+                    ));
+                }
+            };
+            if self
+                .managed_policy()
+                .is_some_and(|policy| policy.locks(path))
+            {
+                return Err("A policy of this machine locks that setting.".into());
+            }
+        }
+        let settings = self
+            .update_settings(|s| {
+                s.default_worktree = env.unwrap_or(s.default_worktree);
+                s.start_worktree_from_remote = from_origin.unwrap_or(s.start_worktree_from_remote);
+                s.check_provider_releases = releases.unwrap_or(s.check_provider_releases);
+            })
+            .map_err(|e| e.to_string())?;
+        Ok(AgentAnswer::with(
+            preferences(&settings),
+            vec![AgentEffect::Reload],
+        ))
     }
 
     /// The servers of every project, or what `project` has of its own.

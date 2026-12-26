@@ -18,7 +18,7 @@ impl Workspace {
         view.update(cx, |view, cx| view.sample_processes(roots, cx));
     }
 
-    fn process_roots(&self, cx: &Context<Self>) -> Vec<(u32, ProcessOwner)> {
+    pub(super) fn process_roots(&self, cx: &Context<Self>) -> Vec<(u32, ProcessOwner)> {
         let mut roots = Vec::new();
         for live in self.live.values() {
             roots.push((

@@ -29,6 +29,9 @@ impl Workspace {
         {
             OutsideStep::Answer(answer) => call.answer(answer),
             OutsideStep::Stop(chat) => call.answer(self.stop_chat(chat, window, cx)),
+            OutsideStep::ForceStop { chat, run } => {
+                call.answer(self.force_stop_for_client(chat, run, cx))
+            }
             OutsideStep::Ask {
                 client,
                 what,
@@ -123,6 +126,9 @@ impl Workspace {
                 let answer = match step {
                     OutsideStep::Answer(answer) => answer,
                     OutsideStep::Stop(chat) => this.stop_chat(chat, window, cx),
+                    OutsideStep::ForceStop { chat, run } => {
+                        this.force_stop_for_client(chat, run, cx)
+                    }
                     OutsideStep::Ask { .. } => Err("The user did not allow this.".into()),
                 };
                 this.reload_projects();
@@ -131,6 +137,16 @@ impl Workspace {
             });
         })
         .detach();
+    }
+
+    fn force_stop_for_client(
+        &mut self,
+        chat: ThreadId,
+        run: perihelion_core::RunId,
+        cx: &mut Context<Self>,
+    ) -> Result<Value, String> {
+        self.force_stop(&chat, Some(&run), cx)?;
+        Ok(json!({"chat_id": chat.to_string(), "force_stopped": true}))
     }
 
     /// Stops the running turn of `chat`, as its Stop button does.

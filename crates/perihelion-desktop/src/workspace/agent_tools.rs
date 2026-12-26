@@ -291,6 +291,7 @@ impl Workspace {
                 }
             }
         }
+        self.note_stops(cx);
         cx.notify();
     }
 
