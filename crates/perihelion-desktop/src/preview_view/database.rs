@@ -1,9 +1,10 @@
 //! SQLite databases: the tables with their row counts, then rows a page at a
 //! time. The file is read into memory and opened from there, read-only, so
-//! nothing is written beside it, and its views, triggers and virtual tables
-//! never run.
+//! nothing is written beside it, and its views, triggers, virtual tables and
+//! generated columns never run.
 
 use std::io::Read;
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -72,25 +73,34 @@ pub(super) fn load(file: impl Read) -> Result<Database, String> {
     }
     let deadline: Deadline = Arc::new(Mutex::new(Instant::now() + TIME));
     let connection = open(&bytes, &deadline).map_err(|_| UNREADABLE)?;
-    let names = tables(&connection).map_err(|_| UNREADABLE)?;
-    if names.len() > TABLES {
+    let until = Instant::now() + TIME;
+    let tables = watched(&connection, until, || {
+        let names = tables(&connection)?;
+        Ok::<_, rusqlite::Error>(
+            names
+                .into_iter()
+                .take(TABLES + 1)
+                .map(|name| {
+                    // Once the time is up, the rest go uncounted.
+                    let count = (Instant::now() < until)
+                        .then(|| {
+                            connection.query_row(
+                                &format!("SELECT count(*) FROM {}", quote(&name)),
+                                [],
+                                |row| row.get::<_, i64>(0),
+                            )
+                        })
+                        .and_then(Result::ok)
+                        .and_then(|count| u64::try_from(count).ok());
+                    (name, count)
+                })
+                .collect::<Vec<_>>(),
+        )
+    })
+    .map_err(|_| UNREADABLE)?;
+    if tables.len() > TABLES {
         return Err("Database previews are limited to 100 tables.".into());
     }
-    let tables = names
-        .into_iter()
-        .map(|name| {
-            // Once the time is up, the rest go uncounted.
-            let count = connection
-                .query_row(
-                    &format!("SELECT count(*) FROM {}", quote(&name)),
-                    [],
-                    |row| row.get::<_, i64>(0),
-                )
-                .ok()
-                .and_then(|count| u64::try_from(count).ok());
-            (name, count)
-        })
-        .collect();
     let mut database = Database {
         connection: Arc::new(Mutex::new(connection)),
         deadline,
@@ -112,8 +122,15 @@ fn open(bytes: &[u8], deadline: &Deadline) -> rusqlite::Result<Connection> {
     connection.set_db_config(DbConfig::SQLITE_DBCONFIG_ENABLE_TRIGGER, false)?;
     connection.set_db_config(DbConfig::SQLITE_DBCONFIG_ENABLE_VIEW, false)?;
     connection.set_limit(Limit::SQLITE_LIMIT_ATTACHED, 0)?;
-    // No value larger than the largest file, whatever a computed column says.
+    // No value larger than the largest file.
     connection.set_limit(Limit::SQLITE_LIMIT_LENGTH, FILE_CAP as i32)?;
+    // The file's schema is parsed: what SQLite reads by recursion is kept shallow. LIKE goes
+    // down once for every `%`.
+    connection.set_limit(Limit::SQLITE_LIMIT_LIKE_PATTERN_LENGTH, 100)?;
+    connection.set_limit(Limit::SQLITE_LIMIT_EXPR_DEPTH, 200)?;
+    connection.set_limit(Limit::SQLITE_LIMIT_SQL_LENGTH, 1_000_000)?;
+    connection.set_limit(Limit::SQLITE_LIMIT_VDBE_OP, 100_000)?;
+    connection.set_limit(Limit::SQLITE_LIMIT_TRIGGER_DEPTH, 1)?;
     let until = deadline.clone();
     connection.progress_handler(
         1000,
@@ -124,12 +141,32 @@ fn open(bytes: &[u8], deadline: &Deadline) -> rusqlite::Result<Connection> {
     Ok(connection)
 }
 
-/// The ordinary tables, by SQLite's own account of what each is.
+/// Ends what runs on `connection` once it is `until`. The progress handler is not asked inside a
+/// count, which a file can make endless.
+fn watched<T>(connection: &Connection, until: Instant, run: impl FnOnce() -> T) -> T {
+    let handle = connection.get_interrupt_handle();
+    let (done, ended) = mpsc::channel::<()>();
+    std::thread::scope(|scope| {
+        scope.spawn(move || {
+            let mut wait = until.saturating_duration_since(Instant::now());
+            while ended.recv_timeout(wait) == Err(RecvTimeoutError::Timeout) {
+                handle.interrupt();
+                wait = Duration::from_millis(50);
+            }
+        });
+        let out = run();
+        drop(done);
+        out
+    })
+}
+
+/// The ordinary tables, from the schema's own text: asking SQLite what each one is would prepare
+/// every view of the file, and a virtual table starts `CREATE VIRTUAL`.
 fn tables(connection: &Connection) -> rusqlite::Result<Vec<String>> {
     connection
         .prepare(
-            "SELECT name FROM pragma_table_list
-             WHERE schema = 'main' AND type IN ('table', 'shadow')
+            "SELECT name FROM sqlite_schema
+             WHERE type = 'table' AND substr(sql, 1, 13) = 'CREATE TABLE '
                AND substr(name, 1, 7) != 'sqlite_'
              ORDER BY name LIMIT 101",
         )?
@@ -162,22 +199,30 @@ impl Database {
             .connection
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        *self.deadline.lock().unwrap_or_else(PoisonError::into_inner) = Instant::now() + TIME;
-        rows(&connection, name, page).map_err(|error| match error.sqlite_error_code() {
-            Some(rusqlite::ErrorCode::OperationInterrupted) => TOO_SLOW,
-            _ => UNREADABLE,
+        let until = Instant::now() + TIME;
+        *self.deadline.lock().unwrap_or_else(PoisonError::into_inner) = until;
+        watched(&connection, until, || rows(&connection, name, page)).map_err(|error| {
+            match error.sqlite_error_code() {
+                Some(rusqlite::ErrorCode::OperationInterrupted) => TOO_SLOW,
+                _ => UNREADABLE,
+            }
         })
     }
 }
 
 fn rows(connection: &Connection, table: &str, page: u64) -> rusqlite::Result<Rows> {
-    let columns: Vec<String> = connection
-        .prepare("SELECT name FROM pragma_table_xinfo(?1) WHERE hidden != 1 LIMIT 50")?
-        .query_map([table], |row| row.get(0))?
+    let columns: Vec<(String, i64)> = connection
+        .prepare("SELECT name, hidden FROM pragma_table_xinfo(?1) WHERE hidden != 1 LIMIT 50")?
+        .query_map([table], |row| Ok((row.get(0)?, row.get(1)?)))?
         .collect::<rusqlite::Result<_>>()?;
     let fields: Vec<String> = columns
         .iter()
-        .map(|name| {
+        .map(|(name, hidden)| {
+            // A virtual generated column is not stored: reading it would run the file's own
+            // expression. A stored one is read as any other.
+            if *hidden == 2 {
+                return "'computed'".to_string();
+            }
             let field = quote(name);
             format!(
                 "CASE typeof({field}) WHEN 'blob' THEN length({field}) \
@@ -208,7 +253,10 @@ fn rows(connection: &Connection, table: &str, page: u64) -> rusqlite::Result<Row
         })?
         .collect::<rusqlite::Result<_>>()?;
     Ok(Rows {
-        columns: columns.iter().map(|name| shown(name.as_bytes())).collect(),
+        columns: columns
+            .iter()
+            .map(|(name, _)| shown(name.as_bytes()))
+            .collect(),
         rows,
     })
 }
@@ -420,7 +468,7 @@ mod tests {
         let first = database.read(1, 0).unwrap();
         assert_eq!(first.columns, ["n", "note", "data", "double"]);
         assert_eq!(first.rows.len(), 50);
-        assert_eq!(first.rows[0], ["1", "a↵1", "Blob, 3 bytes", "2"]);
+        assert_eq!(first.rows[0], ["1", "a↵1", "Blob, 3 bytes", "computed"]);
         assert_eq!(first.rows[1][2], "NULL");
         let last = database.read(1, 2).unwrap();
         assert_eq!(last.rows.len(), 20);
@@ -453,6 +501,83 @@ mod tests {
         let mut lying = bytes.clone();
         lying[28..32].copy_from_slice(&u32::MAX.to_be_bytes());
         let _ = load(&lying[..]);
+    }
+
+    /// A table b-tree whose pages point at one child over and over: counting it never ends.
+    fn endless() -> Vec<u8> {
+        const PAGE_SIZE: usize = 4096;
+        let mut bytes = file("PRAGMA page_size = 4096; CREATE TABLE t(x)");
+        assert_eq!(bytes.len(), 2 * PAGE_SIZE);
+        bytes.truncate(PAGE_SIZE);
+        for child in 3..=8u32 {
+            let mut page = [0u8; PAGE_SIZE];
+            page[0] = 5;
+            page[3..5].copy_from_slice(&500u16.to_be_bytes());
+            page[5..7].copy_from_slice(&4091u16.to_be_bytes());
+            page[8..12].copy_from_slice(&child.to_be_bytes());
+            for at in 0..500 {
+                page[12 + at * 2..14 + at * 2].copy_from_slice(&4091u16.to_be_bytes());
+            }
+            page[4091..4095].copy_from_slice(&child.to_be_bytes());
+            page[4095] = 1;
+            bytes.extend(page);
+        }
+        let mut leaf = [0u8; PAGE_SIZE];
+        leaf[0] = 13;
+        leaf[4] = 1;
+        leaf[5..7].copy_from_slice(&4092u16.to_be_bytes());
+        leaf[8..10].copy_from_slice(&4092u16.to_be_bytes());
+        leaf[4092..].copy_from_slice(&[2, 1, 2, 9]);
+        bytes.extend(leaf);
+        bytes[28..32].copy_from_slice(&8u32.to_be_bytes());
+        bytes
+    }
+
+    /// `load` on the stack of a background worker.
+    fn load_on_a_worker(bytes: Vec<u8>) -> Result<Database, String> {
+        std::thread::Builder::new()
+            .stack_size(524 * 1024)
+            .spawn(move || load(&bytes[..]))
+            .unwrap()
+            .join()
+            .unwrap()
+    }
+
+    #[test]
+    fn generated_columns_of_the_file_are_never_run() {
+        let begun = Instant::now();
+        // LIKE goes a call deeper for every `%`, and `instr` here takes hours.
+        // Written into the schema afterwards: inserting a row would run them.
+        let database = load_on_a_worker(file(
+            "CREATE TABLE t(x, kept AS (x * 2) STORED);
+             INSERT INTO t(x) VALUES(21);
+             CREATE VIEW v0 AS SELECT x FROM t;
+             CREATE VIEW v1 AS SELECT x FROM v0, v0 AS a, v0 AS b;
+             PRAGMA writable_schema = ON;
+             UPDATE sqlite_schema SET sql = 'CREATE TABLE t(
+                 x,
+                 kept AS (x * 2) STORED,
+                 deep AS (replace(hex(zeroblob(15000)), ''0'', ''a'')
+                          LIKE replace(hex(zeroblob(12400)), ''00'', ''%a'')),
+                 slow AS (instr(zeroblob(20000000), CAST(zeroblob(10000000) || x''01'' AS BLOB)))
+             )' WHERE name = 't';",
+        ))
+        .unwrap();
+        assert_eq!(database.tables, [("t".to_string(), Some(1))]);
+        assert_eq!(
+            database.rows.unwrap().rows,
+            [["21", "42", "computed", "computed"]]
+        );
+        assert!(begun.elapsed() < Duration::from_secs(20));
+    }
+
+    #[test]
+    fn a_count_that_never_ends_is_ended() {
+        let begun = Instant::now();
+        let database = load_on_a_worker(endless()).unwrap();
+        assert_eq!(database.tables, [("t".to_string(), None)]);
+        assert_eq!(database.rows.unwrap().rows.len(), 50);
+        assert!(begun.elapsed() < Duration::from_secs(20));
     }
 
     #[gpui_kit::test]

@@ -1468,12 +1468,14 @@ fn load_bound(
                 .map(Content::Table)
         }
         PreviewKind::Spreadsheet => {
-            spreadsheet::load(file, extension(name) == "ods").map(Content::Sheets)
+            let ods = extension(name) == "ods";
+            on_big_stack(|| spreadsheet::load(file, ods)).map(Content::Sheets)
         }
         PreviewKind::Presentation => {
-            slides::load(file, extension(name) == "odp").map(Content::Slides)
+            let odp = extension(name) == "odp";
+            on_big_stack(|| slides::load(file, odp)).map(Content::Slides)
         }
-        PreviewKind::Sqlite => load_database(file),
+        PreviewKind::Sqlite => on_big_stack(|| load_database(file)),
         PreviewKind::Notebook => rich_data::load_notebook_from(file).map(Content::Notebook),
         PreviewKind::Svg => static_svg::load(file).map(|(image, dims)| Content::Image {
             image,
@@ -1490,6 +1492,18 @@ fn load_bound(
         }
         _ => Err("This file type needs a separate viewer.".into()),
     }
+}
+
+/// Parsers of untrusted files may recurse, and a background worker has 512 KiB of stack.
+fn on_big_stack<T: Send>(read: impl FnOnce() -> Result<T, String> + Send) -> Result<T, String> {
+    std::thread::scope(|scope| {
+        std::thread::Builder::new()
+            .stack_size(8 << 20)
+            .spawn_scoped(scope, read)
+            .map_err(|error| error.to_string())?
+            .join()
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    })
 }
 
 /// A `.db` file that is no SQLite database is shown as any other file.
