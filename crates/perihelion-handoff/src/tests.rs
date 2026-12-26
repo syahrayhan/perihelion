@@ -866,3 +866,50 @@ fn selecting_two_thousand_items_is_fast() {
         "fastest run took {fastest:?}, budget {budget:?}"
     );
 }
+
+// -- Captured material ------------------------------------------------------
+
+#[test]
+fn a_message_too_big_keeps_the_comments_and_shortens_what_was_captured() {
+    let diff = "+added line\n".repeat(600);
+    let commented = format!(
+        "Please fix this\n\n<review_comment sectionId=\"a\" rangeLabel=\"+1\">\nRename this\n```diff\n{diff}\n```\n</review_comment>\nThanks"
+    );
+    let output = format!("{}error: the verdict", "noise\n".repeat(1_000));
+    let pasted = format!("It fails\n\nOutput from the terminal (Shell 1):\n\n````\n{output}\n````");
+    for (message, kept) in [
+        (
+            &commented,
+            ["Please fix this", "Rename this", "+added line", "Thanks"],
+        ),
+        (
+            &pasted,
+            ["It fails", "Shell 1", "error: the verdict", "````"],
+        ),
+    ] {
+        let picked = pick(&[user("big", 1, message)], 5_000);
+        assert_eq!(ids(&picked), ["big"]);
+        for text in kept {
+            assert!(picked.rendered.contains(text), "{text}");
+        }
+        assert!(
+            picked
+                .rendered
+                .contains("[shortened to fit; read the item for the rest]")
+        );
+        assert!(picked.cost_bytes <= 5_000);
+        // With room for all of it, nothing is cut.
+        assert!(
+            pick(&[user("big", 1, message)], 40_000)
+                .rendered
+                .contains(message.as_str())
+        );
+    }
+
+    // Code the user typed themself is never cut.
+    let typed = format!("```\n{diff}\n```");
+    assert_eq!(
+        omitted(&pick(&[user("typed", 1, &typed)], 4_000)),
+        ["typed"]
+    );
+}
