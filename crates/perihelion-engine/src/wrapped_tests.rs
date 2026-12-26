@@ -484,3 +484,47 @@ fn thousands_of_delegated_tasks_are_matched_quickly() {
         started.elapsed()
     );
 }
+
+#[test]
+fn subagent_chats_and_runs_left_open_by_a_quit_are_not_counted() {
+    let run = |thread: &str, hours: i64, interrupted| perihelion_store::WrappedRun {
+        thread_id: thread.into(),
+        session_id: "s".into(),
+        started_at: at("2026-12-01T10:00:00Z"),
+        finished_at: at("2026-12-01T10:00:00Z") + hours * 3_600_000,
+        interrupted,
+    };
+    let message = |thread: &str| perihelion_store::WrappedMessage {
+        thread_id: thread.into(),
+        created_at: at("2026-12-01T10:00:00Z"),
+        head: "hello".into(),
+        detail: None,
+        session_id: "s".into(),
+    };
+    let rows = WrappedRows {
+        messages: vec![message("own"), message("sub"), message("delegated")],
+        runs: vec![
+            run("own", 5, false),
+            run("cut", 2, true),
+            // Closed at the next start, however much later.
+            run("left", 30, true),
+        ],
+        sessions: vec![WrappedSession {
+            id: "s".into(),
+            thread_id: "own".into(),
+            provider: "claude-code".into(),
+            model: "claude-opus-5-5".into(),
+            native_session_id: None,
+            cost_micros: None,
+            created_at: at("2026-12-01T10:00:00Z"),
+        }],
+        subagent_threads: ["sub".to_owned()].into(),
+        ..Default::default()
+    };
+    let delegated = [("own".to_owned(), "delegated".to_owned())];
+    let history = history(&rows, &[], &delegated, Vec::new());
+    let sent: Vec<_> = history.prompts.iter().map(|p| p.thread.as_str()).collect();
+    assert_eq!(sent, ["own"]);
+    let turns: Vec<_> = history.turns.iter().map(|t| t.thread.as_str()).collect();
+    assert_eq!(turns, ["own", "cut"]);
+}

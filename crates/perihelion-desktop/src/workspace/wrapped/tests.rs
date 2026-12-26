@@ -238,3 +238,12 @@ fn a_slide_too_tall_for_the_window_starts_at_its_first_words(cx: &mut TestAppCon
     })
     .unwrap();
 }
+
+#[gpui_kit::test]
+fn the_gift_has_a_dot_until_the_story_was_opened(cx: &mut TestAppContext) {
+    let (_workspace, window, _dirs) = year(cx, 25);
+    assert!(has(cx, window, "wrapped-dot"));
+    click(cx, window, "open-wrapped");
+    press(cx, window, "escape");
+    assert!(!has(cx, window, "wrapped-dot"));
+}

@@ -1,4 +1,4 @@
-use crate::{Store, StoreError};
+use crate::{Store, StoreError, Subagent, SubagentStatus};
 use perihelion_core::*;
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -2081,4 +2081,65 @@ fn the_years_rows_are_read_while_the_shared_connection_is_busy() {
             Ok(())
         })
         .unwrap();
+}
+
+#[test]
+fn the_years_rows_leave_out_what_no_one_sent_this_year() {
+    let store = store();
+    let project = project(&store);
+    let thread = thread_in(&store, &project, "t", 1_000);
+    let child = thread_in(&store, &project, "subagent", 1_000);
+    let session = session_in(&store, &thread, "claude-code", "opus", 1_000);
+    let message = |run: &Run, text: &str, at| {
+        let item = item_in_run(&thread, run, ItemKind::UserMessage, text, at);
+        store.insert_item(&item).unwrap();
+    };
+    let done = run_in(&store, &thread, &session, RunStatus::Running);
+    store
+        .finish_run(&done.id, RunStatus::Completed, 6_000)
+        .unwrap();
+    message(&done, "  \n kept", 5_000);
+    message(&done, "too late", 20_000);
+    let cut = run_in(&store, &thread, &session, RunStatus::Running);
+    store
+        .finish_run(&cut.id, RunStatus::Interrupted, 7_000)
+        .unwrap();
+    let _unfinished = run_in(&store, &thread, &session, RunStatus::Running);
+    // A merged-back fork's messages are copies of the fork's own.
+    let merged = run_in(&store, &thread, &session, RunStatus::Completed);
+    let mut marker = item_in_run(
+        &thread,
+        &merged,
+        ItemKind::HandoffMarker,
+        "Merged back",
+        5_000,
+    );
+    marker.detail = Some(serde_json::json!({"kind": "merge_back"}));
+    store.insert_item(&marker).unwrap();
+    message(&merged, "the fork's words", 5_001);
+    // Imported history has no run.
+    let imported = item(&thread, ItemKind::UserMessage, "imported", 5_000);
+    store.insert_item(&imported).unwrap();
+    store
+        .save_subagent(&Subagent {
+            thread_id: child.id.clone(),
+            agent_session: "a".into(),
+            description: None,
+            model: None,
+            status: SubagentStatus::Running,
+            started_at: 5_000,
+            ended_at: None,
+        })
+        .unwrap();
+
+    let rows = store.wrapped_rows(0, 10_000).unwrap();
+    let heads: Vec<_> = rows.messages.iter().map(|m| m.head.as_str()).collect();
+    assert_eq!(heads, ["kept"]);
+    let runs: Vec<_> = rows
+        .runs
+        .iter()
+        .map(|r| (r.finished_at, r.interrupted))
+        .collect();
+    assert_eq!(runs, [(6_000, false), (7_000, true)]);
+    assert_eq!(rows.subagent_threads, [child.id.as_str().to_owned()].into());
 }

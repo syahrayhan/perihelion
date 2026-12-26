@@ -146,6 +146,8 @@ impl Workspace {
             .when(dot, |gift| {
                 gift.child(
                     div()
+                        .id("wrapped-dot")
+                        .test_support()
                         .absolute()
                         .top(px(4.))
                         .right(px(4.))
