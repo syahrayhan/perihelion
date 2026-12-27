@@ -36,6 +36,10 @@ fn a_provider_turned_off_for_the_project_is_never_started() {
     let fx = Fixture::new();
     let thread = fx.thread("Off", Isolation::ProjectRoot);
     let workdir = fx.engine.workdir(&thread).unwrap();
+    fx.engine
+        .begin_turn(&thread.id, &fx.a, "hello", false)
+        .unwrap();
+    let side = fx.engine.create_side_chat(&thread.id, "Side").unwrap();
     let defaults = ProjectDefaults {
         disabled_providers: vec![fx.a.provider.clone()],
         ..Default::default()
@@ -45,9 +49,7 @@ fn a_provider_turned_off_for_the_project_is_never_started() {
         .unwrap();
     for error in [
         fx.engine.connect_thread(&thread.id, &fx.a, &workdir).err(),
-        fx.engine
-            .connect_side_chat(&thread.id, &fx.a, &workdir)
-            .err(),
+        fx.engine.connect_thread(&side.id, &fx.a, &workdir).err(),
     ] {
         let error = error.expect("the agent must not start").to_string();
         assert!(error.contains("turned off"), "{error}");

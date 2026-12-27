@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Side chats are now real, saved chats. A chat can have several, listed under Side chats in its details, each in its own tab.
 - Claude Code runs on your own sign-in first; Perihelion's accounts are additions.
 - A second Claude or Codex can use a config folder of your own, and Codex accounts can share one with its chats.
 - `$` lists the skills of installed plugins, Copilot, Pi and fx.
@@ -413,6 +414,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `/side`, "Ask in side chat" for text selected in a reply, "Add to chat" on a side chat answer, and "Fork from this response".
 
 ### Changed
+- A side chat may now change files when its parent may. It is no longer read-only.
+- `/side`, `/btw`, the shortcut and the + menu each start a new side chat. Closing one nobody wrote in deletes it.
+- Files can't be reverted to a message once a side chat has worked in the folder since.
 - A managed policy's config folder no longer moves your Perihelion accounts, and a locked program can't be replaced by a variable.
 - Command and Launch arguments of Claude and Codex apply to the agent itself instead of its adapter.
 - Set up all installs agents at the same time.

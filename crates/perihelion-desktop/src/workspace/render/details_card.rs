@@ -242,6 +242,7 @@ impl Workspace {
         } else {
             Vec::new()
         };
+        let sides = self.side_chat_rows(open, cx);
         let linked = if show("linked") {
             self.linked_rows(open, cx)
         } else {
@@ -253,7 +254,7 @@ impl Workspace {
         let usage = self.render_usage_rows(open, cx);
         let machine = self.machine_load_rows(cx);
         let sections: Vec<_> = [
-            place, git, linked, worktree, servers, lineage, usage, machine,
+            place, git, linked, worktree, servers, lineage, sides, usage, machine,
         ]
         .into_iter()
         .filter(|rows| !rows.is_empty())

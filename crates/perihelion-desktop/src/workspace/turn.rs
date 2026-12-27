@@ -30,7 +30,7 @@ mod picks;
 pub(super) use picks::{LatePicks, Picking};
 mod plan_hold;
 pub(super) use picks::Pick;
-pub(super) use plan_hold::{ModeState, PromptGate, is_mode_failure};
+pub(super) use plan_hold::{ModeState, PromptGate};
 use plan_hold::{mode_switch, request_mode};
 
 /// Why the queue of a chat off screen waits for the user.
@@ -55,6 +55,8 @@ mod question_tests;
 mod queue_tests;
 #[cfg(test)]
 mod send_tests;
+#[cfg(test)]
+mod side_chat_tests;
 #[cfg(test)]
 mod steer_tests;
 #[cfg(test)]
@@ -976,6 +978,9 @@ impl Workspace {
         {
             let title = title_from(&plan.user_item.text);
             if self.engine.rename_thread(&plan.thread_id, &title).is_ok() {
+                for split in self.panes_of(&plan.thread_id) {
+                    split.thread.title = title.clone();
+                }
                 if let Some(open) = &mut self.open
                     && open.thread.id == plan.thread_id
                 {
@@ -986,6 +991,12 @@ impl Workspace {
             }
         }
         // Show what planning added: the user's message and any handoff marker.
+        for split in self.panes_of(&plan.thread_id) {
+            for item in &plan.new_items {
+                upsert(&mut split.items, item.clone());
+            }
+            split.scroll_to_bottom();
+        }
         if let Some(open) = &mut self.open
             && open.thread.id == plan.thread_id
         {
@@ -1850,6 +1861,12 @@ impl Workspace {
         what: &str,
         cx: &mut Context<Self>,
     ) {
+        // A side chat is listed nowhere: its news is told as its parent's.
+        let parent = (self.side_chat(thread_id)).and_then(|side| side.parent_thread_id.clone());
+        let (thread_id, side) = match &parent {
+            Some(parent) => (parent, ": side chat"),
+            None => (thread_id, ""),
+        };
         let title = self
             .projects
             .iter()
@@ -1857,7 +1874,7 @@ impl Workspace {
             .find(|thread| thread.id == *thread_id)
             .map(|thread| thread.title.clone())
             .unwrap_or_else(|| UNTITLED.to_owned());
-        let body = format!("{title} {what}");
+        let body = format!("{title}{side} {what}");
         let foreground = crate::notifications::app_in_foreground(cx);
         // T3 tells of the other chats inside the app while it has the focus.
         if let Some(heading) = kind.heading()

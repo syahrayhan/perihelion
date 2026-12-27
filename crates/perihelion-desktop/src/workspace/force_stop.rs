@@ -127,13 +127,7 @@ impl Workspace {
                 return Err("A new turn started, so nothing was force stopped.".into());
             }
         }
-        // A side chat's agent counts as the chat's own in the notice of a
-        // strained computer. A named run is the main chat's alone.
-        let side = match run {
-            None => self.drop_side_agent(chat, cx),
-            Some(_) => None,
-        };
-        if mine.is_empty() && side.is_none() {
+        if mine.is_empty() {
             return Err("No agent of this chat is running, so nothing was force stopped.".into());
         }
         // As Stop does: nothing else goes to this chat by itself.
@@ -168,7 +162,6 @@ impl Workspace {
             let errors: Vec<_> = mine
                 .into_iter()
                 .map(|(_, _, connection)| connection)
-                .chain(side)
                 .filter_map(|connection| connection.kill_tree().err())
                 .collect();
             errors.into_iter().next()

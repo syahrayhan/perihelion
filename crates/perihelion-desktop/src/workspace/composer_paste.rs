@@ -334,7 +334,8 @@ mod tests {
                 // Typed elsewhere than the composer, the limit holds too.
                 let long = "y".repeat(MESSAGE_LIMIT + 1);
                 view.notice = None;
-                assert!(!view.ask_side_question(long.clone(), cx));
+                let side = ThreadId::generate();
+                assert!(!view.say_in_side_chat(&side, long.clone(), w, cx));
                 assert!(view.notice.as_ref().unwrap().contains("over the 120,000"));
                 // Sent from the composer, it stays there with its lines.
                 view.attached_files.clear();
@@ -343,7 +344,7 @@ mod tests {
                     .update(cx, |input, cx| input.set_value(lines.clone(), w, cx));
                 view.submit(w, cx);
                 assert!(view.composer.read(cx).value() == lines);
-                assert!(view.side_chat_input.read(cx).value().is_empty());
+                assert!(view.side_boxes.is_empty());
                 view.compare_input
                     .update(cx, |input, cx| input.set_value(long, w, cx));
                 view.notice = None;

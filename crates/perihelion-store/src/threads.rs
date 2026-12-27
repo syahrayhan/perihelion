@@ -247,9 +247,10 @@ impl Store {
                 "WITH RECURSIVE moved(id) AS (
                      SELECT ?1
                      UNION
-                     SELECT s.thread_id FROM subagents s
-                     JOIN threads t ON t.id = s.thread_id
-                     JOIN moved ON t.parent_thread_id = moved.id)
+                     SELECT t.id FROM threads t
+                     JOIN moved ON t.parent_thread_id = moved.id
+                     WHERE EXISTS (SELECT 1 FROM subagents s WHERE s.thread_id = t.id)
+                        OR EXISTS (SELECT 1 FROM kv WHERE kv.key = 'side_chat:' || t.id))
                  UPDATE threads SET project_id = ?2, worktree_path = NULL, branch = NULL
                  WHERE id IN (SELECT id FROM moved)",
                 params![id.as_str(), project_id.as_str()],
@@ -544,6 +545,10 @@ fn delete_rows(tx: &rusqlite::Transaction<'_>, id: &ThreadId) -> Result<bool> {
     tx.execute(
         "DELETE FROM kv WHERE key = ?1",
         [format!("thread_unread.{id}")],
+    )?;
+    tx.execute(
+        "DELETE FROM kv WHERE key = ?1",
+        [format!("{}{id}", crate::side_chats::SIDE_CHAT_PREFIX)],
     )?;
     // The chat's permission and plan mode: nothing may run under them now.
     tx.execute(
