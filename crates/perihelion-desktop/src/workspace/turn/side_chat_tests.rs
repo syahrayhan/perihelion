@@ -278,3 +278,44 @@ fn the_parent_can_mention_a_side_chat_something_was_said_in(cx: &mut TestAppCont
     fake.wait(cx, |ws| !ws.thread_busy(&side));
     assert_eq!(offered(cx, "ropes"), ["about ropes"]);
 }
+
+#[gpui_kit::test]
+fn a_side_chat_goes_when_deleted_and_with_its_chat(cx: &mut TestAppContext) {
+    let fake = started(cx);
+    let ask = |cx: &mut TestAppContext| {
+        fake.act(cx, |ws, w, cx| ws.slash_btw("why?", w, cx));
+        let side = shown(&fake, cx);
+        fake.wait(cx, |ws| !ws.thread_busy(&side));
+        side
+    };
+    // Its own delete button, not asking.
+    let side = ask(cx);
+    fake.act(cx, |ws, _, _| ws.settings.confirm_delete = false);
+    click(&fake, cx, "side-delete");
+    fake.wait(cx, |ws| ws.side_chat(&side).is_none());
+    fake.workspace.read_with(cx, |ws, _| {
+        assert!(ws.engine.store().get_thread(&side).unwrap().is_none());
+        assert!(!ws.side_boxes.contains_key(&side) && !ws.tab_panes.contains_key(&side));
+        assert!(ws.right.tabs[&fake.thread].threads.is_empty());
+    });
+
+    // Archived with its chat, and nothing of it left on screen; back with it.
+    let side = ask(cx);
+    fake.act(cx, |ws, w, cx| {
+        ws.remove_thread(fake.thread.clone(), false, w, cx)
+    });
+    fake.wait(cx, |ws| ws.side_chat(&side).is_none());
+    fake.workspace.read_with(cx, |ws, _| {
+        assert!(!ws.side_boxes.contains_key(&side));
+    });
+    fake.act(cx, |ws, _, cx| ws.restore_thread(&fake.thread, cx));
+    fake.wait(cx, |ws| ws.side_chat(&side).is_some());
+
+    fake.act(cx, |ws, w, cx| {
+        ws.remove_thread(fake.thread.clone(), true, w, cx)
+    });
+    fake.wait(cx, |ws| ws.side_chat(&side).is_none());
+    fake.workspace.read_with(cx, |ws, _| {
+        assert!(ws.engine.store().get_thread(&side).unwrap().is_none());
+    });
+}
