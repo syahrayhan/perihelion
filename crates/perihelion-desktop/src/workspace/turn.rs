@@ -107,6 +107,9 @@ impl Workspace {
             self.run_slash(command, &args, window, cx);
             return;
         }
+        if self.decline_with_reply(window, cx) {
+            return;
+        }
         if !self.settings.queue_follow_ups && self.can_steer(&text) {
             self.steer(window, cx);
         } else {

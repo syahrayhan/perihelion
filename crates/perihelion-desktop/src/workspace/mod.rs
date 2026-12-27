@@ -988,6 +988,7 @@ mod quit;
 mod read_aloud;
 mod read_chat_row;
 mod recent_threads;
+mod reply_feedback;
 mod restart_session;
 pub(crate) use recent_threads::{RecentThreadNext, RecentThreadPrevious};
 mod cleanup_preview;

@@ -239,6 +239,26 @@ impl TurnRecorder {
         }
     }
 
+    /// Records `text`, which the user sent into the running turn. What the agent says after it
+    /// starts a new message.
+    pub fn add_reply(&mut self, text: &str) -> Vec<ItemChange> {
+        let mut changes = Vec::new();
+        if self.finished {
+            return changes;
+        }
+        self.close_streaming(&mut changes);
+        let detail = crate::turn::steer_detail(crate::turn::Steer::Composer);
+        let item = self.new_item(
+            ItemKind::UserMessage,
+            text.to_owned(),
+            Some(detail),
+            ItemStatus::Completed,
+        );
+        let idx = self.push(item, false, None);
+        changes.push(self.change(idx, true));
+        changes
+    }
+
     /// Start timings once the prompt is dispatched, not while the caller is opening a session.
     pub fn prompt_dispatched(&mut self, native_session: &str) {
         self.dispatched_native = Some(native_session.to_owned());

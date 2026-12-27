@@ -44,6 +44,11 @@ pub fn automation_of(item: &Item) -> Option<Automation> {
     serde_json::from_value(item.detail.as_ref()?.get(AUTOMATION_DETAIL_KEY)?.clone()).ok()
 }
 
+/// The detail of a user's message that steered the running turn.
+pub(crate) fn steer_detail(how: Steer) -> serde_json::Value {
+    serde_json::json!({ STEER_DETAIL_KEY: how })
+}
+
 /// How a message came to steer the running turn.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
