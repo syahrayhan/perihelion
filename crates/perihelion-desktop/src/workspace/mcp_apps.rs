@@ -137,7 +137,7 @@ impl Workspace {
     /// The user allowed it: sent now, or after the running turn.
     fn send_app_message(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
         let Some(open) = &self.open else { return };
-        self.queue.push(open.thread.id.clone(), text);
+        self.queue.push_by_app(open.thread.id.clone(), text);
         self.dispatch_queued(window, cx);
         cx.notify();
     }

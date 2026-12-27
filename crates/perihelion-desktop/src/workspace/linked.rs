@@ -450,7 +450,8 @@ impl Workspace {
             });
             let sent = !self.thread_busy(&wake.thread)
                 && target.is_some_and(|(target, choice)| {
-                    self.launch_turn(target, choice, prompt, Vec::new(), window, cx)
+                    let message = TurnMessage::App(prompt);
+                    self.launch_turn(target, choice, message, Vec::new(), window, cx)
                 });
             if !sent {
                 self.engine.release_wake(&wake);

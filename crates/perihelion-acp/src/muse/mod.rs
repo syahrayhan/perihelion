@@ -9,7 +9,7 @@ mod notify;
 #[cfg(test)]
 mod tests;
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::ffi::OsString;
 use std::time::{Duration, Instant};
 
@@ -223,6 +223,8 @@ struct Adapter {
     asked: u64,
     /// The client shows subagents as sessions of their own.
     subagents: bool,
+    /// Those last reported as running.
+    running: BTreeSet<String>,
     /// The last `usage/changed`.
     usage: Option<Value>,
     feed: notify::Feed,
@@ -852,6 +854,13 @@ impl Adapter {
         self.calls.clear();
         self.gate = None;
         self.drop_asks();
+        // Its agents went with it, and nothing else would say so.
+        for child in std::mem::take(&mut self.running) {
+            self.say(json!({
+                "sessionUpdate": "subagent_update", "sessionId": child,
+                "state": {"state": "unknown"},
+            }));
+        }
     }
 
     /// Ends the host and fails everything that waited on it.

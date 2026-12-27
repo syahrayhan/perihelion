@@ -16,7 +16,9 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+pub(crate) use pricing::price;
 pub use pricing::{CostByType, ModelPrice, RateTable};
+pub(crate) use report::priced_as;
 pub use report::{
     ModelTotals, Period, ProviderTotals, Savings, UsageRange, UsageReport, UsageTotals,
     format_percent, format_tokens, format_usd, usage_report,

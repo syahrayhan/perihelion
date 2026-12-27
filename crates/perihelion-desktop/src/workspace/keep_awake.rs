@@ -1,7 +1,8 @@
-//! Keeps the computer awake while a turn runs, or while Perihelion waits for a
-//! pull request's checks to carry on a chat. See [`perihelion_engine::KeepAwake`].
+//! Keeps the computer awake while a turn or a background agent runs, or while
+//! Perihelion waits for a pull request's checks to carry on a chat. See [`perihelion_engine::KeepAwake`].
 
 use super::*;
+use perihelion_acp::SubagentState;
 
 /// How soon the hold follows the work.
 const LOOK_EVERY: Duration = Duration::from_secs(1);
@@ -41,7 +42,39 @@ impl Workspace {
     }
 
     fn has_active_work(&self) -> bool {
-        self.chats_at_work() || !self.ship_waiting.is_empty() || !self.ci_waiting.is_empty()
+        self.chats_at_work()
+            || self.background_agents_at_work()
+            || !self.ship_waiting.is_empty()
+            || !self.ci_waiting.is_empty()
+    }
+
+    /// An agent's own subagents can outlive its turn. Its events tell of them,
+    /// and they go when the process does.
+    fn background_agents_at_work(&self) -> bool {
+        self.live.values().any(|live| !live.background.is_empty())
+    }
+}
+
+impl Live {
+    /// Notes which subagents the agent says are at work. The chat's rows cannot
+    /// tell: the end of the turn closes them all.
+    pub(super) fn follow_background(&mut self, event: &AgentEvent) {
+        let AgentEvent::Subagent {
+            subagent_id,
+            state: Some(state),
+            ..
+        } = event
+        else {
+            return;
+        };
+        if matches!(
+            state,
+            SubagentState::Running | SubagentState::RequiresAction
+        ) {
+            self.background.insert(subagent_id.clone());
+        } else {
+            self.background.remove(subagent_id);
+        }
     }
 }
 

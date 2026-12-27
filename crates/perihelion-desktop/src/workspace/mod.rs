@@ -208,6 +208,8 @@ struct Live {
     pending_images: Vec<PromptBlock>,
     /// Permission requests the user has already answered this turn.
     answered: HashSet<String>,
+    /// Subagents the agent last said were at work. Some run on after the turn.
+    background: HashSet<String>,
     /// The agent's provider, which decides what a permission mode means.
     provider: String,
     /// What each tool call this turn says it changes, for Auto-accept edits.
@@ -1042,6 +1044,8 @@ mod tab_profiles;
 mod tab_selection;
 mod tab_state;
 mod table_copy;
+#[cfg(target_os = "macos")]
+mod table_png;
 mod terminal_area;
 mod terminal_context;
 mod terminal_groups;
@@ -1072,6 +1076,7 @@ mod usage_prices;
 mod util;
 mod view_position;
 mod visuals;
+mod wrapped;
 pub use visuals::remove_visual_copies;
 #[cfg(test)]
 mod welcome_tests;
