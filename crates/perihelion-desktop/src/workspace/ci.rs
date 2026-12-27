@@ -110,7 +110,7 @@ impl Workspace {
                         for thread_id in watched {
                             if let Some(wake) = engine.poll_watches(&thread_id, between) {
                                 let hint = session_hint(&engine, &thread_id);
-                                found.push((thread_id, Found::Watch(wake), hint));
+                                found.push((thread_id, Found::Watch(Box::new(wake)), hint));
                             }
                         }
                         let mut checks: Vec<(ThreadId, bool)> = Vec::new();
@@ -172,7 +172,7 @@ impl Workspace {
                             Found::Review(batch) => {
                                 this.deliver_review(&thread_id, batch, hint, window, cx)
                             }
-                            Found::Watch(wake) => this.deliver_wake(wake, hint, window, cx),
+                            Found::Watch(wake) => this.deliver_wake(*wake, hint, window, cx),
                             Found::Ended(pull) => this.settle_ended_pr(&thread_id, &pull),
                         }
                     }
@@ -508,7 +508,7 @@ impl Workspace {
 enum Found {
     Fix(CiFix),
     Review(FeedbackBatch),
-    Watch(WatchWake),
+    Watch(Box<WatchWake>),
     /// A `MERGED` or `CLOSED` pull request that may settle the chat.
     Ended(PullNow),
 }
