@@ -91,6 +91,36 @@ const CLEANUP_RULES: [&str; 6] = [
     "keep_when",
 ];
 
+/// Whether the setting at `path` names an agent to run.
+fn names_agents(path: &str) -> bool {
+    [
+        "default_provider_id",
+        "text_generation",
+        "voice.cleanup_model",
+        "review_guide_model",
+        "fallback_model",
+    ]
+    .iter()
+    .any(|setting| path == *setting || path.starts_with(&format!("{setting}.")))
+}
+
+/// A policy's bare `claude-code` means Claude's account in use, as it did
+/// before Claude's own sign-in had that id.
+fn on_account_in_use(value: &mut Value, claude: Option<&str>) {
+    let Some(claude) = claude else { return };
+    match value {
+        Value::String(name) if name == "claude-code" => *name = claude.to_owned(),
+        Value::Object(fields) => {
+            for (key, value) in fields {
+                if matches!(key.as_str(), "agent" | "scope") || value.is_object() {
+                    on_account_in_use(value, Some(claude));
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
 fn locks_rule(policy: &ManagedPolicy, rule: &str) -> bool {
     policy.locks(&format!("cleanup.{rule}"))
 }
@@ -616,7 +646,12 @@ impl ManagedPolicy {
     }
 
     /// `stored` as the app is to see it.
-    fn over(&self, stored: &AppSettings, user_set: &BTreeSet<String>) -> AppSettings {
+    fn over(
+        &self,
+        stored: &AppSettings,
+        user_set: &BTreeSet<String>,
+        claude: Option<&str>,
+    ) -> AppSettings {
         let (Ok(mut value), Ok(defaults)) = (
             serde_json::to_value(stored),
             serde_json::to_value(AppSettings::default()),
@@ -626,7 +661,11 @@ impl ManagedPolicy {
         for (path, managed) in &self.settings {
             let untouched = !user_set.contains(path) && at(&value, path) == at(&defaults, path);
             if managed.locked || untouched {
-                put(&mut value, path, managed.value.clone());
+                let mut managed = managed.value.clone();
+                if names_agents(path) {
+                    on_account_in_use(&mut managed, claude);
+                }
+                put(&mut value, path, managed);
             }
         }
         let mut out: AppSettings = serde_json::from_value(value).unwrap_or_else(|_| stored.clone());
@@ -649,8 +688,9 @@ impl ManagedPolicy {
         incoming: &AppSettings,
         stored: &AppSettings,
         user_set: &mut BTreeSet<String>,
+        claude: Option<&str>,
     ) -> AppSettings {
-        let shown = self.over(stored, user_set);
+        let shown = self.over(stored, user_set, claude);
         let (Ok(mut value), Ok(stored), Ok(shown)) = (
             serde_json::to_value(incoming),
             serde_json::to_value(stored),
@@ -711,10 +751,23 @@ impl Engine {
             .unwrap_or_default()
     }
 
+    /// The scope of Claude's account in use, when one is.
+    fn claude_in_use(&self) -> Option<String> {
+        let account = self.active_provider_account("claude-code").ok()??;
+        Some(perihelion_core::provider_scope(
+            "claude-code",
+            Some(&account.id),
+        ))
+    }
+
     /// The settings as the app is to see them.
     pub(crate) fn apply_policy(&self, stored: AppSettings) -> AppSettings {
         match self.managed_policy() {
-            Some(policy) => policy.over(&stored, &self.policy_user_set()),
+            Some(policy) => policy.over(
+                &stored,
+                &self.policy_user_set(),
+                self.claude_in_use().as_deref(),
+            ),
             None => stored,
         }
     }
@@ -729,7 +782,8 @@ impl Engine {
             return Ok(incoming.clone());
         };
         let mut user_set = self.policy_user_set();
-        let out = policy.under(incoming, stored, &mut user_set);
+        let claude = self.claude_in_use();
+        let out = policy.under(incoming, stored, &mut user_set, claude.as_deref());
         let json = serde_json::to_string(&user_set)
             .map_err(|e| Error::Invalid(format!("saving settings: {e}")))?;
         self.store().set_setting(USER_SET_KEY, &json)?;
@@ -1182,6 +1236,36 @@ mod tests {
                 .set_provider_env(provider, vec![var("OTHER")])
                 .unwrap();
         }
+    }
+
+    #[test]
+    fn a_policys_bare_claude_is_the_account_in_use() {
+        let data = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(data.path()).unwrap();
+        let work = engine.add_provider_account("claude-code", "Work").unwrap();
+        engine
+            .set_active_provider_account("claude-code", &work.id)
+            .unwrap();
+        let policy = r#"{"schemaVersion":1,"organization":"x","settings":{
+            "default_provider_id":{"value":"claude-code","locked":false},
+            "review_guide_model":{"value":{"kind":"agent","agent":"claude-code","model":""},
+            "locked":true}}}"#;
+        let (_dir, path, owner) = file(policy, 0o644);
+        engine.load_managed_policy(&path, owner).unwrap();
+        let scope = perihelion_core::provider_scope("claude-code", Some(&work.id));
+        let shown = engine.settings().unwrap();
+        assert_eq!(shown.default_provider_id.as_deref(), Some(&*scope));
+        let guide = serde_json::to_value(&shown.review_guide_model).unwrap();
+        assert_eq!(guide["agent"], scope.as_str(), "{guide}");
+        // Saving what was shown keeps the unlocked default the policy's.
+        engine.save_settings(&shown).unwrap();
+        assert!(engine.policy_user_set().is_empty());
+        // And the user's own choice of the own sign-in is exact.
+        engine
+            .update_settings(|s| s.default_provider_id = Some("claude-code".into()))
+            .unwrap();
+        let chosen = engine.settings().unwrap().default_provider_id;
+        assert_eq!(chosen.as_deref(), Some("claude-code"));
     }
 
     #[test]
