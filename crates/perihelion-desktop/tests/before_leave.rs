@@ -6,6 +6,10 @@
 #[cfg(target_os = "macos")]
 #[path = "../src/browser_view/before_leave.rs"]
 mod before_leave;
+#[cfg(target_os = "macos")]
+#[allow(dead_code)]
+#[path = "../src/browser_view/native_js.rs"]
+mod native_js;
 
 #[cfg(not(target_os = "macos"))]
 fn main() {}
@@ -132,6 +136,27 @@ fn main() {
     touch(&page);
     assert_eq!(wait(ask(&page), Duration::from_secs(1)), None);
     println!("before_leave: /never does not answer within a second");
+
+    // What the app runs in a page by itself, as when a load finishes with the find bar open,
+    // a recording or a separate window: the page stays untouched.
+    let page = view();
+    load(&page, "/returns");
+    let run = |script: &str, args: &[(&str, &str)]| {
+        let (done, ran) = channel();
+        assert!(native_js::quietly(&page, script, args, move |text| {
+            let _ = done.send(text.is_some());
+        }));
+        assert_eq!(wait(ran, Duration::from_secs(30)), Some(true), "{args:?}");
+    };
+    for op in ["start", "stop"] {
+        let args = [("op", op), ("keys", "1"), ("mouse", "1"), ("cursor", "1")];
+        let args = [&args[..], &[("color", "#336699")]].concat();
+        run(include_str!("../src/browser_view/record.js"), &args);
+    }
+    let find = include_str!("../src/browser_view/find.js");
+    run(find, &[("query", "a"), ("operation", "start")]);
+    assert_eq!(wait(ask(&page), Duration::from_secs(30)), Some(false));
+    println!("before_leave: the app's own scripts leave a page untouched");
 
     // The camera and microphone here are made up: the page's own are replaced first.
     let page = view();

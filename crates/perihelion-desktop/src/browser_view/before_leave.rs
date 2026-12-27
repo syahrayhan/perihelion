@@ -2,13 +2,9 @@
 //! that stays in its process; a load for another site goes to another process without it, so
 //! the page is asked here first. `tests/before_leave.rs` runs this file against real WebKit.
 
-use block2::RcBlock;
-use objc2::MainThreadMarker;
-use objc2::rc::Retained;
-use objc2::runtime::AnyObject;
-use objc2::{msg_send, sel};
-use objc2_foundation::{NSDictionary, NSError, NSString};
-use objc2_web_kit::{WKContentWorld, WKWebView};
+use objc2_web_kit::WKWebView;
+
+use super::native_js;
 
 /// WebKit's own rule, on an event of the kind WebKit sends: a page nobody has touched is not
 /// asked, and one objects by cancelling or by leaving a text.
@@ -31,34 +27,13 @@ pub(super) fn same_host(from: &str, to: &str) -> bool {
 }
 
 /// Asks the page on show. `done` gets true when it objects, and is never called for a page
-/// that does not answer. The script is no gesture of the user's: a normal one would count as
-/// touching the page.
+/// that does not answer.
 pub(super) fn ask(webview: &WKWebView, done: impl Fn(bool) + 'static) {
-    let quiet = sel!(_callAsyncJavaScript:arguments:inFrame:inContentWorld:withUserGesture:completionHandler:);
-    // SAFETY: a question about a selector.
-    let can: bool = unsafe { msg_send![webview, respondsToSelector: quiet] };
-    let Some(mtm) = MainThreadMarker::new().filter(|_| can) else {
+    // A question that counted as a touch would answer for itself: better none.
+    if !native_js::can_be_quiet(webview) {
         return done(false);
-    };
-    let answer = RcBlock::new(move |value: *mut AnyObject, _: *mut NSError| {
-        // SAFETY: WebKit passes nil or a valid object.
-        let value = unsafe { value.as_ref() };
-        let text = value.and_then(|value| value.downcast_ref::<NSString>());
-        done(text.is_some_and(|text| text.length() > 0));
-    });
-    let arguments = NSDictionary::<NSString, AnyObject>::new();
-    // SAFETY: on the main thread; a private method asked for above, with the types of its
-    // public sibling and one flag. WebKit copies the block.
-    unsafe {
-        let world: Retained<WKContentWorld> = WKContentWorld::defaultClientWorld(mtm);
-        let _: () = msg_send![
-            webview,
-            _callAsyncJavaScript: &*NSString::from_str(ASK),
-            arguments: &*arguments,
-            inFrame: None::<&AnyObject>,
-            inContentWorld: &*world,
-            withUserGesture: false,
-            completionHandler: &*answer
-        ];
     }
+    native_js::quietly(webview, ASK, &[], move |text| {
+        done(text.is_some_and(|text| !text.is_empty()));
+    });
 }

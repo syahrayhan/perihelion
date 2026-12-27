@@ -764,8 +764,11 @@ impl BrowserView {
                 self.loading = false;
                 #[cfg(target_os = "macos")]
                 self.find_in_page("start", cx);
+                // Only for whoever takes pictures of the page: nothing else runs in it.
                 #[cfg(target_os = "macos")]
-                self.redress(cx);
+                if self.recording.is_some() || self.mirrored {
+                    self.redress(cx);
+                }
                 self.came_to(url, cx);
             }
             PageMessage::Title(title) => {
