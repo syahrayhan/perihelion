@@ -6,7 +6,7 @@
 
 use super::*;
 use gpui_kit::{
-    Bounds, DispatchPhase, MouseExitEvent, MouseMoveEvent, Point, point, size as sized,
+    Bounds, DispatchPhase, Hitbox, MouseExitEvent, MouseMoveEvent, Point, point, size as sized,
 };
 use std::cell::RefCell;
 
@@ -32,7 +32,10 @@ pub(in crate::workspace) struct Inline {
     pointed: Option<(ItemId, Bounds<Pixels>, Task<()>)>,
     handles: RefCell<HashMap<ItemId, FocusHandle>>,
     /// Where the rows painted their visuals in the frame being drawn.
-    painted: RefCell<HashMap<ItemId, Bounds<Pixels>>>,
+    painted: RefCell<HashMap<ItemId, Hitbox>>,
+    /// The same in the frame on screen: what says a pointer is on a visual and
+    /// not on something that lies over it.
+    hitboxes: HashMap<ItemId, Hitbox>,
     /// What of the window a page may cover.
     clip: Bounds<Pixels>,
     /// The visual whose row or page has the keyboard.
@@ -114,12 +117,23 @@ impl Workspace {
             || self.thread_find.is_some()
             || self.hovered_marker.is_some()
             || !self.clones.is_empty()
+            || self.skill_card.is_some()
+            || self.quit_keys.hint.is_some()
+            || self.swipe.swiping()
+            // The details card over the messages; beside them it takes their room.
+            || self.details_shown() && self.card_inset.get() == px(0.)
             || !self.sidebar_open && self.undo.pending()
             || self.toasts.any_shown(&self.chats_on_screen())
             || chat.is_some_and(|chat| {
                 self.devices.floating.contains_key(chat)
                     || self.agent_browsers.floating(chat).is_some()
             })
+    }
+
+    /// Whether the pointer is on `item`'s visual with nothing in between.
+    fn under_pointer(&self, item: &ItemId, window: &Window) -> bool {
+        (self.visuals.inline.hitboxes.get(item))
+            .is_some_and(|hitbox| hitbox.is_hovered_at(window.mouse_position(), window))
     }
 
     /// Before each frame: the keyboard starts and keeps pages, the chat's end
@@ -394,11 +408,13 @@ impl Workspace {
                     let covered = this.inline_covered(window, cx);
                     let at = window.mouse_position();
                     let clip = this.visuals.inline.clip;
+                    let hovered = this.under_pointer(&item, window);
                     let Some(live) = this.visuals.inline.get_mut(&item) else {
                         return;
                     };
                     live.arming = None;
                     if covered
+                        || !hovered
                         || !live.shown
                         || !live
                             .placed
@@ -422,15 +438,19 @@ impl Workspace {
     fn visual_pointer(
         &mut self,
         item: &ItemId,
-        visual: Bounds<Pixels>,
+        hitbox: &Hitbox,
         at: Option<Point<Pixels>>,
         pressed: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let clip = self.visuals.inline.clip;
+        let visual = hitbox.bounds;
         let inside = at.is_some_and(|at| with_gutter(visual).intersect(&clip).contains(&at));
-        let over = at.is_some_and(|at| visual.intersect(&clip).contains(&at));
+        // Not merely where it lies: nothing of ours may be in between.
+        let over = at.is_some_and(|at| {
+            visual.intersect(&clip).contains(&at) && hitbox.is_hovered_at(at, window)
+        });
         let focused = self.visuals.inline.focused.as_ref() == Some(item);
         if let Some(live) = self.visuals.inline.get_mut(item) {
             if live.over_actions != (inside && !over) {
@@ -465,11 +485,11 @@ impl Workspace {
             async move |this, cx| {
                 cx.background_executor().timer(DWELL).await;
                 let _ = this.update_in(cx, |this, window, cx| {
-                    let Some((of, visual, _)) = this.visuals.inline.pointed.take() else {
+                    let Some((of, ..)) = this.visuals.inline.pointed.take() else {
                         return;
                     };
                     if of == item
-                        && visual.contains(&window.mouse_position())
+                        && this.under_pointer(&item, window)
                         && !this.inline_covered(window, cx)
                     {
                         this.run_visual(item, false, window, cx);
@@ -484,7 +504,7 @@ impl Workspace {
     /// that is out of view ends.
     fn place_visuals(
         &mut self,
-        rows: HashMap<ItemId, Bounds<Pixels>>,
+        rows: HashMap<ItemId, Hitbox>,
         clip: Bounds<Pixels>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -492,23 +512,29 @@ impl Workspace {
         self.visuals.inline.clip = clip;
         // Scrolled from under a pointer that did not move: no page for it.
         if (self.visuals.inline.pointed.as_ref())
-            .is_some_and(|(item, at, _)| rows.get(item) != Some(at))
+            .is_some_and(|(item, at, _)| rows.get(item).map(|row| row.bounds) != Some(*at))
         {
             self.visuals.inline.pointed = None;
         }
         let gone: Vec<ItemId> = (self.visuals.inline.pages.iter())
             .map(|live| live.run.item.clone())
-            .filter(|item| !rows.get(item).is_some_and(|at| on_screen(*at, clip)))
+            .filter(|item| {
+                !rows
+                    .get(item)
+                    .is_some_and(|row| on_screen(row.bounds, clip))
+            })
             .collect();
         for item in gone {
             self.retire_visual(&item, window, cx);
         }
         let covered = self.inline_covered(window, cx);
         let mut arm = None;
+        let pointer = window.mouse_position();
         for live in &mut self.visuals.inline.pages {
-            let Some(&at) = rows.get(&live.run.item) else {
+            let Some(row) = rows.get(&live.run.item) else {
                 continue;
             };
+            let at = row.bounds;
             // The picture of another width is the one its last state replaces.
             live.look.width = f32::from(at.size.width).round().max(0.) as u32;
             if live.placed != Some(at) {
@@ -523,7 +549,8 @@ impl Workspace {
                 && !live.over_actions
                 && !live.armed
                 && live.arming.is_none()
-                && at.intersect(&clip).contains(&window.mouse_position())
+                && at.intersect(&clip).contains(&pointer)
+                && row.is_hovered_at(pointer, window)
             {
                 arm = Some(live.run.item.clone());
             }
@@ -542,6 +569,7 @@ impl Workspace {
                 }
             }
         }
+        self.visuals.inline.hitboxes = rows;
         if let Some(item) = arm {
             self.arm_visual(item, window, cx);
         }
@@ -586,7 +614,7 @@ impl Workspace {
 pub(super) fn painted(
     workspace: &gpui_kit::WeakEntity<Workspace>,
     item: &ItemId,
-    visual: Bounds<Pixels>,
+    visual: Hitbox,
     cx: &App,
 ) {
     if let Some(workspace) = workspace.upgrade() {
@@ -599,17 +627,18 @@ pub(super) fn painted(
 pub(super) fn watch_pointer(
     workspace: gpui_kit::WeakEntity<Workspace>,
     item: ItemId,
-    visual: Bounds<Pixels>,
+    visual: Hitbox,
     window: &mut Window,
 ) {
     let (left, gone) = (workspace.clone(), item.clone());
+    let leaving = visual.clone();
     window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
         if phase != DispatchPhase::Bubble {
             return;
         }
         let (at, pressed) = (event.position, event.pressed_button.is_some());
         let _ = workspace.update(cx, |this, cx| {
-            this.visual_pointer(&item, visual, Some(at), pressed, window, cx)
+            this.visual_pointer(&item, &visual, Some(at), pressed, window, cx)
         });
     });
     window.on_mouse_event(move |_: &MouseExitEvent, phase, window, cx| {
@@ -617,7 +646,7 @@ pub(super) fn watch_pointer(
             let _ = left.update(cx, |this, cx| {
                 // Out of the window, so off the visual too.
                 let nowhere = point(px(-1.), px(-1.));
-                this.visual_pointer(&gone, visual, Some(nowhere), false, window, cx)
+                this.visual_pointer(&gone, &leaving, Some(nowhere), false, window, cx)
             });
         }
     });
@@ -947,6 +976,42 @@ mod tests {
         cx.update(|window, app| {
             window.click("permission-cancel", app);
             assert!(!waits(app));
+        });
+    }
+
+    #[gpui_kit::test]
+    fn no_page_runs_under_the_details_card_or_the_quit_hint(cx: &mut TestAppContext) {
+        let (owner, mut cx, _items, _dirs) = chat(cx, 6);
+        cx.simulate_resize(sized(px(900.), px(700.)));
+        cx.update(|_, app| {
+            owner.update(app, |view, cx| {
+                view.details_over_chat = true;
+                cx.notify();
+            })
+        });
+        draw(&mut cx);
+        // A visual's bit that the card lies over.
+        let at = cx.update(|window, app| {
+            let card = window.find("details-card").bounds();
+            let under = (owner.read(app).visuals.inline.hitboxes.values())
+                .map(|visual| visual.bounds.intersect(&card))
+                .find(|both| both.size.height > px(4.) && both.size.width > px(4.));
+            under.expect("the card lies over a visual").center()
+        });
+        move_to(&mut cx, at);
+        wait(&mut cx, DWELL);
+        assert!(live(&mut cx, &owner).is_empty());
+        cx.update(|window, app| assert!(owner.read(app).inline_covered(window, app)));
+
+        cx.update(|window, app| {
+            owner.update(app, |view, cx| {
+                view.details_over_chat = false;
+                cx.notify();
+            });
+            window.render_frame(app);
+            assert!(!owner.read(app).inline_covered(window, app));
+            owner.update(app, |view, cx| view.quit_asked(Some(false), window, cx));
+            assert!(owner.read(app).inline_covered(window, app));
         });
     }
 }

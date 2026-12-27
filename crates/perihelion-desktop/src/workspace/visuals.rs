@@ -782,8 +782,10 @@ impl Workspace {
         // Asks for a picture once the column's width is known.
         let measure = canvas(
             move |bounds, window, cx| {
+                // On top of the picture: hovered only with nothing over the visual.
+                let hitbox = window.insert_hitbox(bounds, gpui_kit::HitboxBehavior::Normal);
                 if inline::PLACES {
-                    inline::painted(&this, &wanted, bounds, cx);
+                    inline::painted(&this, &wanted, hitbox.clone(), cx);
                 }
                 let width = f32::from(bounds.size.width).round().max(0.) as u32;
                 let look = Look {
@@ -791,7 +793,7 @@ impl Workspace {
                     theme: theme_hash,
                 };
                 if width == 0 || seen == Some(look) {
-                    return;
+                    return hitbox;
                 }
                 let want = Want {
                     item: wanted,
@@ -802,10 +804,11 @@ impl Workspace {
                 window.defer(cx, move |window, cx| {
                     let _ = this.update(cx, |this, cx| this.want_visual(want, window, cx));
                 });
+                hitbox
             },
-            move |bounds, _, window, _| {
+            move |_, hitbox, window, _| {
                 if inline::PLACES {
-                    inline::watch_pointer(watching, watched, bounds, window);
+                    inline::watch_pointer(watching, watched, hitbox, window);
                 }
             },
         )
