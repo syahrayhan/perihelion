@@ -17,6 +17,9 @@ fn glyph(line: &LinkedLine) -> (IconName, &'static str) {
     if line.item.issue {
         return (IconName::CircleDot, "Issue");
     }
+    if line.item.plain {
+        return (IconName::GitPullRequest, "Pull request on another host");
+    }
     match line.seen.state.as_str() {
         "MERGED" => (IconName::GitMerge, "Merged"),
         "CLOSED" => (IconName::GitPullRequestClosed, "Closed"),
@@ -271,7 +274,8 @@ impl Workspace {
                 let url = url.clone();
                 cx.listener(move |this, _, window, cx| this.open_link(&url, false, window, cx))
             });
-        let watch = (!line.item.issue && line.seen.is_open() || watched).then(|| {
+        let unwatchable = line.item.issue || line.item.plain;
+        let watch = (!unwatchable && line.seen.is_open() || watched).then(|| {
             let name = if watched {
                 format!("Stop watching {reference}")
             } else {
@@ -292,8 +296,8 @@ impl Workspace {
             .on_click(cx.listener(move |this, _, _, cx| this.toggle_watch(&id, &url, cx)))
         });
         let owner = cx.entity().downgrade();
-        let (id, issue) = (thread_id.clone(), line.item.issue);
-        let entries = move || line_entries(&owner, &id, &url, issue, watched);
+        let id = thread_id.clone();
+        let entries = move || line_entries(&owner, &id, &url, unwatchable, watched);
         let in_menu = entries.clone();
         let more = icon_button(("linked-more", ix), IconName::Ellipsis)
             .text_color(muted)
@@ -356,6 +360,7 @@ mod tests {
                 number: 2,
                 issue: false,
                 title: String::new(),
+                plain: false,
             },
             repository: "o/r".into(),
             linked_at: 1,

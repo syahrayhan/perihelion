@@ -140,7 +140,7 @@ impl Workspace {
         if running.is_some() {
             self.queue.pause(chat.clone());
             if let Some(goal) = self.goals.get_mut(chat) {
-                goal.paused = true;
+                goal.on_stop();
             }
             self.end_app_plans(chat, cx);
             self.engine.unwatch_all(chat);

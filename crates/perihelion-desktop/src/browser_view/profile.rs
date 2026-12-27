@@ -56,7 +56,10 @@ impl Global for StoresGoing {}
 /// store, an agent's page too, so every view drops its page and none is made for a moment.
 /// The default profile's store never goes: there the trust lasts until the app quits.
 pub(crate) fn profile_cleared(id: &str, cx: &mut App) {
+    cx.default_global::<super::asks::Consent>().forget(id);
     if id == DEFAULT_PROFILE {
+        // Tells the views: one may hold a camera that was just forgotten.
+        cx.default_global::<StoresGoing>();
         return;
     }
     let gone = cx.spawn({
@@ -81,7 +84,8 @@ impl BrowserView {
     /// Drops the page of a profile being cleared, and makes an agent's anew after the wait:
     /// its tab may not be drawn, which is when a page is otherwise made.
     pub(super) fn stores_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.store_going(cx) {
+        // The default's store stays, so its page is dropped for its grant alone.
+        if self.store_going(cx) || self.outlived_grant(cx) {
             self.use_profile(self.profiles.current().to_owned(), cx);
             // The address is loaded again, which an agent's request waits for.
             self.loading = self.agent.is_some() && self.url.is_some();
@@ -155,9 +159,12 @@ impl BrowserView {
 
     /// Ends the web view and what hangs on it; the next render makes a new one.
     pub(super) fn drop_page(&mut self, cx: &mut Context<Self>) {
+        self.asks.drop_all();
+        self._departure = gpui_kit::Task::ready(());
         #[cfg(target_os = "macos")]
         {
             self.stop_recording(cx);
+            self.mirror_dressed.set(false);
             self.page = None;
             self.panel_guard = None;
             self.navigation_guard = None;

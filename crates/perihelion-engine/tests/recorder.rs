@@ -569,3 +569,43 @@ fn a_message_that_never_reached_the_agent_says_so() {
     s.recorder.finish_if_needed();
     assert_eq!(delivery(&s), None);
 }
+
+#[test]
+fn a_pull_request_a_command_opened_is_linked_under_its_repository() {
+    let mut s = setup();
+    for args in [
+        &["init", "-q"][..],
+        &["remote", "add", "origin", "git@github.com:o/api.git"],
+    ] {
+        let done = std::process::Command::new("git")
+            .args(args)
+            .current_dir(&s.fx.project_dir)
+            .output()
+            .unwrap();
+        // The demo project is a repository already, or becomes one here.
+        assert!(done.status.success(), "{done:?}");
+    }
+    s.recorder.apply(&tool_call(
+        "c",
+        "gh pr create --fill",
+        ToolKind::Execute,
+        &[],
+    ));
+    s.recorder.apply(&update(
+        "c",
+        Some(ToolStatus::Completed),
+        Some("https://github.com/o/api/pull/5"),
+        None,
+    ));
+    // Linked off the thread the events arrive on.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        let linked = s.fx.engine.linked_items(&s.thread.id).unwrap();
+        if let Some(first) = linked.first() {
+            assert_eq!(first.url, "https://github.com/o/api/pull/5");
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "never linked");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}

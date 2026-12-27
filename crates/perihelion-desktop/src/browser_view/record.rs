@@ -105,8 +105,15 @@ impl BrowserView {
         }
     }
 
-    /// Runs `record.js` and answers whether it did.
-    fn dress(&self, start: bool, cx: &Context<Self>, then: impl Fn(bool) + 'static) -> bool {
+    /// Runs `record.js` and answers whether it did. `recording` draws the pointer and
+    /// what the settings ask for; without it only secrets are hidden.
+    fn dress(
+        &self,
+        start: bool,
+        recording: bool,
+        cx: &Context<Self>,
+        then: impl Fn(bool) + 'static,
+    ) -> bool {
         let Some(page) = &self.page else { return false };
         let color = gpui_kit::Rgba::from(cx.theme().primary);
         let channel = |value: f32| (value * 255.).round() as u8;
@@ -116,7 +123,7 @@ impl BrowserView {
             channel(color.g),
             channel(color.b)
         );
-        let flag = |on| if on { "1" } else { "0" };
+        let flag = |on: bool| if on && recording { "1" } else { "0" };
         native_js::call(
             page.read(cx).raw(),
             SCRIPT,
@@ -124,6 +131,7 @@ impl BrowserView {
                 ("op", if start { "start" } else { "stop" }),
                 ("keys", flag(self.record_options.keys)),
                 ("mouse", flag(self.record_options.mouse)),
+                ("cursor", flag(true)),
                 ("color", &color),
             ],
             move |answer| then(answer.as_deref() == Some("ok")),
@@ -145,7 +153,7 @@ impl BrowserView {
         let (frames, result) = video::start(path, rate);
         let dressed = Rc::new(Cell::new(false));
         let ready = dressed.clone();
-        if !self.dress(true, cx, move |ok| ready.set(ok)) {
+        if !self.dress(true, true, cx, move |ok| ready.set(ok)) {
             return cx.emit(BrowserEvent::Failed(NO_START));
         }
         let capture = self.capture_frames(frames.clone(), dressed.clone(), rate, cx);
@@ -229,15 +237,34 @@ impl BrowserView {
 
     /// A new document has no dressing: pictures stop until it has.
     pub(super) fn recording_page_left(&mut self) {
+        self.mirror_dressed.set(false);
         if let Some(recording) = &self.recording {
             recording.dressed.set(false);
         }
     }
 
-    pub(super) fn recording_page_loaded(&mut self, cx: &mut Context<Self>) {
-        if let Some(recording) = &self.recording {
-            let ready = recording.dressed.clone();
-            self.dress(true, cx, move |ok| ready.set(ok));
+    /// Dresses the page for whoever takes pictures of it, or undresses it for nobody.
+    pub(super) fn redress(&self, cx: &Context<Self>) {
+        let recording = self.recording.as_ref().map(|r| r.dressed.clone());
+        let mirror = self.mirrored.then(|| self.mirror_dressed.clone());
+        let wanted = recording.is_some() || mirror.is_some();
+        self.dress(wanted, recording.is_some(), cx, move |ok| {
+            for ready in recording.iter().chain(&mirror) {
+                ready.set(ok && wanted);
+            }
+        });
+    }
+
+    /// [`Self::redress`] for the document that came on screen. Back can bring one that was left
+    /// dressed, its fields unreadable: it is undressed, if that is no touch of the page.
+    pub(super) fn dress_shown(&self, cx: &Context<Self>) {
+        use wry::WebViewExtMacOS as _;
+        let quiet = || {
+            (self.page.as_ref())
+                .is_some_and(|page| native_js::can_be_quiet(&page.read(cx).raw().webview()))
+        };
+        if self.recording.is_some() || self.mirrored || quiet() {
+            self.redress(cx);
         }
     }
 
@@ -255,7 +282,7 @@ impl BrowserView {
         // The capture task holds the other sender.
         drop(capture);
         drop(frames);
-        self.dress(false, cx, |_| {});
+        self.redress(cx);
         cx.notify();
     }
 

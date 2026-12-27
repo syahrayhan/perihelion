@@ -709,6 +709,7 @@ mod tests {
             agent: None,
             steer: None,
             by_app: false,
+            maybe_sent: false,
             id: 1,
             thread_id: "a".into(),
             draft,

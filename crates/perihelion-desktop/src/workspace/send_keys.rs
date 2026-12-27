@@ -103,7 +103,7 @@ impl Workspace {
         }
     }
 
-    /// Whether `text` may stop the running turn to go now. A command of the
+    /// Whether `text` may go into the running turn now, or stop it to go. A command of the
     /// agent waits for the turn, as does anything while it compacts.
     pub(super) fn can_steer(&self, text: &str) -> bool {
         let items = self.open.as_ref().map(|open| open.items.as_slice());
@@ -191,16 +191,24 @@ impl Workspace {
     }
 }
 
-/// Whether `text` may stop a running turn of the chat that holds `items`.
+/// Whether `text` may go into a running turn of the chat that holds `items`,
+/// or stop it to go.
 pub(super) fn lets_steer(text: &str, items: &[Item]) -> bool {
     let command = text
         .trim_start()
         .strip_prefix('/')
         .and_then(|rest| rest.split_whitespace().next())
         .is_some_and(|name| !name.contains('/'));
-    let asked = (items.iter().rev()).find(|item| item.kind == ItemKind::UserMessage);
-    let compacting = asked.is_some_and(|item| item.text.trim_start().starts_with("/compact"));
-    !command && !compacting
+    !command && !compacts(items)
+}
+
+/// Whether the last turn of `items` compacts the chat.
+pub(super) fn compacts(items: &[Item]) -> bool {
+    let asked = items
+        .iter()
+        .rev()
+        .find(|item| item.kind == ItemKind::UserMessage && !perihelion_engine::joined_turn(item));
+    asked.is_some_and(|item| item.text.trim_start().starts_with("/compact"))
 }
 
 #[cfg(test)]

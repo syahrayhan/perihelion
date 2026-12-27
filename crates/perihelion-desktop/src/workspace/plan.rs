@@ -3,6 +3,7 @@
 //! keep planning.
 
 use super::*;
+use perihelion_engine::joined_turn;
 
 /// The plan the last turn proposed, when that turn asked for a plan: the id
 /// of the user's message and the plan's text. The agent's structured plan
@@ -12,7 +13,7 @@ pub(super) fn pending_plan(items: &[Item]) -> Option<(ItemId, String)> {
         .iter()
         .enumerate()
         .rev()
-        .find(|(_, item)| item.kind == ItemKind::UserMessage)?;
+        .find(|(_, item)| item.kind == ItemKind::UserMessage && !joined_turn(item))?;
     if !user.text.starts_with(PLAN_PREFIX) {
         return None;
     }

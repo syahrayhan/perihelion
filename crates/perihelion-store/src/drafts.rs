@@ -10,6 +10,15 @@ pub(crate) const DRAFT_PREFIX: &str = "composer_draft:v1:";
 /// turning recovery off clears these too.
 pub(crate) const SPARES_PREFIX: &str = "composer_draft:v1:spares:";
 const APP_SETTINGS_KEY: &str = "app_settings";
+/// The follow-ups waiting in a chat's queue. Not under [`DRAFT_PREFIX`]: they
+/// were sent, so turning draft recovery off keeps them.
+pub const QUEUE_PREFIX: &str = "queued:v1:";
+/// Key prefix of a queue that could not be read, set aside.
+pub const QUEUE_ASIDE_PREFIX: &str = "queued-aside:v1:";
+/// Key prefix of each chat's goal.
+pub const GOAL_PREFIX: &str = "goal:v1:";
+/// Key prefix of each chat stopped on a usage limit.
+pub const RESUME_PREFIX: &str = "resume:v1:";
 
 /// A file attached to a saved or stashed message.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -43,7 +52,78 @@ pub struct SavedComposerDraft {
     pub references: Vec<serde_json::Value>,
 }
 
+/// A follow-up waiting in a chat's queue.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedQueued {
+    pub draft: SavedComposerDraft,
+    /// It starts a fresh session.
+    #[serde(default)]
+    pub fresh: bool,
+    /// The chat whose agent wrote it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<ThreadId>,
+    /// How it was to steer the turn, as the engine serializes it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub steer: Option<serde_json::Value>,
+    /// The app or an agent wrote it, not the user.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub by_app: bool,
+    /// The agent may already have it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub maybe_sent: bool,
+}
+
 impl Store {
+    /// The waiting follow-ups of `thread`, in sending order.
+    pub fn queued_messages(&self, thread: &ThreadId) -> Result<Vec<SavedQueued>> {
+        let raw = self.get_setting(&format!("{QUEUE_PREFIX}{thread}"))?;
+        Ok(raw
+            .as_deref()
+            .map(serde_json::from_str)
+            .transpose()?
+            .unwrap_or_default())
+    }
+
+    pub fn save_queued_messages(&self, thread: &ThreadId, queued: &[SavedQueued]) -> Result<()> {
+        let key = format!("{QUEUE_PREFIX}{thread}");
+        if queued.is_empty() {
+            self.delete_setting(&key)?;
+            return Ok(());
+        }
+        let value = serde_json::to_string(queued)?;
+        self.with_conn(|conn| {
+            // A chat that was deleted meanwhile gets nothing back.
+            conn.execute(
+                "INSERT INTO kv (key, value) SELECT ?1, ?2 WHERE EXISTS (
+                    SELECT 1 FROM threads WHERE id = ?3
+                ) ON CONFLICT(key) DO UPDATE SET value = excluded.value WHERE value != excluded.value",
+                params![key, value, thread.as_str()],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// Moves a queue that can't be read out of the way of the next one, one
+    /// per chat.
+    pub fn set_queued_messages_aside(&self, thread: &ThreadId) -> Result<()> {
+        let key = format!("{QUEUE_PREFIX}{thread}");
+        if let Some(raw) = self.get_setting(&key)? {
+            self.set_setting(&format!("{QUEUE_ASIDE_PREFIX}{thread}"), &raw)?;
+            self.delete_setting(&key)?;
+        }
+        Ok(())
+    }
+
+    /// The chats that have follow-ups waiting.
+    pub fn threads_with_queues(&self) -> Result<Vec<ThreadId>> {
+        self.with_conn(|conn| {
+            let mut stmt = conn
+                .prepare("SELECT threads.id FROM threads JOIN kv ON kv.key = ?1 || threads.id")?;
+            let ids = stmt.query_map([QUEUE_PREFIX], |row| Ok(row.get::<_, String>(0)?.into()))?;
+            Ok(ids.collect::<rusqlite::Result<_>>()?)
+        })
+    }
+
     pub fn saved_composer_draft(&self, thread: &ThreadId) -> Result<Option<SavedComposerDraft>> {
         let key = format!("{DRAFT_PREFIX}{thread}");
         let raw: Option<String> = self.with_conn(|conn| {

@@ -955,6 +955,8 @@ impl Forge for GitCafe {
             merge_methods,
             can_write: pull["capabilities"]["merge"] != false,
             workflows_waiting: 0,
+            required_checks: Vec::new(),
+            queue_removed: None,
             info,
         })
     }
@@ -1417,6 +1419,23 @@ impl Forge for GitCafe {
             labels: labels.into_iter().map(|l| l.name).collect(),
             people: Vec::new(),
         })
+    }
+
+    fn rerun_path(&self, repo: &RepoId, link: &str) -> Option<String> {
+        let (_, rest) = link.split_once("/actions/runs/")?;
+        let run = rest.split(['/', '?', '#']).next()?;
+        let id = run.strip_prefix("actwfrun_")?;
+        let plain = !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric());
+        plain.then(|| {
+            Some(format!(
+                "{}/actions/runs/{run}/rerun",
+                repo_path(repo).ok()?
+            ))
+        })?
+    }
+
+    fn rerun(&self, repo: &RepoId, path: &str) -> Result<()> {
+        api(&repo.domain)?.write("POST", path, None)
     }
 
     fn check_log(&self, _dir: &Path, repo: &RepoId, link: &str) -> Result<Option<String>> {

@@ -752,6 +752,8 @@ impl Forge for DataCenter {
             merge_methods,
             can_write: can_write(&api, repo),
             workflows_waiting: 0,
+            required_checks: Vec::new(),
+            queue_removed: None,
             info,
         })
     }

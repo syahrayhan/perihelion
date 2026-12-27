@@ -204,6 +204,9 @@ impl Workspace {
 
     /// Points tab 0 at the open worktree's page, while it is on screen.
     pub(super) fn sync_browser(&mut self, cx: &mut Context<Self>) {
+        if let Some(url) = self.browser_auto_url(cx) {
+            self.browsers.app_urls.insert(self.terminal_dir(), url);
+        }
         let Some((slot, view)) = self.current_browser() else {
             return;
         };
