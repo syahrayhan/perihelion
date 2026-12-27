@@ -139,11 +139,14 @@ fn open(owner: Entity<Workspace>, key: (ThreadId, Float), view: Entity<BrowserVi
     cx.spawn(async move |cx| {
         let (window, _) = opened.await?;
         cx.update(|cx| {
-            holder.update(cx, |this, _| {
-                if let Some(held) = this.agent_browsers.popped.get_mut(&id) {
-                    *held = Some(window);
-                }
-            })
+            let held = holder.update(cx, |this, _| {
+                let held = this.agent_browsers.popped.get_mut(&id);
+                held.map(|held| *held = Some(window)).is_some()
+            });
+            if !held {
+                // Closed while it was opening.
+                let _ = window.update(cx, |_, window, _| window.remove_window());
+            }
         });
         anyhow::Ok(())
     })
@@ -393,6 +396,18 @@ mod tests {
             .unwrap();
         cx.run_until_parked();
         owner.read_with(cx, |this, _| assert!(this.agent_browsers.popped.is_empty()));
+        assert!(!mirrored(cx, &view));
+
+        // Closed again before it could open: none is left behind.
+        cx.update_window(window, |_, _, app| {
+            owner.update(app, |this, cx| {
+                this.toggle_preview_window(ids[0].clone(), Float::Pane(0), cx);
+                this.toggle_preview_window(ids[0].clone(), Float::Pane(0), cx);
+            })
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(cx.windows().len(), before);
         assert!(!mirrored(cx, &view));
 
         // Its tab closes.
