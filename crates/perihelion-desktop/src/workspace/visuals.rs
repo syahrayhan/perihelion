@@ -1031,6 +1031,10 @@ impl Workspace {
             Ok((picture, height)) => (Ok(picture), height),
             Err(why) => (Err(why), fallback as f32),
         };
+        // How high it is, the page chose.
+        if (self.visuals.drawn.get(&item)).is_none_or(|before| before.height != height) {
+            self.page_moved_rows(cx);
+        }
         self.visuals.clock.set(self.visuals.clock.get() + 1);
         let drawn = Drawn {
             picture,

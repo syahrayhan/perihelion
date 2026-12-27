@@ -318,6 +318,8 @@ impl Workspace {
             return;
         }
         if free {
+            // When it says so is the page's choice, up to a moment after the wheel.
+            self.page_moved_rows(cx);
             self.transcript_scroll.scroll_by(px(seen));
             cx.notify();
         } else if let Some(live) = self.visuals.inline.get_mut(item) {
@@ -1029,6 +1031,30 @@ mod tests {
 
     #[gpui_kit::test]
     fn a_page_that_moved_the_rows_holds_off_the_permission_card(cx: &mut TestAppContext) {
+        holds_off_the_permission_card(cx, |view, item, _, cx| {
+            view.ask_for_link(item, "https://example.com/", cx)
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_wheel_a_page_left_over_holds_off_the_permission_card(cx: &mut TestAppContext) {
+        holds_off_the_permission_card(cx, |view, item, _, cx| view.wheeled(item, true, -4., cx));
+    }
+
+    #[gpui_kit::test]
+    fn a_picture_of_another_height_holds_off_the_permission_card(cx: &mut TestAppContext) {
+        holds_off_the_permission_card(cx, |view, item, window, cx| {
+            let before = view.visuals.drawn.get_mut(item).unwrap();
+            before.height = 40.;
+            let look = before.look;
+            view.visual_drawn(item.clone(), look, Err("no"), window, cx)
+        });
+    }
+
+    fn holds_off_the_permission_card(
+        cx: &mut TestAppContext,
+        moves: impl FnOnce(&mut Workspace, &ItemId, &mut Window, &mut Context<Workspace>),
+    ) {
         let (owner, mut cx, items, _dirs) = chat(cx, 1);
         cx.update(|window, app| {
             owner.update(app, |view, cx| {
@@ -1041,7 +1067,7 @@ mod tests {
                     options: Vec::new(),
                     hook: Vec::new(),
                 });
-                view.ask_for_link(&items[0], "https://example.com/", cx);
+                moves(view, &items[0], window, cx);
             })
         });
         draw(&mut cx);
