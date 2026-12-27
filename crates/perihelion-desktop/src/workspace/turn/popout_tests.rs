@@ -864,3 +864,18 @@ fn a_large_paste_in_the_window_is_attached_as_a_file(cx: &mut TestAppContext) {
     });
     assert_eq!(draft(&fake, cx), "");
 }
+
+#[gpui_kit::test]
+fn a_plan_is_not_left_for_a_build_that_waiting_keys_would_hold(cx: &mut TestAppContext) {
+    let (fake, _, _) = popped(cx, AGENT);
+    fake.act(cx, |ws, w, cx| {
+        ws.open_thread(&fake.thread, w, cx);
+        assert!(ws.paste_secret_keys(&format!("ghp_{}", "aZQ7".repeat(9)), w, cx));
+        ws.popped_plan_mode(&fake.thread, InteractionMode::Plan, cx);
+        ws.build_popped_plan(&fake.thread, w, cx);
+        assert_eq!(ws.interaction_for(&fake.thread), InteractionMode::Plan);
+        assert!(ws.popouts[&fake.thread].error.is_some());
+    });
+    assert_eq!(draft(&fake, cx), "");
+    assert!(fake.prompts().is_empty());
+}

@@ -11,6 +11,7 @@ use turn::live_key;
 
 const KEYS_PASTE: &str = "That looks like an API key. Paste it in the main window, \
                           which keeps it out of the message.";
+const KEYS_WAIT: &str = "Keys wait in the main window. Bring the chat back to secure them.";
 const NO_AGENT: &str = "The agent or account of this chat is not available. Bring the chat \
                         back and pick one.";
 
@@ -292,7 +293,7 @@ impl Workspace {
         let refusal = if self.paste.attaching.contains_key(id) {
             Some("Still adding the attachment. Send again in a moment.".to_owned())
         } else if self.has_pending_keys(id) {
-            Some("Keys wait in the main window. Bring the chat back to secure them.".to_owned())
+            Some(KEYS_WAIT.to_owned())
         } else if self.multi_models.contains_key(id) {
             Some("Bring the chat back to send to several models.".to_owned())
         } else if !reply::reply_stands(&draft, id, self.popped_items(id)) {
@@ -506,6 +507,10 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // As in the main window, before Plan mode is left.
+        if self.has_pending_keys(id) {
+            return self.refuse_popped(id, KEYS_WAIT, cx);
+        }
         let draft = self.parked_draft(id);
         draft.text = plan::build_prompt(draft.text.trim());
         self.popped_plan_mode(id, InteractionMode::Default, cx);
