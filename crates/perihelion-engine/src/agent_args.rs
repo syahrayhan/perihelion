@@ -73,6 +73,66 @@ impl Engine {
     }
 }
 
+/// The arguments typed in one field, quotes read as T3 Code's `cliArgs` does.
+/// No shell sees them: nothing is expanded.
+pub fn split_cli_args(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut word: Option<String> = None;
+    let mut quote: Option<char> = None;
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        match quote {
+            Some(open) if c == open => quote = None,
+            Some(open) => {
+                let escaped = (open == '"' && c == '\\')
+                    .then(|| chars.next_if(|next| matches!(next, '"' | '\\' | '$' | '`')))
+                    .flatten();
+                word.get_or_insert_default().push(escaped.unwrap_or(c));
+            }
+            None if c == '"' || c == '\'' => {
+                quote = Some(c);
+                word.get_or_insert_default();
+            }
+            None if c.is_ascii_whitespace() || c == '\u{b}' => out.extend(word.take()),
+            None => {
+                // Elsewhere a backslash is itself, as in a Windows path.
+                let escaped = (c == '\\')
+                    .then(|| {
+                        chars.next_if(|next| next.is_whitespace() || matches!(next, '"' | '\''))
+                    })
+                    .flatten();
+                word.get_or_insert_default().push(escaped.unwrap_or(c));
+            }
+        }
+    }
+    out.extend(word);
+    out
+}
+
+/// `args` as one field shows them: [`split_cli_args`] reads them back.
+pub fn join_cli_args(args: &[String]) -> String {
+    let shown = args.iter().map(|arg| {
+        let plain = !arg.is_empty()
+            && !arg.ends_with('\\')
+            && !arg.contains(|c: char| c.is_whitespace() || matches!(c, '"' | '\''));
+        if plain {
+            arg.clone()
+        } else if !arg.contains('\'') {
+            format!("'{arg}'")
+        } else {
+            let mut quoted = String::from('"');
+            for c in arg.chars() {
+                if matches!(c, '"' | '\\') {
+                    quoted.push('\\');
+                }
+                quoted.push(c);
+            }
+            quoted + "\""
+        }
+    });
+    shown.collect::<Vec<_>>().join(" ")
+}
+
 fn unquoted(text: &str) -> &str {
     ['"', '\'']
         .iter()
@@ -338,6 +398,28 @@ mod tests {
             .unwrap();
         engine.note_old_commands().unwrap();
         assert!(engine.take_old_commands().unwrap().is_empty());
+    }
+
+    #[test]
+    fn quoted_arguments_keep_their_spaces_and_read_back() {
+        let typed = r#"--append-system-prompt "be brief, \"always\"" -c 'a=b c' d\ e C:\x ''"#;
+        let args = split_cli_args(typed);
+        let expected = [
+            "--append-system-prompt",
+            r#"be brief, "always""#,
+            "-c",
+            "a=b c",
+            "d e",
+            r"C:\x",
+            "",
+        ];
+        assert_eq!(args, expected);
+        let odd: Vec<String> = [r"a\", "it's \"q\" \\ $x", "name=\"high\""]
+            .map(str::to_owned)
+            .into_iter()
+            .chain(args)
+            .collect();
+        assert_eq!(split_cli_args(&join_cli_args(&odd)), odd);
     }
 
     #[test]

@@ -510,7 +510,9 @@ impl SettingsView {
             saved
                 .and_then(|o| o.binary_path.clone())
                 .unwrap_or_default(),
-            saved.map(|o| o.extra_args.join(" ")).unwrap_or_default(),
+            saved
+                .map(|o| perihelion_engine::join_cli_args(&o.extra_args))
+                .unwrap_or_default(),
         )
     }
 
@@ -540,7 +542,7 @@ impl SettingsView {
         let typed_path = read_text(&self.instance.override_path, cx);
         let typed_args = read_text(&self.instance.override_args, cx);
         let path = (!typed_path.is_empty()).then_some(typed_path);
-        let extra_args: Vec<String> = typed_args.split_whitespace().map(str::to_owned).collect();
+        let extra_args = perihelion_engine::split_cli_args(&typed_args);
         // The settings here change only once it is saved: what failed stays
         // typed, and unsaved.
         match self.engine.set_provider_override(&id, path, extra_args) {

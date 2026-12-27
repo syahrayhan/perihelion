@@ -2051,6 +2051,17 @@ mod tests {
                     .update(cx, |s, cx| s.set_value("-a   -b", w, cx));
                 assert!(!this.unfinished(cx), "spacing is not an edit");
                 this.instance
+                    .override_args
+                    .update(cx, |s, cx| s.set_value("'-a -b'", w, cx));
+                assert!(this.unfinished(cx), "one argument is not two");
+                this.instance
+                    .override_args
+                    .update(cx, |s, cx| s.set_value(r#"-c "a=b c""#, w, cx));
+                this.save_override(w, cx);
+                let saved = this.settings.override_of("codex").unwrap();
+                assert_eq!(saved.extra_args, ["-c", "a=b c"], "{:?}", this.notice);
+                assert_eq!(this.saved_override("codex").1, "-c 'a=b c'");
+                this.instance
                     .override_path
                     .update(cx, |s, cx| s.set_value("/opt/codex", w, cx));
                 assert!(this.unfinished(cx));

@@ -268,9 +268,8 @@ impl ProviderInstancePanel {
     fn override_typed(&self, cx: &App) -> bool {
         self.override_provider.is_some()
             && (read_text(&self.override_path, cx) != self.loaded.path.trim()
-                || !read_text(&self.override_args, cx)
-                    .split_whitespace()
-                    .eq(self.loaded.args.split_whitespace()))
+                || perihelion_engine::split_cli_args(&read_text(&self.override_args, cx))
+                    != perihelion_engine::split_cli_args(&self.loaded.args))
     }
 
     fn env_typed(&self, cx: &App) -> bool {
