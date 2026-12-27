@@ -1,6 +1,7 @@
 //! Read ZIP central-directory metadata. The archive listing never expands entries;
 //! the Office previews expand the parts they name, within a limit, with [`member`].
 
+use super::decrypt::{self, Refused, Sealed};
 use std::io::{Read, Seek, SeekFrom};
 
 const END: &[u8] = b"PK\x05\x06";
@@ -36,6 +37,7 @@ pub(super) struct Entry {
     /// How the bytes are stored, and where their local header starts.
     pub method: u16,
     pub offset: u32,
+    pub crc: u32,
 }
 
 fn u16_at(bytes: &[u8], offset: usize) -> u16 {
@@ -132,6 +134,7 @@ fn directory(mut data: &[u8], total: usize, offset: u32) -> ZipResult<Archive> {
                 encrypted: u16_at(header, 8) & 1 != 0,
                 method: u16_at(header, 10),
                 offset: start,
+                crc: u32_at(header, 16),
             });
         }
         data = data.get(next..).ok_or(INVALID)?;
@@ -142,7 +145,7 @@ fn directory(mut data: &[u8], total: usize, offset: u32) -> ZipResult<Archive> {
     Ok(Archive {
         total,
         entries,
-        label: "ZIP directory · contents aren’t opened or extracted",
+        label: "ZIP directory · select a file to open it",
     })
 }
 
@@ -155,32 +158,89 @@ pub(super) fn member(
     if entry.encrypted {
         return Err("This file is encrypted.");
     }
-    let size = entry.packed.ok_or(INVALID)?;
-    if size > cap as u64 {
-        return Err(EXPANDED_TOO_LARGE);
+    open(input, entry, cap, "").map_err(Refused::why)
+}
+
+/// [`member`], opened with `password` if it is encrypted.
+pub(super) fn open(
+    input: &mut (impl Read + Seek),
+    entry: &Entry,
+    cap: usize,
+    password: &str,
+) -> Result<Vec<u8>, Refused> {
+    let invalid = || Refused::Why(INVALID);
+    let too_large = Refused::Why(EXPANDED_TOO_LARGE);
+    let size = entry.packed.ok_or_else(invalid)?;
+    // Encryption adds a header and a check to the data.
+    let added = if entry.encrypted { 28 } else { 0 };
+    if size > cap as u64 + added {
+        return Err(too_large);
     }
     let mut header = [0; 30];
     input
         .seek(SeekFrom::Start(entry.offset.into()))
-        .map_err(|_| INVALID)?;
-    input.read_exact(&mut header).map_err(|_| INVALID)?;
+        .map_err(|_| invalid())?;
+    input.read_exact(&mut header).map_err(|_| invalid())?;
     if !header.starts_with(b"PK\x03\x04") {
-        return Err(INVALID);
+        return Err(invalid());
     }
-    let skip = i64::from(u16_at(&header, 26)) + i64::from(u16_at(&header, 28));
-    input.seek(SeekFrom::Current(skip)).map_err(|_| INVALID)?;
-    let packed = input.take(size);
+    input
+        .seek(SeekFrom::Current(u16_at(&header, 26).into()))
+        .map_err(|_| invalid())?;
+    let mut extra = vec![0; u16_at(&header, 28).into()];
+    input.read_exact(&mut extra).map_err(|_| invalid())?;
+    let mut data = Vec::new();
+    input
+        .take(size)
+        .read_to_end(&mut data)
+        .map_err(|_| invalid())?;
+    let mut method = entry.method;
+    let mut checked = false;
+    if entry.encrypted {
+        // Sizes written after the data leave the time to check against.
+        let check = if header[6] & 8 != 0 {
+            header[11]
+        } else {
+            (entry.crc >> 24) as u8
+        };
+        let sealed = Sealed {
+            method,
+            extra: &extra,
+            check,
+        };
+        (data, method, checked) = decrypt::member(&sealed, data, password)?;
+    }
+    // ZipCrypto's one check byte lets one wrong password in 256 through, to
+    // fail here instead.
+    let wrong = if entry.encrypted && entry.method != 99 {
+        Refused::Password
+    } else {
+        invalid()
+    };
     let mut bytes = Vec::new();
-    match entry.method {
-        0 => { packed }.read_to_end(&mut bytes),
-        8 => flate2::read::DeflateDecoder::new(packed)
-            .take(cap as u64 + 1)
-            .read_to_end(&mut bytes),
-        _ => return Err("This file uses a compression the preview cannot read."),
+    match method {
+        0 => bytes = data,
+        8 => {
+            flate2::read::DeflateDecoder::new(&data[..])
+                .take(cap as u64 + 1)
+                .read_to_end(&mut bytes)
+                .map_err(|_| wrong)?;
+        }
+        _ => {
+            return Err(Refused::Why(
+                "This file uses a compression the preview cannot read.",
+            ));
+        }
     }
-    .map_err(|_| INVALID)?;
     if bytes.len() > cap {
-        return Err(EXPANDED_TOO_LARGE);
+        return Err(too_large);
+    }
+    if checked {
+        let mut crc = flate2::Crc::new();
+        crc.update(&bytes);
+        if crc.sum() != entry.crc {
+            return Err(wrong);
+        }
     }
     Ok(bytes)
 }
