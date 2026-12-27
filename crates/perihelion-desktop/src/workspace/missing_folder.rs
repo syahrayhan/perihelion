@@ -69,7 +69,7 @@ impl Workspace {
                     Err(error) => this.fail("Could not change the workspace", error),
                 },
                 Replace::Chat => {
-                    let chats = vec![thread.clone()];
+                    let chats = this.with_side_chats(&thread);
                     let change = move |engine: &Engine| {
                         engine.choose_chat_folder(&thread, &path).map(|()| None)
                     };
@@ -149,7 +149,6 @@ impl Workspace {
             Ok(warning) => {
                 // Agent processes still sit in the old folder.
                 self.live.retain(|_, live| !chats.contains(&live.thread_id));
-                self.drop_side_chats(|id| chats.contains(id));
                 self.reload_projects();
                 if let Some(open) = self.open.as_ref().map(|o| o.thread.id.clone())
                     && chats.contains(&open)

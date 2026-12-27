@@ -4,7 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
-use perihelion_core::{ItemId, ItemKind, Thread, ThreadStatus};
+use perihelion_core::{ItemId, ItemKind, Thread, ThreadId, ThreadStatus, TimestampMs};
 
 use crate::engine::Engine;
 use crate::error::{Error, Result};
@@ -60,6 +60,18 @@ impl Engine {
         Ok(peers)
     }
 
+    /// Whether a side chat of `id` ran a turn since `then`: what it changed in
+    /// the shared folder would be reverted with the chat's own changes.
+    fn side_chat_worked_since(&self, id: &ThreadId, then: TimestampMs) -> Result<bool> {
+        for side in self.inner.store.side_chats_of(id)? {
+            let last = self.inner.store.latest_run(&side.id)?;
+            if last.is_some_and(|run| run.finished_at.is_none_or(|at| at >= then)) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// Why the files can't be put back to before the message `item_id`, in
     /// words for the user; `None` when they can. Blocking: it runs git.
     pub fn file_rewind_blocker(
@@ -80,6 +92,8 @@ impl Engine {
             Some("Files can't be reverted: this chat does not have a worktree of its own.")
         } else if !self.folder_peers(&thread)?.is_empty() {
             Some("Files can't be reverted: another chat works in this folder.")
+        } else if self.side_chat_worked_since(&thread.id, item.created_at)? {
+            Some("Files can't be reverted: a side chat has worked in this folder since then.")
         } else if find_checkpoint(
             &self.workdir(&thread)?,
             &run_checkpoint_label(&thread.id, item.run_ordinal),

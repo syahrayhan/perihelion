@@ -15,6 +15,7 @@ use super::row_badges;
 use super::row_card;
 use super::run_actions::Actions;
 use super::settle_sweep::{SweepAction, SweepFrom};
+use super::tab_state::TabActivity;
 use super::thread_groups::{GroupHead, GroupList};
 use super::thread_row::{ChatRow, RowAction, RowKind, RowStatus};
 use super::*;
@@ -1085,6 +1086,15 @@ impl Workspace {
     pub(super) fn row_status(&self, thread: &Thread, now: i64, cx: &App) -> Option<RowStatus> {
         let palette = theme::palette(cx);
         let status = |label: SharedString, icon, color| Some(RowStatus { label, icon, color });
+        // Its side chats are listed nowhere else, so its row speaks for them.
+        let side = self.side_activity(&thread.id);
+        if side == Some(TabActivity::NeedsInput) {
+            let asks = IconName::MessageCircleQuestionMark;
+            return status("Input".into(), asks, palette.warning);
+        }
+        if side == Some(TabActivity::NeedsApproval) {
+            return status("Approval".into(), IconName::ShieldAlert, palette.warning);
+        }
         if thread.status == ThreadStatus::Running {
             let word = if self.goals.contains_key(&thread.id) {
                 "Goal"
@@ -1106,6 +1116,9 @@ impl Workspace {
                 return status("Input".into(), asks, palette.warning);
             }
             return status("Approval".into(), IconName::ShieldAlert, palette.warning);
+        }
+        if side == Some(TabActivity::Running) {
+            return status("Working".into(), IconName::CircleDashed, palette.info);
         }
         if self.resumes.contains_key(&thread.id) {
             return status("Limited".into(), IconName::CircleAlert, palette.warning);

@@ -498,7 +498,7 @@ impl Engine {
 
     /// Whether a turn runs in `chat`. Its run ends a little before the chat is
     /// idle, and until both are, nothing can be merged there.
-    fn has_turn_running(&self, chat: &ThreadId) -> Result<bool, String> {
+    pub(crate) fn has_turn_running(&self, chat: &ThreadId) -> Result<bool, String> {
         let failed = |e: perihelion_store::StoreError| e.to_string();
         let run = self.store().latest_run(chat).map_err(failed)?;
         let thread = self.store().get_thread(chat).map_err(failed)?;
@@ -566,6 +566,17 @@ impl Engine {
             let latest = self.store().latest_run(&chat).map_err(|e| e.to_string())?;
             if latest.is_some_and(|run| run.finished_at.is_none()) {
                 continue;
+            }
+            // Side chats are archived along, once they are done too.
+            if action == "archive" {
+                let sides = self.side_chats(&chat).map_err(|e| e.to_string())?;
+                let mut working = false;
+                for side in &sides {
+                    working |= self.has_turn_running(&side.id)?;
+                }
+                if working {
+                    continue;
+                }
             }
             let ours = self.latest_asked_run(&chat).map_err(|e| e.to_string())?;
             let ours = ours.filter(|latest| latest.id.to_string() == run);

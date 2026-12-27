@@ -426,15 +426,27 @@ impl Engine {
     /// branch is kept.
     ///
     /// # Errors
-    /// With `remove_worktree`, when the worktree could not be removed or holds
-    /// something that exists only there. The thread is not archived then.
+    /// While one of its side chats works. With `remove_worktree`, when the worktree could not
+    /// be removed or holds something that exists only there. The thread is not archived then.
     pub fn archive_thread(&self, thread_id: &ThreadId, remove_worktree: bool) -> Result<()> {
         let thread = self.thread_of(thread_id)?;
-        if self.has_running_tasks(thread_id) {
+        let sides = self.side_chats(thread_id)?;
+        if self.has_running_tasks(thread_id)
+            || sides.iter().any(|side| self.has_running_tasks(&side.id))
+        {
             return Err(Error::Invalid(format!(
                 "Thread {thread_id} has running delegated tasks. Wait for them or cancel them \
                  before archiving."
             )));
+        }
+        // They work in its folder and are archived along, out of the user's sight.
+        for side in &sides {
+            if self.has_turn_running(&side.id).map_err(Error::Invalid)? {
+                return Err(Error::Invalid(format!(
+                    "The side chat “{}” is at work. Stop it before archiving this chat.",
+                    side.title
+                )));
+            }
         }
         self.end_spotlight_of(&thread)?;
         if remove_worktree
@@ -453,6 +465,9 @@ impl Engine {
             let _stops = crate::delegation::stop_lock();
             self.end_plans(thread_id)?;
         }
+        for side in sides {
+            self.archive_thread(&side.id, false)?;
+        }
         // Removing the worktree takes a while; the row may have changed.
         self.inner.store.modify_thread(thread_id, |thread| {
             thread.status = ThreadStatus::Archived;
@@ -467,6 +482,17 @@ impl Engine {
             thread.status = ThreadStatus::Idle;
             thread.updated_at = now_ms();
         })?;
+        self.unarchive_side_chats(thread_id)
+    }
+
+    fn unarchive_side_chats(&self, thread_id: &ThreadId) -> Result<()> {
+        for side in self.inner.store.side_chats_of(thread_id)? {
+            if side.status == ThreadStatus::Archived {
+                self.inner.store.modify_thread(&side.id, |side| {
+                    side.status = ThreadStatus::Idle;
+                })?;
+            }
+        }
         Ok(())
     }
 
@@ -482,18 +508,26 @@ impl Engine {
             thread.status = status;
             thread.updated_at = updated_at;
         })?;
-        Ok(())
+        self.unarchive_side_chats(thread_id)
     }
 
-    /// The project's archived threads, most recently updated first.
+    /// The project's archived threads, most recently updated first. A side chat is there when
+    /// it was archived without its chat: nothing else would list it.
     pub fn archived_threads(&self, project_id: &ProjectId) -> Result<Vec<Thread>> {
-        Ok(self
-            .inner
-            .store
-            .list_chat_threads(project_id)?
-            .into_iter()
-            .filter(|t| t.status == ThreadStatus::Archived)
-            .collect())
+        let store = &self.inner.store;
+        let mut archived = store.list_chat_threads(project_id)?;
+        archived.retain(|t| t.status == ThreadStatus::Archived);
+        for side in store.all_side_chats()? {
+            if side.status == ThreadStatus::Archived
+                && side.project_id == *project_id
+                && let Some(parent) = &side.parent_thread_id
+                && (store.get_thread(parent)?).is_some_and(|t| t.status != ThreadStatus::Archived)
+            {
+                archived.push(side);
+            }
+        }
+        archived.sort_by_key(|t| std::cmp::Reverse(t.updated_at));
+        Ok(archived)
     }
 
     /// Permanently deletes a thread and all its runs, items, sessions and
@@ -507,6 +541,12 @@ impl Engine {
         remove_worktree: bool,
     ) -> Result<Vec<PathBuf>> {
         let thread = self.thread_of(thread_id)?;
+        // A side chat owns no folder. One that goes with its chat leaves it to that chat.
+        let remove_worktree =
+            remove_worktree && self.inner.store.side_chat_parent(thread_id)?.is_none();
+        for side in self.inner.store.side_chats_of(thread_id)? {
+            self.delete_thread(&side.id, false)?;
+        }
         // Its subagents' histories are part of it. They have no worktree,
         // checkpoint or watch of their own, so all go in one write.
         let mut below = Vec::new();

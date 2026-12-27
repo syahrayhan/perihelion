@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 use crate::agent_browser::parse_browser_request;
 use crate::bridge::{SOCKET_ENV, TOKEN_ENV, TOOLS_ENV};
 use crate::engine::Engine;
+use crate::push_approval::{APPROVED, PUSH_APPROVAL_TOOL};
 use crate::secret_requests::{REQUEST_SECRET_TOOL, SecretAsk};
 
 /// Added to the server's instructions for a session with browser tools.
@@ -75,6 +76,25 @@ impl Link {
             args,
             ask.wait + MARGIN,
         )
+    }
+
+    /// Asks the user in the app whether the push of `branch` may run `hooks`.
+    pub(super) fn approve_push(
+        &self,
+        chat: &ThreadId,
+        branch: &str,
+        hooks: &perihelion_git::PushHooks,
+    ) -> Result<bool, String> {
+        let args = json!({"branch": branch, "files": hooks.files, "commands": hooks.commands});
+        let answer = crate::bridge::call(
+            &self.socket,
+            &self.token,
+            chat,
+            PUSH_APPROVAL_TOOL,
+            &args,
+            crate::secret_requests::MAX_WAIT,
+        )?;
+        Ok(answer.first().and_then(|block| block["text"].as_str()) == Some(APPROVED))
     }
 }
 

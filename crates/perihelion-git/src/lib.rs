@@ -22,6 +22,7 @@ mod changes;
 mod checkpoint;
 mod ci;
 mod clone;
+mod clone_lookup;
 mod commit;
 mod cursor_origin;
 mod error;
@@ -89,6 +90,7 @@ pub use clone::{
     CloneProgress, CloneStage, clone_folder_name, clone_repository, clone_repository_path,
     parse_clone_url, without_credentials,
 };
+pub use clone_lookup::lookup_repository;
 pub use commit::{
     auto_pull, commit_all, commit_staged, commit_subjects_since, commits_ahead_of_upstream,
     discard_file, fetch_origin, fetch_origin_asking, push_branch, stage_file, unstage_file,
@@ -160,7 +162,7 @@ pub use publish::{
     Publication, PublishHost, PublishProtocol, Published, init_repository, publish,
     publish_repository, publish_server, scaffold_repository,
 };
-pub use push_hooks::{asks_to_push, pre_push_hook};
+pub use push_hooks::{PushHooks, asks_to_push, push_hooks};
 pub use reactions::{
     IssueReactions, Reactable, Reaction, ReactionCount, issue_reactions, pr_reactions,
 };

@@ -26,11 +26,6 @@ impl Workspace {
                 ProcessOwner::Chat(live.thread_id.clone()),
             ));
         }
-        for (thread, side) in &self.side_chats {
-            if let Some(pid) = side.pid() {
-                roots.push((pid, ProcessOwner::Chat(thread.clone())));
-            }
-        }
         for (folder, views) in &self.terminals {
             let leaf = folder.file_name().unwrap_or(folder.as_os_str());
             let name = format!("Terminal in {}", leaf.to_string_lossy());

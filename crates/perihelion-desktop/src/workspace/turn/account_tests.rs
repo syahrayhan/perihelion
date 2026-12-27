@@ -127,7 +127,7 @@ fn disconnected_named_chat_requires_an_explicit_pick_after_reload_and_reopen(
             ws.reload_agents();
             assert_eq!(ws.blocked_named_scope.as_deref(), Some(a_scope.as_str()));
             assert!(!ws.start_turn("Must not send".to_owned(), Vec::new(), window, cx));
-            assert!(!ws.ask_side_question("Must not send sideways".into(), cx));
+            ws.slash_btw("Must not send sideways", window, cx);
             assert!(
                 ws.agent_for(&project.id, None).is_none(),
                 "no automated prompt can inherit another agent"

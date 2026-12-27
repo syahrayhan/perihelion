@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use perihelion_core::{ProjectId, Thread, ThreadId, TimestampMs};
 use rusqlite::{OptionalExtension as _, Row, params};
 
+use crate::side_chats::NOT_A_SIDE_CHAT;
 use crate::threads::{THREAD_COLS, thread_from_row};
 use crate::{Result, Store};
 
@@ -182,12 +183,12 @@ impl Store {
         })
     }
 
-    /// The chats of a project that are not subagents.
+    /// The chats of a project that are not subagents or side chats.
     pub fn list_chat_threads(&self, project_id: &ProjectId) -> Result<Vec<Thread>> {
         self.with_conn(|conn| {
             let mut statement = conn.prepare_cached(&format!(
                 "SELECT {THREAD_COLS} FROM threads WHERE project_id = ?1 \
-                 AND id NOT IN (SELECT thread_id FROM subagents) \
+                 AND id NOT IN (SELECT thread_id FROM subagents) AND {NOT_A_SIDE_CHAT} \
                  ORDER BY updated_at DESC, created_at DESC, id DESC"
             ))?;
             let rows = statement.query_map([project_id.as_str()], thread_from_row)?;

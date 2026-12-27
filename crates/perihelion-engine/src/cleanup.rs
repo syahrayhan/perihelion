@@ -848,6 +848,14 @@ impl Engine {
         let mut threads: HashMap<PathBuf, Vec<Thread>> = HashMap::new();
         for project in &projects {
             for thread in self.inner.store.list_threads(&project.id)? {
+                // A side chat shares its chat's worktree, and speaks for it only at work.
+                if !matches!(
+                    thread.status,
+                    ThreadStatus::Running | ThreadStatus::NeedsApproval
+                ) && self.side_chat_parent(&thread.id)?.is_some()
+                {
+                    continue;
+                }
                 let folder = match &thread.worktree_path {
                     Some(path) => Some(PathBuf::from(path)),
                     None => self.thread_folder(&thread.id)?,

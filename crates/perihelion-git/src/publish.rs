@@ -153,7 +153,7 @@ impl PublishHost {
     }
 
     /// Refuses a path this host can't take, before anything is asked.
-    fn check(self, name: &str) -> Result<()> {
+    pub(crate) fn check(self, name: &str) -> Result<()> {
         // A full address names the server too; the driver reads it.
         if matches!(self, Self::Forgejo | Self::AzureDevOps) && name.contains("://") {
             return Ok(());
