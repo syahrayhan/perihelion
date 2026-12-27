@@ -246,11 +246,16 @@ impl Workspace {
         })
         .detach();
         let window = cx.weak_entity();
+        let open = window.clone();
         updates.update(cx, |updates, _| {
             updates.add_work(move |cx| {
                 window
                     .upgrade()
                     .is_some_and(|window| window.read(cx).agents_at_work())
+            });
+            updates.add_open(move |provider, cx| {
+                open.upgrade()
+                    .is_some_and(|window| window.read(cx).has_agent_process(provider))
             });
         });
     }

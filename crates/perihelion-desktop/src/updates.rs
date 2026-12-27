@@ -245,6 +245,8 @@ pub(crate) fn unused(settings: &AppSettings, vendor: Vendor, accounts: &[Provide
 
 /// Whether one window runs an agent right now.
 type AtWork = Box<dyn Fn(&App) -> bool>;
+/// Whether a process of the provider is open, at work or not.
+type Open = Box<dyn Fn(&str, &App) -> bool>;
 
 /// What is known of a newer Perihelion.
 #[derive(Default)]
@@ -274,6 +276,7 @@ pub(crate) struct Updates {
     /// Waiting updates; one started by itself names the release that waited.
     queue: VecDeque<(Vendor, Option<String>)>,
     at_work: Vec<AtWork>,
+    open: Vec<Open>,
     worker: Option<Task<()>>,
     watcher: Option<Task<()>>,
     registry: Option<Task<()>>,
@@ -334,6 +337,7 @@ pub(crate) fn shared(engine: &Engine, cx: &mut App) -> Entity<Updates> {
             agents: HashMap::new(),
             queue: VecDeque::new(),
             at_work: Vec::new(),
+            open: Vec::new(),
             worker: None,
             watcher: None,
             registry: None,
@@ -363,6 +367,17 @@ impl Updates {
     /// Asked before an update starts by itself; a window adds what it runs.
     pub(crate) fn add_work(&mut self, at_work: impl Fn(&App) -> bool + 'static) {
         self.at_work.push(Box::new(at_work));
+    }
+
+    /// Asked before an update that would take files from under an open process.
+    pub(crate) fn add_open(&mut self, open: impl Fn(&str, &App) -> bool + 'static) {
+        self.open.push(Box::new(open));
+    }
+
+    /// Their updates replace the files a process of theirs still reads.
+    fn holds_update(&self, vendor: Vendor, cx: &App) -> bool {
+        matches!(vendor, Vendor::OpenCode | Vendor::Fx | Vendor::Pi)
+            && self.open.iter().any(|open| open(provider_id(vendor), cx))
     }
 
     pub(crate) fn agent(&self, vendor: Vendor) -> Option<&Agent> {
@@ -820,8 +835,9 @@ impl Updates {
             .clone()
             .or_else(|| removed.and_then(|c| c.update.clone()));
         let check = merged(known, found);
-        let allowed =
-            self.eligible(vendor) && (due.is_none() || (!paused && self.may_update_by_itself(cx)));
+        let allowed = self.eligible(vendor)
+            && (due.is_none()
+                || (!paused && !self.holds_update(vendor, cx) && self.may_update_by_itself(cx)));
         let count = |this: &Self| {
             this.engine
                 .auto_update_attempted(provider_id(vendor), now_ms())
@@ -1089,6 +1105,41 @@ pub(crate) mod tests {
         assert!(ran.lock().expect("ran").is_empty(), "not again at once");
         // Counted by the real clock, so a day from now is past it.
         let later = now_ms() + day + 1;
+        updates.update(cx, |this, cx| this.update_by_itself(later, cx));
+        cx.run_until_parked();
+        assert_eq!(ran.lock().expect("ran").len(), 1);
+    }
+
+    #[gpui_kit::test]
+    fn an_update_that_replaces_files_waits_for_the_agents_processes(cx: &mut TestAppContext) {
+        let data = tempfile::tempdir().expect("tempdir");
+        let engine = Engine::open(data.path()).expect("engine");
+        engine
+            .update_settings(|s| {
+                s.auto_update_providers = true;
+                s.set_power_profile(PowerProfile::Performance);
+            })
+            .expect("save");
+        let ran = Arc::new(Mutex::new(Vec::new()));
+        let open = Arc::new(AtomicBool::new(true));
+        let updates = cx.update(|cx| shared(&engine, cx));
+        let tools = fake(Arc::new(AtomicBool::new(true)), ran.clone());
+        let is_open = open.clone();
+        updates.update(cx, |this, cx| {
+            this.tools = tools;
+            this.add_open(move |provider, _| {
+                provider == "opencode" && is_open.load(Ordering::SeqCst)
+            });
+            this.check(Vendor::OpenCode, false, cx);
+        });
+        cx.run_until_parked();
+        // Counted by the real clock, so the release has waited its day by then.
+        updates.update(cx, |this, cx| this.update_by_itself(0, cx));
+        let later = now_ms() + 2 * 86_400_000;
+        updates.update(cx, |this, cx| this.update_by_itself(later, cx));
+        cx.run_until_parked();
+        assert!(ran.lock().expect("ran").is_empty(), "its process is open");
+        open.store(false, Ordering::SeqCst);
         updates.update(cx, |this, cx| this.update_by_itself(later, cx));
         cx.run_until_parked();
         assert_eq!(ran.lock().expect("ran").len(), 1);

@@ -287,6 +287,8 @@ fn main() {
             ))
         }
     };
+    // What agent updates left behind, while no agent of this run is at work.
+    engine.sweep_registry_versions();
     // So that a link to a Forgejo or Gitea server is known before a project of it is opened.
     std::thread::spawn(perihelion_git::refresh_sign_ins);
     // What an earlier run left: sign-in copies first, then the history of
