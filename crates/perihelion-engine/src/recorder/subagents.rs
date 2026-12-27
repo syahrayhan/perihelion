@@ -119,6 +119,7 @@ impl TurnRecorder {
             .values()
             .any(|child| child.works() || child.recorder.lingers())
             || self.earlier.as_ref().is_some_and(|e| e.lingers())
+            || self.runs_commands()
     }
 
     fn holds_working(&self, session: &str) -> bool {
@@ -134,6 +135,9 @@ impl TurnRecorder {
 
     /// Whether `event` is about a subagent that still works.
     pub fn claims(&self, event: &AgentEvent) -> bool {
+        if self.claims_command(event) {
+            return true;
+        }
         match event {
             AgentEvent::Subagent {
                 session_id,

@@ -276,6 +276,73 @@ fn a_running_subagent_of_an_agent_that_works_on_outlives_the_turn() {
     assert_eq!(s.children(&s.thread)[0].1, SubagentStatus::Completed);
 }
 
+fn update(session: &str, id: &str, status: ToolStatus, output: &str) -> AgentEvent {
+    AgentEvent::ToolCallUpdate {
+        session_id: session.into(),
+        tool_call_id: id.into(),
+        status: Some(status),
+        title: None,
+        content_text: Some(output.into()),
+        diff: None,
+    }
+}
+
+#[test]
+fn a_command_left_running_goes_on_and_is_recorded_in_its_own_turn() {
+    let mut s = setup();
+    s.recorder.let_commands_outlive();
+    s.feed([
+        call(MAIN, "serve"),
+        update(MAIN, "serve", ToolStatus::InProgress, "listening"),
+        finished("end_turn"),
+    ]);
+    let command = |s: &Setup| {
+        let items = s.items(&s.thread);
+        let found = items.iter().find(|i| i.kind == ItemKind::CommandExecution);
+        found.unwrap().clone()
+    };
+    assert_eq!(command(&s).status, ItemStatus::InProgress);
+
+    // The next turn hears how it ended, and records it where it began.
+    let done = std::mem::replace(&mut s.recorder, turn(&s.fx, &s.thread)).into_lingering();
+    assert!(done.as_ref().is_some_and(TurnRecorder::runs_commands));
+    s.recorder.let_commands_outlive();
+    s.recorder.follow(done);
+    let before = s.items(&s.thread).len();
+    s.feed([update(
+        MAIN,
+        "serve",
+        ToolStatus::Completed,
+        "listening\nstopped",
+    )]);
+    assert_eq!(command(&s).status, ItemStatus::Completed);
+    assert_eq!(s.items(&s.thread).len(), before, "no second row");
+}
+
+#[test]
+fn a_command_left_running_fails_with_its_agent_or_at_a_restart() {
+    let status = |s: &Setup| {
+        let items = s.items(&s.thread);
+        let found = items.iter().find(|i| i.kind == ItemKind::CommandExecution);
+        found.unwrap().status
+    };
+    let left = || {
+        let mut s = setup();
+        s.recorder.let_commands_outlive();
+        s.feed([call(MAIN, "serve"), finished("end_turn")]);
+        assert_eq!(status(&s), ItemStatus::InProgress);
+        s
+    };
+    let mut s = left();
+    let done = std::mem::replace(&mut s.recorder, turn(&s.fx, &s.thread));
+    drop(done.into_lingering());
+    assert_eq!(status(&s), ItemStatus::Failed);
+
+    let s = left();
+    s.fx.engine.recover_interrupted_runs().unwrap();
+    assert_eq!(status(&s), ItemStatus::Failed);
+}
+
 #[test]
 fn requests_of_subagents_wait_beside_each_other_and_keep_their_name() {
     let mut s = setup();

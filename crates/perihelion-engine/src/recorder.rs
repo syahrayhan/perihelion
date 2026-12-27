@@ -149,6 +149,8 @@ pub struct TurnRecorder {
     earlier: Option<Box<TurnRecorder>>,
     /// Whether a running subagent goes on after the turn.
     outlive: bool,
+    /// Whether a command still running goes on after the turn.
+    keep_commands: bool,
     /// Open questions, the oldest first, each with its item.
     questions: Vec<(PendingQuestion, usize)>,
     diagnostic_turn: Option<Stopwatch>,
@@ -165,6 +167,7 @@ impl Drop for TurnRecorder {
         // Nothing hears of its subagents any more, so they are not left working.
         if self.finished && self.lingers() {
             self.stop_subagents();
+            self.end_commands(&mut Vec::new());
         }
         let mut turns = self
             .engine
@@ -238,6 +241,7 @@ impl TurnRecorder {
             subagents: Subagents::default(),
             earlier: None,
             outlive: false,
+            keep_commands: false,
             questions: Vec::new(),
             diagnostic_turn: None,
             diagnostic_response: None,
@@ -646,6 +650,8 @@ impl TurnRecorder {
             | AgentEvent::QuestionCompleted { .. }
             // The window records the message a turn took in, see `join`.
             | AgentEvent::Steered { .. }
+            // The window follows what runs in the background.
+            | AgentEvent::BackgroundTasks { .. }
             // Taken by `subagent_event`.
             | AgentEvent::Subagent { .. }
             | AgentEvent::SessionMessage { .. }
@@ -669,6 +675,63 @@ impl TurnRecorder {
         self.outlive = true;
     }
 
+    /// The agent leaves a command running past its turn and says later how
+    /// it ended, as Codex does.
+    pub fn let_commands_outlive(&mut self) {
+        self.keep_commands = true;
+    }
+
+    /// The commands of this turn that are left running after it.
+    fn open_commands(&self) -> Vec<usize> {
+        if !self.keep_commands {
+            return Vec::new();
+        }
+        (0..self.tracked.len())
+            .filter(|&idx| {
+                let item = &self.tracked[idx].item;
+                item.kind == ItemKind::CommandExecution && item.status == ItemStatus::InProgress
+            })
+            .collect()
+    }
+
+    /// Whether a command still runs after this turn, or after an earlier one.
+    pub fn runs_commands(&self) -> bool {
+        let own = self.finished
+            && self.run.status == RunStatus::Completed
+            && !self.open_commands().is_empty();
+        own || self.earlier.as_ref().is_some_and(|e| e.runs_commands())
+    }
+
+    /// Whether `event` is about a command left running.
+    pub(crate) fn claims_command(&self, event: &AgentEvent) -> bool {
+        let AgentEvent::ToolCallUpdate {
+            session_id,
+            tool_call_id,
+            ..
+        } = event
+        else {
+            return false;
+        };
+        let own = self.finished
+            && self.run.status == RunStatus::Completed
+            && self.dispatched_native.as_ref() == Some(session_id)
+            && (self.tools.get(tool_call_id)).is_some_and(|idx| self.open_commands().contains(idx));
+        own || (self.earlier.as_ref()).is_some_and(|e| e.claims_command(event))
+    }
+
+    /// Fails the commands left running once nothing will say how they ended.
+    fn end_commands(&mut self, changes: &mut Vec<ItemChange>) {
+        for idx in self.open_commands() {
+            self.tracked[idx].item.status = ItemStatus::Failed;
+            self.tracked[idx].dirty = true;
+            self.persist(idx, true);
+            changes.push(self.change(idx, false));
+        }
+        if let Some(earlier) = &mut self.earlier {
+            earlier.end_commands(changes);
+        }
+    }
+
     pub fn follow(&mut self, earlier: Option<TurnRecorder>) {
         self.earlier = earlier.map(Box::new);
     }
@@ -685,10 +748,44 @@ impl TurnRecorder {
         if let AgentEvent::Exited { .. } = event {
             let mut changes = Vec::new();
             self.end_subagents(RunStatus::Failed, &mut changes);
+            self.end_commands(&mut changes);
             return changes;
+        }
+        if self.claims_command(event) {
+            return self.command_update(event);
         }
         self.close_answered(event);
         self.subagent_event(event).unwrap_or_default()
+    }
+
+    fn command_update(&mut self, event: &AgentEvent) -> Vec<ItemChange> {
+        let mut changes = Vec::new();
+        let AgentEvent::ToolCallUpdate {
+            tool_call_id,
+            status,
+            title,
+            content_text,
+            diff,
+            ..
+        } = event
+        else {
+            return changes;
+        };
+        if !self.tools.contains_key(tool_call_id) {
+            if let Some(earlier) = &mut self.earlier {
+                return earlier.command_update(event);
+            }
+            return changes;
+        }
+        self.tool_update(
+            tool_call_id,
+            *status,
+            title.as_deref(),
+            content_text.as_deref(),
+            diff.as_ref(),
+            &mut changes,
+        );
+        changes
     }
 
     /// Whether a tool call of this turn has not ended.
@@ -1242,7 +1339,10 @@ impl TurnRecorder {
     /// Ends every item still in progress and writes everything that is
     /// pending.
     fn settle_items(&mut self, run_status: RunStatus, changes: &mut Vec<ItemChange>) {
-        let working = self.working_rows();
+        let mut working = self.working_rows();
+        if run_status == RunStatus::Completed {
+            working.extend(self.open_commands());
+        }
         for idx in 0..self.tracked.len() {
             let tracked = &mut self.tracked[idx];
             let was_open = tracked.item.status == ItemStatus::InProgress && !working.contains(&idx);

@@ -285,7 +285,10 @@ pub(crate) fn hear_background(provider: &str, options: &mut ClientOptions) {
         return;
     }
     let meta = options.session_meta.get_or_insert_with(|| json!({}));
-    meta["claudeCode"]["emitRawSDKMessages"] = json!([{"type": "result"}]);
+    meta["claudeCode"]["emitRawSDKMessages"] = json!([
+        {"type": "result"},
+        {"type": "system", "subtype": "background_tasks_changed"}
+    ]);
 }
 
 /// Hands `args` to the adapter. What can't be passed is logged and left out:

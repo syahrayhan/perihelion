@@ -848,6 +848,13 @@ pub(crate) fn sdk_message_event(params: &Value) -> Option<AgentEvent> {
             (failed || message["num_turns"] != 0)
                 .then_some(AgentEvent::TurnEnded { session_id, failed })
         }
+        "system" if message["subtype"] == "background_tasks_changed" => {
+            let running = !message.get("tasks")?.as_array()?.is_empty();
+            Some(AgentEvent::BackgroundTasks {
+                session_id,
+                running,
+            })
+        }
         _ => None,
     }
 }

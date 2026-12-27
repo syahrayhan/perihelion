@@ -278,6 +278,7 @@ impl Engine {
         let store = &self.inner.store;
         let mut settled = 0;
         store.end_open_subagents(now_ms())?;
+        store.end_open_commands()?;
         for project in store.list_projects()? {
             for thread in store.list_threads(&project.id)? {
                 // A turn is written before its chat says it runs.

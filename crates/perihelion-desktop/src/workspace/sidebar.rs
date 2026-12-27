@@ -1054,6 +1054,7 @@ impl Workspace {
             return false;
         }
         self.native_subagents.contains_key(&thread.id)
+            || self.works_in_background(&thread.id)
             || self.engine.watches_any(&thread.id)
             || self.projects.iter().any(|entry| {
                 entry.threads.iter().any(|child| {

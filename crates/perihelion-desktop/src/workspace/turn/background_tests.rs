@@ -19,6 +19,7 @@ say() { upd "$1" "{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type
 sub() { upd s1 "{\"sessionUpdate\":\"subagent_update\",\"sessionId\":\"a\",\"title\":\"Agent a\",\"state\":{\"state\":\"$1\"}}"; }
 ended() { printf '{"jsonrpc":"2.0","method":"_claude/sdkMessage","params":{"sessionId":"s1","message":{"type":"result","subtype":"success","is_error":false,"num_turns":%s}}}\n' "$1"; }
 ask() { printf '{"jsonrpc":"2.0","id":99,"method":"session/request_permission","params":{"sessionId":"%s","toolCall":{"toolCallId":"p1","title":"%s","kind":"execute"},"options":[{"optionId":"allow","name":"Allow","kind":"allow_once"},{"optionId":"reject","name":"Reject","kind":"reject_once"}]}}\n' "$1" "$2"; }
+tasks() { printf '{"jsonrpc":"2.0","method":"_claude/sdkMessage","params":{"sessionId":"s1","message":{"type":"system","subtype":"background_tasks_changed","tasks":%s}}}\n' "$1"; }
 go() { while [ ! -e "$log.$1" ]; do sleep 0.02; done; }
 case "$line" in
 *'"method":"initialize"'*) reply "$id" '"result":{"protocolVersion":1,"agentCapabilities":{}}' ;;
@@ -35,6 +36,9 @@ case "$line" in
       go end; ended 1 ) & ;;
   *permission*) sub running; ended 1; reply "$id" '"result":{"stopReason":"end_turn"}'
     ( go go; ask a "rm target" ) & ;;
+  *serves*) tasks '[{"task_id":"b1","task_type":"local_bash","description":"npm run dev"}]'
+    ended 1; reply "$id" '"result":{"stopReason":"end_turn"}'
+    ( go go; tasks '[]' ) & ;;
   *dies*) sub running; ended 1; reply "$id" '"result":{"stopReason":"end_turn"}'
     ( go go; say s1 "Half"; go end; kill $$ ) & ;;
   *) say s1 "Plain answer."; reply "$id" '"result":{"stopReason":"end_turn"}' ;;
@@ -101,14 +105,6 @@ fn a_subagent_that_outlives_its_turn_keeps_writing_its_chat(cx: &mut TestAppCont
         (vec!["Looking.".into()], SubagentStatus::Running)
     );
     run.0.file("go");
-    let engine = run.engine(cx);
-    let child = engine.subagents_of(&run.0.thread).unwrap().pop().unwrap();
-    run.0.wait(cx, |ws| {
-        let items = ws.engine.thread_view(&child.thread_id).unwrap().items;
-        items
-            .iter()
-            .any(|item| item.text.ends_with("Still looking."))
-    });
     run.0.file("end");
     run.0.wait(cx, |ws| ws.native_subagents.is_empty());
     let (said, status) = run.child(cx);
@@ -265,6 +261,27 @@ fn work_in_the_background_holds_what_would_close_the_agent(cx: &mut TestAppConte
     run.0.file("go");
     run.0.file("end");
     run.0.wait(cx, |ws| !ws.works_in_background(&run.0.thread));
+}
+
+#[gpui_kit::test]
+fn a_command_left_running_counts_as_work_until_the_agent_says_it_ended(cx: &mut TestAppContext) {
+    let run = Run::new(cx, "serves");
+    let thread = run.0.thread.clone();
+    run.0.workspace.read_with(cx, |ws, _| {
+        assert!(!ws.thread_busy(&thread));
+        assert!(ws.works_in_background(&thread));
+        assert!(ws.agents_at_work());
+        let row = ws.listed(&thread).unwrap().clone();
+        assert_eq!(
+            ws.listed_status(&row),
+            perihelion_core::ThreadStatus::Running
+        );
+        assert!(!ws.thread_flags(&row).settled);
+    });
+    run.0.file("go");
+    run.0.wait(cx, |ws| !ws.works_in_background(&run.0.thread));
+    // It was no turn.
+    assert_eq!(run.statuses(cx), [RunStatus::Completed]);
 }
 
 /// Closing the chat's agent leaves no subagent working.

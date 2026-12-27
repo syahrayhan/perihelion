@@ -39,7 +39,7 @@ impl Workspace {
     pub(super) fn works_in_background(&self, thread: &ThreadId) -> bool {
         self.live
             .values()
-            .any(|live| live.thread_id == *thread && !live.background.is_empty())
+            .any(|live| live.thread_id == *thread && live.works_on())
     }
 
     /// An agent runs for this window, or a chat's check does.
@@ -59,10 +59,10 @@ impl Workspace {
             || !self.ci_waiting.is_empty()
     }
 
-    /// An agent's own subagents can outlive its turn. Its events tell of them,
-    /// and they go when the process does.
+    /// An agent's own subagents and commands can outlive its turn. Its events
+    /// tell of them, and they go when the process does.
     pub(super) fn background_agents_at_work(&self) -> bool {
-        self.live.values().any(|live| !live.background.is_empty())
+        self.live.values().any(Live::works_on)
     }
 }
 
@@ -70,6 +70,9 @@ impl Live {
     /// Notes which subagents the agent says are at work. The chat's rows cannot
     /// tell: the end of the turn closes them all.
     pub(super) fn follow_background(&mut self, event: &AgentEvent) {
+        if let AgentEvent::BackgroundTasks { running, .. } = event {
+            self.beside.tasks = *running;
+        }
         let AgentEvent::Subagent {
             subagent_id,
             state: Some(state),

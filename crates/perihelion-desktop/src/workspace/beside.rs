@@ -35,6 +35,8 @@ pub(super) struct Beside {
     pub(super) own: Option<OwnTurn>,
     /// The user stopped the work: what trails in starts no turn.
     pub(super) stopped: bool,
+    /// The agent says it has commands or monitors running.
+    pub(super) tasks: bool,
     /// The agent says when its model turns end.
     pub(super) reports_ends: bool,
     /// What came while a turn was being prepared, to be recorded in it.
@@ -67,6 +69,27 @@ impl Beside {
     pub(super) fn keep(&mut self, done: Option<TurnRecorder>) {
         self.earlier = done.and_then(TurnRecorder::into_lingering);
         self.own = None;
+    }
+}
+
+impl Live {
+    /// Whether the agent still has work though no turn runs: a subagent, a
+    /// command or a monitor.
+    pub(super) fn works_on(&self) -> bool {
+        !self.background.is_empty()
+            || self.beside.tasks
+            || (self.beside.earlier.as_ref()).is_some_and(TurnRecorder::runs_commands)
+    }
+
+    /// Tells `recorder` what this agent may leave running after a turn.
+    pub(super) fn let_work_outlive(&self, recorder: &mut TurnRecorder) {
+        if self.beside.reports_ends {
+            recorder.let_subagents_outlive();
+        }
+        // Codex says when a command it left running ends.
+        if self.provider == "codex" {
+            recorder.let_commands_outlive();
+        }
     }
 }
 
@@ -257,9 +280,7 @@ impl Workspace {
             recorder.prompt_dispatched(native);
         }
         recorder.follow(live.beside.earlier.take());
-        if live.beside.reports_ends {
-            recorder.let_subagents_outlive();
-        }
+        live.let_work_outlive(&mut recorder);
         live.recorder = Some(recorder);
         live.stop_requested = false;
         live.beside.own = Some(OwnTurn::default());

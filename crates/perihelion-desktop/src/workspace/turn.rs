@@ -602,7 +602,7 @@ impl Workspace {
         if self.live.get(&key).is_some_and(|live| {
             plan_hold::acts_unasked(live, chat_mode)
                 || (live.recorder.is_none()
-                    && live.background.is_empty()
+                    && !live.works_on()
                     && self.engine.github_login_changed(live.connection.pid()))
         }) && let Some(live) = self.live.remove(&key)
         {
@@ -1118,9 +1118,7 @@ impl Workspace {
             return false;
         };
         recorder.follow(live.beside.earlier.take());
-        if live.beside.reports_ends {
-            recorder.let_subagents_outlive();
-        }
+        live.let_work_outlive(&mut recorder);
         live.recorder = Some(recorder);
         live.stop_requested = false;
         live.beside.session = Some(plan.session.id.clone());
@@ -1291,6 +1289,10 @@ impl Workspace {
             return;
         }
         live.follow_background(&event);
+        if matches!(event, AgentEvent::BackgroundTasks { .. }) {
+            cx.notify();
+            return;
+        }
         if let AgentEvent::SessionStarted { session_id } = &event {
             live.native = Some(session_id.clone());
             // The session's config arrives before this event, so the mode and

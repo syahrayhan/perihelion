@@ -196,6 +196,21 @@ impl Store {
         })
     }
 
+    /// Marks as failed the commands left running: they went with the agent.
+    pub fn end_open_commands(&self) -> Result<()> {
+        self.with_conn(|conn| {
+            // shortcut: only the newest rows are looked at, so startup reads no
+            // whole table; widen it if a command can outlast that many.
+            conn.execute(
+                "UPDATE items SET status = 'failed' \
+                 WHERE seq > (SELECT MAX(seq) FROM items) - 10000 \
+                 AND kind = 'command_execution' AND status = 'in_progress'",
+                [],
+            )?;
+            Ok(())
+        })
+    }
+
     /// Ends every subagent still marked as at work: no agent process outlives
     /// the app.
     pub fn end_open_subagents(&self, now: TimestampMs) -> Result<()> {
