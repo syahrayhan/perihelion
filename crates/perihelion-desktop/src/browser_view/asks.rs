@@ -6,7 +6,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use gpui_kit::{Context, Global};
+use gpui_kit::{App, Context, Global};
 
 use super::{BrowserEvent, BrowserView};
 
@@ -91,6 +91,8 @@ pub(super) struct Asks {
     page: RefCell<Option<(Answer, bool)>>,
     site: RefCell<Option<Site>>,
     serial: Cell<u64>,
+    /// The profile's resets when this document was given the camera or microphone.
+    granted: Cell<Option<u64>>,
     /// This page load was told that macOS refuses it.
     told_blocked: Cell<bool>,
 }
@@ -105,6 +107,7 @@ impl Asks {
     pub(super) fn started(&self) {
         self.settled();
         self.told_blocked.set(false);
+        self.granted.set(None);
         // Its question is about a page that is gone.
         self.site.take();
     }
@@ -179,6 +182,7 @@ impl Asks {
     /// No to everything, before the page goes.
     pub(super) fn drop_all(&self) {
         self.settled();
+        self.granted.set(None);
         drop(self.page.take());
         drop(self.leave.take());
         drop(self.site.take());
@@ -326,7 +330,21 @@ impl BrowserView {
         if !granted {
             return site.answer.give(false);
         }
+        if site
+            .devices
+            .iter()
+            .any(|device| *device != Device::Location)
+        {
+            self.asks.granted.set(Some(site.resets));
+        }
         site.answer.give(true);
+    }
+
+    /// Whether the page on show keeps a camera or microphone that was since forgotten.
+    pub(super) fn outlived_grant(&self, cx: &App) -> bool {
+        let resets =
+            (cx.try_global::<Consent>()).map_or(0, |consent| consent.resets(self.profile()));
+        (self.asks.granted.get()).is_some_and(|at| at != resets)
     }
 
     /// A page was refused `devices`. Says so when it is macOS that refuses, once a page load.
@@ -561,6 +579,36 @@ mod tests {
         });
         cx.run_until_parked();
         assert_eq!(*asked.borrow(), [said, said]);
+    }
+
+    #[gpui_kit::test]
+    fn clearing_the_default_profile_drops_a_page_that_holds_a_camera(cx: &mut TestAppContext) {
+        let (view, _) = view(cx);
+        let given = Given::default();
+        // Dropping a page forgets the address it was last asked for, which tells.
+        let grant = |cx: &mut TestAppContext, device| {
+            cx.update(|app| {
+                view.update(app, |view, cx| {
+                    view.requested = Some("https://a.invalid/".into());
+                    let origin = "https://a.invalid".to_owned();
+                    assert!(view.asks.want(origin, vec![device], answer(&given)));
+                    view.site_wanted(cx);
+                    let serial = view.asks.serial.get();
+                    view.answer_site(serial, Some(true), cx);
+                })
+            });
+        };
+        let dropped = |cx: &mut TestAppContext, profile: &str| {
+            cx.update(|app| crate::browser_view::profile_cleared(profile, app));
+            cx.run_until_parked();
+            cx.read(|app| view.read(app).requested.is_none())
+        };
+        // Location is not forgotten, so its page stays.
+        grant(cx, Device::Location);
+        assert!(!dropped(cx, "default"));
+        grant(cx, Device::Camera);
+        assert!(!dropped(cx, "another"), "another profile's page stays");
+        assert!(dropped(cx, "default"));
     }
 
     #[test]
