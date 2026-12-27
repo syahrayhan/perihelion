@@ -44,7 +44,7 @@ impl Workspace {
         let editing = (self.settings_view.as_ref()).is_some_and(|(view, _)| {
             view.update(cx, |view, cx| {
                 view.reload_themes(cx);
-                view.edits_a_theme()
+                view.theme_editor_open()
             })
         });
         // The editor shows its draft until it is closed.

@@ -111,12 +111,17 @@ pub(crate) enum Act {
 /// What happens once the words are in, when the user pressed the box's send.
 pub(crate) type Then = Box<dyn FnOnce(&mut Window, &mut App)>;
 
+/// A press on a box's microphone.
+type Press = Rc<dyn Fn(TextBox, Act, &mut Window, &mut App)>;
+/// A box's send, run once its words are in.
+type Send = Rc<dyn Fn(EntityId, Then, &mut App)>;
+
 /// The workspace, as the boxes reach it.
 pub(crate) struct Host {
     /// The box a session is on. Read while rendering, so the box repaints.
     pub(crate) state: Entity<Option<(EntityId, State)>>,
-    pub(crate) act: Rc<dyn Fn(TextBox, Act, &mut Window, &mut App)>,
-    pub(crate) send: Rc<dyn Fn(EntityId, Then, &mut App)>,
+    pub(crate) act: Press,
+    pub(crate) send: Send,
     /// Whether dictation is on at all.
     pub(crate) on: Rc<dyn Fn(&App) -> bool>,
     /// The boxes drawn so far, for the shortcut.
