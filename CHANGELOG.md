@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Threads, pull requests, terminal lines and quotes sit in your message where you put them, as chips.
 - Claude Code runs on your own sign-in first; Perihelion's accounts are additions.
 - A second Claude or Codex can use a config folder of your own, and Codex accounts can share one with its chats.
 - `$` lists the skills of installed plugins, Copilot, Pi and fx.
@@ -413,6 +414,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `/side`, "Ask in side chat" for text selected in a reply, "Add to chat" on a side chat answer, and "Fork from this response".
 
 ### Changed
+- Markdown markers and link addresses in the message box are dimmed while the cursor is elsewhere.
+- Long messages keep their styling up to 120,000 bytes.
 - A managed policy's config folder no longer moves your Perihelion accounts, and a locked program can't be replaced by a variable.
 - Command and Launch arguments of Claude and Codex apply to the agent itself instead of its adapter.
 - Set up all installs agents at the same time.
