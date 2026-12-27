@@ -466,6 +466,8 @@ impl PrView {
             return;
         };
         let dir = self.worktree.clone();
+        let shared = self.shared.get(&wanted.number);
+        let since = shared.map_or(0, |(shared, _)| shared.read(cx).viewed_clock);
         cx.spawn(async move |this, cx| {
             let number = wanted.number;
             let files = cx
@@ -475,7 +477,7 @@ impl PrView {
                 .await;
             let _ = this.update(cx, |this, cx| match files {
                 Ok(files) if this.code.asked.as_ref() == Some(&wanted) => {
-                    this.apply_host_viewed(number, files, cx);
+                    this.apply_host_viewed(number, files, since, cx);
                 }
                 Ok(_) => {}
                 Err(error) => log::warn!("couldn't read the viewed files of #{number}: {error}"),
@@ -489,6 +491,7 @@ impl PrView {
         &mut self,
         number: u64,
         files: Vec<(String, FileViewed)>,
+        since: u64,
         cx: &mut Context<Self>,
     ) {
         let Some((shared, _)) = self.shared.get(&number) else {
@@ -500,7 +503,9 @@ impl PrView {
                 let Some(mark) = marks.get(&path) else {
                     continue;
                 };
-                if shared.viewed_here.contains_key(&path) {
+                // A mark made or written since the read began is newer than its answer.
+                let newer = shared.viewed_at.get(&path).is_some_and(|at| *at > since);
+                if newer || shared.viewed_here.contains_key(&path) {
                     continue;
                 }
                 match state {
@@ -522,9 +527,10 @@ impl PrView {
         };
         let (dir, path, view) = (self.worktree.clone(), path.to_string(), cx.weak_entity());
         shared.update(cx, |shared, cx| {
-            shared.viewed_presses += 1;
-            let press = shared.viewed_presses;
+            shared.viewed_clock += 1;
+            let press = shared.viewed_clock;
             shared.viewed_here.insert(path.clone(), press);
+            shared.viewed_at.insert(path.clone(), press);
             let before = std::mem::replace(&mut shared.viewed_write, Task::ready(()));
             shared.viewed_write = cx.spawn(async move |shared, cx| {
                 before.await;
@@ -537,6 +543,8 @@ impl PrView {
                 match sent {
                     Ok(()) => {
                         let _ = shared.update(cx, |shared, _| {
+                            shared.viewed_clock += 1;
+                            shared.viewed_at.insert(path.clone(), shared.viewed_clock);
                             if shared.viewed_here.get(&path) == Some(&press) {
                                 shared.viewed_here.remove(&path);
                             }

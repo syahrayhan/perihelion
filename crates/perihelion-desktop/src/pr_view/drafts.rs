@@ -67,8 +67,10 @@ pub(super) struct Shared {
     /// Marks the host does not hold yet, by the press that made each: a read of the
     /// host does not undo them.
     pub viewed_here: HashMap<String, u64>,
-    /// How many presses went to the host.
-    pub viewed_presses: u64,
+    /// A clock that each press of a viewed box and each landed write moves.
+    pub viewed_clock: u64,
+    /// When each file was last pressed or written, by that clock.
+    pub viewed_at: HashMap<String, u64>,
     /// The writes to the host, one after another, so the last press wins.
     pub viewed_write: Task<()>,
     save: Task<()>,
@@ -129,7 +131,8 @@ pub(super) fn shared(key: &str, engine: &Engine, cx: &mut App) -> Entity<Shared>
         owner: None,
         viewed: HashMap::new(),
         viewed_here: HashMap::new(),
-        viewed_presses: 0,
+        viewed_clock: 0,
+        viewed_at: HashMap::new(),
         viewed_write: Task::ready(()),
         save: Task::ready(()),
         writing: 0,

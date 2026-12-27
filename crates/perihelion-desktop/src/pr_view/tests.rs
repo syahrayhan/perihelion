@@ -1286,11 +1286,11 @@ fn github_viewed_boxes_are_taken_and_a_failed_write_is_kept_here(cx: &mut TestAp
         deliver(&view, loaded(Load::Ready(detail(NUMBER, "a")), None), app);
         view.update(app, |view, cx| {
             show_diff(view, false, cx);
-            view.apply_host_viewed(NUMBER, host(FileViewed::Viewed), cx);
+            view.apply_host_viewed(NUMBER, host(FileViewed::Viewed), u64::MAX, cx);
             assert!(marked(view, cx) && !view.changed_since_viewed(NUMBER, "src/a.rs", cx));
-            view.apply_host_viewed(NUMBER, host(FileViewed::Changed), cx);
+            view.apply_host_viewed(NUMBER, host(FileViewed::Changed), u64::MAX, cx);
             assert!(view.changed_since_viewed(NUMBER, "src/a.rs", cx));
-            view.apply_host_viewed(NUMBER, host(FileViewed::Unviewed), cx);
+            view.apply_host_viewed(NUMBER, host(FileViewed::Unviewed), u64::MAX, cx);
             assert!(!marked(view, cx));
             // The worktree does not exist, so the write fails without reaching GitHub.
             view.toggle_viewed("src/a.rs", cx);
@@ -1303,7 +1303,12 @@ fn github_viewed_boxes_are_taken_and_a_failed_write_is_kept_here(cx: &mut TestAp
                 panic!("the failed write is not said");
             };
             assert!(message.contains("kept here only"), "{message}");
-            view.apply_host_viewed(NUMBER, host(FileViewed::Unviewed), cx);
+            view.apply_host_viewed(NUMBER, host(FileViewed::Unviewed), u64::MAX, cx);
+            assert!(marked(view, cx));
+            // The write lands while a read that began before the press is still out.
+            let shared = view.shared[&NUMBER].0.clone();
+            shared.update(cx, |shared, _| shared.viewed_here.clear());
+            view.apply_host_viewed(NUMBER, host(FileViewed::Unviewed), 0, cx);
             assert!(marked(view, cx));
         });
     });
