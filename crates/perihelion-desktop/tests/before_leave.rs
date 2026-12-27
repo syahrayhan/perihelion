@@ -47,6 +47,7 @@ fn main() {
                     "/returns" => r#"window.onbeforeunload = () => "unsaved";"#,
                     "/cancels" => r#"addEventListener("beforeunload", e => e.preventDefault());"#,
                     "/sets" => r#"addEventListener("beforeunload", e => e.returnValue = "x");"#,
+                    "/form" => r#"document.write("<input type=password value=x>");"#,
                     "/never" => r#"addEventListener("beforeunload", () => { for (;;) {} });"#,
                     _ => "",
                 };
@@ -141,27 +142,26 @@ fn main() {
     // a recording or a separate window: the page stays untouched.
     let page = view();
     load(&page, "/returns");
-    let run = |script: &str, args: &[(&str, &str)]| {
+    let run = |page: &WKWebView, script: &str, args: &[(&str, &str)]| {
         let (done, ran) = channel();
-        assert!(native_js::quietly(&page, script, args, move |text| {
+        assert!(native_js::quietly(page, script, args, move |text| {
             let _ = done.send(text.is_some());
         }));
         assert_eq!(wait(ran, Duration::from_secs(30)), Some(true), "{args:?}");
     };
-    for op in ["start", "stop"] {
+    let dress = |page: &WKWebView, op: &str| {
         let args = [("op", op), ("keys", "1"), ("mouse", "1"), ("cursor", "1")];
         let args = [&args[..], &[("color", "#336699")]].concat();
-        run(include_str!("../src/browser_view/record.js"), &args);
-    }
+        run(page, include_str!("../src/browser_view/record.js"), &args);
+    };
+    dress(&page, "start");
+    dress(&page, "stop");
     let find = include_str!("../src/browser_view/find.js");
-    run(find, &[("query", "a"), ("operation", "start")]);
+    run(&page, find, &[("query", "a"), ("operation", "start")]);
     assert_eq!(wait(ask(&page), Duration::from_secs(30)), Some(false));
     println!("before_leave: the app's own scripts leave a page untouched");
 
-    // The camera and microphone here are made up: the page's own are replaced first.
-    let page = view();
-    load(&page, "/clean");
-    let text = |code: &str| -> String {
+    let text = |page: &WKWebView, code: &str| -> String {
         let (done, answer) = channel();
         let done = block2::RcBlock::new(move |value: *mut AnyObject, _: *mut NSError| {
             // SAFETY: WebKit passes nil or a valid object.
@@ -182,24 +182,49 @@ fn main() {
             run_loop_for(Duration::from_millis(10));
         }
     };
+
+    // A page left while it was dressed comes back so; undressing it then, though nothing is
+    // recorded any more, shows its fields again.
+    let page = view();
+    load(&page, "/form");
+    let dressed = |page: &WKWebView| {
+        let fill = "document.querySelector('input').style.webkitTextFillColor";
+        text(page, fill) == "transparent"
+    };
+    dress(&page, "start");
+    assert!(dressed(&page));
+    load(&page, "/clean");
+    dress(&page, "stop");
+    // SAFETY: on the main thread.
+    unsafe { page.goBack() };
+    run_loop_for(Duration::from_secs(1));
+    println!("before_leave: back, still dressed: {}", dressed(&page));
+    dress(&page, "stop");
+    assert!(!dressed(&page));
+
+    // The camera and microphone here are made up: the page's own are replaced first.
+    let page = view();
+    load(&page, "/clean");
     text(
+        &page,
         r#"window.said = []; window.ipc = { postMessage: (m) => said.push(m) };
            window.failed = "";
            Object.defineProperty(navigator, "mediaDevices", { configurable: true, value: {
              getUserMedia: (w) => Promise.reject({ name: w.video ? "NotAllowedError" : "NotFoundError" })
            } }); ''"#,
     );
-    text(include_str!("../src/browser_view/media.js"));
+    text(&page, include_str!("../src/browser_view/media.js"));
     text(
+        &page,
         "for (const w of [{ video: true, audio: true }, { audio: true }])
            navigator.mediaDevices.getUserMedia(w).catch((e) => { failed += e.name + ' '; }); ''",
     );
     run_loop_for(Duration::from_millis(200));
     assert_eq!(
-        text("said.join('|')"),
+        text(&page, "said.join('|')"),
         r#"{"kind":"media-refused","text":"camera,microphone"}"#
     );
-    assert_eq!(text("failed"), "NotAllowedError NotFoundError ");
+    assert_eq!(text(&page, "failed"), "NotAllowedError NotFoundError ");
     println!("before_leave: a refused camera is told, and the page still sees the refusal");
 
     let here = format!("http://127.0.0.1:{port}/a");

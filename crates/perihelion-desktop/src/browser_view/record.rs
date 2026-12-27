@@ -255,6 +255,19 @@ impl BrowserView {
         });
     }
 
+    /// [`Self::redress`] for the document that came on screen. Back can bring one that was left
+    /// dressed, its fields unreadable: it is undressed, if that is no touch of the page.
+    pub(super) fn dress_shown(&self, cx: &Context<Self>) {
+        use wry::WebViewExtMacOS as _;
+        let quiet = || {
+            (self.page.as_ref())
+                .is_some_and(|page| native_js::can_be_quiet(&page.read(cx).raw().webview()))
+        };
+        if self.recording.is_some() || self.mirrored || quiet() {
+            self.redress(cx);
+        }
+    }
+
     /// Ends the recording; its file then reaches whoever was told it began.
     pub(crate) fn stop_recording(&mut self, cx: &mut Context<Self>) {
         let Some(Recording {
