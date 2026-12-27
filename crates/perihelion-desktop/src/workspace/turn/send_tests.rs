@@ -1432,7 +1432,21 @@ fn a_quote_is_written_out_for_a_box_without_chips(cx: &mut TestAppContext) {
             "drop use a cache"
         );
         assert!(ws.attached_references.is_empty());
-        // A side question goes to another chat too.
+        // A side question goes to another chat too, one that has started.
+        let said = Item {
+            id: ItemId::generate(),
+            thread_id: fake.thread.clone(),
+            run_id: None,
+            run_ordinal: 0,
+            session_id: None,
+            kind: ItemKind::UserMessage,
+            text: "start".into(),
+            detail: None,
+            status: ItemStatus::Completed,
+            run_status: None,
+            created_at: 0,
+        };
+        ws.engine.store().insert_item(&said).unwrap();
         let text = restored_cite(ws, w, cx);
         ws.slash_btw(text, w, cx);
         assert!(ws.attached_references.is_empty());

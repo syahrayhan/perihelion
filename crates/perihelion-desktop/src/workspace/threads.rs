@@ -762,7 +762,8 @@ impl Workspace {
             .projects
             .iter()
             .filter(|entry| entry.project.id == project_id)
-            .flat_map(|entry| entry.threads.iter().map(|thread| thread.id.clone()))
+            .flat_map(|entry| &entry.threads)
+            .flat_map(|thread| self.with_side_chats(&thread.id))
             .chain(
                 self.archived
                     .iter()
@@ -874,12 +875,8 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<gpui_kit::Task<Result<Option<String>, String>>, Option<SharedString>> {
-        let busy = self.preparing.contains(&thread_id)
-            || self
-                .live
-                .values()
-                .any(|live| live.thread_id == thread_id && live.recorder.is_some());
-        if busy {
+        let chats = self.with_side_chats(&thread_id);
+        if chats.iter().any(|id| self.thread_busy(id)) {
             return Err(Some("Stop the agent before removing this thread.".into()));
         }
         // Nothing works in the folders that go, nor starts there meanwhile.
@@ -967,10 +964,13 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Its side chats went with it.
+        let chats = self.with_side_chats(thread_id);
+        let went = |id: &ThreadId| chats.contains(id);
         let keys: Vec<String> = self
             .live
             .iter()
-            .filter(|(_, live)| &live.thread_id == thread_id)
+            .filter(|(_, live)| went(&live.thread_id))
             .map(|(key, _)| key.clone())
             .collect();
         for key in keys {
@@ -978,21 +978,17 @@ impl Workspace {
                 live.connection.shutdown();
             }
         }
-        self.drop_side_chats(|gone| gone == thread_id);
-        self.drop_split(|gone| gone == thread_id);
-        self.drop_popouts(|gone| gone == thread_id, cx);
+        self.drop_side_chats(went);
+        self.drop_split(went);
+        self.drop_popouts(went, cx);
         // An archived chat keeps what waits in it, so that Undo brings it back.
         if matches!(self.engine.store().get_thread(thread_id), Ok(Some(_))) {
             self.resumes.remove(thread_id);
         } else {
-            self.forget_chats(|gone| gone == thread_id);
+            self.forget_chats(went);
         }
         self.reload_projects();
-        if self
-            .open
-            .as_ref()
-            .is_none_or(|open| &open.thread.id != thread_id)
-        {
+        if self.open.as_ref().is_none_or(|open| !went(&open.thread.id)) {
             return;
         }
         self.leave_removed(window, cx);

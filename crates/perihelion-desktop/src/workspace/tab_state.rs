@@ -62,14 +62,6 @@ impl Workspace {
 
     pub(super) fn tab_activity(&self, tab: Surface) -> Option<TabActivity> {
         match tab {
-            Surface::SideChat => {
-                let chat = self.side_chats.get(&self.open.as_ref()?.thread.id)?;
-                if chat.asks() {
-                    Some(TabActivity::NeedsInput)
-                } else {
-                    chat.busy().then_some(TabActivity::Running)
-                }
-            }
             Surface::Thread(slot) => self.thread_activity(self.tab_thread(slot)?),
             Surface::Subagents => self
                 .listed_subagents()
@@ -80,6 +72,15 @@ impl Workspace {
     }
 
     fn thread_activity(&self, id: &ThreadId) -> Option<TabActivity> {
+        // Listed nowhere else: its turn says how it stands.
+        if self.side_chat(id).is_some() {
+            let (running, waiting) = self.split_state(id);
+            return if waiting {
+                Some(TabActivity::NeedsInput)
+            } else {
+                running.then_some(TabActivity::Running)
+            };
+        }
         // A native subagent's chat keeps its own record of how it stands.
         if let Some(status) = self.subagent_list.natives.get(id) {
             return match status {
@@ -204,16 +205,6 @@ mod tests {
                     .insert(ids[1].clone(), SubagentStatus::Completed);
                 assert_eq!(view.tab_activity(Surface::Subagents), None);
                 view.subagent_list.natives.clear();
-            });
-
-            owner.update(app, |view, cx| {
-                view.open_surface(Surface::SideChat, window, cx);
-                view.side_chats
-                    .insert(ids[0].clone(), side_chat::SideChat::asking());
-                assert_eq!(
-                    view.tab_activity(Surface::SideChat),
-                    Some(TabActivity::Running)
-                );
             });
         })
         .unwrap();

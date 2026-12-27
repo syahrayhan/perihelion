@@ -1,0 +1,222 @@
+//! Side chats end to end, against the fake agent.
+
+use super::prompt_tests::{AGENT, Fake};
+use super::*;
+use crate::workspace::right_panel::Surface;
+use gpui_kit::TestAppContext;
+use gpui_kit::test::TestWindowExt as _;
+
+/// The fake agent answering "Done.", picked in the composer, and one turn of
+/// the chat: side chats start after the first message.
+fn started(cx: &mut TestAppContext) -> Fake {
+    start(cx, AGENT)
+}
+
+fn start(cx: &mut TestAppContext, script: &str) -> Fake {
+    let fake = Fake::with_agent(cx, script);
+    cx.update(crate::workspace::init);
+    fake.how("say");
+    fake.act(cx, |ws, w, cx| {
+        ws.agent_ix = (ws.agents.iter())
+            .position(|a| a.provider == fake.choice.provider)
+            .unwrap();
+        ws.composer
+            .update(cx, |state, cx| state.set_value("first task", w, cx));
+        ws.submit(w, cx);
+    });
+    fake.wait(cx, |ws| fake.idle(ws) && fake.prompts().len() == 1);
+    fake
+}
+
+fn sides(fake: &Fake, cx: &mut TestAppContext) -> Vec<Thread> {
+    fake.workspace
+        .read_with(cx, |ws, _| ws.engine.side_chats(&fake.thread).unwrap())
+}
+
+/// The id of the side chat whose tab is on screen.
+fn shown(fake: &Fake, cx: &mut TestAppContext) -> ThreadId {
+    fake.workspace.read_with(cx, |ws, _| match ws.surface() {
+        Some(Surface::Thread(slot)) => ws.tab_thread(slot).unwrap().clone(),
+        other => panic!("no side chat tab: {}", other.is_some()),
+    })
+}
+
+fn draw(fake: &Fake, cx: &mut TestAppContext) {
+    cx.update_window(fake.frame, |_, w, app| w.render_frame(app))
+        .unwrap();
+}
+
+fn click(fake: &Fake, cx: &mut TestAppContext, id: &'static str) {
+    draw(fake, cx);
+    cx.update_window(fake.frame, |_, w, app| w.click(id, app))
+        .unwrap();
+    cx.run_until_parked();
+}
+
+#[gpui_kit::test]
+fn a_side_question_is_asked_in_a_tab_of_its_own_and_its_answer_comes_back(cx: &mut TestAppContext) {
+    let fake = started(cx);
+    fake.act(cx, |ws, w, cx| {
+        ws.run_slash(SlashCommand::Btw, "why?", w, cx)
+    });
+    let side = shown(&fake, cx);
+    fake.wait(cx, |ws| !ws.thread_busy(&side) && fake.prompts().len() == 2);
+
+    // The parent stays open, on screen, without a word of it.
+    assert_eq!(fake.open_thread_id(cx), fake.thread);
+    let asked = fake.prompts().pop().unwrap();
+    assert!(
+        asked.contains("side chat beside the main thread"),
+        "{asked}"
+    );
+    assert!(
+        asked.contains("first task"),
+        "the parent's context: {asked}"
+    );
+    fake.workspace.read_with(cx, |ws, _| {
+        let said: Vec<_> = (ws.tab_panes[&side].items.iter())
+            .filter(|item| item.run_id.is_some() && item.kind != ItemKind::HandoffMarker)
+            .map(|item| item.text.as_str())
+            .collect();
+        assert_eq!(said, ["why?", "Done."]);
+        let parent = ws.engine.store().list_items(&fake.thread).unwrap();
+        assert!(parent.iter().all(|item| item.text != "why?"));
+    });
+
+    // A second message goes from the tab's own box.
+    fake.act(cx, |ws, w, cx| {
+        let input = ws.side_boxes[&side].input.clone();
+        input.update(cx, |state, cx| {
+            state.set_value("and then?", w, cx);
+            state.focus(w, cx);
+        });
+    });
+    draw(&fake, cx);
+    cx.update_window(fake.frame, |_, w, app| w.press("enter", app))
+        .unwrap();
+    fake.wait(cx, |ws| !ws.thread_busy(&side) && fake.prompts().len() == 3);
+    fake.workspace.read_with(cx, |ws, app| {
+        assert_eq!(ws.side_boxes[&side].input.read(app).value(), "");
+    });
+
+    click(&fake, cx, "side-add-to-chat");
+    fake.workspace.read_with(cx, |ws, app| {
+        assert_eq!(ws.composer.read(app).value(), "> Done.\n");
+    });
+
+    // Written in, so closing its tab keeps it; it opens again with its history.
+    fake.act(cx, |ws, w, cx| {
+        let tab = ws.surface().unwrap();
+        ws.close_surface(tab, w, cx);
+    });
+    assert_eq!(sides(&fake, cx).len(), 1);
+}
+
+#[gpui_kit::test]
+fn closing_a_side_chat_nobody_wrote_in_deletes_it(cx: &mut TestAppContext) {
+    let fake = started(cx);
+    let close = |cx: &mut TestAppContext| {
+        fake.act(cx, |ws, w, cx| {
+            let tab = ws.surface().unwrap();
+            ws.close_surface(tab, w, cx);
+        });
+    };
+    // Empty, from the + menu.
+    fake.act(cx, |ws, w, cx| ws.open_surface(Surface::SideChat, w, cx));
+    assert_eq!(sides(&fake, cx).len(), 1);
+    close(cx);
+    assert!(sides(&fake, cx).is_empty());
+
+    // Holding only the quote it was opened with.
+    let parent = fake.thread.clone();
+    fake.act(cx, |ws, w, cx| {
+        ws.ask_in_side_chat(&parent, " a passage ", w, cx)
+    });
+    let side = shown(&fake, cx);
+    fake.workspace.read_with(cx, |ws, app| {
+        assert_eq!(
+            ws.side_boxes[&side].input.read(app).value(),
+            "> a passage\n\n"
+        );
+        assert_eq!(ws.composer.read(app).value(), "");
+    });
+    assert_eq!(fake.prompts().len(), 1, "quoting sends nothing");
+    close(cx);
+    assert!(sides(&fake, cx).is_empty());
+
+    // With words of the user's own it stays.
+    fake.act(cx, |ws, w, cx| {
+        ws.ask_in_side_chat(&parent, "a passage", w, cx);
+        let side = ws.side_chats[&parent][0].id.clone();
+        ws.side_boxes[&side].input.clone().update(cx, |state, cx| {
+            state.set_value("> a passage\n\nwhy?", w, cx)
+        });
+    });
+    close(cx);
+    assert_eq!(sides(&fake, cx).len(), 1);
+}
+
+#[gpui_kit::test]
+fn a_message_behind_a_working_side_chat_waits_and_goes_after(cx: &mut TestAppContext) {
+    let fake = started(cx);
+    fake.how("slow");
+    fake.act(cx, |ws, w, cx| ws.slash_btw("one", w, cx));
+    let side = shown(&fake, cx);
+    fake.wait(cx, |_| fake.prompts().len() == 2);
+    fake.act(cx, |ws, w, cx| {
+        let input = ws.side_boxes[&side].input.clone();
+        input.update(cx, |state, cx| state.set_value("two", w, cx));
+        ws.send_side_box(&side, w, cx);
+        assert!(ws.queue.has(&side));
+        // Its parent is free to work while it does, and can't lose it.
+        assert!(!ws.thread_busy(&fake.thread));
+        ws.remove_thread(fake.thread.clone(), true, w, cx);
+        assert!(ws.engine.thread_view(&fake.thread).is_ok());
+    });
+    draw(&fake, cx);
+
+    // Stopping holds the queue; a new message lifts that.
+    click(&fake, cx, "side-stop");
+    fake.wait(cx, |ws| !ws.thread_busy(&side));
+    fake.how("say");
+    fake.act(cx, |ws, w, cx| {
+        let input = ws.side_boxes[&side].input.clone();
+        input.update(cx, |state, cx| state.set_value("three", w, cx));
+        ws.send_side_box(&side, w, cx);
+    });
+    fake.wait(cx, |ws| !ws.thread_busy(&side) && !ws.queue.has(&side));
+    let said: Vec<_> = fake.workspace.read_with(cx, |ws, _| {
+        (ws.engine.store().list_items(&side).unwrap().into_iter())
+            .filter(|item| item.run_id.is_some() && item.kind == ItemKind::UserMessage)
+            .map(|item| item.text)
+            .collect()
+    });
+    assert_eq!(said, ["one", "three", "two"]);
+}
+
+#[gpui_kit::test]
+fn a_side_chat_asks_for_permission_in_its_own_tab(cx: &mut TestAppContext) {
+    // An agent that asks before it runs something, and waits.
+    let asks = AGENT
+        .replace(
+            "say) said='Done.' ;;",
+            r#"say) said='Done.' ;;
+    ask) printf '{"jsonrpc":"2.0","id":99,"method":"session/request_permission","params":{"sessionId":"s1","toolCall":{"toolCallId":"t1","title":"Run tests","kind":"execute"},"options":[{"optionId":"yes","name":"Allow","kind":"allow_once"}]}}\n' ;;"#,
+        )
+        .replace(r#"[ "$how" = slow ] ||"#, r#"[ "$how" = slow ] || [ "$how" = ask ] ||"#);
+    let fake = start(cx, &asks);
+    fake.how("ask");
+    fake.act(cx, |ws, w, cx| ws.slash_btw("run it", w, cx));
+    let side = shown(&fake, cx);
+    fake.wait(cx, |ws| ws.split_state(&side) == (true, true));
+    click(&fake, cx, "side-allow-Allow");
+    fake.wait(cx, |_| !fake.answers().is_empty());
+    assert!(
+        fake.answers()[0].contains("\"yes\""),
+        "{:?}",
+        fake.answers()
+    );
+    fake.workspace.read_with(cx, |ws, _| {
+        assert_eq!(ws.split_state(&side), (true, false));
+    });
+}

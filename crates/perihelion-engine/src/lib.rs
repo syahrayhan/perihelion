@@ -483,10 +483,7 @@ pub use settings::{
 pub use ship::{
     MAX_CONFLICT_ROUNDS, MAX_FEEDBACK_ROUNDS, MAX_SHIP_FIXES, ShipState, ShipStep, waits_on_checks,
 };
-pub use side_chat::{
-    SIDE_CHAT_FRAMING, SIDE_CHAT_RULES, SideGate, side_chat_allows, side_chat_gate, side_chat_mode,
-    side_chat_permission,
-};
+pub use side_chat::SIDE_CHAT_FRAMING;
 pub use sidebar::{Placement, SidebarList, order_key};
 pub use snapshots::{SnapShortcut, SnapShotSettings, SnapSound};
 pub use snooze::{

@@ -25,6 +25,19 @@ impl Store {
         Ok(parent.map(ThreadId::from))
     }
 
+    /// Every side chat, oldest first, archived ones too.
+    pub fn all_side_chats(&self) -> Result<Vec<Thread>> {
+        self.with_conn(|conn| {
+            let mut statement = conn.prepare_cached(&format!(
+                "SELECT {THREAD_COLS} FROM threads
+                 WHERE EXISTS (SELECT 1 FROM kv WHERE kv.key = '{SIDE_CHAT_PREFIX}' || threads.id)
+                 ORDER BY created_at, id"
+            ))?;
+            let rows = statement.query_map([], thread_from_row)?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
+        })
+    }
+
     /// The side chats of `parent`, oldest first, archived ones too.
     pub fn side_chats_of(&self, parent: &ThreadId) -> Result<Vec<Thread>> {
         self.with_conn(|conn| {

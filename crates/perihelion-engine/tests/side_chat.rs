@@ -91,12 +91,7 @@ fn only_a_side_chat_nobody_wrote_in_is_thrown_away() {
     let unused = fx.engine.create_side_chat(&parent.id, "Side").unwrap();
     assert!(fx.engine.delete_unused_side_chat(&unused.id).unwrap());
     assert!(fx.engine.side_chats(&parent.id).unwrap().is_empty());
-    assert!(
-        fx.engine
-            .side_chat_parent(&unused.id)
-            .unwrap()
-            .is_none()
-    );
+    assert!(fx.engine.side_chat_parent(&unused.id).unwrap().is_none());
 
     let used = fx.engine.create_side_chat(&parent.id, "Side").unwrap();
     driver.turn(&used, &fx.a, "a question");

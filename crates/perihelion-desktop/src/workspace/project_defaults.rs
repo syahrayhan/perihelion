@@ -977,7 +977,7 @@ mod tests {
                         assert!(ws.agents.get(ws.agent_ix).is_none(), "no substitute login");
                         assert!(ws.selected_model.is_none());
                         assert!(!ws.start_turn("must not send".to_owned(), Vec::new(), window, cx));
-                        assert!(!ws.ask_side_question("must not send from side".into(), cx));
+                        ws.slash_btw("must not send from side", window, cx);
                         assert!(
                             ws.agent_for(&project.id, None).is_none(),
                             "no implicit agent"
@@ -997,7 +997,8 @@ mod tests {
                     .remove(&format!("catalog:{default_scope}"))
                     .unwrap();
                 assert!(!ws.start_turn("now unavailable".to_owned(), Vec::new(), window, cx));
-                assert!(!ws.ask_side_question("now unavailable".into(), cx));
+                ws.slash_btw("now unavailable", window, cx);
+                assert!(ws.side_chats.is_empty());
                 assert!(ws.agent_for(&project.id, None).is_none());
                 assert!(ws.live.is_empty() && ws.preparing.is_empty());
                 assert!(engine.store().list_items(&new_chat.id).unwrap().is_empty());

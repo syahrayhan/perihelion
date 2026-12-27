@@ -12,8 +12,6 @@ use super::*;
 pub(super) enum Asker {
     /// A chat's turn: its key in `live` and that process.
     Turn(String, u64),
-    /// A chat's side agent.
-    Side(ThreadId),
 }
 
 /// A question with its card.
@@ -36,10 +34,7 @@ impl Workspace {
         // the input the card stands in for.
         let composer = (self.open.as_ref())
             .is_some_and(|open| open.thread.id == *thread)
-            .then(|| match &asker {
-                Asker::Turn(..) => self.composer.focus_handle(cx),
-                Asker::Side(_) => self.side_chat_input.focus_handle(cx),
-            });
+            .then(|| self.composer.focus_handle(cx));
         let resize = self.settings.resize_image_attachments;
         let (message, elicitation) = (question.message, question.elicitation);
         let view = cx.new(|cx| QuestionCard::new(message, elicitation, composer, resize, cx));
@@ -143,7 +138,6 @@ impl Workspace {
                 Asker::Turn(key, generation) => self.live.get(key).is_some_and(|live| {
                     live.thread_id == *thread && live.generation == *generation
                 }),
-                Asker::Side(_) => false,
             })
             .map(|card| card.view.clone())
     }
@@ -208,7 +202,6 @@ impl Workspace {
     ) {
         let thread = match asker {
             Asker::Turn(key, _) => self.live.get(key).map(|live| live.thread_id.clone()),
-            Asker::Side(thread) => Some(thread.clone()),
         };
         match (reply, thread) {
             (Some((answers, files)), Some(thread)) if !files.is_empty() => {
@@ -253,7 +246,6 @@ impl Workspace {
                 .get(key)
                 .filter(|live| live.generation == *generation)
                 .map(|live| live.connection.clone()),
-            Asker::Side(thread) => self.side_connection(thread),
         };
         let wire = reply.as_ref().map(|(answers, files)| {
             match self.card(asker, request).filter(|_| !files.is_empty()) {
@@ -295,26 +287,12 @@ impl Workspace {
                 self.show_changes(&thread, changes);
                 self.reload_projects();
             }
-            Asker::Side(thread) => {
-                let note = if reply.is_some() {
-                    "You answered the agent's question."
-                } else if ended_by_agent {
-                    "The agent finished the link before you opened it."
-                } else {
-                    "You dismissed the agent's question."
-                };
-                self.close_side_question(thread, request, note);
-            }
         }
         cx.notify();
     }
 
     fn card(&self, asker: &Asker, request: &str) -> Option<Entity<QuestionCard>> {
-        let side = match asker {
-            Asker::Side(thread) => self.side_cards(thread),
-            Asker::Turn(..) => &self.cards,
-        };
-        side.iter()
+        (self.cards.iter())
             .find(|card| card.asker == *asker && card.request == request)
             .map(|card| card.view.clone())
     }

@@ -30,7 +30,7 @@ mod picks;
 pub(super) use picks::{LatePicks, Picking};
 mod plan_hold;
 use picks::Pick;
-pub(super) use plan_hold::{ModeState, PromptGate, is_mode_failure};
+pub(super) use plan_hold::{ModeState, PromptGate};
 use plan_hold::{mode_switch, request_mode};
 
 #[cfg(test)]
@@ -45,6 +45,8 @@ mod prompt_tests;
 mod question_tests;
 #[cfg(test)]
 mod send_tests;
+#[cfg(test)]
+mod side_chat_tests;
 #[cfg(test)]
 mod subagent_tests;
 
@@ -210,6 +212,7 @@ impl Workspace {
 
     /// Sends the next queued follow-up if its thread is on screen and idle.
     pub(super) fn dispatch_queued(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.dispatch_side_queues(window, cx);
         let Some(open) = &self.open else { return };
         let thread_id = open.thread.id.clone();
         if open.running.is_some()
@@ -838,6 +841,9 @@ impl Workspace {
         {
             let title = title_from(&plan.user_item.text);
             if self.engine.rename_thread(&plan.thread_id, &title).is_ok() {
+                for split in self.panes_of(&plan.thread_id) {
+                    split.thread.title = title.clone();
+                }
                 if let Some(open) = &mut self.open
                     && open.thread.id == plan.thread_id
                 {
@@ -848,6 +854,12 @@ impl Workspace {
             }
         }
         // Show what planning added: the user's message and any handoff marker.
+        for split in self.panes_of(&plan.thread_id) {
+            for item in &plan.new_items {
+                upsert(&mut split.items, item.clone());
+            }
+            split.scroll_to_bottom();
+        }
         if let Some(open) = &mut self.open
             && open.thread.id == plan.thread_id
         {

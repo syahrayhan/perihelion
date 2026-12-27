@@ -54,6 +54,7 @@ impl Engine {
         let mut chats = Vec::new();
         for thread in self.inner.store.list_chat_threads(project_id)? {
             if thread.worktree_path.is_none() && self.thread_folder(&thread.id)?.is_none() {
+                chats.extend(self.inner.store.side_chats_of(&thread.id)?);
                 chats.push(thread);
             }
         }
@@ -165,7 +166,14 @@ impl Engine {
         let store = &self.inner.store;
         store.move_thread(thread_id, &thread.project_id)?;
         self.set_thread_folder(thread_id, Some(&folder))?;
-        self.restart_sessions(thread_id)
+        self.restart_sessions(thread_id)?;
+        // Its side chats work where it does.
+        for side in store.side_chats_of(thread_id)? {
+            store.move_thread(&side.id, &side.project_id)?;
+            self.set_thread_folder(&side.id, Some(&folder))?;
+            self.restart_sessions(&side.id)?;
+        }
+        Ok(())
     }
 
     /// Takes the chat out of its project into an empty folder of its own. A
