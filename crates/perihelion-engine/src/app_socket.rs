@@ -63,6 +63,9 @@ pub enum AppCommand {
     },
     ProjectAdd {
         path: PathBuf,
+        /// Repositories outside the folder that the project also works in.
+        #[serde(default)]
+        track: Vec<PathBuf>,
     },
     ThreadStart {
         path: PathBuf,
@@ -71,6 +74,9 @@ pub enum AppCommand {
         provider: Option<String>,
         model: Option<String>,
         worktree: bool,
+        /// In the project folder, even when new chats default to a worktree.
+        #[serde(default)]
+        local: bool,
         /// The branch, tag or commit the new worktree starts at.
         #[serde(default)]
         base: Option<String>,

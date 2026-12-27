@@ -936,6 +936,7 @@ impl Workspace {
                     .on_click(cx.listener(|this, _, window, cx| this.leave_list_page(window, cx)))
             }))
             .children(links.into_iter().flatten().flatten())
+            .children((!away).then(|| self.wrapped_gift(cx)))
             .child(
                 icon_button("sidebar-tools", IconName::Ellipsis)
                     .size_8()

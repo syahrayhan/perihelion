@@ -63,6 +63,9 @@ pub struct SavedQueued {
     /// How it was to steer the turn, as the engine serializes it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub steer: Option<serde_json::Value>,
+    /// The app or an agent wrote it, not the user.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub by_app: bool,
 }
 
 impl Store {

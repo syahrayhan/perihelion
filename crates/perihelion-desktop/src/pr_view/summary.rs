@@ -19,7 +19,7 @@ use crate::theme;
 use crate::workspace::scrolls_sideways;
 
 /// The initial of `login` in a circle. GitHub pictures are not fetched.
-pub(super) fn avatar(login: &str, size: Pixels, ring: Option<Hsla>, cx: &App) -> AnyElement {
+pub(crate) fn avatar(login: &str, size: Pixels, ring: Option<Hsla>, cx: &App) -> AnyElement {
     let initial = login
         .chars()
         .next()

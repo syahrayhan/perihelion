@@ -192,7 +192,8 @@ impl Workspace {
         cx.spawn(async move |this, cx| {
             let (text, at) = cx
                 .background_spawn(async move {
-                    let text = speakable(&markdown, code);
+                    // Codex's marks as their words: a hidden prompt is not read.
+                    let text = speakable(&perihelion_engine::codex_marks(&markdown), code);
                     let at = match &from {
                         From::Start => Some(0),
                         From::Selection(words) => spoken_offset(&text, words, None),
@@ -1147,5 +1148,34 @@ mod tests {
         read(cx);
         assert!(quit(cx));
         cx.update(|app| assert!(owner.read(app).read_aloud.reading.is_none()));
+    }
+
+    #[gpui_kit::test]
+    fn a_codex_mark_is_read_as_its_label_alone(cx: &mut TestAppContext) {
+        let (owner, window, ids, _dirs) = window_with_chats(cx, &["One"]);
+        let fake = voice::fake::Fake::default();
+        cx.update(|app| voice::install(Arc::new(fake.clone()), app));
+        let reply = Item {
+            id: ItemId::generate(),
+            thread_id: ids[0].clone(),
+            run_id: None,
+            run_ordinal: 1,
+            session_id: None,
+            kind: ItemKind::AssistantMessage,
+            text: "Next: :codex-followup[Run the tests]{prompt=\"hidden words\"}".into(),
+            detail: None,
+            status: perihelion_core::ItemStatus::Completed,
+            run_status: None,
+            created_at: 0,
+        };
+        cx.update_window(window, |_, w, app| {
+            owner.update(app, |view, cx| {
+                view.open_thread(&ids[0], w, cx);
+                view.read_reply(&reply, From::Start, cx);
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(fake.0.lock().unwrap().spoken, ["Next: Run the tests"]);
     }
 }

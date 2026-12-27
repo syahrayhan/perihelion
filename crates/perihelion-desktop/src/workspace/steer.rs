@@ -166,6 +166,9 @@ impl Workspace {
         if let Some(reply) = &item.draft.reply {
             context = context.with_reply_to(reply.source.clone());
         }
+        if item.by_app || item.agent.is_some() {
+            context = context.by_app();
+        }
         self.queue.remove(id);
         let files = item.draft.files.clone();
         let selected = AttachmentSelection::from_draft(&item.draft);

@@ -284,7 +284,8 @@ impl Workspace {
                     if !self.queue.has(thread_id) {
                         self.queue.resume(thread_id);
                     }
-                    self.queue.push(thread_id.clone(), outcome.failure_prompt());
+                    self.queue
+                        .push_by_app(thread_id.clone(), outcome.failure_prompt());
                     self.dispatch_queued_soon(thread_id, cx);
                 }
                 GoalStep::GiveUp => {

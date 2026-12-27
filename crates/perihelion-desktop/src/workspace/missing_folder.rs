@@ -138,7 +138,7 @@ impl Workspace {
         cx.notify();
     }
 
-    fn after_folder_change(
+    pub(super) fn after_folder_change(
         &mut self,
         chats: &[ThreadId],
         changed: perihelion_engine::Result<Option<String>>,

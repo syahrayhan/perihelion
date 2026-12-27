@@ -122,6 +122,12 @@ impl Store {
                 "DELETE FROM kv WHERE key IN (SELECT ?1 || id FROM threads WHERE project_id = ?2)",
                 params!["thread_unread.", id.as_str()],
             )?;
+            tx.execute(
+                "DELETE FROM kv WHERE key >= 'past_native:' AND key < 'past_native;'
+                 AND value IN (SELECT s.id FROM provider_sessions s
+                               JOIN threads t ON t.id = s.thread_id WHERE t.project_id = ?1)",
+                [id.as_str()],
+            )?;
             let changed = tx.execute("DELETE FROM projects WHERE id = ?1", [id.as_str()])?;
             Ok(changed > 0)
         })

@@ -168,6 +168,30 @@ fn kept(settings: &UsageSettings, record: &Record) -> bool {
         && !filter.exclude.iter().any(matches)
 }
 
+/// The model `record` counts as and what it cost, by the same filter, "Map to" and prices as
+/// the report. `None` when the filter leaves it out.
+pub(crate) fn priced_as<'a>(
+    settings: &'a UsageSettings,
+    table: &RateTable,
+    record: &'a Record,
+) -> Option<(&'a str, f64)> {
+    if !kept(settings, record) {
+        return None;
+    }
+    let Some(model) = resolve(&settings.aliases, &record.model) else {
+        let priced = pricing::price(table, &settings.prices, record);
+        return Some((&record.model, priced.cost));
+    };
+    let mapped = Record {
+        model: model.to_owned(),
+        rate_model: (!table.knows(model))
+            .then(|| pricing::rate_model(record.provider, model))
+            .flatten(),
+        ..record.clone()
+    };
+    Some((model, pricing::price(table, &settings.prices, &mapped).cost))
+}
+
 /// The report for `range` ending at `now` (Unix milliseconds) in `zone`.
 pub fn usage_report(
     records: &[Record],

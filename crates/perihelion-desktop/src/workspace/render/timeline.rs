@@ -387,20 +387,22 @@ impl Workspace {
                 )
             })
             .when(!text.is_empty(), |this| {
+                let callouts = reply_text::markdown(&text, cx);
                 // Large replacements parse after the first layout. Keep
                 // their placeholder height provisional so a cold message
                 // can't make the outer list move the reading anchor.
                 let state = open.transcript.wheel_markdown(&item.id).unwrap_or_else(|| {
                     window.use_keyed_state(element_id("transcript-markdown"), cx, |_, cx| {
-                        TextViewState::markdown(&crate::math::shown(&text, cx), cx)
+                        TextViewState::markdown(&crate::math::shown(&callouts, cx), cx)
                     })
                 });
-                let shown = crate::math::shown(&text, cx);
+                let shown = crate::math::shown(&callouts, cx);
                 state.update(cx, |state, cx| state.set_text(&shown, cx));
                 open.transcript.note_markdown(row, &state, cx);
                 self.mark_found(item, &state, cx);
                 let view = inline_media::assistant_markdown(&state, cx)
                     .on_link_click(Workspace::link_click(cx));
+                let view = link_card::with_cards(view, &self.engine, &open.thread.id);
                 let run = (!streaming)
                     .then(|| (text.clone(), Workspace::command_runner(&open.thread.id, cx)));
                 this.child(self.read_on_click(item, code_block::with_bar(view, run), cx))
@@ -421,7 +423,7 @@ impl Workspace {
                             ))
                             .accessibility_label("Copy reply")
                             .tooltip("Copy the original reply as Markdown")
-                            .value(text),
+                            .value(reply_text::words(&text, cx).into_owned()),
                         )
                         .children(self.read_aloud_button(item, cx))
                         .children(self.reply_action(item, cx))

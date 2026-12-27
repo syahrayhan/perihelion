@@ -18,8 +18,10 @@
 //!
 //! Items are never truncated to make them fit: an item that does not fit is
 //! omitted whole and listed by id so the agent can read it on demand with the
-//! `thread_read` tool. The one exception is command output, which is capped
-//! to its tail because verdicts sit at the end.
+//! `thread_read` tool. Two exceptions: command output is capped to its tail
+//! because verdicts sit at the end, and a user message that does not fit has
+//! the diffs and terminal output attached to it shortened, so what the user
+//! wrote about them still gets through.
 
 use std::collections::HashSet;
 use std::time::Instant;
@@ -232,6 +234,9 @@ struct Msg<'a> {
     rendered: String,
     /// Cost of adding this item on its own.
     cost: usize,
+    /// The item with its captured material shortened, and that cost. Taken
+    /// only when the whole item does not fit.
+    short: Option<(String, usize)>,
 }
 
 impl Msg<'_> {
@@ -276,7 +281,7 @@ fn is_handed_off(kind: ItemKind) -> bool {
 /// Output stays chronological.
 pub fn select(input: &SelectInput<'_>) -> Result<Selection, HandoffError> {
     let started = Instant::now();
-    let msgs = eligible_messages(input);
+    let mut msgs = eligible_messages(input);
     let n = msgs.len();
     let budget = input.budget_bytes;
     let coverage = coverage_text(input, &msgs, budget);
@@ -305,11 +310,21 @@ pub fn select(input: &SelectInput<'_>) -> Result<Selection, HandoffError> {
     let reserved = history_cost(&context_for(n, n, &widest, true), &[]);
     let mut remaining = budget as i64 - reserved as i64;
     let mut selected = vec![false; n];
+    let mut shortened = vec![false; n];
     let mut try_add = |index: Option<usize>| {
         let Some(index) = index else { return };
-        let cost = msgs[index].cost as i64;
-        if selected[index] || cost > remaining {
+        if selected[index] {
             return;
+        }
+        let mut cost = msgs[index].cost as i64;
+        if cost > remaining {
+            match &msgs[index].short {
+                Some((_, short)) if *short as i64 <= remaining => {
+                    cost = *short as i64;
+                    shortened[index] = true;
+                }
+                _ => return,
+            }
         }
         selected[index] = true;
         remaining -= cost;
@@ -331,6 +346,11 @@ pub fn select(input: &SelectInput<'_>) -> Result<Selection, HandoffError> {
         try_add(Some(index));
     }
 
+    for (msg, short) in msgs.iter_mut().zip(shortened) {
+        if short && let Some((rendered, _)) = msg.short.take() {
+            msg.rendered = rendered;
+        }
+    }
     let chosen: Vec<&Msg<'_>> = msgs
         .iter()
         .zip(&selected)
@@ -379,26 +399,37 @@ fn eligible_messages<'a>(input: &SelectInput<'a>) -> Vec<Msg<'a>> {
         })
         .filter(|item| seen.insert(&item.id))
         .map(|item| {
-            let rendered = render_item(item);
+            let rendered = render_item(item, &item.text);
             let role = item.kind.role();
             // The larger of the structured and the flat rendering, like the
             // whole-history cost below.
-            let cost = (response_item_len(role, &rendered) + 1).max(json_str_len(&rendered) + 4);
+            let cost = |rendered: &str| {
+                (response_item_len(role, rendered) + 1).max(json_str_len(rendered) + 4)
+            };
+            let short = (item.kind == ItemKind::UserMessage)
+                .then(|| shorten_captured(&item.text, input.budget_bytes / 8))
+                .flatten()
+                .map(|text| {
+                    let short = render_item(item, &text);
+                    let cost = cost(&short);
+                    (short, cost)
+                });
             Msg {
                 id: &item.id,
                 role,
                 kind: item.kind,
+                cost: cost(&rendered),
                 rendered,
-                cost,
+                short,
             }
         })
         .collect()
 }
 
-fn render_item(item: &Item) -> String {
+fn render_item(item: &Item, text: &str) -> String {
     let text = match item.kind {
         ItemKind::CommandExecution => limit_command_output(item),
-        _ => item.text.clone(),
+        _ => text.to_owned(),
     };
     let run_status = item.run_status.map_or_else(String::new, |status| {
         format!("; run-status={}", status.as_str())
@@ -415,6 +446,116 @@ fn render_item(item: &Item) -> String {
         run_status,
         text,
     )
+}
+
+const REVIEW_OPENING: &str = "<review_comment ";
+const REVIEW_CLOSING: &str = "\n</review_comment>";
+const TERMINAL_OPENING: &str = "Output from the terminal (";
+const SHORTENED: &str = "[shortened to fit; read the item for the rest]";
+
+/// `text` with the material captured into it shortened to `room` bytes in
+/// all: the lines a review comment quotes keep their start, terminal output
+/// keeps its end. What the user wrote stays. `None` when nothing was cut.
+fn shorten_captured(text: &str, mut room: usize) -> Option<String> {
+    // No block of a kind closes past its last closing text. Its openings are
+    // gone through once, or many that lead nowhere would each search the rest.
+    let openings = |opening: &'static str, closing: &str| {
+        (text[..text.rfind(closing).unwrap_or(0)].match_indices(opening))
+            .map(|(at, _)| at)
+            // Captured blocks start a line; words the user typed about them seldom do.
+            .filter(|&at| at == 0 || text.as_bytes()[at - 1] == b'\n')
+    };
+    let mut reviews = openings(REVIEW_OPENING, REVIEW_CLOSING)
+        .filter(|&at| {
+            let line = text[at..].lines().next().unwrap_or_default();
+            line.ends_with("\">") && line.contains(" rangeLabel=\"")
+        })
+        .peekable();
+    let mut terminals = openings(TERMINAL_OPENING, "\n```").peekable();
+    let mut out = String::new();
+    // How far `text` is in `out`, and where an opening may next count: a review comment
+    // that leads nowhere holds back only others of its kind.
+    let (mut written, mut next, mut next_review) = (0, 0, 0);
+    let mut cut = false;
+    loop {
+        while reviews.next_if(|at| *at < next.max(next_review)).is_some() {}
+        while terminals.next_if(|at| *at < next).is_some() {}
+        // Where the next captured block opens, and whether its end matters.
+        let (at, keep_end) = match (reviews.peek(), terminals.peek()) {
+            (Some(&at), terminal) if terminal.is_none_or(|&other| at < other) => (at, false),
+            (_, Some(&at)) => (at, true),
+            _ => break,
+        };
+        let block = &text[at..];
+        let found = if keep_end {
+            terminal_output(block)
+        } else {
+            quoted_lines(block)
+        };
+        // An opening that leads to no block, typed or quoted, is plain text, as
+        // is any other of its kind up to where this one stopped.
+        let Some((from, to)) = found.map(|(from, to)| (at + from, at + to)) else {
+            if keep_end {
+                next = at + block.find('\n').unwrap_or(block.len());
+            } else {
+                next_review = at + block.find(REVIEW_CLOSING).unwrap_or(block.len());
+            }
+            continue;
+        };
+        let captured = &text[from..to];
+        out.push_str(&text[written..from]);
+        if captured.len() <= room {
+            out.push_str(captured);
+            room -= captured.len();
+        } else {
+            cut = true;
+            if keep_end {
+                let start = captured.ceil_char_boundary(captured.len() - room);
+                out.push_str(SHORTENED);
+                out.push('\n');
+                out.push_str(&captured[start..]);
+            } else {
+                out.push_str(&captured[..captured.floor_char_boundary(room)]);
+                out.push('\n');
+                out.push_str(SHORTENED);
+            }
+            room = 0;
+        }
+        (written, next) = (to, to);
+    }
+    out.push_str(&text[written..]);
+    cut.then_some(out)
+}
+
+/// The quoted lines of the review comment that `block` starts with: its last
+/// fence, which is longer than any run of backticks inside it.
+fn quoted_lines(block: &str) -> Option<(usize, usize)> {
+    let body = &block[..block.find(REVIEW_CLOSING)?];
+    let fence = &body[body.trim_end_matches('`').len()..];
+    if fence.len() < 3 {
+        return None;
+    }
+    let end = body.len().checked_sub(fence.len() + 1)?;
+    let opening = body.get(..end)?.rfind(&format!("\n{fence}"))?;
+    let start = opening + 1 + body[opening + 1..end].find('\n')? + 1;
+    Some((start, end))
+}
+
+/// The output inside the terminal excerpt that `block` starts with.
+fn terminal_output(block: &str) -> Option<(usize, usize)> {
+    // The header is one line, so that typed words take no later fence for theirs.
+    let header = block.find('\n')?;
+    if !block[..header].ends_with("):") || !block[header..].starts_with("\n\n```") {
+        return None;
+    }
+    let fence_at = header + "\n\n".len();
+    let start = fence_at + block[fence_at..].find('\n')? + 1;
+    let fence = &block[fence_at..start - 1];
+    if !fence.bytes().all(|b| b == b'`') {
+        return None;
+    }
+    let end = start + block[start..].find(&format!("\n{fence}"))?;
+    Some((start, end))
 }
 
 /// Keep handed-off command evidence small so it cannot crowd out

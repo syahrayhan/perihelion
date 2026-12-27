@@ -29,6 +29,8 @@ const JOINED_DETAIL_KEY: &str = "joined";
 /// Key of a user message's detail that says it never reached the agent.
 pub(crate) const DELIVERY_DETAIL_KEY: &str = "delivery";
 
+/// Key of a user message's detail that says the app or an agent sent it, not the user.
+pub(crate) const BY_APP_DETAIL_KEY: &str = "by_app";
 /// Key of a user message's detail that names the scheduled task that sent it.
 const AUTOMATION_DETAIL_KEY: &str = "automation";
 
@@ -98,6 +100,7 @@ pub struct UserMessageContext {
     idle_compaction: Option<crate::IdleCompaction>,
     steer: Option<Steer>,
     automation: Option<Automation>,
+    by_app: bool,
 }
 
 impl UserMessageContext {
@@ -109,6 +112,12 @@ impl UserMessageContext {
     /// The message was sent with Steer, which stopped the running turn for it.
     pub fn steering(mut self, how: Steer) -> Self {
         self.steer = Some(how);
+        self
+    }
+
+    /// The message was written by the app or an agent and sent without the user.
+    pub fn by_app(mut self) -> Self {
+        self.by_app = true;
         self
     }
 
@@ -243,6 +252,9 @@ impl UserMessageContext {
         }
         if let Some(task) = self.automation {
             detail.insert(AUTOMATION_DETAIL_KEY.into(), json!(task));
+        }
+        if self.by_app {
+            detail.insert(BY_APP_DETAIL_KEY.into(), json!(true));
         }
         (!detail.is_empty()).then_some(serde_json::Value::Object(detail))
     }

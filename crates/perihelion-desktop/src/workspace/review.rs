@@ -142,7 +142,8 @@ impl Workspace {
             model,
             options: Vec::new(),
         };
-        if !self.launch_turn(target, choice, batch.prompt.clone(), Vec::new(), window, cx) {
+        let message = TurnMessage::App(batch.prompt.clone());
+        if !self.launch_turn(target, choice, message, Vec::new(), window, cx) {
             return;
         }
         if let Err(error) = self.engine.record_feedback_sent(thread_id, &batch.ids) {

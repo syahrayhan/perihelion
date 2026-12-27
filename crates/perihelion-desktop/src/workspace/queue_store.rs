@@ -18,6 +18,7 @@ impl Workspace {
                     fresh: item.fresh,
                     agent: item.agent.clone(),
                     steer: item.steer.and_then(|how| serde_json::to_value(how).ok()),
+                    by_app: item.by_app,
                 })
                 .collect();
             if self.engine.save_queued_messages(&id, &queued).is_err() {
@@ -50,8 +51,14 @@ impl Workspace {
                     let steer = queued
                         .steer
                         .and_then(|how| serde_json::from_value(how).ok());
-                    self.queue
-                        .restore(id.clone(), draft, queued.fresh, queued.agent, steer);
+                    self.queue.restore(
+                        id.clone(),
+                        draft,
+                        queued.fresh,
+                        queued.agent,
+                        steer,
+                        queued.by_app,
+                    );
                 }
             }
             self.queue.pause(id);
@@ -119,7 +126,7 @@ mod tests {
                     ..ComposerDraft::default()
                 },
             );
-            ws.queue.push(chat.clone(), "three".into());
+            ws.queue.push_by_app(chat.clone(), "three".into());
             ws.queue.mark_fresh(one);
             ws.queue.mark_steer(one, Steer::Queued);
             ws.queue
@@ -141,6 +148,7 @@ mod tests {
             assert_eq!(texts, ["two, rewritten", "one", "three"]);
             assert_eq!(waiting[0].draft.files, ["notes.txt"]);
             assert_eq!(waiting[0].agent, Some(gone.clone()));
+            assert!(waiting[2].by_app && !waiting[1].by_app);
             assert!(waiting[1].fresh);
             assert_eq!(waiting[1].steer, Some(Steer::Queued));
             assert!(ws.queue.is_paused(&chat));

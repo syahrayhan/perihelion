@@ -224,7 +224,9 @@ impl Engine {
             Some(id) => self.project_of(id)?,
             None => self.scratch_project()?,
         };
-        if project.id == thread.project_id {
+        let stays = project.id == thread.project_id;
+        // To its own project, only to leave a worktree.
+        if stays && thread.worktree_path.is_none() {
             return Err(Error::Invalid("The chat is already there.".into()));
         }
         // Claimed before anything changes, so a full disk moves nothing.
@@ -235,7 +237,8 @@ impl Engine {
         };
         // A chat not started takes the new project's default. Asked first, so
         // a failure moves nothing.
-        let waits = self.inner.store.list_items(thread_id)?.is_empty()
+        let waits = !stays
+            && self.inner.store.list_items(thread_id)?.is_empty()
             && self.default_isolation(&project.id) == Isolation::Worktree
             && self.can_have_worktree(&project)?;
         self.end_spotlight_of(&thread)?;
@@ -272,6 +275,11 @@ mod tests {
             .create_thread(&demo.id, "Fix it", Isolation::Worktree)
             .unwrap();
         let worktree = engine.workdir(&chat).unwrap();
+        // Its own project counts only from a worktree, which it leaves.
+        engine.move_thread(&chat.id, Some(&demo.id)).unwrap();
+        let back = engine.thread_of(&chat.id).unwrap();
+        assert_eq!(engine.workdir(&back).unwrap(), Path::new(&demo.root_path));
+        assert!(worktree.is_dir(), "the worktree stays on disk");
         assert!(engine.move_thread(&chat.id, Some(&demo.id)).is_err());
 
         engine.move_thread(&chat.id, Some(&other.id)).unwrap();

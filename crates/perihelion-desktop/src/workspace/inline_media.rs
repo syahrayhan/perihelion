@@ -1,6 +1,6 @@
 //! Opt-in, native Mermaid blocks in assistant Markdown. Only the fenced source
 //! is read; neither diagrams nor image syntax grant file or URL access.
-use super::{code_block, table_copy};
+use super::{callout, code_block, fence_preview, inline_audio, table_copy};
 use crate::{math, mermaid, theme};
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::ActiveTheme as _;
@@ -12,6 +12,7 @@ use gpui_kit::{
     App, Entity, ImageSource, IntoElement, ParentElement as _, RenderImage, StyleRefinement,
     Styled as _, Window, div,
 };
+use perihelion_core::ThreadId;
 use std::sync::{Arc, OnceLock};
 
 const DIAGRAM: &str = "perihelion-inline-diagram";
@@ -19,23 +20,31 @@ const IMAGE_REFERENCE: &str = "perihelion-unverified-image";
 // Stable even if the reply grows: cap how far into it diagrams are compiled.
 const MARKDOWN_PREVIEW_PREFIX: usize = 32 * 1024;
 
-pub(crate) fn assistant_markdown(state: &Entity<TextViewState>, cx: &App) -> TextView {
+pub(crate) fn assistant_markdown(state: &Entity<TextViewState>, cx: &mut App) -> TextView {
     reply_style(TextView::new(state), cx)
 }
 
 /// `view` with the look and the limits of a reply.
-pub(super) fn reply_style(view: TextView, cx: &App) -> TextView {
+pub(super) fn reply_style(view: TextView, cx: &mut App) -> TextView {
+    reply_style_of(view, None, cx)
+}
+
+/// [`reply_style`] for a reply of `chat`, when that is not the open one.
+pub(super) fn reply_style_of(view: TextView, chat: Option<&ThreadId>, cx: &mut App) -> TextView {
     static EXTENSIONS: OnceLock<MarkdownExtensions> = OnceLock::new();
     let extensions = EXTENSIONS.get_or_init(|| {
-        math::extend(MarkdownExtensions::default())
-            .parser_revision(3)
-            .plugin(InertImage)
+        fence_preview::extend(callout::extend(math::extend(MarkdownExtensions::default())))
             .block_parser(parse_diagram)
             .block_renderer(DIAGRAM, |node, _, cx| {
                 node.data::<Arc<mermaid::Scene>>()
                     .map(|scene| mermaid::render_inline(scene, theme::palette(cx)))
                     .unwrap_or_else(|| div().child(node.as_text().to_owned()).into_any_element())
             })
+    });
+    let extensions = fence_preview::switched(chat, cx, || {
+        extensions.clone().plugin(InertImage {
+            chat: chat.cloned(),
+        })
     });
     let rule = cx.theme().border;
     // Tables are rows between hairlines, without a frame or a tinted header.
@@ -64,7 +73,7 @@ pub(super) fn reply_style(view: TextView, cx: &App) -> TextView {
             ..Default::default()
         })
         .selectable(true)
-        .markdown_extensions(extensions.clone())
+        .markdown_extensions(extensions)
         // Defence in depth for image forms converted internally by the HTML
         // renderer. This is authoritative even when sizing the image; the
         // original URI is never consulted. Leave ordinary text links alone.
@@ -108,6 +117,11 @@ fn parse_diagram(node: &Node, cx: &MarkdownParseContext<'_>) -> Option<MarkdownN
 }
 
 fn closed_mermaid_fence(source: &str) -> bool {
+    closed_fence(source, |info| info == "mermaid")
+}
+
+/// Whether `source` is a fenced block of a wanted language that has its end.
+pub(super) fn closed_fence(source: &str, wanted: fn(&str) -> bool) -> bool {
     let Some((first, rest)) = source.split_once('\n') else {
         return false;
     };
@@ -121,14 +135,17 @@ fn closed_mermaid_fence(source: &str) -> bool {
     };
     let last = last.trim();
     width >= 3
-        && first[width..].trim() == "mermaid"
+        && wanted(first[width..].trim())
         && last.len() >= width
         && last.bytes().all(|byte| byte == marker)
 }
 
 /// A navigable Markdown link is different from an image resource. Only
 /// image/image-reference syntax, or links wrapping one, are replaced.
-struct InertImage;
+struct InertImage {
+    /// Whose folder a sound is read from, when not the open chat's.
+    chat: Option<ThreadId>,
+}
 
 impl MarkdownPlugin for InertImage {
     fn name(&self) -> &str {
@@ -136,6 +153,24 @@ impl MarkdownPlugin for InertImage {
     }
 
     fn parse(&self, node: &Node, cx: &MarkdownParseContext<'_>) -> Option<MarkdownNode> {
+        if let Node::Image(image) = node
+            && inline_audio::is_sound(&image.url)
+        {
+            let file = inline_audio::SoundFile {
+                url: image.url.clone(),
+                chat: self.chat.clone(),
+            };
+            let name = match image.alt.trim() {
+                "" => image.url.rsplit('/').next().unwrap_or(&image.url),
+                alt => alt,
+            };
+            let name: String = name.chars().filter(|c| !c.is_control()).take(100).collect();
+            let mut result = MarkdownNode::new(self.name(), file).text(name);
+            if let Some(source) = cx.node_source(node) {
+                result = result.markdown(source);
+            }
+            return Some(result);
+        }
         let alt = image_alt(node)?.trim();
         let label: String = alt
             .chars()
@@ -162,13 +197,17 @@ impl MarkdownPlugin for InertImage {
         Some(result)
     }
 
-    fn render(&self, node: &MarkdownNode, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(&self, node: &MarkdownNode, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        if let Some(file) = node.data::<inline_audio::SoundFile>() {
+            return inline_audio::render(file, node.as_text(), window, cx);
+        }
         div()
             .text_xs()
             .px_1()
             .rounded_sm()
             .text_color(theme::palette(cx).text_secondary)
             .child(node.as_text().to_owned())
+            .into_any_element()
     }
 }
 

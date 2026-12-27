@@ -272,6 +272,57 @@ pub fn keep_branch(dir: &Path, name: &str, tip: &str) -> Result<String> {
     )))
 }
 
+/// The folders of the worktree at `dir`, relative to it, that an ignore rule
+/// names themselves and that hold nothing git tracks, now or in `HEAD`. Git
+/// lists no link and no repository among them. A rule for only what is inside,
+/// such as `node_modules/*`, does not count.
+pub fn ignored_folders(dir: &Path) -> Result<Vec<String>> {
+    /// A longer list is not looked at.
+    const MOST: u64 = 16 * 1024 * 1024;
+    // Bound to this folder, so `core.worktree` can't answer for another one.
+    let git = |args: &[&str]| {
+        Git::new(dir, args.iter().copied())
+            .env("GIT_DIR", dir.join(".git"))
+            .env("GIT_WORK_TREE", dir)
+            .env("GIT_LITERAL_PATHSPECS", "0")
+            .config("core.fsmonitor=false")
+            .limit(MOST)
+    };
+    let list = [
+        "ls-files",
+        "-z",
+        "--others",
+        "--ignored",
+        "--exclude-standard",
+        "--directory",
+        "--with-tree=HEAD",
+    ];
+    let listed = git(&list).run()?.stdout;
+    if listed.len() as u64 > MOST {
+        return Ok(Vec::new());
+    }
+    // A name that is not UTF-8 is left alone.
+    let folders: Vec<&str> = (listed.split(|byte| *byte == 0))
+        .filter_map(|entry| std::str::from_utf8(entry).ok()?.strip_suffix('/'))
+        .collect();
+    if folders.is_empty() {
+        return Ok(Vec::new());
+    }
+    // Git also lists a folder whose every file happens to be ignored, such as
+    // one with a lone `.env`. Only a rule for the folder says all of it can go.
+    // The `./` keeps a name that starts with `:` from being read as magic.
+    let asked: String = folders.iter().map(|name| format!("./{name}\0")).collect();
+    let named = git(&["check-ignore", "-z", "--stdin"])
+        .stdin(asked)
+        .allow_exit(1)
+        .run()?
+        .stdout;
+    Ok((named.split(|byte| *byte == 0))
+        .filter_map(|name| std::str::from_utf8(name).ok()?.strip_prefix("./"))
+        .map(str::to_owned)
+        .collect())
+}
+
 /// Whether `dir` is, or holds at any depth, a repository or a checkout of one.
 /// Links are not followed; an error means that nothing is known.
 pub fn holds_repository(dir: &Path) -> Result<bool> {
