@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- A link with `pr=` opens the chat linked to that pull request, or asks to check it out in a new worktree.
+- Drag a thread group's heading to move the whole group, and give a group an icon in Edit group; agents can set the icon too.
+- With proactive panels on, the Subagents tab opens when a subagent starts.
 - New worktree works for a folder that holds several repositories: each gets a worktree, and other files are linked.
 - Modified submodules appear as repositories of their own in the review panel and for Git actions.
 - The built-in browser asks "Leave this page?" before it leaves a page with unsaved changes.
@@ -406,6 +409,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `/side`, "Ask in side chat" for text selected in a reply, "Add to chat" on a side chat answer, and "Fork from this response".
 
 ### Changed
+- Claude runs a skill named with `$` on any line of a message, not only at its start.
+- A rule in `keybindings.json` can take the keys of Find, close, hide and minimize.
 - A turn's changes no longer show files that a pull, merge or rebase brought in.
 - Other repositories in a new worktree start from the chat's base branch, or else from their default branch.
 - Background fetches open no password dialog; `PERIHELION_GIT_PRESERVE_ASKPASS=1` keeps your own `GIT_ASKPASS`.
@@ -508,6 +513,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - CI runs `cargo clippy` and `cargo test` with `--locked`.
 
 ### Fixed
+- Recalling a sent message brings its thread mentions back.
 - Restoring a checkpoint no longer changes files outside a project folder that its repository does not track.
 - A project folder inside a repository that does not track it is refused a worktree, with that repository named, instead of getting a copy of all of it.
 - The first browser tab follows the app's new address again after it was closed and reopened, and a page you opened stays when the chat gets a worktree.
