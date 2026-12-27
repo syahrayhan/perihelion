@@ -401,7 +401,9 @@ pub use multitask::{
     parse_subtasks, subtask_prompt,
 };
 pub use perihelion_acp::processes::{Process, child_processes, stop_process};
-pub use perihelion_store::{GOAL_PREFIX, SavedComposerDraft, SavedFile, SavedQueued, SearchHit};
+pub use perihelion_store::{
+    GOAL_PREFIX, RESUME_PREFIX, SavedComposerDraft, SavedFile, SavedQueued, SearchHit,
+};
 pub use perihelion_store::{Subagent, SubagentStatus};
 pub use permission_modes::{
     ModeStanding, ToolChange, acp_mode_for, folder_check_applies, mode_permission, mode_standing,

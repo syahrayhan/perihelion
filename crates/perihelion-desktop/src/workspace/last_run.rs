@@ -5,7 +5,7 @@ use super::*;
 
 /// How the latest turn of a chat was launched. Its permission mode is not
 /// here: the engine keeps that for each chat.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(super) struct LastRun {
     /// The agent and account, as `AgentChoice::provider_scope`.
     pub(super) scope: String,

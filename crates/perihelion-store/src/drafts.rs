@@ -15,6 +15,8 @@ const APP_SETTINGS_KEY: &str = "app_settings";
 pub const QUEUE_PREFIX: &str = "queued:v1:";
 /// Key prefix of each chat's goal.
 pub const GOAL_PREFIX: &str = "goal:v1:";
+/// Key prefix of each chat stopped on a usage limit.
+pub const RESUME_PREFIX: &str = "resume:v1:";
 
 /// A file attached to a saved or stashed message.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

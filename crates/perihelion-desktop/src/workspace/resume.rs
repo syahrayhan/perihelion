@@ -2,14 +2,17 @@
 
 use super::*;
 use perihelion_core::TimestampMs;
-use perihelion_engine::resume_at;
+use perihelion_engine::{RESUME_PREFIX, resume_at};
 
 /// The message sent once the limit lifts.
 pub(super) const RESUME_PROMPT: &str =
     "Continue where you left off. The usage limit that stopped you has reset.";
 
+/// How long after a start a resume whose time passed waits: the app loads first.
+const LOAD_GRACE_MS: i64 = 30_000;
+
 /// A chat stopped on a limit.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(super) struct PendingResume {
     /// When Perihelion sends the message; `None` while it waits for the user.
     pub at: Option<TimestampMs>,
@@ -23,6 +26,8 @@ pub(super) struct PendingResume {
     pub message: String,
     /// The message went into the queue; the card hides.
     pub fired: bool,
+    /// What the resume turn runs with, for a plan read back after a restart.
+    pub run: Option<last_run::LastRun>,
 }
 
 /// Tries in a row before Perihelion leaves it to the user: a provider that keeps
@@ -113,6 +118,7 @@ impl Workspace {
                 tries,
                 message: hit.message,
                 fired: false,
+                run: self.last_runs.get(thread_id).cloned(),
             },
         );
         if self.settings.snooze_until_limit_reset
@@ -139,6 +145,34 @@ impl Workspace {
         self.notify_thread(thread_id, NoticeKind::Failed, &said, cx);
         cx.notify();
         true
+    }
+
+    /// Brings back the limit cards of an earlier run and plans again what was
+    /// planned, for chats still standing where the limit stopped them.
+    pub(super) fn load_resumes(&mut self, cx: &mut Context<Self>) {
+        for (id, resume) in self.resumes.load(&self.engine, RESUME_PREFIX) {
+            let thread = self.engine.store().get_thread(&id).ok().flatten();
+            let stands = thread.is_some_and(|t| t.status != ThreadStatus::Archived)
+                && matches!(self.engine.usage_limit_hit(&id), Ok(Some(_)));
+            // What is not put back is dropped from the store by the next save.
+            if !stands {
+                continue;
+            }
+            if let Some(run) = &resume.run {
+                self.last_runs.insert(id.clone(), run.clone());
+            }
+            let at = resume.at;
+            self.resumes.insert(id.clone(), resume);
+            if let Some(at) = at {
+                self.schedule_resume(&id, at.max(now_ms() + LOAD_GRACE_MS), cx);
+            }
+        }
+    }
+
+    /// Writes the limit cards that changed. One on its way is not kept.
+    pub(super) fn save_resumes(&mut self, _: &mut Context<Self>) {
+        self.resumes
+            .save(&self.engine, RESUME_PREFIX, |resume| !resume.fired);
     }
 
     /// Plans the resume of a stopped chat at `at`.
@@ -185,6 +219,8 @@ impl Workspace {
             return;
         }
         resume.fired = true;
+        // Out of the store before it goes: a restart must not send it again.
+        self.save_resumes(cx);
         // Starting a turn needs the window, which a timer does not have.
         let handle = self.window_handle;
         let this = cx.entity();
@@ -424,6 +460,7 @@ mod tests {
             tries: 0,
             message: String::new(),
             fired: true,
+            run: None,
         };
         assert_eq!(next_retry(None), 0);
         assert_eq!(next_retry(Some(&pending)), 2);
@@ -472,6 +509,7 @@ mod tests {
                         tries: 0,
                         message: String::new(),
                         fired: false,
+                        run: None,
                     },
                 );
                 assert!(!working(), "it waits for the user");
@@ -505,6 +543,7 @@ mod tests {
                         tries: 0,
                         message: String::new(),
                         fired: false,
+                        run: None,
                     },
                 );
                 this.schedule_resume(&chat, now_ms() + 60_000, cx);
@@ -557,6 +596,7 @@ mod tests {
                             tries: 0,
                             message: String::new(),
                             fired: false,
+                            run: None,
                         },
                     );
                     this.schedule_resume(&chat, now_ms() + 60_000, cx);

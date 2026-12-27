@@ -113,3 +113,48 @@ fn open(cx: &mut TestAppContext, data: &std::path::Path) -> Entity<Workspace> {
     cx.run_until_parked();
     owner.unwrap()
 }
+
+#[gpui_kit::test]
+fn a_planned_resume_is_planned_again_after_a_restart(cx: &mut TestAppContext) {
+    let fake = Fake::new(cx);
+    fake.how("limit");
+    fake.send(cx, TurnMessage::Typed("first".into()));
+    fake.wait(cx, |ws| {
+        ws.resumes.contains_key(&fake.thread) && fake.idle(ws)
+    });
+    let other = {
+        let mut made = None;
+        fake.act(cx, |ws, _, cx| {
+            // Its time passed while the app was closed.
+            ws.resumes.get_mut(&fake.thread).unwrap().at = Some(1);
+            made = Some(ws.engine.clone());
+            cx.notify();
+        });
+        made.unwrap()
+    };
+    let again = |cx: &mut TestAppContext| {
+        let mut owner = None;
+        cx.open_window(gpui_kit::size(px(1200.), px(780.)), |window, app| {
+            let entity =
+                app.new(|cx| Workspace::new(other.clone(), fake.folder.path().into(), window, cx));
+            owner = Some(entity.clone());
+            gpui_kit::base::Root::new(entity, window, app)
+        });
+        cx.run_until_parked();
+        owner.unwrap()
+    };
+    let started = perihelion_core::now_ms();
+    again(cx).update(cx, |ws, _| {
+        let resume = &ws.resumes[&fake.thread];
+        assert!(resume.at.unwrap() > started, "not at once");
+        assert!(!resume.fired);
+        assert!(ws.last_runs.contains_key(&fake.thread));
+        ws.resumes.clear();
+    });
+    assert_eq!(fake.prompts().len(), 1);
+    // The user went on: the chat no longer stands at the limit.
+    fake.how("say");
+    fake.send(cx, TurnMessage::Typed("second".into()));
+    fake.wait(cx, |ws| fake.prompts().len() == 2 && fake.idle(ws));
+    again(cx).update(cx, |ws, _| assert!(ws.resumes.is_empty()));
+}
