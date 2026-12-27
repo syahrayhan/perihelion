@@ -11,6 +11,10 @@ use super::*;
 /// How often the watch looks at the CI of auto-fix threads.
 const CI_WATCH_SECS: u64 = 120;
 
+/// How often a watch whose checks run is read, on the hosts
+/// `Engine::watch_checks_running` names. Divides `CI_WATCH_SECS`.
+const CHECKS_RUNNING_SECS: u64 = 30;
+
 /// Rounds of the watch between two looks for pull requests that ended.
 const PR_END_ROUNDS: u32 = 5;
 
@@ -54,13 +58,21 @@ impl Workspace {
     pub(super) fn start_ci_watch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let engine = self.engine.clone();
         cx.spawn_in(window, async move |this, cx| {
-            let mut round = 0u32;
+            let mut tick = 0u32;
             loop {
                 cx.background_executor()
-                    .timer(Duration::from_secs(CI_WATCH_SECS))
+                    .timer(Duration::from_secs(CHECKS_RUNNING_SECS))
                     .await;
-                round = round.wrapping_add(1);
+                tick = tick.wrapping_add(1);
+                let ticks = (CI_WATCH_SECS / CHECKS_RUNNING_SECS) as u32;
+                let (round, between) = (tick / ticks, !tick.is_multiple_of(ticks));
                 let Ok((candidates, unsettled, watched)) = this.update(cx, |this, _| {
+                    // Between rounds, only the watches whose checks run.
+                    if between {
+                        let mut watched = this.watch_candidates();
+                        watched.retain(|id| this.engine.watch_checks_running(id));
+                        return (Vec::new(), Vec::new(), watched);
+                    }
                     let unsettled = if round.is_multiple_of(PR_END_ROUNDS) {
                         this.pr_end_candidates()
                     } else {

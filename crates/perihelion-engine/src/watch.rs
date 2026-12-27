@@ -8,8 +8,8 @@ use std::path::Path;
 
 use perihelion_core::{ThreadId, ThreadStatus, TimestampMs, now_ms};
 use perihelion_git::{
-    CheckStatus, DetailCheck, ItemRef, Mergeability, PrActivity, PrDetail, PrState, pr_activity,
-    pr_detail_in,
+    CheckStatus, DetailCheck, ItemRef, Mergeability, PrActivity, PrDetail, PrHost, PrState,
+    pr_activity, pr_detail_in,
 };
 use serde::{Deserialize, Serialize};
 
@@ -53,6 +53,8 @@ struct Watch {
     ended: bool,
     /// Its end needs no delivery, or has had it: it is not saved.
     done: bool,
+    /// Checks ran at the last read, on a host that is read more often meanwhile.
+    running: bool,
     thread: ThreadId,
     url: String,
     state: WatchState,
@@ -378,6 +380,21 @@ fn failed_checks(checks: &[DetailCheck]) -> (Vec<String>, Vec<String>) {
     (named(&all), named(&broke))
 }
 
+/// The hosts T3 Code reads every 30 seconds while checks run: the ones without live updates
+/// that list checks on their own.
+fn read_often(url: &str) -> bool {
+    ItemRef::parse(url).is_some_and(|item| {
+        matches!(
+            item.repo.host,
+            PrHost::GitLab
+                | PrHost::Forgejo
+                | PrHost::Bitbucket
+                | PrHost::AzureDevOps
+                | PrHost::CursorOrigin
+        )
+    })
+}
+
 fn rate_limited(error: &str) -> bool {
     let error = error.to_ascii_lowercase();
     error.contains("rate limit") || error.contains("http 429")
@@ -425,6 +442,7 @@ impl Engine {
                 id,
                 ended: false,
                 done: false,
+                running: false,
                 thread: ThreadId::from(saved.thread),
                 url: saved.url,
                 saved: saved.state.clone(),
@@ -497,6 +515,7 @@ impl Engine {
                 id,
                 ended: false,
                 done: false,
+                running: false,
                 thread: thread_id.clone(),
                 url: url.to_owned(),
                 state: WatchState::default(),
@@ -541,6 +560,15 @@ impl Engine {
             }
         }
         threads
+    }
+
+    /// Whether a watch of `thread_id` is due again soon: its checks run on a host that sends
+    /// no word when they end.
+    pub fn watch_checks_running(&self, thread_id: &ThreadId) -> bool {
+        self.watches()
+            .list
+            .iter()
+            .any(|w| !w.ended && w.running && w.thread == *thread_id)
     }
 
     /// Whether a pull request is watched for `thread_id`.
@@ -686,6 +714,7 @@ impl Engine {
             None
         };
         let watch = list[at].id;
+        list[at].running = now.pending && read_often(url);
         if ended.is_some() {
             list[at].ended = true;
         } else {
@@ -725,6 +754,8 @@ impl Engine {
             .list
             .iter()
             .position(|w| !w.ended && w.thread == *thread_id && w.url == url)?;
+        // Back to the slow pace until it can be read again.
+        watches.list[at].running = false;
         watches.list[at].state.failures += 1;
         watches.list[at].saved.failures = watches.list[at].state.failures;
         let over = watches.list[at].state.failures >= WATCH_FAILURE_LIMIT;
@@ -1015,6 +1046,29 @@ mod tests {
         assert!(app.apply_read(&id, url, open()).is_none());
         tools.unwatch(&id, url);
         assert!(!app.watching(&id, url));
+    }
+
+    #[test]
+    fn running_checks_are_read_often_only_without_live_updates() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(dir.path()).unwrap();
+        let id = ThreadId::from("one".to_owned());
+        let github = "https://github.com/o/r/pull/1";
+        let gitlab = "https://gitlab.com/o/r/-/merge_requests/1";
+        for url in [github, gitlab] {
+            engine.auto_link(&id, url, "");
+            engine.watch_item(&id, url).unwrap();
+        }
+        engine.apply_read(&id, github, open());
+        assert!(!engine.watch_checks_running(&id));
+        engine.apply_read(&id, gitlab, open());
+        assert!(engine.watch_checks_running(&id));
+        engine.apply_failure(&id, gitlab, "offline");
+        assert!(!engine.watch_checks_running(&id));
+        let mut done = open();
+        done.pending = false;
+        engine.apply_read(&id, gitlab, done);
+        assert!(!engine.watch_checks_running(&id));
     }
 
     #[test]
