@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - Side chats are now real, saved chats. A chat can have several, listed under Side chats in its details, each in its own tab.
+- The built-in browser asks "Leave this page?" before it leaves a page with unsaved changes.
+- Sites ask for the camera and microphone (and the location on macOS 27 and later); the answer is kept for the site until the app quits or the profile's cookies are cleared.
+- The floating preview can be popped into a separate window that stays on top.
 - Queued messages, goals and a planned resume at reset survive a restart; the queue comes back paused.
 - Steer joins the running turn with Claude Code and Codex instead of stopping it.
 - `/goal` uses the agent's own goals where it has them, shown on a card above the composer.
@@ -504,6 +507,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - CI runs `cargo clippy` and `cargo test` with `--locked`.
 
 ### Fixed
+- The first browser tab follows the app's new address again after it was closed and reopened, and a page you opened stays when the chat gets a worktree.
 - Switching agents keeps review comments when captured diffs or terminal output are too long.
 - A device tab that was being renamed keeps its new name when you change the chat.
 - A check, layout command or gate script that prints without end no longer fills the memory, and running ones end when the app quits.

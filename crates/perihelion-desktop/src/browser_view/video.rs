@@ -43,6 +43,37 @@ impl Picture {
         Some(Self(cg))
     }
 
+    /// Its size and pixels, premultiplied BGRA from the top left.
+    pub(crate) fn bgra(&self) -> Option<(u32, u32, Vec<u8>)> {
+        let (width, height) = self.size();
+        let (w, h) = (u32::try_from(width).ok()?, u32::try_from(height).ok()?);
+        let mut pixels = vec![0u8; width.checked_mul(height)?.checked_mul(4)?];
+        // SAFETY: the context draws into `pixels`, which holds `height` rows of `width` * 4
+        // bytes and outlives it.
+        unsafe {
+            let space = CGColorSpaceCreateDeviceRGB();
+            let context = CGBitmapContextCreate(
+                pixels.as_mut_ptr().cast(),
+                width,
+                height,
+                8,
+                width * 4,
+                space,
+                BITMAP_INFO,
+            );
+            CGColorSpaceRelease(space);
+            if context.is_null() {
+                return None;
+            }
+            let mut all = NSRect::default();
+            all.size.width = width as f64;
+            all.size.height = height as f64;
+            CGContextDrawImage(context, all, self.0.as_ptr());
+            CGContextRelease(context);
+        }
+        Some((w, h, pixels))
+    }
+
     fn size(&self) -> (usize, usize) {
         // SAFETY: a retained image.
         unsafe {
@@ -465,6 +496,16 @@ mod tests {
             CGColorSpaceRelease(space);
             image
         }
+    }
+
+    #[test]
+    fn a_pictures_pixels_are_blue_first() {
+        let (width, height, pixels) = picture(3, 2).bgra().unwrap();
+        assert_eq!((width, height, pixels.len()), (3, 2, 24));
+        let [blue, green, red, alpha] = pixels[..4] else {
+            panic!("a pixel")
+        };
+        assert!(blue > green && green > red && alpha == 255);
     }
 
     #[test]

@@ -922,6 +922,8 @@ mod item_tabs;
 mod outside_calls;
 mod popout;
 mod popout_chat;
+#[cfg(target_os = "macos")]
+mod preview_window;
 pub(crate) use incoming::incoming_window;
 pub use incoming::{Incoming, opening_failed, opening_window, receive, take_incoming};
 mod inline_audio;
