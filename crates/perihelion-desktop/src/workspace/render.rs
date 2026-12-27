@@ -368,16 +368,28 @@ impl Workspace {
             .into_any_element()
     }
 
+    /// `popped` is the chat of a pop-out window, which the answer goes to.
     pub(super) fn render_permission(
         &self,
         permission: &Permission,
+        popped: Option<&ThreadId>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let answer = |option: Option<String>| {
+            let chat = popped.cloned();
+            let request = permission.request_id.clone();
+            move |this: &mut Self, cx: &mut Context<Self>| match &chat {
+                Some(chat) => this.answer_popped(chat, &request, option.clone(), cx),
+                None => this.answer_permission(option.clone(), cx),
+            }
+        };
+        // The main window's fade is for its own card.
+        let opacity = popped.map_or_else(|| self.motion.permission.opacity(), |_| 1.);
         let palette = theme::palette(cx);
         // Icon in a gutter on the left; the question and its answers share one
         // left edge to its right, so the card reads top to bottom.
         h_flex()
-            .opacity(self.motion.permission.opacity())
+            .opacity(opacity)
             .items_start()
             .p_3()
             .gap_2p5()
@@ -416,14 +428,14 @@ impl Workspace {
                             .gap_2()
                             .children(permission.options.iter().enumerate().map(
                                 |(ix, (id, label))| {
-                                    let id = id.clone();
+                                    let act = answer(Some(id.clone()));
                                     let button =
                                         Button::new(SharedString::from(format!("permission-{id}")))
                                             .small()
                                             .label(label.clone())
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.answer_permission(Some(id.clone()), cx)
-                                            }));
+                                            .on_click(
+                                                cx.listener(move |this, _, _, cx| act(this, cx)),
+                                            );
                                     if ix == 0 {
                                         button.primary()
                                     } else {
@@ -433,14 +445,13 @@ impl Workspace {
                             ))
                             // An agent that offers no choices can still be turned down.
                             .when(permission.options.is_empty(), |this| {
+                                let act = answer(None);
                                 this.child(
                                     Button::new("permission-cancel")
                                         .outline()
                                         .small()
                                         .label("Don't allow")
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.answer_permission(None, cx)
-                                        })),
+                                        .on_click(cx.listener(move |this, _, _, cx| act(this, cx))),
                                 )
                             }),
                     ),
@@ -503,7 +514,7 @@ impl Workspace {
             out.push(queue);
         }
 
-        out.extend(self.render_secret_cards(open, cx));
+        out.extend(self.render_secret_cards(&open.thread.id, cx));
 
         if let Some(plan) = self.render_plan_approval(open, cx) {
             out.push(plan);
@@ -823,7 +834,7 @@ impl Workspace {
             rows.push(row(timeline::thinking(cx)).into_any_element());
         }
         if let Some(permission) = &open.permission {
-            rows.push(row(self.render_permission(permission, cx)).into_any_element());
+            rows.push(row(self.render_permission(permission, None, cx)).into_any_element());
         }
         let changed = match &open.repo_changes {
             Some(repos) => !repos.is_empty(),
@@ -861,7 +872,11 @@ impl Workspace {
             }))
             .children(child_threads)
             .children(self.render_announcements())
-            .child(self.render_conversation(open, cx))
+            .child(if self.popped(&open.thread.id) {
+                self.render_popped_away(&open.thread.id, cx)
+            } else {
+                self.render_conversation(open, cx)
+            })
             .into_any_element()
     }
 
