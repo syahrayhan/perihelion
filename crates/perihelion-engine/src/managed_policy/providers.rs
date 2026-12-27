@@ -4,9 +4,10 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
+use perihelion_acp::isolation_vars;
 use serde::Deserialize;
 
-use crate::provider_instance::scope_provider;
+use crate::provider_instance::{HOME_VARS, scope_provider};
 use crate::settings::{AppSettings, ProviderOverride};
 
 /// The agents T3 Code's policy names, and what Perihelion calls them. Grok
@@ -105,8 +106,31 @@ pub(super) fn check(pins: &Pins) -> Result<(), String> {
         {
             return Err(format!("has an empty or unreadable value for {driver}"));
         }
+        let own_only: Vec<&str> = (pin.environment.iter())
+            .map(|var| var.name.as_str())
+            .filter(|name| moves_login(provider, name))
+            .collect();
+        if !own_only.is_empty() {
+            log::warn!(
+                "the managed policy's {} for {driver} holds for the own sign-in only, not for \
+                 accounts",
+                own_only.join(" and ")
+            );
+        }
     }
     Ok(())
+}
+
+/// Whether `name` says which login or folder `provider` uses.
+fn moves_login(provider: &str, name: &str) -> bool {
+    HOME_VARS.contains(&name) || isolation_vars(provider).any(|var| var == name)
+}
+
+/// A policy moves the own sign-in only: on a named account such a variable
+/// would run, and sign out, another login.
+fn held_back(scope: &str, name: &str) -> bool {
+    let provider = scope_provider(scope);
+    scope != provider && moves_login(provider, name)
 }
 
 fn pin_of<'a>(pins: &'a Pins, scope: &str) -> Option<&'a Pin> {
@@ -163,6 +187,9 @@ impl AppSettings {
             return;
         };
         for var in &pin.environment {
+            if held_back(scope, &var.name) {
+                continue;
+            }
             if pin.locked || !vars.iter().any(|(name, _)| *name == var.name) {
                 vars.retain(|(name, _)| *name != var.name);
                 vars.push((var.name.clone(), var.value.clone()));
@@ -175,7 +202,7 @@ impl AppSettings {
         let var = pin_of(&self.pins, scope)?
             .environment
             .iter()
-            .find(|var| var.name == name)?;
+            .find(|var| var.name == name && !held_back(scope, name))?;
         Some(&var.value)
     }
 

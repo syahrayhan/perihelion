@@ -17,7 +17,7 @@ const COMPACT_WINDOW_VAR: &str = "CLAUDE_CODE_AUTO_COMPACT_WINDOW";
 /// Claude Code compacts this far below its window.
 const COMPACT_RESERVE: u32 = 33_000;
 /// A CLI finds its login and configuration under these.
-const HOME_VARS: [&str; 4] = ["HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA"];
+pub(crate) const HOME_VARS: [&str; 4] = ["HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA"];
 
 /// The variables a Perihelion account of `provider` never takes from Settings: they
 /// would move it to another login or folder, or its traffic elsewhere.

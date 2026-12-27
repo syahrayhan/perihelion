@@ -1060,6 +1060,71 @@ mod tests {
     }
 
     #[test]
+    fn a_pinned_login_folder_holds_for_the_own_sign_in_only() {
+        for locked in [false, true] {
+            let data = tempfile::tempdir().unwrap();
+            let engine = Engine::in_memory(data.path()).unwrap();
+            let ran = data.path().join("signed-out-of");
+            let cli = data.path().join("claude");
+            let body = format!(
+                "#!/bin/sh\nprintf '%s %s' \"$CLAUDE_CONFIG_DIR\" \"$HOME\" > '{}'\n",
+                ran.display()
+            );
+            std::fs::write(&cli, body).unwrap();
+            std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o700)).unwrap();
+            let program = Some(cli.to_string_lossy().into_owned());
+            engine
+                .set_provider_override("claude-code", program, Vec::new())
+                .unwrap();
+            let work = engine.add_provider_account("claude-code", "Work").unwrap();
+            let dir = engine.provider_account_dir(&work).unwrap();
+            let policy = format!(
+                r#"{{"schemaVersion":1,"organization":"x","limits":{{"providers":{{"instances":{{
+                "claudeAgent":{{"locked":{locked},"environment":[
+                {{"name":"CLAUDE_CONFIG_DIR","value":"/pinned"}},
+                {{"name":"HOME","value":"/pinned-home"}},
+                {{"name":"SHARED","value":"1"}}]}}}}}}}}}}"#
+            );
+            let (_dir, path, owner) = file(&policy, 0o644);
+            engine.load_managed_policy(&path, owner).unwrap();
+
+            // A turn: the account keeps its own folder, the own sign-in is moved.
+            for account in [true, false] {
+                let choice = engine
+                    .workspace_agents()
+                    .into_iter()
+                    .find(|a| a.provider == "claude-code" && a.account.is_some() == account)
+                    .unwrap();
+                let mut launch = choice.launch.clone();
+                engine.apply_provider_env(&choice, &mut launch).unwrap();
+                let var = |name: &str| {
+                    let found = launch.env.iter().find(|(key, _)| key == name);
+                    found.map(|(_, value)| value.clone())
+                };
+                assert_eq!(var("SHARED").as_deref(), Some("1"));
+                if account {
+                    let own = dir.to_string_lossy().into_owned();
+                    assert_eq!(var("CLAUDE_CONFIG_DIR"), Some(own), "{locked}");
+                    assert_eq!(var("HOME"), None, "{locked}");
+                } else {
+                    assert_eq!(var("CLAUDE_CONFIG_DIR").as_deref(), Some("/pinned"));
+                    assert_eq!(var("HOME").as_deref(), Some("/pinned-home"));
+                }
+            }
+
+            // And the sign-out ends the account's login, not the pinned one.
+            assert!(
+                engine
+                    .disconnect_supported_profile("claude-code", &work.id, Some(&cli), &[])
+                    .unwrap()
+            );
+            let ran = std::fs::read_to_string(&ran).unwrap();
+            assert!(ran.starts_with(&*dir.to_string_lossy()), "{locked}: {ran}");
+            assert!(!ran.contains("/pinned"), "{locked}: {ran}");
+        }
+    }
+
+    #[test]
     fn drafts_are_kept_when_the_policy_says_so_against_the_users_own_choice() {
         let data = tempfile::tempdir().unwrap();
         let repo = tempfile::tempdir().unwrap();
