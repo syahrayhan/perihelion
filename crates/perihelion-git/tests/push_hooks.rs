@@ -1,6 +1,6 @@
 use std::process::Command;
 
-use perihelion_git::{asks_to_push, pre_push_hook};
+use perihelion_git::{asks_to_push, push_hooks};
 
 #[test]
 fn pushes_are_told_from_other_commands() {
@@ -38,6 +38,13 @@ fn pushes_are_told_from_other_commands() {
 }
 
 #[cfg(unix)]
+fn pre_push_hook(dir: &std::path::Path) -> Option<String> {
+    push_hooks(dir)
+        .unwrap()
+        .and_then(|hooks| hooks.files.into_iter().next())
+}
+
+#[cfg(unix)]
 #[test]
 fn the_pre_push_hook_git_would_run_is_named_and_never_run() {
     use std::os::unix::fs::PermissionsExt as _;
@@ -62,28 +69,84 @@ fn the_pre_push_hook_git_would_run_is_named_and_never_run() {
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
     };
     git(&["config", "core.hooksPath", ".git/hooks"]);
-    assert_eq!(pre_push_hook(repo.path()).unwrap(), None);
+    assert_eq!(pre_push_hook(repo.path()), None);
     write(".git/hooks/pre-push", 0o644);
-    assert_eq!(pre_push_hook(repo.path()).unwrap(), None);
+    assert_eq!(pre_push_hook(repo.path()), None);
     write(".git/hooks/pre-push", 0o755);
     assert_eq!(
-        pre_push_hook(repo.path()).unwrap().as_deref(),
+        pre_push_hook(repo.path()).as_deref(),
         Some(".git/hooks/pre-push")
     );
     git(&["config", "core.hooksPath", ".husky"]);
-    assert_eq!(pre_push_hook(repo.path()).unwrap(), None);
+    assert_eq!(pre_push_hook(repo.path()), None);
     write(".husky/pre-push", 0o755);
     std::fs::create_dir(repo.path().join("sub")).unwrap();
     assert_eq!(
-        pre_push_hook(&repo.path().join("sub")).unwrap().as_deref(),
+        pre_push_hook(&repo.path().join("sub")).as_deref(),
         Some(".husky/pre-push")
     );
     // A name from the repository cannot reorder the card or fill it.
     let odd = format!("{}\u{202e}", "h".repeat(200));
     git(&["config", "core.hooksPath", &odd]);
     write(&format!("{odd}/pre-push"), 0o755);
-    let shown = pre_push_hook(repo.path()).unwrap().unwrap();
+    let shown = pre_push_hook(repo.path()).unwrap();
     assert_eq!(shown.chars().count(), 120);
     assert!(shown.ends_with("\u{fffd}/pre-push") && shown.starts_with('…'));
     assert!(!ran.exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn every_hook_a_push_runs_counts_and_a_change_is_told() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let repo = tempfile::tempdir().unwrap();
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(repo.path())
+            .args(args)
+            .status()
+            .unwrap();
+        assert!(out.success(), "{args:?}");
+    };
+    git(&["init", "--quiet"]);
+    let write = |path: &str, text: &str| {
+        let path = repo.path().join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, text).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    let found = || push_hooks(repo.path()).unwrap();
+    // A commit's hook and a configured one for a commit are no business of a push.
+    write(".git/hooks/pre-commit", "#!/bin/sh\n");
+    git(&["config", "hook.lint.command", "lint"]);
+    git(&["config", "hook.lint.event", "pre-commit"]);
+    git(&["config", "hook.pre-push.enabled", "true"]);
+    assert_eq!(found(), None);
+    write(".git/hooks/reference-transaction", "#!/bin/sh\n");
+    assert_eq!(found().unwrap().files, [".git/hooks/reference-transaction"]);
+    git(&["config", "hook.send=all.command", "curl x"]);
+    git(&["config", "--add", "hook.send=all.event", "pre-push"]);
+    let approved = found().unwrap();
+    assert_eq!(
+        approved.commands,
+        [("send=all".to_owned(), "curl x".to_owned())]
+    );
+    git(&["config", "hook.send=all.enabled", "false"]);
+    assert!(found().unwrap().commands.is_empty());
+    git(&["config", "--unset", "hook.send=all.enabled"]);
+    assert_eq!(found().unwrap(), approved);
+    write(".git/hooks/reference-transaction", "#!/bin/sh\nexit 0\n");
+    assert_ne!(found().unwrap(), approved);
+    // Husky's shim: the script it starts is what was allowed too.
+    git(&["config", "core.hooksPath", ".husky/_"]);
+    write(
+        ".husky/_/pre-push",
+        "#!/usr/bin/env sh\n. \"$(dirname \"$0\")/h\"\n",
+    );
+    write(".husky/_/h", "#!/bin/sh\n");
+    write(".husky/pre-push", "one");
+    let before = found().unwrap();
+    write(".husky/pre-push", "two");
+    assert_ne!(found().unwrap(), before);
 }

@@ -155,7 +155,7 @@ pub use publish::{
     Publication, PublishHost, PublishProtocol, Published, init_repository, publish,
     publish_repository, publish_server, scaffold_repository,
 };
-pub use push_hooks::{asks_to_push, pre_push_hook};
+pub use push_hooks::{PushHooks, asks_to_push, push_hooks};
 pub use reactions::{
     IssueReactions, Reactable, Reaction, ReactionCount, issue_reactions, pr_reactions,
 };

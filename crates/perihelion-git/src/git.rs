@@ -178,6 +178,8 @@ impl<'a> Git<'a> {
             "GIT_INDEX_FILE",
             "GIT_COMMON_DIR",
             "GIT_PREFIX",
+            // `git config` would read only the file it names, unlike every other command.
+            "GIT_CONFIG",
         ] {
             cmd.env_remove(var);
         }
