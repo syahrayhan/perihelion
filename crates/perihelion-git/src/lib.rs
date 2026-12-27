@@ -44,6 +44,7 @@ mod pr_actions;
 mod pr_activity;
 mod pr_artifacts;
 mod pr_checkout;
+mod pr_created;
 mod pr_detail;
 mod pr_diff;
 mod pr_list;
@@ -135,6 +136,7 @@ pub use pr_actions::{PrAction, run_pr_change, run_pr_change_with};
 pub use pr_activity::{PrActivity, PrNote, PrReview, PrThread, pr_activity};
 pub use pr_artifacts::{ArtifactContent, PrArtifact, PrArtifacts, pr_artifacts};
 pub use pr_checkout::export_pr_head;
+pub use pr_created::created_pull_requests;
 pub use pr_detail::{
     CheckStatus, ChecksState, DetailCheck, MergeMethod, Mergeability, PrCommit, PrDetail, PrLabel,
     PrState, PrimaryControl, RepoId, ReviewDecision, ReviewOutcome, Reviewer, check_summary,

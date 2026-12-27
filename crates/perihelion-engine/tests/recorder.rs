@@ -569,3 +569,33 @@ fn a_message_that_never_reached_the_agent_says_so() {
     s.recorder.finish_if_needed();
     assert_eq!(delivery(&s), None);
 }
+
+#[test]
+fn a_pull_request_a_command_opened_is_linked_under_its_repository() {
+    let mut s = setup();
+    s.recorder.apply(&tool_call(
+        "c",
+        "cd ../api && gh pr create --fill",
+        ToolKind::Execute,
+        &[],
+    ));
+    s.recorder.apply(&update(
+        "c",
+        Some(ToolStatus::Completed),
+        Some("https://github.com/o/api/pull/5"),
+        None,
+    ));
+    let linked = s.fx.engine.linked_items(&s.thread.id).unwrap();
+    assert_eq!(linked[0].url, "https://github.com/o/api/pull/5");
+    // Removed, it is not linked again by the same output.
+    s.fx.engine
+        .unlink_item(&s.thread.id, &linked[0].url)
+        .unwrap();
+    s.recorder.apply(&update(
+        "c",
+        Some(ToolStatus::Completed),
+        Some("https://github.com/o/api/pull/5"),
+        None,
+    ));
+    assert!(s.fx.engine.linked_items(&s.thread.id).unwrap().is_empty());
+}
