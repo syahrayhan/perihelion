@@ -80,6 +80,8 @@ pub(crate) fn authored_paths(
 /// The commits `HEAD`'s reflog shows as made here since the turn started, in the range or not:
 /// one the host squashed is gone from it, and a commit can carry a date older than itself. The
 /// reflog is in the order things happened, whatever its dates say.
+// shortcut: only the dates place the start in it, so an old `GIT_COMMITTER_DATE` exported for a
+// whole turn can end the walk early. Record the reflog's length in the checkpoint if it matters.
 fn made_here_since(root: &Path, since: &str, start_head: &str) -> Result<Vec<String>> {
     let args = [
         "log",
@@ -90,6 +92,8 @@ fn made_here_since(root: &Path, since: &str, start_head: &str) -> Result<Vec<Str
     ];
     let since: u64 = since.parse().unwrap_or(u64::MAX);
     let (mut made, mut dated) = (Vec::new(), Vec::new());
+    // How many of `made` are newer than the oldest entry found that the turn may have started at.
+    let mut started = None;
     for line in lines(git(root, &args))? {
         let mut parts = line.splitn(3, ' ');
         let (Some(commit), Some(entry)) = (parts.next(), parts.next()) else {
@@ -100,9 +104,13 @@ fn made_here_since(root: &Path, since: &str, start_head: &str) -> Result<Vec<Str
             .and_then(|entry| entry.strip_suffix('}'))
             .and_then(|date| date.parse().ok());
         let date = date.unwrap_or_default();
-        // Where the turn started: what follows in the log is older.
+        // Dates have one-second resolution: a switch back in the checkpoint's own second looks
+        // the same as the start, so the walk goes on until the log is older than the turn.
         if commit == start_head && date <= since {
-            return Ok(made);
+            started = Some(made.len());
+        }
+        if date < since && started.is_some() {
+            break;
         }
         if !only_moves(parts.next().unwrap_or_default()) {
             made.push(commit.to_owned());
@@ -111,8 +119,14 @@ fn made_here_since(root: &Path, since: &str, start_head: &str) -> Result<Vec<Str
             }
         }
     }
-    // The start is not in the log, so only the dates can tell.
-    Ok(dated)
+    Ok(match started {
+        Some(len) => {
+            made.truncate(len);
+            made
+        }
+        // The start is not in the log, so only the dates can tell.
+        None => dated,
+    })
 }
 
 /// The `candidates` that a fetch delivered since the turn started and no reflog shows this

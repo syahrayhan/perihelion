@@ -198,3 +198,37 @@ fn a_commit_dated_before_the_turn_stays_its_work() {
     });
     assert_eq!(files, ["mine.txt"]);
 }
+
+#[test]
+fn a_switch_in_the_checkpoints_second_is_not_taken_for_the_turns_start() {
+    let Some(repos) = with_remote() else { return };
+    let t = &repos.work;
+    let start = create_checkpoint(&t.root, "run-1").unwrap();
+    // Every reflog entry of the turn is dated in the checkpoint's own second.
+    let second = format!(
+        "@{} +0000",
+        t.git(&["log", "-1", "--format=%ct", &start.id])
+    );
+    let at = |args: &[&str]| {
+        let done = std::process::Command::new("git")
+            .args(args)
+            .env("GIT_COMMITTER_DATE", &second)
+            .current_dir(&t.root)
+            .status()
+            .unwrap();
+        assert!(done.success(), "git {args:?}");
+    };
+    at(&["switch", "-q", "-c", "feature"]);
+    t.write("mine.txt", "mine\n");
+    at(&["add", "-A"]);
+    at(&["commit", "-qm", "mine"]);
+    at(&["push", "-q", "origin", "feature"]);
+    let other = &repos.other;
+    other.git(&["fetch", "-q", "origin"]);
+    other.git(&["merge", "-q", "--squash", "origin/feature"]);
+    other.commit_all("mine, squashed");
+    other.git(&["push", "-q", "origin", "main"]);
+    at(&["switch", "-q", "main"]);
+    at(&["pull", "-q", "--ff-only"]);
+    assert_eq!(shown(t, DiffRange::Checkpoint(&start.id)), ["mine.txt"]);
+}
