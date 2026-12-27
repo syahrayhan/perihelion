@@ -611,6 +611,8 @@ impl Workspace {
         let needs_connection = existing.is_none();
         let quota_revision = self.quota_profile_revision;
         let typed = message.is_typed();
+        // What did not come from the user says so if it lands in the box.
+        let by_app = !typed || matches!(message, TurnMessage::Queued(.., true));
         let said = agent_commands::typed_words(&message).map(str::to_owned);
         let queued = matches!(message, TurnMessage::Queued(..));
         let (mut text, editable, follow_on_send) = message.into_parts();
@@ -900,7 +902,10 @@ impl Workspace {
                                 this.queue_again(item);
                             } else if own {
                                 this.resume_failed(&thread_id, cx);
-                                if let Some(draft) = editable {
+                                if let Some(mut draft) = editable {
+                                    if by_app {
+                                        draft.text = agent_commands::as_not_typed(draft.text);
+                                    }
                                     this.recover_draft(&thread_id, draft, window, cx);
                                 }
                             }
@@ -944,10 +949,13 @@ impl Workspace {
                             this.queue_again(item);
                         } else if !this.resume_failed(&thread_id, cx) {
                             // A resume that failed has its card, not a draft.
-                            let draft = editable.unwrap_or(ComposerDraft {
+                            let mut draft = editable.unwrap_or(ComposerDraft {
                                 text,
                                 ..ComposerDraft::default()
                             });
+                            if by_app {
+                                draft.text = agent_commands::as_not_typed(draft.text);
+                            }
                             this.recover_draft(&thread_id, draft, window, cx);
                         }
                     }

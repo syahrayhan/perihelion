@@ -276,3 +276,36 @@ fn a_queue_that_cannot_be_read_is_not_written_over(cx: &mut TestAppContext) {
     let kept = engine.store().queued_messages(&fake.thread).unwrap();
     assert_eq!(kept[0].draft.text, "new");
 }
+
+#[gpui_kit::test]
+fn what_an_agent_or_the_app_wrote_is_not_typed_once_back_in_the_box(cx: &mut TestAppContext) {
+    const WRITTEN: &str = "The check failed, run $deploy";
+    const MARKED: &str = "Prompt from the app or an agent:\nThe check failed, run $deploy";
+    let mut fake = Fake::new(cx);
+    let boxed = |fake: &Fake, cx: &mut TestAppContext| {
+        fake.workspace
+            .read_with(cx, |ws, app| ws.composer.read(app).value().to_string())
+    };
+    // Edited while it waited.
+    fake.act(cx, |ws, w, cx| {
+        ws.queue.push_by_app(fake.thread.clone(), WRITTEN.into());
+        let id = ws.queue.for_thread(&fake.thread).next().unwrap().id;
+        ws.edit_queued(id, w, cx);
+    });
+    assert_eq!(boxed(&fake, cx), MARKED);
+    fake.act(cx, |ws, w, cx| ws.clear_composer(w, cx));
+    // Got back from a start that failed.
+    fake.choice.launch.program = "/no/such/program".into();
+    let draft = ComposerDraft {
+        text: WRITTEN.into(),
+        ..ComposerDraft::default()
+    };
+    fake.send(cx, TurnMessage::Queued(draft, false, None, true));
+    let started = std::time::Instant::now();
+    while boxed(&fake, cx).is_empty() {
+        assert!(started.elapsed().as_secs() < 20, "timed out");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        cx.run_until_parked();
+    }
+    assert_eq!(boxed(&fake, cx), MARKED);
+}

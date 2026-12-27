@@ -72,6 +72,19 @@ pub(super) fn claude_skill(skills: &[perihelion_engine::Skill], text: &str) -> O
 /// The line above a prompt that a link put in the box.
 pub(super) const LINK_PROMPT: &str = "Prompt from a link:";
 
+/// The line above a prompt that the app or an agent wrote, once it is back in the box.
+const APP_PROMPT: &str = "Prompt from the app or an agent:";
+
+/// `text`, which the user did not write, as the box holds it: sent from there it would count as
+/// typed, and run.
+pub(super) fn as_not_typed(text: String) -> String {
+    let runs = super::util::starts_like_command(&text) || text.contains('$');
+    if !runs || text.starts_with(APP_PROMPT) || text.starts_with(LINK_PROMPT) {
+        return text;
+    }
+    format!("{APP_PROMPT}\n{text}")
+}
+
 /// What of `message` the user typed into the box: not its chips, comments or files,
 /// and nothing of a message the app or an agent wrote.
 pub(super) fn typed_words(message: &TurnMessage) -> Option<&str> {
@@ -84,11 +97,13 @@ pub(super) fn typed_words(message: &TurnMessage) -> Option<&str> {
 
 /// Claude runs a skill only from the start of the prompt's last text block, so for a
 /// `$name` further on, this is the block that goes last: `/name` and what follows it.
-/// The last skill named wins, as in T3 Code. A name in code, in a quote or in a
-/// link's prompt calls nothing.
+/// The last skill named wins, as in T3 Code. A name in code, in a quote or in a prompt
+/// a link, the app or an agent wrote calls nothing.
 pub(super) fn claude_skill_call(skills: &[perihelion_engine::Skill], text: &str) -> Option<String> {
     const AFTER: &str = "*~.,;:!?…)]}\"'’”»";
-    let text = text.split(LINK_PROMPT).next().unwrap_or_default();
+    let text = [LINK_PROMPT, APP_PROMPT].iter().fold(text, |text, mark| {
+        text.split_once(mark).map_or(text, |(typed, _)| typed)
+    });
     let skip = perihelion_engine::code_and_quotes(text)?;
     text.match_indices('$').rev().find_map(|(at, _)| {
         let before = text[..at].trim_end_matches(['*', '~']);
@@ -479,6 +494,8 @@ mod tests {
         // What a link added after the user's own words stays out of the call.
         let both = typed("please $review\n\nPrompt from a link:\n$deploy", Vec::new());
         assert_eq!(called(&both).as_deref(), Some("/review"));
+        let written = typed(&as_not_typed("then $deploy".into()), Vec::new());
+        assert_eq!(called(&written), None);
         let queued = |by_app| {
             let draft = ComposerDraft {
                 text: "then $deploy".into(),
