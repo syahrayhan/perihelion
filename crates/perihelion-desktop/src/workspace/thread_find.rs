@@ -657,6 +657,14 @@ impl Workspace {
         let selected = at
             .zip(ranges.len().checked_sub(1))
             .map(|(at, last)| at.min(last));
+        // The source shows, and is marked, in the next frame.
+        if reveal
+            && let Some(i) = selected
+            && fence_preview::show_source(&rendered, &ranges[i], cx)
+        {
+            cx.defer(|cx| cx.refresh_windows());
+            return;
+        }
         let palette = theme::palette(cx);
         state.update(cx, |state, cx| {
             let marks = ranges.iter().enumerate().map(|(i, range)| {

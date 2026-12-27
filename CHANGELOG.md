@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - Each pull request and issue opened beside a chat has a tab of its own in the right panel, up to 12 per chat.
+- GitHub alerts and Claude's Insight blocks in a reply show as callouts.
+- A Markdown block in a reply can be shown rendered or as source.
+- A changed file's link menu has Open diff.
+- Pointing at a pull request or issue link in a reply shows a card with its title and state.
+- A sound file in a reply plays in place (macOS).
 - Double-click a chat's row to rename it; clicking elsewhere saves.
 - Pointing at a chat's row shows a card with its project, branch, worktree, agent, terminals and problems.
 - A chat's row can show its pull request and issue (Settings → Appearance).
@@ -382,6 +387,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - Issue links in a chat open beside the chat instead of on the Issues page.
+- Codex's marks for follow-ups and artifacts show as words.
 - Pointing at a pinned chat's pin turns it into Unpin.
 - Closing a browser tab returns to the tab that opened it, and opening it again keeps its address and profile.
 - In a new installation, replies appear by paragraph, chats do not go on by themselves after a usage limit, and projects are sorted by last use. Installations that already have settings keep theirs.
