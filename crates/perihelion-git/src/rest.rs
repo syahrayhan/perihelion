@@ -161,6 +161,34 @@ impl Api {
         }
     }
 
+    /// The log at `path`, which a host may keep on another server: the sign-in is not taken
+    /// there. `None` when there is none.
+    pub(crate) fn log(&self, path: &str) -> Result<Option<String>> {
+        let url = self.url(path)?;
+        let asked = |reply: std::result::Result<Reply, http::NoReply>| {
+            reply.map_err(|none| Error::InvalidInput(none.message))
+        };
+        let mut reply = asked(http::request("GET", &url, self.secret.auth(), "*/*", None)?)?;
+        if matches!(reply.status, 301 | 302 | 303 | 307) && !reply.location.is_empty() {
+            let location = reply.location.clone();
+            reply = match self.url(&location) {
+                Ok(here) => asked(http::request(
+                    "GET",
+                    &here,
+                    self.secret.auth(),
+                    "*/*",
+                    None,
+                )?)?,
+                Err(_) => asked(http::request_signed(&location, &self.base)?)?,
+            };
+        }
+        match reply.status {
+            404 => Ok(None),
+            200..300 => Ok(Some(reply.body)),
+            _ => Err(self.refusal(&reply)),
+        }
+    }
+
     pub(crate) fn value(&self, reply: &Reply) -> Result<Value> {
         serde_json::from_str(&reply.body).map_err(|_| {
             Error::Parse(format!(

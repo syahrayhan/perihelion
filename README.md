@@ -205,6 +205,7 @@ Inspect prints counts, not message contents. Restore only creates a **new**, sep
 |---|---|
 | `PERIHELION_DATA_DIR` | Override the data directory. The default is `$HOME/Library/Application Support/Perihelion` on macOS and `$HOME/.local/share/perihelion` elsewhere. If `HOME` is unset, Perihelion uses the system temporary directory as the base. Secrets of a data directory in `/tmp` or `/var/folders` are kept in memory only. A folder with chats from when the app was called Tempa (`Tempa`, `tempa`) is used where it is. |
 | `PERIHELION_THEME` | Force `dark` or `light` color mode on startup |
+| `PERIHELION_BITBUCKET_ACCESS_TOKEN`, or `PERIHELION_BITBUCKET_EMAIL` with `PERIHELION_BITBUCKET_API_TOKEN` | Bitbucket Cloud credentials for the app itself. Agents never get them, so an agent's pull request tools need a token saved in Settings |
 
 ### Project scripts (`perihelion.json`)
 

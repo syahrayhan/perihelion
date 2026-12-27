@@ -135,6 +135,68 @@ fn publishing_commits_and_pushes_only_the_branch_it_was_asked_for() {
     assert_eq!(pushed(), 1);
 }
 
+#[cfg(unix)]
+#[test]
+fn a_stopped_publish_says_what_it_had_done() {
+    use std::os::unix::fs::PermissionsExt as _;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let fx = Fixture::new();
+    let thread = fx.thread("Stop", Isolation::Worktree);
+    let dir = std::path::PathBuf::from(thread.worktree_path.clone().unwrap());
+    let branch = thread.branch.clone().unwrap();
+    let remote = fx._tmp.path().join("remote.git");
+    git(
+        fx._tmp.path(),
+        &["init", "--bare", remote.to_str().unwrap()],
+    );
+    git(&dir, &["remote", "add", "origin", remote.to_str().unwrap()]);
+    std::fs::write(dir.join("new.txt"), "work").unwrap();
+    let publish = |cancel: &Arc<AtomicBool>| {
+        perihelion_git::cancellable(cancel.clone(), || {
+            fx.engine.publish(&thread.id, &branch, Some("Work"), None)
+        })
+        .unwrap_err()
+        .to_string()
+    };
+
+    let cancel = Arc::new(AtomicBool::new(true));
+    assert_eq!(
+        publish(&cancel),
+        "Cancelled. Nothing was committed or pushed."
+    );
+    assert_eq!(fx.engine.changes(&thread.id).unwrap().len(), 1);
+
+    // Stopped while the push waits in a hook: the commit is already made.
+    let marker = fx._tmp.path().join("pushing");
+    let hook = fx.project_dir.join(".git/hooks/pre-push");
+    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    std::fs::write(
+        &hook,
+        format!("#!/bin/sh\ntouch '{}'\nsleep 30\n", marker.display()),
+    )
+    .unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let cancel = Arc::new(AtomicBool::new(false));
+    let stop = cancel.clone();
+    let waiting = std::thread::spawn(move || {
+        for _ in 0..600 {
+            if marker.exists() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        stop.store(true, Ordering::Relaxed);
+    });
+    assert_eq!(
+        publish(&cancel),
+        "Cancelled. Commits are kept. Check whether the push reached the remote."
+    );
+    waiting.join().unwrap();
+    assert!(fx.engine.changes(&thread.id).unwrap().is_empty());
+}
+
 #[test]
 fn commits_on_a_protected_branch_are_refused() {
     let fx = Fixture::new();

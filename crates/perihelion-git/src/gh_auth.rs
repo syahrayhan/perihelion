@@ -134,6 +134,37 @@ pub fn env_token_variable(host: &str) -> Option<&'static str> {
         .find(|name| std::env::var(name).is_ok_and(|v| !v.trim().is_empty()))
 }
 
+/// The token Perihelion itself holds for `host`, and the variable it is in when it is not the
+/// one saved in Settings.
+///
+/// # Errors
+/// When the saved token cannot be read.
+pub(crate) fn own_token(host: &str) -> Result<Option<(String, Option<&'static str>)>> {
+    if !is_github_host(host) {
+        return Ok(None);
+    }
+    if let Some(accounts) = accounts().filter(|accounts| accounts.saved.contains(host)) {
+        return saved_token(&accounts, host).map(|token| Some((token, None)));
+    }
+    Ok(env_token_variable(host).and_then(|variable| {
+        let token = std::env::var(variable).ok()?.trim().to_owned();
+        Some((token, Some(variable)))
+    }))
+}
+
+fn saved_token(accounts: &GhAccounts, host: &str) -> Result<String> {
+    (accounts.read_token)(host)
+        .ok()
+        .flatten()
+        .filter(|t| !t.is_empty())
+        .ok_or_else(|| {
+            Error::InvalidInput(format!(
+                "The GitHub token saved for {host} can't be read. Save it again in Settings \
+                 → Source control & issues."
+            ))
+        })
+}
+
 /// The variable that hands `gh` a token for `host`.
 fn token_variable(host: &str) -> &'static str {
     if is_github_dot_com(host) {
@@ -333,17 +364,7 @@ pub(crate) fn gh_env(dir: &Path, args: &[String]) -> Result<Vec<(&'static str, S
     let target = target(dir, args);
     let host = target.host.as_str();
     if accounts.saved.contains(host) {
-        let token = (accounts.read_token)(host)
-            .ok()
-            .flatten()
-            .filter(|t| !t.is_empty())
-            .ok_or_else(|| {
-                Error::InvalidInput(format!(
-                    "The GitHub token saved for {host} can't be read. Save it again in Settings \
-                     → Source control & issues."
-                ))
-            })?;
-        return Ok(signed_in(host, token));
+        return Ok(signed_in(host, saved_token(&accounts, host)?));
     }
     let token = chosen_login(&accounts, host, target.repository.as_deref())?;
     Ok(token.map_or_else(Vec::new, |token| signed_in(host, token)))
@@ -525,9 +546,10 @@ pub fn check_github_token(host: &str, token: &str) -> Result<String> {
     }
     let mut cmd = auth_command(&["api", "--hostname", host, "user", "--jq", ".login"]);
     cmd.env(token_variable(host), token);
-    let out = run_auth(cmd)?.ok_or_else(|| {
-        Error::InvalidInput("The GitHub CLI (gh) isn't installed. Install it first.".to_owned())
-    })?;
+    let Some(out) = run_auth(cmd)? else {
+        return crate::gh_api::login_of(host, token)
+            .map_err(|why| Error::InvalidInput(format!("{host} did not accept the token: {why}")));
+    };
     let login = String::from_utf8_lossy(&out.stdout).trim().to_owned();
     if out.status.success() && !login.is_empty() {
         return Ok(login);
@@ -550,19 +572,60 @@ pub struct GhLogin {
     pub variable: Option<String>,
 }
 
-/// Every login of `gh auth status`; `Ok(None)` when `gh` is not installed.
+/// Every login of `gh auth status`. Without `gh`, the logins of the tokens Perihelion holds, and
+/// `Ok(None)` without any.
 ///
 /// # Errors
-/// When `gh` is older than 2.81.0, which cannot say its logins as JSON.
+/// When `gh` is older than 2.81.0, which cannot say its logins as JSON, and when no token's
+/// host says whose it is.
 pub fn gh_logins() -> Result<Option<Vec<GhLogin>>> {
     let Some(out) = run_auth(auth_command(&["auth", "status", "--json", "hosts"]))? else {
-        return Ok(None);
+        return token_logins();
     };
     parse_logins(&String::from_utf8_lossy(&out.stdout))
         .map(Some)
         .ok_or_else(|| {
             Error::InvalidInput("Update gh to 2.81.0 or newer to see its logins.".to_owned())
         })
+}
+
+/// The variable a saved token is listed with, so that it is never offered as a `gh` login.
+const SAVED: &str = "Settings";
+
+/// The logins of the tokens saved in Settings and in the token variables of this process.
+fn token_logins() -> Result<Option<Vec<GhLogin>>> {
+    if crate::forge::is_off(crate::PrHost::GitHub) {
+        return Ok(None);
+    }
+    let mut hosts = accounts().map_or_else(BTreeSet::new, |accounts| accounts.saved);
+    hosts.insert("github.com".to_owned());
+    hosts.insert(default_host());
+    let (mut logins, mut failed) = (Vec::new(), None);
+    for host in hosts {
+        let found = own_token(&host).and_then(|token| {
+            token
+                .map(|(token, variable)| {
+                    let login = crate::gh_api::login_of(&host, &token)?;
+                    Ok((login, variable.unwrap_or(SAVED)))
+                })
+                .transpose()
+        });
+        match found {
+            Ok(Some((login, variable))) => logins.push(GhLogin {
+                host,
+                login,
+                active: true,
+                ok: true,
+                variable: Some(variable.to_owned()),
+            }),
+            Ok(None) => {}
+            Err(error) => failed = Some(error),
+        }
+    }
+    match failed {
+        Some(error) if logins.is_empty() => Err(error),
+        _ => Ok((!logins.is_empty()).then_some(logins)),
+    }
 }
 
 fn parse_logins(json: &str) -> Option<Vec<GhLogin>> {
