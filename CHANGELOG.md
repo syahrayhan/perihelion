@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-27
+
 ### Added
 - A project can override branch naming, title instructions, the models that write text, commit style, review guide instructions, settling, device access, continuing after an update and reply streaming.
 - Worktree cleanup can keep only worktrees with edited tracked files, also covers folders of chats without a project, and lists folders nothing knows.
