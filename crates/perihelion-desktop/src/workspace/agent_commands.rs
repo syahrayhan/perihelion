@@ -69,6 +69,35 @@ pub(super) fn claude_skill(skills: &[perihelion_engine::Skill], text: &str) -> O
         .then(|| format!("/{rest}"))
 }
 
+/// Claude runs a skill only from the start of the prompt's last text block, so for a
+/// `$name` further on, this is the block that goes last: `/name` and what follows it.
+/// The last skill named wins, as in T3 Code.
+pub(super) fn claude_skill_call(skills: &[perihelion_engine::Skill], text: &str) -> Option<String> {
+    const AFTER: &str = "*~.,;:!?…)]}\"'’”»";
+    text.match_indices('$').rev().find_map(|(at, _)| {
+        let before = text[..at].trim_end_matches(['*', '~']);
+        if !(before.is_empty() || before.ends_with(char::is_whitespace)) {
+            return None;
+        }
+        let rest = &text[at + 1..];
+        let ends = |after: &str| {
+            let after = after.trim_start_matches(|c| AFTER.contains(c));
+            after.is_empty() || after.starts_with(char::is_whitespace)
+        };
+        let name = (skills.iter().map(|skill| skill.name.as_str()))
+            .filter(|name| rest.strip_prefix(name).is_some_and(ends))
+            .max_by_key(|name| name.len())?;
+        let after = &rest[name.len()..];
+        // Claude ends a command's name at a space only.
+        let space = if after.starts_with(char::is_whitespace) {
+            ""
+        } else {
+            " "
+        };
+        Some(format!("/{name}{space}{after}").trim_end().to_owned())
+    })
+}
+
 /// Whether `text` starts with one of `commands` as a slash command.
 pub(super) fn is_command(commands: &[AgentCommand], text: &str) -> bool {
     text.strip_prefix('/')
@@ -240,15 +269,6 @@ impl Workspace {
         (commands, skills)
     }
 
-    /// Whether the picked agent runs a skill named in the middle of a message.
-    // shortcut: Claude runs `/name` only at the start of a prompt; offer its
-    // skills everywhere once a prompt can go out as several text blocks.
-    pub(super) fn takes_skills_anywhere(&self) -> bool {
-        self.agents
-            .get(self.agent_ix)
-            .is_some_and(|choice| choice.provider != "claude-code")
-    }
-
     pub(super) fn hide_skill(&mut self, name: &str, cx: &mut Context<Self>) {
         match self.engine.set_skill_hidden(name, true) {
             Ok(saved) => self.settings.hidden_skills = saved.hidden_skills,
@@ -311,6 +331,28 @@ mod tests {
             Some("/deploy to staging")
         );
         assert_eq!(claude_skill(&files, "$5 is the price"), None);
+    }
+
+    #[test]
+    fn a_skill_named_in_the_middle_is_repeated_at_the_end_for_claude() {
+        let skills = ["deploy", "review"].map(|name| perihelion_engine::Skill {
+            name: name.into(),
+            description: String::new(),
+            project: false,
+            file: Default::default(),
+        });
+        let call = |text| claude_skill_call(&skills, text);
+        assert_eq!(
+            call("Fix it, then $deploy to\nstaging").as_deref(),
+            Some("/deploy to\nstaging")
+        );
+        assert_eq!(
+            call("$review and **$deploy**!").as_deref(),
+            Some("/deploy **!")
+        );
+        assert_eq!(call("please $review, ok").as_deref(), Some("/review , ok"));
+        assert_eq!(call("it costs $5 and a$deploy"), None);
+        assert_eq!(call("run $deploy:prod or $deployment"), None);
     }
 
     #[test]

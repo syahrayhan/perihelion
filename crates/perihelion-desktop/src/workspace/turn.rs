@@ -618,6 +618,10 @@ impl Workspace {
                     } else {
                         (message, false)
                     };
+                    let claude = turn_choice.provider == "claude-code";
+                    let call = (claude && typed && !command && draft.contains('$'))
+                        .then(|| engine.skills(&turn_choice, &agent_dir))
+                        .and_then(|skills| agent_commands::claude_skill_call(&skills, &draft));
                     let planning = interaction_mode == InteractionMode::Plan;
                     let guarded =
                         command && planning && agent_commands::blocked_in_plan_mode(&draft);
@@ -685,7 +689,8 @@ impl Workspace {
                             context,
                         )?,
                     };
-                    let blocks = encode_images(&images);
+                    let mut blocks = encode_images(&images);
+                    blocks.extend(call.map(PromptBlock::Text));
                     // Before the servers' secrets are read for nothing.
                     engine.end_stopped_turn(&plan)?;
                     // A new session takes the MCP servers. Reading their
