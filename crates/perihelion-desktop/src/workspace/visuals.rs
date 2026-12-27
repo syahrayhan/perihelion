@@ -942,7 +942,7 @@ impl Workspace {
             v_flex()
                 .children(self.render_link_prompt(&live.run, cx))
                 .children(self.render_app_ask(&live.run, cx))
-                .children(stopped.filter(|_| std::env::var("NOSTOP").is_err()))
+                .children(stopped)
         });
         v_flex()
             .w_full()

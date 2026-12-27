@@ -175,9 +175,9 @@ impl Toasts {
         }
     }
 
-    /// Whether any toast is on screen.
-    pub(super) fn any_shown(&self, open: &[ThreadId]) -> bool {
-        !self.shown(open).is_empty()
+    /// Whether a toast is held, and so may be anywhere.
+    pub(super) fn held(&self) -> bool {
+        self.drag.is_some()
     }
 
     /// The toasts on screen beside `open`, oldest first.

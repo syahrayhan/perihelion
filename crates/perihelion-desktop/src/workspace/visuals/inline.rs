@@ -112,9 +112,9 @@ impl Inline {
 }
 
 impl Workspace {
-    /// Whether something of ours lies over the transcript, where a native page
-    /// would draw above it.
-    fn inline_covered(&self, window: &Window, cx: &App) -> bool {
+    /// Whether something of ours lies over the transcript, or over a page `at`
+    /// that place, where the native page would draw above it.
+    fn inline_covered(&self, at: Option<Bounds<Pixels>>, window: &Window, cx: &App) -> bool {
         let chat = self.open.as_ref().map(|open| &open.thread.id);
         // The rule of the browser panel.
         self.native_views_covered()
@@ -129,7 +129,14 @@ impl Workspace {
             // The details card over the messages; beside them it takes their room.
             || self.details_shown() && self.card_inset.get() == px(0.)
             || !self.sidebar_open && self.undo.pending()
-            || self.toasts.any_shown(&self.chats_on_screen())
+            || self.toasts.held()
+            // Only a page a toast lies on: the column is at the window's right.
+            || at.is_some_and(|at| {
+                let dock = self.columns.read(cx).sizes().get(2).copied();
+                let right = window.viewport_size().width - at.right();
+                let dock = dock.unwrap_or_default();
+                self.top_under_toasts(dock, right, at.size.width, window) > at.top()
+            })
             || chat.is_some_and(|chat| {
                 self.devices.floating.contains_key(chat)
                     || self.agent_browsers.floating(chat).is_some()
@@ -195,18 +202,28 @@ impl Workspace {
         for item in gone {
             self.retire_visual(&item, window, cx);
         }
-        let covered = self.inline_covered(window, cx);
-        if covered {
+        if self.inline_covered(None, window, cx) {
             self.visuals.inline.pointed = None;
         }
-        for live in &mut self.visuals.inline.pages {
-            let hidden = covered || live.over_actions;
+        let hidden: Vec<bool> = (self.visuals.inline.pages.iter())
+            .map(|live| live.over_actions || self.inline_covered(live.placed, window, cx))
+            .collect();
+        for (live, hidden) in self.visuals.inline.pages.iter_mut().zip(hidden) {
             if let Some(page) = &live.run.page {
                 // Only the page's own focus, which a click or Enter gave it.
-                live.kept |= page.view.read(cx).focus_handle(cx).is_focused(window);
+                let focused = page.view.read(cx).focus_handle(cx).is_focused(window);
+                live.kept |= focused;
                 page.view.update(cx, |view, _| {
-                    if view.visible() == hidden {
-                        if hidden { view.hide() } else { view.show() }
+                    if view.visible() != hidden {
+                        return;
+                    }
+                    if hidden {
+                        return view.hide();
+                    }
+                    view.show();
+                    // Hiding took the native keyboard from a page that still has ours.
+                    if focused && let Err(error) = view.focus() {
+                        log::warn!("giving a visual the keyboard back: {error}");
                     }
                 });
             }
@@ -318,7 +335,8 @@ impl Workspace {
     /// Whether the user's keys are in `item`'s page, in sight. Only then may
     /// the page move them.
     fn page_has_keys(&self, item: &ItemId, window: &Window, cx: &App) -> bool {
-        self.page_focused(item, window, cx) && !self.inline_covered(window, cx)
+        let at = self.visuals.inline.get(item).and_then(|live| live.placed);
+        self.page_focused(item, window, cx) && !self.inline_covered(at, window, cx)
     }
 
     /// Escape in a running page gives the keys back to the chat.
@@ -460,7 +478,8 @@ impl Workspace {
             async move |this, cx| {
                 cx.background_executor().timer(ARM).await;
                 let _ = this.update_in(cx, |this, window, cx| {
-                    let covered = this.inline_covered(window, cx);
+                    let placed = this.visuals.inline.get(&item).and_then(|live| live.placed);
+                    let covered = this.inline_covered(placed, window, cx);
                     let at = window.mouse_position();
                     let clip = this.visuals.inline.clip;
                     let hovered = this.under_pointer(&item, window);
@@ -532,7 +551,7 @@ impl Workspace {
             }
             return;
         }
-        if pointed || pressed || !over || self.inline_covered(window, cx) {
+        if pointed || pressed || !over || self.inline_covered(Some(visual), window, cx) {
             return;
         }
         let wait = cx.spawn_in(window, {
@@ -540,12 +559,12 @@ impl Workspace {
             async move |this, cx| {
                 cx.background_executor().timer(DWELL).await;
                 let _ = this.update_in(cx, |this, window, cx| {
-                    let Some((of, ..)) = this.visuals.inline.pointed.take() else {
+                    let Some((of, visual, _)) = this.visuals.inline.pointed.take() else {
                         return;
                     };
                     if of == item
                         && this.under_pointer(&item, window)
-                        && !this.inline_covered(window, cx)
+                        && !this.inline_covered(Some(visual), window, cx)
                         && this.hover_may_run()
                     {
                         this.run_visual(item, false, window, cx);
@@ -583,9 +602,11 @@ impl Workspace {
         for item in gone {
             self.retire_visual(&item, window, cx);
         }
-        let covered = self.inline_covered(window, cx);
-        let mut arm = None;
         let pointer = window.mouse_position();
+        // The one under the pointer is the one a click could go to.
+        let under = (rows.values()).find(|row| row.bounds.contains(&pointer));
+        let covered = self.inline_covered(under.map(|row| row.bounds), window, cx);
+        let mut arm = None;
         for live in &mut self.visuals.inline.pages {
             let Some(row) = rows.get(&live.run.item) else {
                 continue;
@@ -923,7 +944,7 @@ mod tests {
         // Still there, though hidden.
         assert_eq!(live(&mut cx, &owner), [items[0].clone()]);
         cx.update(|window, app| {
-            assert!(owner.read(app).inline_covered(window, app));
+            assert!(owner.read(app).inline_covered(None, window, app));
             window.close_dialog(app);
         });
         draw(&mut cx);
@@ -1058,7 +1079,7 @@ mod tests {
         move_to(&mut cx, at);
         wait(&mut cx, DWELL);
         assert!(live(&mut cx, &owner).is_empty());
-        cx.update(|window, app| assert!(owner.read(app).inline_covered(window, app)));
+        cx.update(|window, app| assert!(owner.read(app).inline_covered(None, window, app)));
 
         cx.update(|window, app| {
             owner.update(app, |view, cx| {
@@ -1066,9 +1087,9 @@ mod tests {
                 cx.notify();
             });
             window.render_frame(app);
-            assert!(!owner.read(app).inline_covered(window, app));
+            assert!(!owner.read(app).inline_covered(None, window, app));
             owner.update(app, |view, cx| view.quit_asked(Some(false), window, cx));
-            assert!(owner.read(app).inline_covered(window, app));
+            assert!(owner.read(app).inline_covered(None, window, app));
         });
     }
 
@@ -1120,6 +1141,25 @@ mod tests {
         cx.update(|window, app| {
             let handle = owner.read(app).visuals.inline.handle(&items[0], app);
             assert!(handle.is_focused(window));
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_toast_hides_only_a_page_it_lies_on(cx: &mut TestAppContext) {
+        let (owner, mut cx, _items, _dirs) = chat(cx, 1);
+        cx.update(|_, app| {
+            owner.update(app, |view, cx| {
+                view.notice = Some("Couldn't link it: no".into());
+                cx.notify();
+            })
+        });
+        draw(&mut cx);
+        cx.update(|window, app| {
+            let wide = window.viewport_size().width;
+            let page = |x| Bounds::new(point(x, px(90.)), sized(px(150.), px(100.)));
+            let view = owner.read(app);
+            assert!(view.inline_covered(Some(page(wide - px(200.))), window, app));
+            assert!(!view.inline_covered(Some(page(px(0.))), window, app));
         });
     }
 }
