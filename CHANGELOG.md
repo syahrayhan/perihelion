@@ -14,6 +14,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Saved MCP servers can be edited, and a project's own servers can start with every session.
 - Password-protected ZIP, Office and OpenDocument files open after a password, and a ZIP's text and images can be viewed.
 - `Ctrl+V` pastes in the terminal on Windows.
+- GitHub works without the `gh` program, with a saved token or one from the environment.
+- Agents can read the logs of failed Bitbucket pipeline steps and GitLab jobs.
+- Auto-merge can be turned on and off on Bitbucket Data Center.
+- GitCafe pull request stacks can be read, merged and restacked.
+- Bitbucket Cloud tokens can come from `PERIHELION_BITBUCKET_*` in the environment; agents never see them.
+- The API token field of Bitbucket links to the page that creates one, with the scopes listed.
+- Agents can merge a whole stack of pull requests with `pull_request_merge`.
+- A push or publish started from the details card can be cancelled.
+- On macOS, visuals and MCP apps run inside the chat when you point at, click or tab to them.
 - Threads, pull requests, terminal lines and quotes sit in your message where you put them, as chips.
 - Add project can clone `owner/repo` from a source host you are signed in to.
 - A project without a chosen icon takes one found in its repository.
@@ -425,6 +434,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - Deleting a chat deletes the scheduled tasks bound to it, and the question before says how many.
+- Clicking a visual on macOS runs it in place. Full screen stays on its button, and the buttons sit beside the visual.
 - Markdown markers and link addresses in the message box are dimmed while the cursor is elsewhere.
 - Long messages keep their styling up to 120,000 bytes.
 - Below Full access, an agent's pull request push asks before it runs repository hooks.

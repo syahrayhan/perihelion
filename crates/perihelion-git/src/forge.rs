@@ -2,7 +2,7 @@
 //! stay with `gh` and `glab` in their own code; every public call asks [`forge`] first.
 
 use std::path::Path;
-use std::sync::{Arc, PoisonError, RwLock};
+use std::sync::{Arc, OnceLock, PoisonError, RwLock};
 
 use crate::issues::{IssueAction, IssueChoices, IssueDetail, IssueFilter, IssueInfo, IssueState};
 use crate::pr::run_cli;
@@ -122,6 +122,33 @@ impl BitbucketAccounts {
             None => Ok(String::new()),
         }
     }
+}
+
+/// Cloud's access token, the Atlassian email and its API token from the environment.
+static BITBUCKET_ENV: OnceLock<[String; 3]> = OnceLock::new();
+
+/// Keeps `PERIHELION_BITBUCKET_*` for the host calls and takes them out of the environment,
+/// so that no agent or script the app starts inherits them.
+///
+/// # Safety
+/// No other thread may be running: call it first in `main`.
+pub unsafe fn take_bitbucket_env() {
+    let taken = ["ACCESS_TOKEN", "EMAIL", "API_TOKEN"].map(|name| {
+        let name = format!("PERIHELION_BITBUCKET_{name}");
+        let value = std::env::var(&name).unwrap_or_default();
+        // SAFETY: the caller's promise.
+        unsafe { std::env::remove_var(name) };
+        // One that can't go in a header counts as unset, as in T3 Code.
+        match value.bytes().all(|byte| byte.is_ascii_graphic()) {
+            true => value,
+            false => String::new(),
+        }
+    });
+    let _ = BITBUCKET_ENV.set(taken);
+}
+
+pub(crate) fn bitbucket_env() -> [String; 3] {
+    BITBUCKET_ENV.get().cloned().unwrap_or_default()
 }
 
 static HOSTS: RwLock<Option<SourceHosts>> = RwLock::new(None);
@@ -245,7 +272,7 @@ fn bitbucket_sign_in() -> HostSignIn {
         Ok(name) => accounts.push(format!("{name} on {on}")),
         Err(error) => failed = Some(error.to_string()),
     };
-    if has(BitbucketToken::Access) || (!saved.email.is_empty() && has(BitbucketToken::Api)) {
+    if crate::bitbucket::cloud_secret(&saved, bitbucket_env()).is_ok_and(|found| found.is_some()) {
         add(crate::bitbucket::cloud_viewer(), "bitbucket.org");
     }
     if !saved.server.is_empty() && has(BitbucketToken::Server) {

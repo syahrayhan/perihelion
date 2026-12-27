@@ -339,7 +339,9 @@ fn github_server() -> Result<String> {
     }
     let logins = crate::gh_logins()?.ok_or_else(|| {
         Error::InvalidInput(
-            "The GitHub CLI (gh) isn't installed. Install it and run gh auth login.".into(),
+            "The GitHub CLI (gh) isn't installed and no GitHub token is set. Install it and run \
+             gh auth login, or add a token in Settings."
+                .into(),
         )
     })?;
     let mut hosts: Vec<String> = logins.into_iter().map(|login| login.host).collect();
@@ -604,7 +606,9 @@ fn create_on_github(
     };
     let Some(out) = out else {
         return Err(Error::InvalidInput(
-            "The GitHub CLI (gh) isn't installed. Install it and run gh auth login.".into(),
+            "The GitHub CLI (gh) isn't installed and no GitHub token is set. Install it and run \
+             gh auth login, or add a token in Settings."
+                .into(),
         ));
     };
     if out.code != Some(0) {
