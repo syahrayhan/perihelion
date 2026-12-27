@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Agents can watch, link and unlink pull requests and issues, and rerun failed checks.
+- Pull requests opened by an agent's commands, by Create PR in the review panel or by Ship it are linked to the chat, also in its other repositories.
+- A watch also wakes the chat when a pull request leaves the merge queue or all its required checks passed.
+- The address of a pull request or issue on another host can be linked, without its state.
+- The Viewed marks of a pull request's files are kept in step with GitHub.
+- Azure DevOps work items can be listed, read, filed and changed as issues.
 - Cite text selected on a page open full screen, or ask about it in the side chat.
 - Copy a reply's table as a PNG (macOS).
 - Command line: `thread start --local` and `project add --track`.
@@ -390,6 +396,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `/side`, "Ask in side chat" for text selected in a reply, "Add to chat" on a side chat answer, and "Fork from this response".
 
 ### Changed
+- While checks run, hosts without live updates are read every 30 seconds instead of every 2 minutes.
 - Move to project is a list you can search.
 - `thread start` on the command line follows the project's default for new chats, so it can make a worktree.
 - The computer stays awake while a background agent works.
