@@ -411,14 +411,15 @@ impl PrView {
             Act::Merge => (
                 format!("Merge {}?", count(layers.len())),
                 format!(
-                    "Merge #{number} and its unmerged layers below into {base} using {}. GitHub \
+                    "Merge #{number} and its unmerged layers below into {base} using {}. {} \
                      checks their rules before merging or queueing them and rebases the \
                      remaining stack after merging.",
                     match method {
                         MergeMethod::Squash => "squash",
                         MergeMethod::Rebase => "rebase",
                         _ => "merge",
-                    }
+                    },
+                    detail.repository.host.name()
                 ),
                 "Merge stack",
             ),
@@ -503,6 +504,7 @@ impl PrView {
                         .map(|how| match how {
                             StackMerge::Merged => "Stack merged.",
                             StackMerge::Queued => "GitHub added the stack to its merge queue.",
+                            StackMerge::Started => "The host is merging the stack.",
                         }),
                         Act::Rebase => {
                             perihelion_git::rebase_stack(&dir, &repository, stack, &heads)

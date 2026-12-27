@@ -4,6 +4,7 @@ use std::sync::{Arc, Mutex};
 use super::*;
 use crate::fake_server::{Got, in_child, serve};
 use crate::forge::{HostTokens, SourceHosts};
+use crate::pr_stack::LayerState;
 
 /// The `cafe` program: it keeps what it was asked and hands out a token.
 const CAFE: &str = "echo \"$@\" >> \"$HOME/cafe.args\"; cat >> \"$HOME/cafe.stdin\"; \
@@ -38,6 +39,23 @@ fn answer(line: &str) -> (u16, String, String) {
             r#"{"id":"r_1","defaultBranch":"main","visibility":"private"}"#.to_owned()
         }
         ("GET", "/repos/ana/harbor/pulls/7") => PULL.to_owned(),
+        ("GET", "/repos/ana/harbor/pulls/8") => PULL.replace("abc", "def"),
+        ("GET", "/repos/ana/harbor/pulls/7/stack" | "/repos/ana/harbor/pulls/8/stack") => {
+            r#"{"stack":{"id":"s1","number":3,
+            "revision":9,"landingBase":"main","members":[
+            {"pullRequestNumber":8,"title":"Top","state":"open","sourceBranch":"top","position":3},
+            {"pullRequestNumber":5,"title":"Base","state":"merged","sourceBranch":"base",
+             "headOid":"000","position":1},
+            {"pullRequestNumber":7,"title":"Sync","state":"open","sourceBranch":"sync",
+             "position":2}]}}"#
+                .to_owned()
+        }
+        ("POST", "/repos/ana/harbor/pulls/stacks/3/land-through") => {
+            r#"{"id":"o1","state":"completed"}"#.to_owned()
+        }
+        ("POST", "/repos/ana/harbor/pulls/stacks/3/restack") => {
+            r#"{"id":"o2","state":"failed"}"#.to_owned()
+        }
         ("GET", "/repos/ana/harbor/pulls/7/status") => r#"{"merge":{"conflicts":"none",
             "strategies":["merge","squash","rebase"],
             "blockers":[{"blockedStrategies":["rebase"]}]}}"#
@@ -205,6 +223,59 @@ fn a_pull_request_is_read_and_merged_with_the_programs_token() {
     assert!(
         stdin.starts_with("protocol=https\nhost=git.cafe\n"),
         "{stdin}"
+    );
+}
+
+#[test]
+fn a_stack_is_read_landed_and_restacked_only_at_the_heads_shown() {
+    let name = "gitcafe::tests::a_stack_is_read_landed_and_restacked_only_at_the_heads_shown";
+    let Some(_) = in_child(name, &[("cafe", CAFE)]) else {
+        return;
+    };
+    let (at, got) = serve(answer);
+    hosts(&at, false);
+    let dir = Path::new("/");
+    let repo = repo();
+
+    let stack = crate::pr_stack(dir, &repo, 7).unwrap().unwrap();
+    assert_eq!((stack.number, stack.base.as_str()), (3, "main"));
+    let layers: Vec<_> = stack
+        .layers
+        .iter()
+        .map(|l| (l.number, l.head.as_str(), l.state))
+        .collect();
+    assert_eq!(
+        layers,
+        [
+            (5, "000", LayerState::Merged),
+            (7, "abc", LayerState::Open),
+            (8, "def", LayerState::Open)
+        ]
+    );
+
+    let merge = |number, shown: &[(u64, String)]| {
+        crate::merge_stack(dir, &repo, number, 3, MergeMethod::Squash, shown)
+    };
+    let shown = [(7, "abc".to_owned()), (8, "def".to_owned())];
+    assert!(merge(7, &[(7, "old".to_owned())]).is_err());
+    assert!(crate::rebase_stack(dir, &repo, 3, &shown[..1]).is_err());
+    assert_eq!(writes(&got), Vec::<String>::new());
+
+    assert_eq!(merge(7, &shown[..1]).unwrap(), crate::StackMerge::Merged);
+    let landed = writes(&got).pop().unwrap();
+    for part in [
+        "land-through",
+        "\"expectedRevision\":9",
+        "\"throughPullRequestNumber\":7",
+        "\"strategy\":\"squash\"",
+        "\"requestId\":\"",
+    ] {
+        assert!(landed.contains(part), "{part}: {landed}");
+    }
+    let error = crate::rebase_stack(dir, &repo, 3, &shown).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "invalid input: GitCafe's stack operation failed."
     );
 }
 
