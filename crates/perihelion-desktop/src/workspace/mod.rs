@@ -733,6 +733,7 @@ pub struct Workspace {
     stash: stash::StashState,
     dictation: dictation::Dictation,
     read_aloud: read_aloud::ReadAloud,
+    sound: inline_audio::Player,
     paste: composer_paste::PasteState,
     next_prompt: next_prompt::NextPrompt,
     rich_text: composer_rich::RichText,
@@ -889,6 +890,7 @@ mod devices;
 mod snapshot_card;
 pub use devices::stop_devices_on_quit;
 mod agent_theme;
+mod callout;
 mod cite;
 mod default_branch;
 mod dictation;
@@ -897,6 +899,7 @@ mod drafts;
 mod drag;
 mod edit_from_here;
 mod effort_bars;
+mod fence_preview;
 mod file_dialog;
 mod file_links;
 pub(crate) use file_links::tidy;
@@ -921,12 +924,14 @@ mod outside_calls;
 mod popout;
 pub(crate) use incoming::incoming_window;
 pub use incoming::{Incoming, opening_failed, opening_window, receive, take_incoming};
+mod inline_audio;
 mod inline_media;
 pub(crate) use identity::project_tile;
 pub(crate) use inline_media::assistant_markdown;
 mod interrupted;
 mod keep_awake;
 mod last_run;
+mod link_card;
 mod linked;
 mod linked_panel;
 mod list_pages;
@@ -987,6 +992,7 @@ mod read_state;
 mod references;
 mod render;
 mod reply;
+mod reply_text;
 mod repos;
 mod resume;
 mod review;
@@ -1539,6 +1545,7 @@ impl Workspace {
             stash,
             dictation: Default::default(),
             read_aloud: Default::default(),
+            sound: Default::default(),
             paste: Default::default(),
             next_prompt: Default::default(),
             rich_text: Default::default(),
