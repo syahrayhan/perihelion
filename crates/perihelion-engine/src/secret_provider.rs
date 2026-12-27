@@ -60,7 +60,16 @@ impl OnePassword {
 }
 
 impl AppSettings {
-    /// The 1Password accounts, the one a reference without a name reads from first.
+    /// The account a reference without a name reads from: the first, until that
+    /// one is removed or replaced, and then no other in its place.
+    pub fn unnamed_secret_provider(&self) -> Option<&SecretProvider> {
+        match &self.unnamed_secret_account {
+            Some(account) => self.secret_providers().find(|p| p.account == *account),
+            None => self.secret_provider.as_ref(),
+        }
+    }
+
+    /// The 1Password accounts, the one added first first.
     pub fn secret_providers(&self) -> impl Iterator<Item = &SecretProvider> {
         self.secret_provider
             .iter()
@@ -151,7 +160,17 @@ impl Engine {
     ) -> Result<AppSettings> {
         let saved = self.update_settings(|s| {
             let mut providers: Vec<SecretProvider> = s.secret_providers().cloned().collect();
+            let before = (providers.first().cloned(), providers.len());
             change(&mut providers);
+            // References without a name stay with their account. The only one,
+            // saved anew under its name, is the same account put right.
+            if let (Some(first), count) = before
+                && s.unnamed_secret_account.is_none()
+                && !providers.iter().any(|p| p.account == first.account)
+                && (count > 1 || providers.is_empty())
+            {
+                s.unnamed_secret_account = Some(first.account);
+            }
             let mut providers = providers.into_iter();
             s.secret_provider = providers.next();
             s.extra_secret_providers = providers.collect();
@@ -219,15 +238,18 @@ impl Engine {
     fn provider_for_reference(&self, reference: &str) -> Result<SecretProvider> {
         let named = split_secret_reference(reference).and_then(|(name, _)| name);
         let settings = self.settings()?;
-        let found = settings
-            .secret_providers()
-            .find(|provider| named.is_none_or(|name| provider.name == name))
-            .cloned();
-        found.ok_or_else(|| {
+        let found = match named {
+            Some(name) => settings.secret_providers().find(|p| p.name == name),
+            None => settings.unnamed_secret_provider(),
+        };
+        found.cloned().ok_or_else(|| {
             Error::Invalid(match named {
                 Some(name) => format!(
                     "There is no 1Password account called {name}. Add it in Settings → Secrets."
                 ),
+                None if settings.secret_providers().next().is_some() => "The 1Password \
+                    account this reference was read from is gone. Pick an account beside the field."
+                    .into(),
                 None => "This value is a 1Password reference. Add 1Password in Settings → Secrets."
                     .into(),
             })
@@ -395,6 +417,47 @@ mod tests {
         assert!(gone.unwrap_err().to_string().contains("called Home"));
         engine.remove_secret_provider("Work").unwrap();
         assert_eq!(engine.settings().unwrap().secret_providers().count(), 0);
+    }
+
+    #[test]
+    fn a_reference_without_a_name_never_moves_to_another_account() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(dir.path()).unwrap();
+        engine.set_onepassword_program(fake_op(dir.path()));
+        let add = |name: &str, account: &str| {
+            let (name, account) = (name.into(), account.into());
+            engine
+                .set_secret_provider(SecretProvider { name, account })
+                .unwrap();
+        };
+        let read = || engine.check_secret_reference("op://v/item/field");
+        let refused = || read().unwrap_err().to_string().contains("Pick an account");
+        // The only account, put right, keeps them.
+        add("Work", "wrok.example");
+        add("Work", "work.example");
+        add("Home", "home.example");
+        read().unwrap();
+        engine.remove_secret_provider("Work").unwrap();
+        assert!(refused());
+        // Another one under the old name is another account.
+        add("Work", "other.example");
+        assert!(refused());
+        // The account itself, back again, is theirs.
+        add("Old", "work.example");
+        read().unwrap();
+        let asked = std::fs::read_to_string(dir.path().join("asked")).unwrap();
+        assert!(
+            asked
+                .lines()
+                .all(|line| line.contains("--account work.example")),
+            "{asked}"
+        );
+        // Replacing it while others remain refuses them too.
+        engine
+            .update_settings(|s| s.unnamed_secret_account = None)
+            .unwrap();
+        add("Home", "new.example");
+        assert!(refused());
     }
 
     #[test]

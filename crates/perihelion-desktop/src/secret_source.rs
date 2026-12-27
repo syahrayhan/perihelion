@@ -12,17 +12,19 @@ use gpui_kit::{
 };
 use perihelion_engine::{AppSettings, SecretProvider, split_secret_reference};
 
-/// The accounts the pickers offer.
-#[derive(Default)]
-struct SecretSources(Vec<SecretProvider>);
+/// The accounts the pickers offer, and the name of the one a reference without
+/// a name reads from.
+#[derive(Default, PartialEq)]
+struct SecretSources(Vec<SecretProvider>, Option<String>);
 
 impl Global for SecretSources {}
 
 /// Has the pickers offer the accounts of `settings`. Call before drawing one.
 pub(crate) fn offer(settings: &AppSettings, cx: &mut App) {
-    let accounts: Vec<SecretProvider> = settings.secret_providers().cloned().collect();
-    if cx.try_global::<SecretSources>().map(|sources| &sources.0) != Some(&accounts) {
-        cx.set_global(SecretSources(accounts));
+    let unnamed = settings.unnamed_secret_provider().map(|p| p.name.clone());
+    let sources = SecretSources(settings.secret_providers().cloned().collect(), unnamed);
+    if cx.try_global::<SecretSources>() != Some(&sources) {
+        cx.set_global(sources);
     }
 }
 
@@ -45,13 +47,16 @@ pub(crate) fn with(
     masked: bool,
     cx: &App,
 ) -> AnyElement {
-    let accounts = match cx.try_global::<SecretSources>() {
-        Some(sources) if !sources.0.is_empty() => sources.0.clone(),
+    let (accounts, unnamed) = match cx.try_global::<SecretSources>() {
+        Some(sources) if !sources.0.is_empty() => (sources.0.clone(), sources.1.clone()),
         _ => return control.into_any_element(),
     };
     let value = input.read(cx).value();
-    let chosen = split_secret_reference(&value)
-        .map(|(name, _)| name.unwrap_or(&accounts[0].name).to_owned());
+    let chosen =
+        split_secret_reference(&value).map(|(name, _)| match name.map(str::to_owned).or(unnamed) {
+            Some(name) => name,
+            None => "Pick an account".to_owned(),
+        });
     let label = chosen.clone().unwrap_or_else(|| "Value".to_owned());
     let input = input.clone();
     let picker = Button::new(("secret-source", input.entity_id()))

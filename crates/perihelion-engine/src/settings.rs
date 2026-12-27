@@ -651,6 +651,7 @@ pub fn merge_settings(
             || key == "github_tokens"
             || key == "secret_provider"
             || key == "extra_secret_providers"
+            || key == "unnamed_secret_account"
             || key == "otlp"
             || key == "github_logins"
             || key == "bitbucket"
@@ -1058,6 +1059,10 @@ pub struct AppSettings {
     /// Further accounts, each named in the references that read from it.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub extra_secret_providers: Vec<crate::SecretProvider>,
+    /// The account that references without a name were reading from when it was
+    /// removed or replaced; unset, they read from the first one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unnamed_secret_account: Option<String>,
     /// The managed policy keeps provider launch settings out; never saved.
     #[serde(skip)]
     pub managed_launch: bool,
@@ -1276,6 +1281,7 @@ impl Default for AppSettings {
             github_tokens: Vec::new(),
             secret_provider: None,
             extra_secret_providers: Vec::new(),
+            unnamed_secret_account: None,
             managed_launch: false,
             pins: Default::default(),
             otlp: Default::default(),

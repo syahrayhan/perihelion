@@ -161,6 +161,8 @@ impl SettingsView {
                         s.secret_provider.clone_from(&saved.secret_provider);
                         s.extra_secret_providers
                             .clone_from(&saved.extra_secret_providers);
+                        s.unnamed_secret_account
+                            .clone_from(&saved.unnamed_secret_account);
                     },
                     cx,
                 );
