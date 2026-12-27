@@ -358,7 +358,7 @@ impl Workspace {
 
     /// The files attached to the unsent message of `thread`, on screen or not.
     fn files_of(&mut self, thread: &ThreadId) -> Option<&mut Vec<String>> {
-        if self.open.as_ref().is_some_and(|o| &o.thread.id == thread) {
+        if self.composer_holds(thread) {
             Some(&mut self.attached_files)
         } else {
             Some(&mut self.drafts.get_mut(thread)?.files)

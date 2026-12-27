@@ -847,6 +847,9 @@ impl PopoutView {
                 if !owner.read(cx).popouts.contains_key(&this.thread) {
                     window.remove_window();
                 }
+                let enter_sends = owner.read(cx).settings.send_shortcut == SendShortcut::Enter;
+                this.composer
+                    .update(cx, |state, cx| state.set_submit_on_enter(enter_sends, cx));
                 cx.notify();
             }),
             // It closes with the main window.

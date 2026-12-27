@@ -62,6 +62,7 @@ impl Workspace {
         self.drafts.entry(id).or_default().merge(held);
         if !empty {
             self.clear_composer(window, cx);
+            cx.notify();
         }
     }
 

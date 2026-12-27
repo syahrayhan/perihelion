@@ -241,6 +241,14 @@ impl Workspace {
     /// Save after idle typing instead of touching SQLite on each keystroke.
     /// Switching chats, closing, and clearing flush immediately.
     pub(super) fn schedule_composer_draft_save(&mut self, cx: &mut Context<Self>) {
+        // What was added to a chat in its own window shows there.
+        if self
+            .open
+            .as_ref()
+            .is_some_and(|open| self.popped(&open.thread.id))
+        {
+            self.in_main(cx, |this, window, cx| this.stow_composer(window, cx));
+        }
         if !self.settings.recover_composer_drafts || self.open.is_none() && self.popouts.is_empty()
         {
             return;

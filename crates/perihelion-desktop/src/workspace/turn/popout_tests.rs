@@ -232,6 +232,35 @@ fn text_added_in_the_main_window_reaches_the_popped_chat(cx: &mut TestAppContext
     fake.act(cx, |ws, _, cx| {
         assert_eq!(ws.composer.read(cx).value().as_ref(), "");
     });
+    fake.act(cx, |ws, w, cx| ws.mention_file("src/a.rs", w, cx));
+    assert!(draft(&fake, cx).contains("src/a.rs"));
+}
+
+#[gpui_kit::test]
+fn the_send_shortcut_changes_in_an_open_window(cx: &mut TestAppContext) {
+    let (fake, window, _) = popped(cx, AGENT);
+    fake.act(cx, |ws, _, cx| {
+        ws.settings.send_shortcut = SendShortcut::CmdEnter;
+        cx.notify();
+    });
+    write(cx, window, "one", "enter");
+    write(cx, window, "two", "");
+    assert!(fake.prompts().is_empty());
+    assert_eq!(draft(&fake, cx), "one\ntwo");
+}
+
+#[gpui_kit::test]
+fn escape_in_the_main_window_leaves_a_popped_chats_turn(cx: &mut TestAppContext) {
+    let (fake, window, _) = popped(cx, AGENT);
+    fake.how("hang");
+    write(cx, window, "first", "enter");
+    fake.wait(cx, |_| fake.prompts().len() == 1);
+    fake.act(cx, |ws, w, cx| {
+        ws.open_thread(&fake.thread, w, cx);
+        ws.focus_handle.focus(w, cx);
+    });
+    write(cx, fake.frame, "", "escape");
+    assert_eq!(cancels(&fake, cx), 0);
 }
 
 #[gpui_kit::test]
