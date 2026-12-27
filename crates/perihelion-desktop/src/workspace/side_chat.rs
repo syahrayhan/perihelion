@@ -542,7 +542,7 @@ impl Workspace {
                 .child("Ask about this chat. The side chat has its context.")
                 .into_any_element()
         } else {
-            self.pane_body(pane, own, running, false, cx)
+            self.pane_body(pane, own, running, None, cx)
         };
 
         let permission = (self.live.values())

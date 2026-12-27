@@ -5,6 +5,7 @@
 use std::ops::Range;
 
 use super::drag::DraggedThread;
+use super::popout_commands;
 use super::pull_mentions;
 use super::*;
 use gpui_kit::{
@@ -231,25 +232,34 @@ impl SuggestionMenu {
 
 impl Workspace {
     /// Whether the word is the first of the message.
-    fn starts_message(&self, trigger: &Trigger, cx: &App) -> bool {
-        self.composer.read(cx).value()[..trigger.range.start]
-            .trim()
-            .is_empty()
+    fn starts_message(&self, of: Option<&ThreadId>, trigger: &Trigger, cx: &App) -> bool {
+        self.input_of(of).is_some_and(|input| {
+            input.read(cx).value()[..trigger.range.start]
+                .trim()
+                .is_empty()
+        })
     }
 
     /// The word at the caret, unless its list was put away or turned off.
     pub(super) fn suggestion_trigger(&self, cx: &App) -> Option<Trigger> {
-        let composer = self.composer.read(cx);
-        let trigger = trigger_at(composer.value().as_ref(), composer.cursor())?;
-        let hidden = trigger.kind == TriggerKind::Slash && !self.settings.show_slash_menu;
-        (!hidden && self.suggestion_menu.dismissed != Some(trigger.range.start)).then_some(trigger)
+        self.trigger_of(None, cx)
     }
 
-    fn suggestions(&self, trigger: &Trigger, cx: &App) -> Vec<Suggestion> {
+    fn trigger_of(&self, of: Option<&ThreadId>, cx: &App) -> Option<Trigger> {
+        let composer = self.input_of(of)?;
+        let composer = composer.read(cx);
+        let trigger = trigger_at(composer.value().as_ref(), composer.cursor())?;
+        let hidden = trigger.kind == TriggerKind::Slash && !self.settings.show_slash_menu
+            // shortcut: pull requests are read for the main window's open chat only.
+            || trigger.kind == TriggerKind::Pull && of.is_some();
+        (!hidden && self.menu_of(of).dismissed != Some(trigger.range.start)).then_some(trigger)
+    }
+
+    fn suggestions(&self, of: Option<&ThreadId>, trigger: &Trigger, cx: &App) -> Vec<Suggestion> {
         let query = trigger.query.to_lowercase();
-        let at_start = self.starts_message(trigger, cx);
+        let at_start = self.starts_message(of, trigger, cx);
         if trigger.kind == TriggerKind::Path {
-            let files = self.path_matches(&query).into_iter().map(|path| {
+            let files = self.path_matches(of, &query).into_iter().map(|path| {
                 let (parent, name) = path
                     .trim_end_matches('/')
                     .rsplit_once('/')
@@ -260,17 +270,21 @@ impl Workspace {
                     pick: Pick::Path(path.clone()),
                 }
             });
-            return self.named_rows(&query).into_iter().chain(files).collect();
+            return self
+                .named_rows(of, &query)
+                .into_iter()
+                .chain(files)
+                .collect();
         }
         if trigger.kind == TriggerKind::Pull {
             return self.pull_rows(&trigger.query);
         }
-        let (agent, mut skills) = self.offered_by_agent();
+        let (agent, mut skills) = self.offered_by_agent(of);
         // Writing out a skill's text works for any agent, anywhere in the message,
         // and only for a skill that is a file here.
         if trigger.kind == TriggerKind::SkillText {
             skills.retain(|skill| skill.file.is_some());
-        } else if !at_start && !self.takes_skills_anywhere() {
+        } else if !at_start && !self.takes_skills_anywhere(of) {
             skills.clear();
         }
         let skills = skills.into_iter().map(|skill| Suggestion {
@@ -297,8 +311,10 @@ impl Workspace {
             })
             .collect();
         // A workflow with a built-in's name replaces it, as on Enter.
+        // A window offers what it can carry out.
         let commands = SlashCommand::ALL
             .into_iter()
+            .filter(|command| of.is_none() || popout_commands::popped_runs(*command))
             .filter(|command| !workflows.iter().any(|w| w.label == command.name()))
             .map(|command| Suggestion {
                 label: command.name().to_owned(),
@@ -341,9 +357,9 @@ impl Workspace {
     }
 
     /// The files and folders matching `query`, folders with a `/` at the end.
-    fn path_matches(&self, query: &str) -> Vec<String> {
-        match (&self.open, &self.mention_files) {
-            (Some(open), Some((dir, files))) if *dir == open.workdir => {
+    fn path_matches(&self, of: Option<&ThreadId>, query: &str) -> Vec<String> {
+        match (self.box_chat(of), self.mention_files_of(of).0) {
+            (Some((.., workdir)), Some((dir, files))) if *dir == workdir => {
                 mentions::rank_paths(files, query, PATH_ROWS)
             }
             _ => Vec::new(),
@@ -351,9 +367,14 @@ impl Workspace {
     }
 
     /// The row the user went to with the arrows or the pointer.
-    fn chosen_suggestion(&self, trigger: &Trigger, rows: &[Suggestion]) -> Option<usize> {
+    fn chosen_suggestion(
+        &self,
+        of: Option<&ThreadId>,
+        trigger: &Trigger,
+        rows: &[Suggestion],
+    ) -> Option<usize> {
         // By name: a skill's details can change while its folders are read.
-        let (at, id) = self.suggestion_menu.active.as_ref()?;
+        let (at, id) = self.menu_of(of).active.as_ref()?;
         (at == trigger).then(|| rows.iter().position(|row| row.id() == *id))?
     }
 
@@ -361,12 +382,18 @@ impl Workspace {
     /// `/status` before the agent listed its commands is a message for the
     /// agent, not the command whose description mentions a status. Later in a
     /// message `/model` only opens the picker, so there it has to be begun.
-    fn active_suggestion(&self, trigger: &Trigger, rows: &[Suggestion], cx: &App) -> Option<usize> {
-        self.chosen_suggestion(trigger, rows).or_else(|| {
+    fn active_suggestion(
+        &self,
+        of: Option<&ThreadId>,
+        trigger: &Trigger,
+        rows: &[Suggestion],
+        cx: &App,
+    ) -> Option<usize> {
+        self.chosen_suggestion(of, trigger, rows).or_else(|| {
             let first = rows.first()?;
             let fits = match (trigger.kind, &first.pick) {
                 (TriggerKind::Slash, Pick::Command(SlashCommand::Model | SlashCommand::Secret))
-                    if !self.starts_message(trigger, cx) =>
+                    if !self.starts_message(of, trigger, cx) =>
                 {
                     first.starts_with(&trigger.query)
                 }
@@ -379,31 +406,29 @@ impl Workspace {
 
     /// Reads the files or skills an open list needs and does not have yet: the
     /// text can also come from a draft, and the agent can change under it.
-    fn feed_suggestions(&self, cx: &mut Context<Self>) {
-        let Some(trigger) = self.suggestion_trigger(cx) else {
+    fn feed_suggestions(&self, of: Option<&ThreadId>, cx: &mut Context<Self>) {
+        let Some(trigger) = self.trigger_of(of, cx) else {
             return;
         };
-        let missing = match (&self.open, trigger.kind) {
+        let missing = match (self.box_chat(of), trigger.kind) {
             (None, _) => false,
-            (Some(open), TriggerKind::Path) => {
-                self.mention_loading.as_ref() != Some(&open.workdir)
-                    && self
-                        .mention_files
-                        .as_ref()
-                        .is_none_or(|(dir, _)| *dir != open.workdir)
+            (Some((.., workdir)), TriggerKind::Path) => {
+                let (files, loading) = self.mention_files_of(of);
+                loading.as_ref() != Some(&workdir)
+                    && files.as_ref().is_none_or(|(dir, _)| *dir != workdir)
             }
             (Some(_), TriggerKind::Pull) => !self.pulls_are_for_open(),
-            (Some(_), _) => !self.skills_are_current(),
+            (Some(_), _) => !self.skills_are_current(of),
         };
         if !missing {
             return;
         }
-        let view = cx.weak_entity();
+        let (view, of) = (cx.weak_entity(), of.cloned());
         cx.defer(move |cx| {
             let _ = view.update(cx, |this, cx| match trigger.kind {
-                TriggerKind::Path => this.load_mention_files(false, cx),
+                TriggerKind::Path => this.load_mention_files(of.as_ref(), false, cx),
                 TriggerKind::Pull => this.load_pulls(cx),
-                _ => this.load_skills(cx),
+                _ => this.load_skills(of.as_ref(), cx),
             });
         });
     }
@@ -411,59 +436,80 @@ impl Workspace {
     /// Follows the text: a new word reads the files or skills again, and a
     /// list that was put away comes back with the next word.
     pub(super) fn composer_word_changed(&mut self, cx: &mut Context<Self>) {
-        let composer = self.composer.read(cx);
+        self.word_changed(None, cx);
+    }
+
+    pub(super) fn word_changed(&mut self, of: Option<&ThreadId>, cx: &mut Context<Self>) {
+        let Some(composer) = self.input_of(of) else {
+            return;
+        };
+        let composer = composer.read(cx);
         let trigger = trigger_at(composer.value().as_ref(), composer.cursor());
-        if trigger.as_ref().map(|t| t.range.start) != self.suggestion_menu.dismissed {
-            self.suggestion_menu.dismissed = None;
+        if trigger.as_ref().map(|t| t.range.start) != self.menu_of(of).dismissed {
+            self.menu_mut(of).dismissed = None;
         }
         match trigger {
             Some(trigger) if trigger.kind == TriggerKind::Path => {
-                self.load_mention_files(trigger.query.is_empty(), cx);
+                self.load_mention_files(of, trigger.query.is_empty(), cx);
             }
             Some(trigger) if trigger.kind == TriggerKind::Pull => {
-                self.load_pulls(cx);
-                self.look_up_pulls(cx);
+                if of.is_none() {
+                    self.load_pulls(cx);
+                    self.look_up_pulls(cx);
+                }
             }
-            Some(_) => self.load_skills(cx),
-            None => self.forget_skills(),
+            Some(_) => self.load_skills(of, cx),
+            None => self.forget_skills(of),
         }
-        self.suggestion_menu.active = None;
-        self.suggestion_menu.scroll.scroll_to_item(0);
+        let menu = self.menu_mut(of);
+        menu.active = None;
+        menu.scroll.scroll_to_item(0);
     }
 
-    fn move_suggestion(&mut self, back: bool, cx: &mut Context<Self>) -> bool {
-        let Some(trigger) = self.suggestion_trigger(cx) else {
+    fn move_suggestion(
+        &mut self,
+        of: Option<&ThreadId>,
+        back: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(trigger) = self.trigger_of(of, cx) else {
             return false;
         };
-        let rows = self.suggestions(&trigger, cx);
+        let rows = self.suggestions(of, &trigger, cx);
         if rows.is_empty() {
             return false;
         }
         let last = rows.len() - 1;
-        let next = match (self.active_suggestion(&trigger, &rows, cx), back) {
+        let next = match (self.active_suggestion(of, &trigger, &rows, cx), back) {
             (Some(active), false) if active < last => active + 1,
             (Some(active), true) if active > 0 => active - 1,
             (_, false) => 0,
             (_, true) => last,
         };
-        self.suggestion_menu.active = Some((trigger, rows[next].id()));
-        self.suggestion_menu.scroll.scroll_to_item(next);
+        let menu = self.menu_mut(of);
+        menu.active = Some((trigger, rows[next].id()));
+        menu.scroll.scroll_to_item(next);
         cx.notify();
         true
     }
 
     /// Picks the highlighted row. False when there is none.
-    fn pick_active_suggestion(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some(trigger) = self.suggestion_trigger(cx) else {
+    fn pick_active_suggestion(
+        &mut self,
+        of: Option<&ThreadId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(trigger) = self.trigger_of(of, cx) else {
             return false;
         };
-        let mut rows = self.suggestions(&trigger, cx);
-        let Some(active) = self.active_suggestion(&trigger, &rows, cx) else {
+        let mut rows = self.suggestions(of, &trigger, cx);
+        let Some(active) = self.active_suggestion(of, &trigger, &rows, cx) else {
             return false;
         };
-        let run = self.chosen_suggestion(&trigger, &rows).is_some()
+        let run = self.chosen_suggestion(of, &trigger, &rows).is_some()
             || rows[active].starts_with(&trigger.query);
-        self.pick_suggestion(rows.swap_remove(active).pick, run, window, cx);
+        self.pick_suggestion(of, rows.swap_remove(active).pick, run, window, cx);
         true
     }
 
@@ -471,82 +517,107 @@ impl Workspace {
     /// written out, because the user may not have meant that one.
     fn pick_suggestion(
         &mut self,
+        of: Option<&ThreadId>,
         pick: Pick,
         run: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(trigger) = self.suggestion_trigger(cx) else {
+        let (Some(trigger), Some(input)) = (self.trigger_of(of, cx), self.input_of(of)) else {
             return;
         };
+        let main = of.is_none();
         // Text around the word stays: the command is only written out, and
         // Enter runs it with that text.
-        let alone = run && self.composer.read(cx).value().trim().len() == trigger.range.len();
+        let alone = run && input.read(cx).value().trim().len() == trigger.range.len();
         let written = match pick {
-            Pick::Command(SlashCommand::Model) if run => {
-                self.replace_composer_word(trigger.range, "", window, cx);
+            Pick::Command(SlashCommand::Model) if run && main => {
+                self.replace_composer_word(of, trigger.range, "", window, cx);
                 return self.open_model_menu(cx);
             }
             // The key goes where the command was typed.
-            Pick::Command(SlashCommand::Secret) if run => {
+            Pick::Command(SlashCommand::Secret) if run && main => {
                 let at = trigger.range.start;
-                self.replace_composer_word(trigger.range, "", window, cx);
+                self.replace_composer_word(of, trigger.range, "", window, cx);
                 return self.open_add_secret(at, window, cx);
             }
-            Pick::Command(command) if alone && !command.needs_text() => {
+            Pick::Command(command) if alone && !command.needs_text() && main => {
                 return self.run_slash(command, "", window, cx);
             }
-            Pick::Workflow(_, prompt) if alone => {
+            Pick::Workflow(_, prompt) if alone && main => {
                 self.run_workflow_here(prompt, window, cx);
                 return;
+            }
+            // A window sends them, which runs them for its chat.
+            Pick::Command(command)
+                if alone && !command.needs_text() && command != SlashCommand::Model =>
+            {
+                self.replace_composer_word(of, trigger.range, command.name(), window, cx);
+                return self.send_box(of, cx);
+            }
+            Pick::Workflow(slash, _) if alone => {
+                self.replace_composer_word(of, trigger.range, &slash, window, cx);
+                return self.send_box(of, cx);
             }
             Pick::Command(command) => command.name().to_owned(),
             Pick::Workflow(slash, _) | Pick::Agent(slash) => slash,
             Pick::Skill(skill) if trigger.kind == TriggerKind::SkillText => {
-                return self.write_skill(skill, trigger.range, window, cx);
+                return self.write_skill(of, skill, trigger.range, window, cx);
             }
             Pick::Skill(skill) => format!("${}", skill.name),
             Pick::Path(path) | Pick::Project(path) => mention_ref(&path),
             Pick::Model(written) => written,
             // The word gives way to the mark of what was picked.
             Pick::Pull(pull) => {
-                return self.replace_word_with(trigger.range, window, cx, |this, window, cx| {
-                    this.reference_pull(pull, window, cx)
-                });
+                return self.replace_word_with(
+                    of,
+                    trigger.range,
+                    window,
+                    cx,
+                    |this, window, cx| this.reference_pull(pull, window, cx),
+                );
             }
             Pick::Chat(id) => {
-                return self.replace_word_with(trigger.range, window, cx, |this, window, cx| {
-                    this.reference_chat(&id, window, cx)
-                });
+                return self.replace_word_with(
+                    of,
+                    trigger.range,
+                    window,
+                    cx,
+                    |this, window, cx| match of {
+                        Some(chat) => this.popped_reference_chat(chat, &id, window, cx),
+                        None => this.reference_chat(&id, window, cx),
+                    },
+                );
             }
         };
-        self.replace_composer_word(trigger.range, &format!("{written} "), window, cx);
+        self.replace_composer_word(of, trigger.range, &format!("{written} "), window, cx);
     }
 
     /// Writes the instructions of `skill` over the word at `range`, unless the message
     /// changed or the file could not be read meanwhile.
     fn write_skill(
         &mut self,
+        of: Option<&ThreadId>,
         skill: agent_commands::OfferedSkill,
         range: Range<usize>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let (Some(open), Some(file)) = (&self.open, skill.file) else {
+        let (Some((thread, ..)), Some(file), Some(input)) =
+            (self.box_chat(of), skill.file, self.input_of(of))
+        else {
             return;
         };
-        let thread = open.thread.id.clone();
-        let message = self.composer.read(cx).value();
+        let message = input.read(cx).value();
+        let of = of.cloned();
         cx.spawn_in(window, async move |this, cx| {
             let instructions = cx
                 .background_spawn(async move { perihelion_engine::skill_instructions(&file) })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
-                let unchanged = this
-                    .open
-                    .as_ref()
-                    .is_some_and(|open| open.thread.id == thread)
-                    && this.composer.read(cx).value() == message;
+                let of = of.as_ref();
+                let unchanged = (this.box_chat(of)).is_some_and(|(shown, ..)| shown == thread)
+                    && input.read(cx).value() == message;
                 let Some(instructions) = instructions else {
                     this.notice = Some(format!("Couldn't read the skill {}.", skill.name).into());
                     return cx.notify();
@@ -557,7 +628,7 @@ impl Workspace {
                     &message[range.end..]
                 );
                 if unchanged && !this.refuses_long_text(&whole, cx) {
-                    this.replace_composer_word(range, &instructions, window, cx);
+                    this.replace_composer_word(of, range, &instructions, window, cx);
                 }
             });
         })
@@ -568,32 +639,40 @@ impl Workspace {
     /// refuses stays.
     fn replace_word_with(
         &mut self,
+        of: Option<&ThreadId>,
         range: Range<usize>,
         window: &mut Window,
         cx: &mut Context<Self>,
         attach: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) -> bool,
     ) {
-        let word = self.composer.read(cx).value()[range.clone()].to_owned();
-        self.replace_composer_word(range.clone(), "", window, cx);
+        let Some(input) = self.input_of(of) else {
+            return;
+        };
+        let word = input.read(cx).value()[range.clone()].to_owned();
+        self.replace_composer_word(of, range.clone(), "", window, cx);
         if !attach(self, window, cx) {
             let at = range.start..range.start;
-            self.replace_composer_word(at, &word, window, cx);
+            self.replace_composer_word(of, at, &word, window, cx);
         }
     }
 
     /// Replaces `range` of the message and leaves the caret behind it.
     fn replace_composer_word(
         &mut self,
+        of: Option<&ThreadId>,
         mut range: Range<usize>,
         with: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let Some(input) = self.input_of(of) else {
+            return;
+        };
         // No double space in front of text that is already there.
-        if with.ends_with(' ') && self.composer.read(cx).value()[range.end..].starts_with(' ') {
+        if with.ends_with(' ') && input.read(cx).value()[range.end..].starts_with(' ') {
             range.end += 1;
         }
-        self.composer.update(cx, |state, cx| {
+        input.update(cx, |state, cx| {
             state.set_selected_range(range, cx);
             state.replace(with.to_owned(), window, cx);
             state.focus(window, cx);
@@ -607,11 +686,11 @@ impl Workspace {
         self.suggestion_trigger(cx).is_some()
     }
 
-    fn dismiss_suggestions(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some(trigger) = self.suggestion_trigger(cx) else {
+    fn dismiss_suggestions(&mut self, of: Option<&ThreadId>, cx: &mut Context<Self>) -> bool {
+        let Some(trigger) = self.trigger_of(of, cx) else {
             return false;
         };
-        self.suggestion_menu.dismissed = Some(trigger.range.start);
+        self.menu_mut(of).dismissed = Some(trigger.range.start);
         cx.notify();
         true
     }
@@ -622,77 +701,107 @@ impl Workspace {
         composer: impl IntoElement,
         cx: &mut Context<Self>,
     ) -> gpui_kit::Div {
-        let place = self.suggestion_menu.composer.clone();
-        self.feed_suggestions(cx);
+        self.with_suggestions_of(None, composer, cx)
+    }
+
+    pub(super) fn with_suggestions_of(
+        &self,
+        of: Option<&ThreadId>,
+        composer: impl IntoElement,
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::Div {
+        let place = self.menu_of(of).composer.clone();
+        self.feed_suggestions(of, cx);
         // The model picker's search box is inside the composer too.
-        let typing = |this: &Self, window: &Window, cx: &App| {
-            let composer = this.composer.read(cx);
-            composer.focus_handle(cx).is_focused(window) && !composer.is_composing()
+        let input = self.input_of(of);
+        let typing = move |window: &Window, cx: &App| {
+            input.as_ref().is_some_and(|input| {
+                let composer = input.read(cx);
+                composer.focus_handle(cx).is_focused(window) && !composer.is_composing()
+            })
         };
+        let [up, down, tab, enter_box, escape] = std::array::from_fn(|_| of.cloned());
+        let dropped = of.cloned();
+        let typing = std::rc::Rc::new(typing);
+        let [t_up, t_down, t_tab, t_enter, t_escape] = std::array::from_fn(|_| typing.clone());
         div()
             .relative()
             .w_full()
             .on_prepaint(move |bounds, _, _| place.set(bounds))
-            .on_drop(cx.listener(|this, dragged: &DraggedThread, window, cx| {
-                this.reference_dragged(&dragged.id, window, cx);
-            }))
+            .on_drop(
+                cx.listener(move |this, dragged: &DraggedThread, window, cx| {
+                    match dropped.as_ref() {
+                        Some(chat) => {
+                            this.popped_reference_chat(chat, &dragged.id, window, cx);
+                        }
+                        None => this.reference_dragged(&dragged.id, window, cx),
+                    }
+                }),
+            )
             .capture_action(cx.listener(move |this, _: &MoveUp, window, cx| {
-                if typing(this, window, cx)
-                    && (this.move_suggestion(true, cx) || this.recall_prompt(true, window, cx))
+                // Only the main box recalls what was sent before.
+                if t_up(window, cx)
+                    && (this.move_suggestion(up.as_ref(), true, cx)
+                        || up.is_none() && this.recall_prompt(true, window, cx))
                 {
                     cx.stop_propagation();
                 }
             }))
             .capture_action(cx.listener(move |this, _: &MoveDown, window, cx| {
-                if typing(this, window, cx)
-                    && (this.move_suggestion(false, cx) || this.recall_prompt(false, window, cx))
+                if t_down(window, cx)
+                    && (this.move_suggestion(down.as_ref(), false, cx)
+                        || down.is_none() && this.recall_prompt(false, window, cx))
                 {
                     cx.stop_propagation();
                 }
             }))
             .capture_action(cx.listener(move |this, _: &IndentInline, window, cx| {
-                if typing(this, window, cx) && this.pick_active_suggestion(window, cx) {
+                if t_tab(window, cx) && this.pick_active_suggestion(tab.as_ref(), window, cx) {
                     cx.stop_propagation();
                 }
             }))
             .capture_action(cx.listener(move |this, enter: &Enter, window, cx| {
-                if typing(this, window, cx)
+                if t_enter(window, cx)
                     && !enter.shift
                     && !enter.secondary
-                    && this.pick_active_suggestion(window, cx)
+                    && this.pick_active_suggestion(enter_box.as_ref(), window, cx)
                 {
                     cx.stop_propagation();
                 }
             }))
             .capture_action(cx.listener(move |this, _: &Escape, window, cx| {
-                if typing(this, window, cx) && this.dismiss_suggestions(cx) {
+                if t_escape(window, cx) && this.dismiss_suggestions(escape.as_ref(), cx) {
                     cx.stop_propagation();
                 }
             }))
-            .children(self.render_suggestions(cx))
+            .children(self.render_suggestions(of, cx))
             .child(composer)
     }
 
-    fn render_suggestions(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let trigger = self.suggestion_trigger(cx)?;
-        let rows = self.suggestions(&trigger, cx);
+    fn render_suggestions(
+        &self,
+        of: Option<&ThreadId>,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let trigger = self.trigger_of(of, cx)?;
+        let rows = self.suggestions(of, &trigger, cx);
         let muted = cx.theme().muted_foreground;
         let (label, empty): (_, SharedString) = match trigger.kind {
             TriggerKind::Slash => ("Commands", "No matching command.".into()),
-            TriggerKind::Skill | TriggerKind::SkillText if self.skills_loading() => {
+            TriggerKind::Skill | TriggerKind::SkillText if self.skills_loading(of) => {
                 ("Skills", "Searching workspace skills...".into())
             }
             TriggerKind::Skill | TriggerKind::SkillText => (
                 "Skills",
                 "No skills found. Try / to browse provider commands.".into(),
             ),
-            TriggerKind::Path if self.mention_loading.is_some() => {
+            TriggerKind::Path if self.mention_files_of(of).1.is_some() => {
                 ("Files and folders", "Searching workspace files...".into())
             }
             TriggerKind::Path => ("Files and folders", "No matching files or folders.".into()),
             TriggerKind::Pull => ("Pull requests", self.no_pulls(&trigger.query)),
         };
-        let active = self.active_suggestion(&trigger, &rows, cx);
+        let active = self.active_suggestion(of, &trigger, &rows, cx);
         let body = if rows.is_empty() {
             div()
                 .px_5()
@@ -706,13 +815,14 @@ impl Workspace {
             let trigger_kind = trigger.kind;
             let rows = rows.into_iter().enumerate().map(|(ix, row)| {
                 let at = (trigger.clone(), row.id());
+                let chat = of.cloned();
                 let highlight = cx.listener(move |this, _: &MouseMoveEvent, _, cx| {
                     if Some(ix) != active {
-                        this.suggestion_menu.active = Some(at.clone());
+                        this.menu_mut(chat.as_ref()).active = Some(at.clone());
                         cx.notify();
                     }
                 });
-                self.suggestion_row(row, trigger_kind, Some(ix) == active, highlight, cx)
+                self.suggestion_row(of, row, trigger_kind, Some(ix) == active, highlight, cx)
             });
             v_flex()
                 .id("suggestion-list")
@@ -720,12 +830,13 @@ impl Workspace {
                 .aria_label(label)
                 .max_h(px(MAX_H))
                 .overflow_y_scroll()
-                .track_scroll(&self.suggestion_menu.scroll)
+                .track_scroll(&self.menu_of(of).scroll)
                 .p_2()
                 .children(rows)
                 .into_any_element()
         };
-        let composer = self.suggestion_menu.composer.clone();
+        let composer = self.menu_of(of).composer.clone();
+        let chat = of.cloned();
         Some(
             v_flex()
                 .id("composer-suggestions")
@@ -748,7 +859,7 @@ impl Workspace {
                 .on_mouse_down_out(cx.listener(
                     move |this, event: &gpui_kit::MouseDownEvent, _, cx| {
                         if !composer.get().contains(&event.position) {
-                            this.dismiss_suggestions(cx);
+                            this.dismiss_suggestions(chat.as_ref(), cx);
                         }
                     },
                 ))
@@ -759,6 +870,7 @@ impl Workspace {
 
     fn suggestion_row(
         &self,
+        of: Option<&ThreadId>,
         row: Suggestion,
         kind: TriggerKind,
         active: bool,
@@ -775,7 +887,7 @@ impl Workspace {
             Pick::Project(_) => Some(IconName::Folder),
             _ => None,
         };
-        let pick = row.pick.clone();
+        let (pick, chat) = (row.pick.clone(), of.cloned());
         let skill = match &row.pick {
             Pick::Skill(skill) => Some(skill.clone()),
             _ => None,
@@ -799,7 +911,7 @@ impl Workspace {
                     .text_color(cx.theme().accent_foreground)
             })
             .on_click(cx.listener(move |this, _, window, cx| {
-                this.pick_suggestion(pick.clone(), true, window, cx)
+                this.pick_suggestion(chat.as_ref(), pick.clone(), true, window, cx)
             }))
             .children(icon.map(|icon| Icon::new(icon).size(px(16.)).flex_none().text_color(muted)))
             .child(
@@ -1084,8 +1196,8 @@ mod tests {
         let picks = |cx: &mut TestAppContext| {
             view.read_with(cx, |view, cx| {
                 let trigger = view.suggestion_trigger(cx).unwrap();
-                let rows = view.suggestions(&trigger, cx);
-                let active = view.active_suggestion(&trigger, &rows, cx);
+                let rows = view.suggestions(None, &trigger, cx);
+                let active = view.active_suggestion(None, &trigger, &rows, cx);
                 (rows[0].label.clone(), active)
             })
         };
@@ -1096,7 +1208,7 @@ mod tests {
         assert_eq!(picks(cx), ("/spec".to_string(), None));
         let taken = cx
             .update_window(window, |_, w, app| {
-                view.update(app, |view, cx| view.pick_active_suggestion(w, cx))
+                view.update(app, |view, cx| view.pick_active_suggestion(None, w, cx))
             })
             .unwrap();
         assert!(!taken);
@@ -1207,15 +1319,15 @@ mod tests {
         });
         restore("$probe", cx);
         view.read_with(cx, |view, _| {
-            assert!(view.skills_are_current() && !view.skills_loading())
+            assert!(view.skills_are_current(None) && !view.skills_loading(None))
         });
         // Another agent has its own skills: the old ones are not offered.
         view.update(cx, |view, _| {
             view.agent_ix = (view.agent_ix + 1) % view.agents.len();
-            assert!(view.skills_loading());
+            assert!(view.skills_loading(None));
         });
         restore("$probe", cx);
-        view.read_with(cx, |view, _| assert!(!view.skills_loading()));
+        view.read_with(cx, |view, _| assert!(!view.skills_loading(None)));
     }
 
     #[gpui_kit::test]
@@ -1228,7 +1340,7 @@ mod tests {
                         state.set_value(text.to_owned(), w, cx);
                         state.set_selected_range(caret..caret, cx);
                     });
-                    assert!(view.pick_active_suggestion(w, cx), "{text}");
+                    assert!(view.pick_active_suggestion(None, w, cx), "{text}");
                     view.composer.read(cx).value().to_string()
                 })
             })
@@ -1317,12 +1429,12 @@ mod tests {
         // The highlight stays on a skill whose details were read again.
         view.update(cx, |view, cx| {
             let trigger = view.suggestion_trigger(cx).unwrap();
-            let mut rows = view.suggestions(&trigger, cx);
+            let mut rows = view.suggestions(None, &trigger, cx);
             view.suggestion_menu.active = Some((trigger.clone(), rows[0].id()));
             if let Pick::Skill(skill) = &mut rows[0].pick {
                 skill.source = "Provider";
             }
-            assert_eq!(view.chosen_suggestion(&trigger, &rows), Some(0));
+            assert_eq!(view.chosen_suggestion(None, &trigger, &rows), Some(0));
         });
         cx.update_window(window, |_, w, app| w.press("enter", app))
             .unwrap();

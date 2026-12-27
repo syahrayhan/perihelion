@@ -202,7 +202,7 @@ impl Workspace {
                         cx.listener(move |this, _, window, cx| this.open_thread(&main, window, cx)),
                     ),
             );
-        let body = self.pane_body(pane, &pane.items, running, false, cx);
+        let body = self.pane_body(pane, &pane.items, running, None, cx);
         Some(
             v_flex()
                 .id("thread-tab")

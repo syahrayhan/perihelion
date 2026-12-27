@@ -28,6 +28,36 @@ pub(super) struct Citation {
     pub(super) comment: String,
 }
 
+/// Takes off `held` what `text` no longer marks, and returns it.
+pub(super) fn drop_unmarked(held: &mut Vec<ChatReference>, text: &str) -> Vec<ChatReference> {
+    let marked = |r: &ChatReference| r.mark().is_none_or(|mark| text.contains(&*mark));
+    let (kept, dropped): (Vec<_>, Vec<_>) = std::mem::take(held).into_iter().partition(marked);
+    *held = kept;
+    dropped
+}
+
+/// What the marks of `text` bring back from `made`, beside `held`. One mark takes
+/// one reference: the one held now, or else the newest made.
+pub(super) fn marked_again<'a>(
+    held: &[ChatReference],
+    made: impl DoubleEndedIterator<Item = &'a ChatReference>,
+    text: &str,
+) -> Vec<ChatReference> {
+    let mut back: Vec<ChatReference> = Vec::new();
+    for reference in made.rev() {
+        let Some(mark) = reference.mark() else {
+            continue;
+        };
+        let taken = (held.iter().chain(&back))
+            .any(|r| r.same(reference) || r.mark().as_deref() == Some(&*mark));
+        if !taken && text.contains(&*mark) {
+            back.push(reference.clone());
+        }
+    }
+    back.reverse();
+    back
+}
+
 /// What a chip says: the comment, else the quoted text, on one short line.
 pub(super) fn label(citation: &Citation) -> String {
     let words = if citation.comment.trim().is_empty() {
@@ -125,6 +155,21 @@ pub(super) fn split_citations(prompt: &str) -> (&str, Vec<ChatReference>) {
     (body.trim_end(), references)
 }
 
+/// A quote of `text` in the message `item` of the chat `source`.
+pub(super) fn new_citation(source: ThreadId, item: &ItemId, text: &str) -> ChatReference {
+    // The end of a v7 id is its random part.
+    let random = ItemId::generate().to_string();
+    ChatReference::cite(
+        source,
+        Citation {
+            id: format!("{PREFIX}{}", &random[random.len() - 8..]),
+            message: item.clone(),
+            text: text.to_owned(),
+            comment: String::new(),
+        },
+    )
+}
+
 /// The comment being typed for one cite chip.
 pub(super) struct CiteComment {
     id: String,
@@ -176,6 +221,9 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let text = selected.trim();
+        if let Some(chat) = self.window_chat(window) {
+            return self.popped_cite(&chat, item, text, window, cx);
+        }
         let Some(open) = &self.open else { return };
         if text.is_empty()
             || text.chars().count() > MAX_CITE_CHARS
@@ -183,17 +231,7 @@ impl Workspace {
         {
             return;
         }
-        // The end of a v7 id is its random part.
-        let random = ItemId::generate().to_string();
-        let reference = ChatReference::cite(
-            open.thread.id.clone(),
-            Citation {
-                id: format!("{PREFIX}{}", &random[random.len() - 8..]),
-                message: item.clone(),
-                text: text.to_owned(),
-                comment: String::new(),
-            },
-        );
+        let reference = new_citation(open.thread.id.clone(), item, text);
         let mark = reference.quote.as_ref().map(marker).unwrap_or_default();
         if !self.attach_pointer(reference.clone(), cx) {
             return;
@@ -211,7 +249,14 @@ impl Workspace {
     /// back, so equal words elsewhere attach nothing. A quote's marker holds a random
     /// id, so no words are equal to it by chance and it comes back in any chat.
     pub(super) fn made_here(&self) -> impl DoubleEndedIterator<Item = &ChatReference> {
-        let id = self.open.as_ref().map(|open| &open.thread.id);
+        self.made_in(self.open.as_ref().map(|open| &open.thread.id))
+    }
+
+    /// [`Self::made_here`] for the box of the chat `id`.
+    pub(super) fn made_in<'a>(
+        &'a self,
+        id: Option<&'a ThreadId>,
+    ) -> impl DoubleEndedIterator<Item = &'a ChatReference> {
         (self.cites_made.iter())
             .filter_map(move |(at, r)| (Some(at) == id || r.quote.is_some()).then_some(r))
     }
@@ -220,6 +265,10 @@ impl Workspace {
     pub(super) fn keep_made(&mut self, reference: ChatReference) {
         let Some(open) = &self.open else { return };
         let id = open.thread.id.clone();
+        self.keep_made_in(id, reference);
+    }
+
+    pub(super) fn keep_made_in(&mut self, id: ThreadId, reference: ChatReference) {
         (self.cites_made).retain(|(at, r)| *at != id || !r.same(&reference));
         self.cites_made.push((id, reference));
     }
@@ -228,31 +277,14 @@ impl Workspace {
     /// by hand takes its reference along, one pasted or undone back brings it again.
     pub(super) fn sync_cites(&mut self, cx: &mut Context<Self>) {
         let text = self.composer.read(cx).value().to_string();
-        let marked = |r: &ChatReference| r.mark().is_none_or(|mark| text.contains(&*mark));
-        let (kept, dropped): (Vec<_>, Vec<_>) = std::mem::take(&mut self.attached_references)
-            .into_iter()
-            .partition(marked);
-        self.attached_references = kept;
         // A draft brought its references along, so this may be the only copy.
-        for reference in dropped {
+        for reference in drop_unmarked(&mut self.attached_references, &text) {
             self.keep_made(reference);
         }
-        // One mark takes one reference: the one held now, or else the newest made.
-        let mut back: Vec<ChatReference> = Vec::new();
-        for reference in self.made_here().rev() {
-            let Some(mark) = reference.mark() else {
-                continue;
-            };
-            let held = (self.attached_references.iter().chain(&back))
-                .any(|r| r.same(reference) || r.mark().as_deref() == Some(&*mark));
-            if !held && text.contains(&*mark) {
-                back.push(reference.clone());
-            }
-        }
+        let mut back = marked_again(&self.attached_references, self.made_here(), &text);
         if back.is_empty() {
             return;
         }
-        back.reverse();
         back.retain(|reference| self.attach_pointer(reference.clone(), cx));
         // What it names may be gone since, or shared no longer.
         let mut lost = self.attached_references.clone();

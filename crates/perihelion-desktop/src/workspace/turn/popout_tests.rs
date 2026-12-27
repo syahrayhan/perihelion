@@ -58,7 +58,25 @@ fn popped(cx: &mut TestAppContext, script: &str) -> (Fake, AnyWindowHandle, Thre
         .into_iter()
         .find(|window| *window != fake.frame)
         .unwrap();
+    // Nothing sent from the window may reach an agent of this machine.
+    assert_fake_agent(&fake, cx);
     (fake, window, other)
+}
+
+fn assert_fake_agent(fake: &Fake, cx: &mut TestAppContext) {
+    fake.workspace.read_with(cx, |ws, _| {
+        let thread = ws.popped_thread(&fake.thread).unwrap();
+        let (choice, _) = ws.popped_pick(&thread).unwrap();
+        assert_eq!(choice.provider, fake.choice.provider);
+    });
+}
+
+fn found(cx: &mut TestAppContext, window: AnyWindowHandle, id: &'static str) -> bool {
+    cx.update_window(window, |_, window, app| {
+        window.render_frame(app);
+        window.try_find(id).is_some()
+    })
+    .unwrap()
 }
 
 /// Types `text` in the popped window's box and presses `keys`.
@@ -961,4 +979,175 @@ fn a_plan_is_not_left_for_a_build_that_waiting_keys_would_hold(cx: &mut TestAppC
     });
     assert_eq!(draft(&fake, cx), "");
     assert!(fake.prompts().is_empty());
+}
+
+#[gpui_kit::test]
+fn a_command_picked_in_the_windows_list_acts_on_its_chat(cx: &mut TestAppContext) {
+    let (fake, window, other) = popped(cx, AGENT);
+    write(cx, window, "/pla", "");
+    assert!(found(cx, window, "slash-/plan"));
+    write(cx, window, "", "enter");
+    fake.wait(cx, |ws| {
+        ws.interaction_for(&fake.thread) == InteractionMode::Plan
+    });
+    assert_eq!(draft(&fake, cx), "");
+    assert!(fake.prompts().is_empty());
+    fake.workspace.read_with(cx, |ws, cx| {
+        assert_eq!(ws.interaction_for(&other), InteractionMode::Default);
+        assert_eq!(ws.composer.read(cx).value().as_ref(), "");
+    });
+    // With words after it, they are the chat's next message.
+    assert_fake_agent(&fake, cx);
+    write(cx, window, "/default fix it", "enter");
+    fake.wait(cx, |ws| fake.idle(ws) && !fake.prompts().is_empty());
+    assert_eq!(fake.prompts().len(), 1);
+    assert!(fake.prompts()[0].contains("fix it"));
+    fake.workspace.read_with(cx, |ws, _| {
+        assert!(ws.engine.thread_view(&other).unwrap().items.is_empty());
+    });
+}
+
+#[gpui_kit::test]
+fn a_command_of_the_main_window_is_neither_offered_nor_run(cx: &mut TestAppContext) {
+    let (fake, window, _) = popped(cx, AGENT);
+    write(cx, window, "/goa", "");
+    assert!(!found(cx, window, "slash-/goal"));
+    write(cx, window, "l ship it", "enter");
+    fake.wait(cx, |ws| ws.popouts[&fake.thread].error.is_some());
+    assert_eq!(draft(&fake, cx), "/goal ship it");
+    assert!(fake.prompts().is_empty());
+}
+
+#[gpui_kit::test]
+fn a_file_is_mentioned_from_the_folder_of_the_windows_chat(cx: &mut TestAppContext) {
+    let (fake, window, _) = popped(cx, AGENT);
+    std::fs::write(fake.folder.path().join("notes.txt"), "x").unwrap();
+    // Files are listed in a Git checkout.
+    let git = std::process::Command::new("git")
+        .args(["init", "--quiet"])
+        .current_dir(fake.folder.path())
+        .status();
+    assert!(git.unwrap().success());
+    write(cx, window, "see @not", "");
+    fake.wait(cx, |ws| ws.mention_files_of(Some(&fake.thread)).0.is_some());
+    assert!(found(cx, window, "mention-notes.txt"));
+    write(cx, window, "", "enter");
+    assert_eq!(draft(&fake, cx), "see @notes.txt ");
+    assert!(fake.prompts().is_empty());
+    fake.workspace.read_with(cx, |ws, cx| {
+        assert_eq!(ws.composer.read(cx).value().as_ref(), "");
+    });
+}
+
+#[gpui_kit::test]
+fn a_reply_is_quoted_into_the_windows_message(cx: &mut TestAppContext) {
+    let (fake, window, other) = popped(cx, AGENT);
+    write(cx, window, "about ", "");
+    let item = perihelion_core::Item {
+        id: ItemId::generate(),
+        thread_id: fake.thread.clone(),
+        run_id: None,
+        run_ordinal: 1,
+        session_id: None,
+        kind: ItemKind::AssistantMessage,
+        text: "The lock is held twice.".into(),
+        detail: None,
+        status: ItemStatus::Completed,
+        run_status: None,
+        created_at: 1,
+    };
+    let id = item.id.clone();
+    fake.act(cx, |ws, _, _| {
+        ws.popouts
+            .get_mut(&fake.thread)
+            .unwrap()
+            .pane
+            .items
+            .push(item);
+    });
+    cx.update_window(window, |_, window, app| {
+        fake.workspace
+            .update(app, |ws, cx| ws.cite(&id, "held twice", window, cx));
+    })
+    .unwrap();
+    cx.run_until_parked();
+    fake.workspace.read_with(cx, |ws, _| {
+        let draft = &ws.drafts[&fake.thread];
+        assert_eq!(draft.references.len(), 1);
+        assert!(
+            draft.text.starts_with("about [assistant-quote-"),
+            "{}",
+            draft.text
+        );
+        assert!(!ws.drafts.contains_key(&other));
+        assert!(ws.attached_references.is_empty());
+    });
+    // Deleting its marker takes the quote off.
+    let main = if cfg!(target_os = "macos") {
+        "cmd"
+    } else {
+        "ctrl"
+    };
+    write(cx, window, "", &format!("{main}-a"));
+    write(cx, window, "never mind", "");
+    fake.workspace.read_with(cx, |ws, _| {
+        assert!(ws.drafts[&fake.thread].references.is_empty());
+    });
+}
+
+#[gpui_kit::test]
+fn what_is_said_in_the_window_joins_its_chats_message(cx: &mut TestAppContext) {
+    let (fake, window, _) = popped(cx, AGENT);
+    let microphone = crate::voice::fake::Fake::default();
+    cx.update(|app| crate::voice::install(std::sync::Arc::new(microphone.clone()), app));
+    fake.act(cx, |ws, _, cx| {
+        let mac = Some(perihelion_engine::Destination::Mac);
+        ws.settings = (ws.engine)
+            .update_settings(|s| s.voice.destination = mac)
+            .unwrap();
+        ws.settings.thread_popout_windows = true;
+        cx.notify();
+    });
+    write(cx, window, "Please", "");
+    click(cx, window, "dictate");
+    assert_eq!(microphone.0.lock().unwrap().open, 1);
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(250));
+    cx.run_until_parked();
+    click(cx, window, "dictation-stop");
+    fake.wait(cx, |ws| {
+        (ws.drafts.get(&fake.thread)).is_some_and(|draft| draft.text == "Please ship the fix")
+    });
+    assert_eq!(microphone.0.lock().unwrap().open, 0);
+    assert!(fake.prompts().is_empty());
+}
+
+#[gpui_kit::test]
+fn a_compaction_offered_in_the_window_goes_before_its_message(cx: &mut TestAppContext) {
+    let (fake, window, other) = popped(cx, AGENT);
+    // Only a live session with a finished turn can compact.
+    write(cx, window, "hello", "enter");
+    fake.wait(cx, |ws| fake.idle(ws) && fake.prompts().len() == 1);
+    fake.act(cx, |ws, _, cx| {
+        let thread = ws.popped_thread(&fake.thread).unwrap();
+        let (choice, pick) = ws.popped_pick(&thread).unwrap();
+        let chat = perihelion_engine::IdleClaudeChat {
+            run: 1,
+            finished_at: 0,
+            used_tokens: 250_000,
+            model: pick.model.unwrap_or_else(|| choice.model.clone()),
+            scope: choice.provider_scope(),
+            native_session_id: "s1".into(),
+        };
+        ws.idle_compaction.offer_popped(fake.thread.clone(), chat);
+        cx.notify();
+    });
+    assert!(found(cx, window, "compact-before-send"));
+    write(cx, window, "carry on", "enter");
+    fake.wait(cx, |ws| fake.idle(ws) && fake.prompts().len() == 3);
+    assert!(fake.prompts()[1].contains("/compact"));
+    assert!(fake.prompts()[2].contains("carry on"));
+    fake.workspace.read_with(cx, |ws, _| {
+        assert!(ws.engine.thread_view(&other).unwrap().items.is_empty());
+    });
 }

@@ -16,13 +16,15 @@ use gpui_kit::{
 /// A chat with a window of its own.
 pub(super) struct Popout {
     pub(super) pane: split::SplitPane,
-    window: Option<AnyWindowHandle>,
+    pub(super) window: Option<AnyWindowHandle>,
     /// Plan mode as this window has it.
     pub(super) interaction: InteractionMode,
     /// Why the last message did not go.
     pub(super) error: Option<SharedString>,
     /// The views of its side panel, made when the panel is first shown.
     pub(super) panel: Option<popout_panel::PopoutPanel>,
+    /// Its message box, and what completes in it.
+    pub(super) boxed: popout_box::PopBox,
 }
 
 struct PopoutView {
@@ -142,6 +144,7 @@ impl Workspace {
                 interaction,
                 error: None,
                 panel: None,
+                boxed: Default::default(),
             },
         );
         self.rehome_items(thread_id, cx);
@@ -288,6 +291,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         self.move_secret_cards(thread_id, window, cx);
+        self.popouts.get_mut(thread_id)?.boxed.input = Some(composer.clone());
         let popout = self.popouts.get(thread_id)?;
         let pane = &popout.pane;
         // The main window's copy is the fresher one while the chat is open there.
@@ -347,7 +351,7 @@ impl Workspace {
                         cx.listener(move |this, _, _, cx| this.popped_toggle_panel(&toggle, cx)),
                     ),
             );
-        let body = self.pane_body(pane, items, running, true, cx);
+        let body = self.pane_body(pane, items, running, Some(window), cx);
         let cards = self.popped_cards(thread_id, items, cx);
         let question = self.question_card_of(thread_id);
         let composer = match question {
@@ -622,6 +626,8 @@ impl Workspace {
             )
             .children(self.popped_controls(thread_id, cx))
             .child(div().flex_1())
+            .children(self.compaction_chip_of(thread_id, busy, cx))
+            .children(self.render_dictation_of(Some(thread_id), cx))
             .when(busy, |row| {
                 row.child(
                     Button::new("popout-stop")
@@ -656,28 +662,32 @@ impl Workspace {
             .test_support()
             .gap_1()
             .child(
-                v_flex()
-                    .rounded(px(16.))
-                    .border_1()
-                    .border_color(palette.outline)
-                    .bg(palette.surface)
-                    .child(chips)
-                    .child(
-                        div()
-                            .key_context("PerihelionComposer")
-                            .px_1()
-                            .pt_1()
-                            .font_family(theme::prompt_font(cx))
-                            .child(
-                                Textarea::new(composer)
-                                    .appearance(false)
-                                    .when_some(theme::prompt_font_size(), |input, size| {
-                                        input.text_size(size)
-                                    })
-                                    .on_paste(paste),
-                            ),
-                    )
-                    .child(row),
+                self.with_suggestions_of(
+                    Some(thread_id),
+                    v_flex()
+                        .rounded(px(16.))
+                        .border_1()
+                        .border_color(palette.outline)
+                        .bg(palette.surface)
+                        .child(chips)
+                        .child(
+                            div()
+                                .key_context("PerihelionComposer")
+                                .px_1()
+                                .pt_1()
+                                .font_family(theme::prompt_font(cx))
+                                .child(
+                                    Textarea::new(composer)
+                                        .appearance(false)
+                                        .when_some(theme::prompt_font_size(), |input, size| {
+                                            input.text_size(size)
+                                        })
+                                        .on_paste(paste),
+                                ),
+                        )
+                        .child(row),
+                    cx,
+                ),
             )
             .children(error.map(|error| {
                 div()
@@ -1067,6 +1077,15 @@ impl Render for PopoutView {
                 this.on_chat(cx, |owner, chat, cx| {
                     owner.popped_toggle(chat, Surface::Files, cx)
                 })
+            }))
+            // A press starts and another stops; holding the keys is the main window's.
+            .on_action(cx.listener(|this, _: &Dictate, window, cx| {
+                this.on_chat(cx, |owner, chat, cx| {
+                    owner.toggle_dictation_in(Some(chat), false, window, cx)
+                })
+            }))
+            .on_action(cx.listener(|this, _: &CiteSelection, window, cx| {
+                this.on_chat(cx, |owner, _, cx| owner.cite_selection(window, cx))
             }))
             .on_action(|_: &MinimizeWindow, window, _| window.minimize_window());
         forwards!(

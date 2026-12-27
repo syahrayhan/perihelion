@@ -12,7 +12,7 @@ const MAX_REFERENCES: usize = 3;
 /// What "Copy link" puts before a chat's id. Pasted, it becomes that chat's chip.
 pub(super) const THREAD_LINK: &str = "perihelion://thread/";
 /// Chats attached without quotes, for the agent to read.
-const MAX_POINTERS: usize = 20;
+pub(super) const MAX_POINTERS: usize = 20;
 const OTHER_PROJECT: &str =
     "Turn on Share chat history with agents to reference a chat of another project.";
 const GONE: &str = "A referenced thread was removed, so it was left out of the message.";
@@ -43,6 +43,19 @@ pub(super) struct ChatReference {
 }
 
 impl ChatReference {
+    /// A chat the agent reads on demand.
+    pub(super) fn chat(source: ThreadId, title: String) -> Self {
+        Self {
+            source,
+            title,
+            messages: Vec::new(),
+            pull: None,
+            quote: None,
+            terminal: None,
+            mark: None,
+        }
+    }
+
     pub(super) fn cite(source: ThreadId, quote: cite::Citation) -> Self {
         Self {
             source,
@@ -445,19 +458,7 @@ impl Workspace {
         let Ok(Some(thread)) = self.engine.store().get_thread(source) else {
             return false;
         };
-        self.attach_at_cursor(
-            ChatReference {
-                source: thread.id,
-                title: thread.title,
-                messages: Vec::new(),
-                pull: None,
-                quote: None,
-                terminal: None,
-                mark: None,
-            },
-            window,
-            cx,
-        )
+        self.attach_at_cursor(ChatReference::chat(thread.id, thread.title), window, cx)
     }
 
     /// Attaches a pull request as a chip. False when the message holds too many.

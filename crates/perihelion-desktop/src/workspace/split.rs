@@ -3,7 +3,8 @@
 //! reading; "Focus" swaps the two chats so the composer talks to the other one.
 
 use super::*;
-use gpui_kit::base::TestSupportExt as _;
+use gpui_kit::base::{ElementExt as _, TestSupportExt as _};
+use gpui_kit::component::text::TextViewState;
 use gpui_kit::relative;
 
 /// The chat shown in the right half of the split.
@@ -119,7 +120,8 @@ impl Workspace {
         split: &SplitPane,
         items: &[Item],
         running: bool,
-        popped: bool,
+        // The chat's own window, which quotes its replies.
+        mut popped: Option<&mut Window>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         if items.is_empty() {
@@ -134,10 +136,14 @@ impl Workspace {
         } else {
             let hidden = perihelion_engine::hidden_items(items, self.settings.tool_calls, running);
             let shown = items.iter().zip(hidden).filter(|(_, hidden)| !hidden);
-            let rows = shown.filter_map(|(item, _)| {
-                let chat = popped.then_some(&split.thread.id);
-                split_row(item, running, self.settings.streaming_mode, chat, cx)
-            });
+            let rows: Vec<AnyElement> = shown
+                .filter_map(|(item, _)| {
+                    let chat = popped.is_some().then_some(&split.thread.id);
+                    let window = popped.as_deref_mut();
+                    let streaming = self.settings.streaming_mode;
+                    split_row(self, item, running, streaming, chat, window, cx)
+                })
+                .collect();
             div()
                 .id("split-scroll")
                 .flex_1()
@@ -223,7 +229,7 @@ impl Workspace {
                     .on_click(cx.listener(|this, _, window, cx| this.close_split(window, cx))),
             );
 
-        let body = self.pane_body(split, &split.items, running, false, cx);
+        let body = self.pane_body(split, &split.items, running, None, cx);
 
         Some(
             v_flex()
@@ -256,10 +262,12 @@ fn linked(text: TextView, popped: Option<&ThreadId>, cx: &mut Context<Workspace>
 
 /// One item of the split chat, drawn compactly; `None` for items the pane skips.
 fn split_row(
+    workspace: &Workspace,
     item: &Item,
     running: bool,
     streaming: StreamingMode,
     popped: Option<&ThreadId>,
+    window: Option<&mut Window>,
     cx: &mut Context<Workspace>,
 ) -> Option<AnyElement> {
     let palette = theme::palette(cx);
@@ -310,22 +318,40 @@ fn split_row(
             if text.is_empty() {
                 return None;
             }
+            let shown = reply_text::markdown(text, cx);
+            let shown = crate::math::shown(&shown, cx).into_owned();
+            // A window keeps what is selected, to quote it.
+            let state = window.map(|window| {
+                let state = window.use_keyed_state(id("markdown"), cx, |_, cx| {
+                    TextViewState::markdown(&shown, cx)
+                });
+                state.update(cx, |state, cx| state.set_text(&shown, cx));
+                state
+            });
+            let view = match &state {
+                Some(state) => TextView::new(state),
+                None => TextView::markdown(id("message"), shown),
+            };
+            let quote = state.and_then(|state| {
+                let selected = state.read(cx).selected_text();
+                (!selected.trim().is_empty()).then(|| workspace.cite_button(item, &selected, cx))
+            });
             div()
                 .w_full()
                 .min_w_0()
                 .text_sm()
                 .child(linked(
-                    inline_media::reply_style_of(
-                        TextView::markdown(
-                            id("message"),
-                            crate::math::shown(&reply_text::markdown(text, cx), cx).into_owned(),
-                        ),
-                        Some(&item.thread_id),
-                        cx,
-                    ),
+                    inline_media::reply_style_of(view, Some(&item.thread_id), cx),
                     popped,
                     cx,
                 ))
+                .children(quote.map(|quote| {
+                    // Pressing the button must not drop the selection it quotes.
+                    div()
+                        .flex()
+                        .child(quote)
+                        .keep_text_selection("keep-popout-selection")
+                }))
                 .into_any_element()
         }
         ItemKind::HandoffMarker if perihelion_engine::is_new_session(item) => {

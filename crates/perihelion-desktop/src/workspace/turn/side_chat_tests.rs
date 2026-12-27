@@ -392,7 +392,7 @@ fn the_parent_can_mention_a_side_chat_something_was_said_in(cx: &mut TestAppCont
     let fake = started(cx);
     let offered = |cx: &mut TestAppContext, query: &str| {
         fake.workspace.read_with(cx, |ws, _| {
-            (ws.chat_rows(query).into_iter())
+            (ws.chat_rows(None, query).into_iter())
                 .map(|row| row.label)
                 .collect::<Vec<_>>()
         })

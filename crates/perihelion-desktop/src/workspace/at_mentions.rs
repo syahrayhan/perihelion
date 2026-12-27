@@ -6,32 +6,36 @@ use super::*;
 
 impl Workspace {
     /// The chats, models and projects the `@` word names, in T3 Code's order.
-    pub(super) fn named_rows(&self, query: &str) -> Vec<Suggestion> {
-        let mut rows = self.chat_rows(query);
+    pub(super) fn named_rows(&self, of: Option<&ThreadId>, query: &str) -> Vec<Suggestion> {
+        let mut rows = self.chat_rows(of, query);
         rows.extend(self.model_mention_rows(query));
         rows.extend(self.project_rows(query));
         rows
     }
 
-    pub(super) fn chat_rows(&self, query: &str) -> Vec<Suggestion> {
-        let Some(open) = &self.open else {
+    pub(super) fn chat_rows(&self, of: Option<&ThreadId>, query: &str) -> Vec<Suggestion> {
+        let Some((chat, own_project, _)) = self.box_chat(of) else {
             return Vec::new();
         };
+        // Picking quotes by hand happens in the main window.
+        if of.is_some() && !self.settings.share_chats_with_agents {
+            return Vec::new();
+        }
         // Without chat sharing the agent cannot read a chat, so its quotes are picked
         // by hand, which stays within one project.
         let chats: Vec<&Thread> = self
             .projects
             .iter()
             .filter(|entry| {
-                self.settings.share_chats_with_agents || entry.project.id == open.project.id
+                self.settings.share_chats_with_agents || entry.project.id == own_project
             })
             .flat_map(|entry| &entry.threads)
             // The open chat's side chats, once something was said in them.
             .chain(
-                (self.side_chats.get(&open.thread.id).into_iter().flatten())
+                (self.side_chats.get(&chat).into_iter().flatten())
                     .filter(|side| side.title != UNTITLED),
             )
-            .filter(|thread| thread.id != open.thread.id)
+            .filter(|thread| thread.id != chat)
             .collect();
         let titles: Vec<(&str, i64)> = chats
             .iter()

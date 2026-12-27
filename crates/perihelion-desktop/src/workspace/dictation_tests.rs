@@ -264,7 +264,9 @@ fn one_chats_words_never_reach_another(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn a_recording_left_behind_is_attached_to_its_own_chat(cx: &mut TestAppContext) {
     let t = setup(cx, Some(Destination::Mac));
-    t.update(cx, |view, w, cx| view.start_dictation(None, false, w, cx));
+    t.update(cx, |view, w, cx| {
+        view.start_dictation(None, None, false, w, cx)
+    });
     cx.run_until_parked();
     t.step(cx, |_, _| {});
     t.stop_then_record_elsewhere(cx, "dictation-stop");
@@ -334,7 +336,7 @@ fn a_recording_alone_is_a_message(cx: &mut TestAppContext) {
     t.update(cx, |view, w, cx| {
         view.composer
             .update(cx, |input, cx| input.set_value("", w, cx));
-        view.start_dictation(None, false, w, cx);
+        view.start_dictation(None, None, false, w, cx);
     });
     cx.run_until_parked();
     t.update(cx, |view, _, _| {
@@ -357,7 +359,9 @@ fn a_recording_alone_is_a_message(cx: &mut TestAppContext) {
 fn a_removed_recording_leaves_no_file(cx: &mut TestAppContext) {
     let t = setup(cx, Some(Destination::Mac));
     let record = |cx: &mut TestAppContext| {
-        t.update(cx, |view, w, cx| view.start_dictation(None, false, w, cx));
+        t.update(cx, |view, w, cx| {
+            view.start_dictation(None, None, false, w, cx)
+        });
         cx.run_until_parked();
         t.step(cx, |_, _| {});
         t.click(cx, "dictation-stop");
@@ -424,7 +428,7 @@ fn a_send_while_the_words_are_coming_waits_for_them(cx: &mut TestAppContext) {
         t.update(cx, |view, w, cx| {
             view.settings.voice.cleanup = cleanup;
             if raw {
-                view.start_dictation(None, false, w, cx);
+                view.start_dictation(None, None, false, w, cx);
             } else {
                 view.toggle_dictation(false, w, cx);
             }
@@ -484,7 +488,7 @@ fn a_recording_alone_can_steer(cx: &mut TestAppContext) {
     t.update(cx, |view, w, cx| {
         view.composer
             .update(cx, |input, cx| input.set_value("", w, cx));
-        view.start_dictation(None, false, w, cx);
+        view.start_dictation(None, None, false, w, cx);
     });
     cx.run_until_parked();
     t.step(cx, |_, _| {});
@@ -505,7 +509,7 @@ fn what_is_still_being_heard_follows_the_draft_to_its_new_chat(cx: &mut TestAppC
         let t = setup(cx, Some(Destination::Mac));
         t.update(cx, |view, w, cx| {
             if raw {
-                view.start_dictation(None, false, w, cx);
+                view.start_dictation(None, None, false, w, cx);
             } else {
                 view.toggle_dictation(false, w, cx);
             }

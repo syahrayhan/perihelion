@@ -29,6 +29,8 @@ pub(super) struct IdleCompactions {
     checked: Option<(Option<ThreadId>, Instant)>,
     /// The open chat whose cache is gone, offered a compaction before sending.
     offer: Option<Offer>,
+    /// The same for chats in their own windows.
+    popped_offers: Vec<Offer>,
     /// Chats whose next message goes with the full history, as the user asked.
     kept: HashSet<ThreadId>,
     /// Runs already compacted or tried.
@@ -52,7 +54,13 @@ impl IdleCompactions {
             self.running.remove(thread);
         }
         self.offer.take_if(|offer| offer.thread == *thread);
+        self.popped_offers.retain(|offer| offer.thread != *thread);
         self.kept.remove(thread);
+    }
+
+    #[cfg(test)]
+    pub(super) fn offer_popped(&mut self, thread: ThreadId, chat: IdleClaudeChat) {
+        self.popped_offers.push(Offer { thread, chat });
     }
 
     /// Whether the turn that just ended on `thread` was a compaction.
@@ -139,7 +147,11 @@ impl Workspace {
             .projects
             .iter()
             .flat_map(|entry| &entry.threads)
-            .filter(|thread| open.as_ref() == Some(&thread.id) || thread.updated_at >= since)
+            .filter(|thread| {
+                open.as_ref() == Some(&thread.id)
+                    || thread.updated_at >= since
+                    || self.popped(&thread.id)
+            })
             .filter(|thread| self.can_compact(thread))
             .map(|thread| thread.id.clone())
             .collect();
@@ -182,8 +194,16 @@ impl Workspace {
                 thread: id.clone(),
                 chat: check.chat.clone(),
             });
-        if offer != self.idle_compaction.offer {
+        let popped: Vec<Offer> = (checks.iter())
+            .filter(|(id, check)| check.cold && self.popped(id))
+            .map(|(id, check)| Offer {
+                thread: id.clone(),
+                chat: check.chat.clone(),
+            })
+            .collect();
+        if offer != self.idle_compaction.offer || popped != self.idle_compaction.popped_offers {
             self.idle_compaction.offer = offer;
+            self.idle_compaction.popped_offers = popped;
             cx.notify();
         }
         for (id, check) in checks.into_iter().filter(|(_, check)| check.due) {
@@ -237,11 +257,15 @@ impl Workspace {
         thread: &Thread,
         chat: &IdleClaudeChat,
     ) -> Option<(TurnTarget, AgentChoice)> {
+        let popped = self.popped(&thread.id);
         let open = self
             .open
             .as_ref()
             .is_some_and(|open| open.thread.id == thread.id);
-        let (choice, model, options) = if open {
+        let (choice, model, options) = if popped {
+            let (choice, pick) = self.popped_pick(thread)?;
+            (choice, pick.model, pick.options.into_iter().collect())
+        } else if open {
             let options = self.selected_options.iter();
             (
                 self.agents.get(self.agent_ix)?.clone(),
@@ -285,8 +309,11 @@ impl Workspace {
 
     /// The compaction offered on `thread`, while the setting still allows it.
     fn offered(&self, thread: &ThreadId) -> Option<&IdleClaudeChat> {
-        let offer = self.idle_compaction.offer.as_ref()?;
-        (offer.thread == *thread && !self.compaction_off(&offer.chat)).then_some(&offer.chat)
+        let offers = &self.idle_compaction;
+        let offer = (offers.offer.iter())
+            .chain(&offers.popped_offers)
+            .find(|offer| offer.thread == *thread)?;
+        (!self.compaction_off(&offer.chat)).then_some(&offer.chat)
     }
 
     /// The offered compaction, unless the user keeps the history.
@@ -335,24 +362,38 @@ impl Workspace {
         let Some(id) = self.open.as_ref().map(|open| open.thread.id.clone()) else {
             return false;
         };
-        let Some(chat) = self.accepted(&id).cloned() else {
+        let compacts = self.compact_before_send_of(&id, draft, window, cx);
+        if compacts {
+            self.scroll_anim = None;
+            self.transcript_scroll
+                .set_follow_mode(gpui_kit::FollowMode::Tail);
+        }
+        compacts
+    }
+
+    /// [`Self::compact_before_send`] for any chat that was offered it.
+    pub(super) fn compact_before_send_of(
+        &mut self,
+        id: &ThreadId,
+        draft: &ComposerDraft,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(chat) = self.accepted(id).cloned() else {
             return false;
         };
-        let Some(thread) = self.listed(&id).cloned() else {
+        let Some(thread) = self.listed(id).cloned() else {
             return false;
         };
         if draft.text.trim().starts_with(COMPACT_COMMAND)
-            || self.fresh_session_due(&id)
+            || self.fresh_session_due(id)
             || !self.can_compact(&thread)
             || !self.compact_idle(&thread, &chat, IdleCompaction::OnReturn, window, cx)
         {
             return false;
         }
-        self.queue.resume(&id);
-        self.queue.push_draft(id, draft.clone());
-        self.scroll_anim = None;
-        self.transcript_scroll
-            .set_follow_mode(gpui_kit::FollowMode::Tail);
+        self.queue.resume(id);
+        self.queue.push_draft(id.clone(), draft.clone());
         true
     }
 
@@ -362,13 +403,22 @@ impl Workspace {
         open: &OpenThread,
         cx: &mut Context<Self>,
     ) -> Option<Button> {
-        let chat = self.offered(&open.thread.id)?;
-        if open.running.is_some() {
+        self.compaction_chip_of(&open.thread.id, open.running.is_some(), cx)
+    }
+
+    pub(super) fn compaction_chip_of(
+        &self,
+        thread: &ThreadId,
+        running: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<Button> {
+        let chat = self.offered(thread)?;
+        if running {
             return None;
         }
         let tokens = compact(chat.used_tokens.into());
-        let keep = self.idle_compaction.kept.contains(&open.thread.id);
-        let id = open.thread.id.clone();
+        let keep = self.idle_compaction.kept.contains(thread);
+        let id = thread.clone();
         let (word, tip) = if keep {
             (
                 "Keep",
