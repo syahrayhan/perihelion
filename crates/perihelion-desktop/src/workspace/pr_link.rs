@@ -84,8 +84,8 @@ impl Workspace {
             .map(|thread| thread.id.clone())
     }
 
-    /// Checking out runs the project's setup script on the pull request's code, so a link
-    /// alone never does it.
+    /// Checking out puts a stranger's code on disk, where the chat's agent then works, so a
+    /// link alone never does it.
     fn ask_to_check_out(
         &mut self,
         project: ProjectId,
