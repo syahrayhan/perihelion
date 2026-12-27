@@ -115,8 +115,7 @@ impl Workspace {
             alert
                 .title(format!("Check out {named}?"))
                 .description(format!(
-                    "This puts the pull request's code in a new worktree of {into} and runs \
-                     the project's setup script on it."
+                    "This puts the pull request's code in a new worktree of {into}."
                 ))
                 .confirm()
                 .ok_text("Check out")
@@ -154,24 +153,19 @@ impl Workspace {
             let made = cx
                 .background_spawn(async move {
                     let url = ItemRef::url(&pr.repo, pr.number, false);
-                    let thread =
-                        engine.checkout_pr_in_worktree(&folder, &pr.repo, pr.number, "", &url)?;
-                    let scripts = engine.worktree_scripts(&thread);
-                    Ok::<_, perihelion_engine::Error>((thread, scripts.ok()))
+                    // No setup script: it would run the pull request's code unasked.
+                    engine.checkout_linked_pr(&folder, &pr.repo, pr.number, &url)
                 })
                 .await;
             crate::review_view::release_git(&busy, &claimed, cx);
             let _ = this.update_in(cx, |this, window, cx| {
                 match made {
-                    Ok((thread, scripts)) => {
+                    Ok(thread) => {
                         this.notice = None;
                         this.reload_projects();
                         this.open_thread_inner(&thread.id, false, window, cx);
                         if let Some(prompt) = prompt {
                             this.fill_linked_prompt(&thread.id, prompt, window, cx);
-                        }
-                        if let Some(scripts) = scripts {
-                            this.start_setup(&scripts, window, cx);
                         }
                     }
                     Err(error) => this.fail("Couldn't check out the pull request", error),

@@ -75,6 +75,34 @@ impl Engine {
         title: &str,
         url: &str,
     ) -> Result<Thread> {
+        self.pr_worktree(folder, repo, number, title, url, false)
+    }
+
+    /// [`Self::checkout_pr_in_worktree`] for a pull request a link from outside named:
+    /// no git hook runs for its code, and no project action runs on the worktree by
+    /// itself.
+    ///
+    /// # Errors
+    /// As [`Self::checkout_pr_in_worktree`].
+    pub fn checkout_linked_pr(
+        &self,
+        folder: &Path,
+        repo: &RepoId,
+        number: u64,
+        url: &str,
+    ) -> Result<Thread> {
+        self.pr_worktree(folder, repo, number, "", url, true)
+    }
+
+    fn pr_worktree(
+        &self,
+        folder: &Path,
+        repo: &RepoId,
+        number: u64,
+        title: &str,
+        url: &str,
+        outside: bool,
+    ) -> Result<Thread> {
         let project = (self.projects()?.into_iter())
             .find(|project| Path::new(&project.root_path) == folder)
             .ok_or_else(|| {
@@ -88,7 +116,16 @@ impl Engine {
         let name = format!("#{number} {}", title.trim()).trim_end().to_owned();
         let thread = self.create_worktree_thread(&project.id, &name, None)?;
         let checked_out = self.workdir(&thread).and_then(|dir| {
-            perihelion_git::checkout_pr(&dir, repo, number)?;
+            let checkout = || perihelion_git::checkout_pr(&dir, repo, number);
+            if outside {
+                // Before anything is checked out: the chat's first message would run it.
+                if let Some(path) = &thread.worktree_path {
+                    self.note_new_worktree(path, true)?;
+                }
+                perihelion_git::without_hooks(checkout)?;
+            } else {
+                checkout()?;
+            }
             // Noted, or a cleaned worktree would come back on the placeholder.
             let branch = perihelion_git::head_branch(&dir)?;
             if let Some(branch) = branch.filter(|b| Some(b) != thread.branch.as_ref()) {
@@ -212,6 +249,67 @@ mod tests {
             .output()
             .unwrap();
         assert_eq!(String::from_utf8_lossy(&left.stdout), "");
+    }
+
+    /// Runs again as the test above does.
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_pull_request_runs_nothing_of_its_own() {
+        use std::os::unix::fs::PermissionsExt as _;
+        const CHILD: &str = "PERIHELION_FAKE_GH_LINKED";
+        let Ok(fake) = std::env::var(CHILD) else {
+            let tmp = tempfile::tempdir().unwrap();
+            let gh = tmp.path().join("gh");
+            let script = "#!/bin/sh\n[ \"$1 $2\" = 'pr checkout' ] && git checkout -q fix-it\n";
+            std::fs::write(&gh, script).unwrap();
+            std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o700)).unwrap();
+            let path = std::env::var("PATH").unwrap();
+            let test = "pr_checkouts::tests::a_linked_pull_request_runs_nothing_of_its_own";
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", test])
+                .env("PATH", format!("{}:{path}", tmp.path().display()))
+                .env("GH_CONFIG_DIR", tmp.path())
+                .env("GIT_ALLOW_PROTOCOL", "file")
+                .env(CHILD, tmp.path())
+                .status()
+                .unwrap();
+            assert!(status.success());
+            return;
+        };
+        let folder = repo_in(Path::new(&fake), "repo");
+        let ran = Path::new(&fake).join("ran");
+        // The pull request's branch brings a hook in the folder the repository names.
+        git(&folder, &["switch", "-qc", "fix-it"]);
+        std::fs::create_dir(folder.join(".githooks")).unwrap();
+        let hook = folder.join(".githooks/post-checkout");
+        std::fs::write(&hook, format!("#!/bin/sh\ntouch '{}'\n", ran.display())).unwrap();
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o700)).unwrap();
+        git(&folder, &["add", "."]);
+        git(&folder, &["commit", "-qm", "hook"]);
+        git(&folder, &["switch", "-q", "main"]);
+        git(&folder, &["config", "core.hooksPath", ".githooks"]);
+        git(
+            &folder,
+            &["remote", "add", "origin", "https://github.com/o/r.git"],
+        );
+        let engine = Engine::in_memory(&Path::new(&fake).join("data")).unwrap();
+        let project = engine.add_project(&folder).unwrap();
+        let action = crate::ProjectAction {
+            id: "up".into(),
+            name: "Up".into(),
+            command: "true".into(),
+            run_on_worktree_create: true,
+            ..Default::default()
+        };
+        engine
+            .update_settings(|s| s.project_actions = vec![action])
+            .unwrap();
+        let thread = engine
+            .checkout_linked_pr(Path::new(&project.root_path), &github(), 7, "")
+            .unwrap();
+        assert_eq!(thread.branch.as_deref(), Some("fix-it"));
+        assert!(!ran.exists(), "the pull request's hook ran");
+        assert_eq!(engine.take_worktree_action(&thread.id).unwrap(), None);
     }
 
     // Only the refusals: past them a real host's CLI would run.

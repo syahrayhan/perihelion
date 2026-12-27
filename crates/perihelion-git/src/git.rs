@@ -44,6 +44,24 @@ thread_local! {
     static CANCEL: RefCell<Option<Arc<AtomicBool>>> = const { RefCell::new(None) };
 }
 
+thread_local! {
+    static NO_HOOKS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Runs `run` with no git hook run by any git command it starts on this thread, those of
+/// `gh` and `glab` too: for code from outside, which a tracked hooks folder would run.
+pub fn without_hooks<T>(run: impl FnOnce() -> T) -> T {
+    let outer = NO_HOOKS.replace(true);
+    let out = run();
+    NO_HOOKS.set(outer);
+    out
+}
+
+/// Whether the step running on this thread is inside [`without_hooks`].
+pub(crate) fn hooks_off() -> bool {
+    NO_HOOKS.get()
+}
+
 /// Runs `run`, stopping any git command it starts on this thread once `cancel` is set. A
 /// stopped command fails with a "cancelled" I/O error; what already finished stays.
 pub fn cancellable<T>(cancel: Arc<AtomicBool>, run: impl FnOnce() -> T) -> T {
@@ -185,6 +203,9 @@ impl<'a> Git<'a> {
             .args(["-c", "core.quotepath=off", "-c", "color.ui=never"]);
         for kv in &self.config {
             cmd.arg("-c").arg(kv);
+        }
+        if hooks_off() {
+            cmd.args(["-c", "core.hooksPath=/dev/null"]);
         }
         cmd.args(&self.args);
         // Do not let a surrounding git invocation (a hook, for example) redirect us.

@@ -106,6 +106,7 @@ pub use gh_auth::{
 };
 pub use git::{
     cancellable, cancelled, ignored_paths, is_git_available, is_ignored, run_with_input,
+    without_hooks,
 };
 pub use git::{commit_of, head_branch};
 pub use hosts::{HostCaps, host_caps, repo_caps};
