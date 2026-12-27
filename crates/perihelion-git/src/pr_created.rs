@@ -1,5 +1,7 @@
 //! The pull requests a shell command opened, read from its output as T3 Code does.
 
+use std::collections::HashSet;
+
 use crate::ItemRef;
 
 /// Addresses of the pull requests `command` opened: ones on a line of their own in the
@@ -28,11 +30,10 @@ pub fn created_pull_requests(command: &str, output: &str) -> Vec<ItemRef> {
     if creates == 0 {
         return Vec::new();
     }
-    let named = |number: u64| {
-        others
-            .split(|c: char| !c.is_ascii_alphanumeric())
-            .any(|word| word.parse() == Ok(number))
-    };
+    let named: HashSet<u64> = others
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter_map(|word| word.parse().ok())
+        .collect();
     let mut found: Vec<ItemRef> = Vec::new();
     for line in output.lines().map(str::trim) {
         // Only the host whose create command ran can have printed a new one.
@@ -42,14 +43,15 @@ pub fn created_pull_requests(command: &str, output: &str) -> Vec<ItemRef> {
             continue;
         }
         if let Some(item) = ItemRef::parse(line).filter(|item| !item.issue)
-            && !named(item.number)
+            && !named.contains(&item.number)
             && !found.contains(&item)
         {
+            // Stops here, or a long output of addresses would take seconds to read.
+            if found.len() == creates {
+                return Vec::new();
+            }
             found.push(item);
         }
-    }
-    if found.len() > creates {
-        found.clear();
     }
     found
 }
@@ -165,5 +167,15 @@ mod tests {
         ] {
             assert!(urls(command, output).is_empty(), "{command}: {output}");
         }
+    }
+
+    #[test]
+    fn a_long_output_of_addresses_is_dropped_at_once() {
+        let output: String = (1..=40_000)
+            .map(|n| format!("https://github.com/o/r/pull/{n}\n"))
+            .collect();
+        let began = std::time::Instant::now();
+        assert!(urls("gh pr create --fill", &output).is_empty());
+        assert!(began.elapsed().as_secs() < 5, "{:?}", began.elapsed());
     }
 }
