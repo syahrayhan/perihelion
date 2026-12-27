@@ -215,7 +215,7 @@ impl Workspace {
         cx.notify();
         cx.spawn(async move |this, cx| {
             let result = cx
-                .background_spawn(async move { engine.fetch_origin(&thread_id) })
+                .background_spawn(async move { engine.fetch_origin_asking(&thread_id) })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 match result {

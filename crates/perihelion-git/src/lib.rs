@@ -12,6 +12,7 @@
 //!
 //! Free functions such as [`status`] take any directory inside the work tree they operate on.
 
+mod authored;
 mod azure;
 mod bitbucket;
 mod bitbucket_dc;
@@ -92,7 +93,7 @@ pub use clone::{
 pub use clone_lookup::lookup_repository;
 pub use commit::{
     auto_pull, commit_all, commit_staged, commit_subjects_since, commits_ahead_of_upstream,
-    discard_file, fetch_origin, push_branch, stage_file, unstage_file,
+    discard_file, fetch_origin, fetch_origin_asking, push_branch, stage_file, unstage_file,
 };
 pub use error::{Error, Result};
 pub use feedback::{FeedbackItem, FeedbackKind, parse_github_feedback, pr_feedback};
@@ -167,6 +168,7 @@ pub use reactions::{
 };
 pub use repo::{
     Repo, Worktree, branch_exists, only_on_branch, remote_branch_exists, repair_worktrees,
+    tracks_folder, untracking_parent,
 };
 pub use safety::{
     WorktreeSafety, branch_holding_head, branch_is_safe, branch_tip, git_dir, holds_only_checkout,
@@ -179,7 +181,7 @@ pub use search::{
 };
 pub use setup::{Checkout, committed_file, init_submodules};
 pub use spotlight::{SpotlightRecord, spotlight_off, spotlight_on};
-pub use submodules::held_below;
+pub use submodules::{held_below, modified_submodules};
 pub use sync::{
     BaseMerge, Pulled, conflicted_files, files_with_conflict_markers, finish_merge, merge_base_in,
     merge_in_progress, pull,

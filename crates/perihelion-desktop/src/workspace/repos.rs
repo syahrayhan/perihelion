@@ -3,6 +3,8 @@
 
 use perihelion_engine::LinkedRepo;
 
+use perihelion_engine::ThreadRepo;
+
 use super::*;
 
 impl Workspace {
@@ -81,14 +83,38 @@ impl Workspace {
         }
     }
 
+    /// Lists submodules found with changes in the review panel, which can switch to them.
+    pub(super) fn add_submodules(&mut self, found: Vec<ThreadRepo>, cx: &mut Context<Self>) {
+        let Some(open) = &mut self.open else { return };
+        let known = open.submodules.len();
+        for repo in found {
+            if open.submodules.iter().all(|(_, path)| *path != repo.path) {
+                open.submodules.push((repo.name.into(), repo.path));
+            }
+        }
+        if open.submodules.len() == known {
+            return;
+        }
+        let workdir = open.workdir.clone();
+        let repositories = self.review_repositories();
+        for (at, review) in &self.reviews {
+            if *at == workdir {
+                review.update(cx, |review, cx| {
+                    review.set_repositories(repositories.clone(), cx)
+                });
+            }
+        }
+    }
+
     /// The repositories the review panel can switch between for the open
-    /// chat: its own checkout first, then the linked ones.
+    /// chat: its own checkout first, then the linked ones and the modified
+    /// submodules.
     pub(super) fn review_repositories(&self) -> Vec<(SharedString, PathBuf)> {
         let Some(open) = &self.open else {
             return Vec::new();
         };
         let repos = self.engine.thread_repos(&open.thread).unwrap_or_default();
-        if repos.is_empty() {
+        if repos.is_empty() && open.submodules.is_empty() {
             return Vec::new();
         }
         let main = self
@@ -101,7 +127,8 @@ impl Workspace {
         let own = open
             .workdir
             .ancestors()
-            .any(|dir| dir.join(".git").exists());
+            .find(|dir| dir.join(".git").exists())
+            .is_some_and(|dir| !perihelion_engine::is_folder_worktree_root(dir));
         own.then(|| (SharedString::from(main), open.workdir.clone()))
             .into_iter()
             .chain(
@@ -109,6 +136,7 @@ impl Workspace {
                     .into_iter()
                     .map(|repo| (SharedString::from(repo.name), repo.path)),
             )
+            .chain(open.submodules.clone())
             .collect()
     }
 }

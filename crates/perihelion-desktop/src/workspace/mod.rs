@@ -347,6 +347,8 @@ struct OpenThread {
     repository: Option<bool>,
     /// Whether the project has other repositories linked, which Changes can show.
     linked_repositories: bool,
+    /// Submodules seen with changes of their own while the chat is open.
+    submodules: Vec<(SharedString, PathBuf)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2012,6 +2014,7 @@ impl Workspace {
             workspace_locked: self.engine.workspace_locked(thread_id).unwrap_or(true),
             repository: None,
             linked_repositories: false,
+            submodules: Vec::new(),
         });
         if moved {
             self.widen_project_scope(cx);
@@ -2087,7 +2090,7 @@ impl Workspace {
         let workdir = open.workdir.clone();
         let revision = self.revision;
         cx.spawn(async move |this, cx| {
-            let (changes, memories, repository, linked) = cx
+            let (changes, memories, repository, linked, submodules) = cx
                 .background_spawn(async move {
                     (
                         engine.changes(&thread.id).unwrap_or_default(),
@@ -2096,6 +2099,7 @@ impl Workspace {
                         engine
                             .thread_repos(&thread)
                             .is_ok_and(|repos| !repos.is_empty()),
+                        engine.modified_submodules(&thread).unwrap_or_default(),
                     )
                 })
                 .await;
@@ -2110,6 +2114,7 @@ impl Workspace {
                     open.repository = Some(repository);
                     open.linked_repositories = linked;
                 }
+                this.add_submodules(submodules, cx);
                 if let Some(dialog) = &this.file_dialog {
                     dialog.view.update(cx, |view, cx| {
                         view.set_changes(changes.clone(), cx);

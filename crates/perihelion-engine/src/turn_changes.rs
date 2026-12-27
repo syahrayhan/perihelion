@@ -40,7 +40,7 @@ impl Engine {
         let label = run_checkpoint_label(&thread.id, ordinal);
         let mut dirs = Vec::new();
         let own = self.workdir(&thread)?;
-        if is_git_repo(&own) {
+        if !self.is_folder_worktree(&own) && is_git_repo(&own) {
             let name = self.project_of(&thread.project_id)?.name;
             dirs.push((name, own, self.keeps_its_folder(&thread)?));
         }

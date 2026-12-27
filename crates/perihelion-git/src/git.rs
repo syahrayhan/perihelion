@@ -170,6 +170,22 @@ impl<'a> Git<'a> {
         self.env("GIT_CONFIG_COUNT", count.to_string())
     }
 
+    /// For a fetch nobody waits at a prompt for: no password dialog may open, as in T3 Code.
+    /// `PERIHELION_GIT_PRESERVE_ASKPASS=1` keeps `GIT_ASKPASS`, for a helper that never asks.
+    pub fn unprompted(self) -> Self {
+        let preserve =
+            std::env::var_os("PERIHELION_GIT_PRESERVE_ASKPASS").is_some_and(|value| value == "1");
+        let quiet = self
+            .env("GCM_INTERACTIVE", "never")
+            .env("SSH_ASKPASS", "")
+            .env("SSH_ASKPASS_REQUIRE", "never");
+        if preserve {
+            quiet
+        } else {
+            quiet.env("GIT_ASKPASS", "")
+        }
+    }
+
     pub fn stdin(mut self, data: impl Into<Vec<u8>>) -> Self {
         self.stdin = Some(data.into());
         self
