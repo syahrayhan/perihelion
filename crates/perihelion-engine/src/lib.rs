@@ -193,6 +193,7 @@ mod thread_groups;
 pub use open_vsx::{ThemeExtension, ThemeRegistry, ThemeSort};
 mod theme_color;
 mod theme_file;
+mod theme_folder;
 mod theme_palettes;
 mod theme_tools;
 mod theme_vscode;

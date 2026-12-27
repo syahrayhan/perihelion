@@ -895,7 +895,7 @@ impl Workspace {
             .relative()
             .flex_1()
             .min_h_0()
-            .children(self.render_background())
+            .children(self.render_background(cx))
             .child(if blank {
                 h_flex()
                     .flex_none()
