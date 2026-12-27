@@ -250,6 +250,9 @@ impl Engine {
         if let Err(error) = engine.keep_claude_account() {
             log::warn!("couldn't keep the Claude account in use: {error}");
         }
+        if let Err(error) = engine.note_old_commands() {
+            log::warn!("couldn't look at the saved commands: {error}");
+        }
         if let Err(error) = engine.move_workflow_schedules(&crate::local_now()) {
             log::warn!("couldn't move the workflow schedules to tasks: {error}");
         }

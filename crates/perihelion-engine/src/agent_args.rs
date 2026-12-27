@@ -7,7 +7,9 @@
 use perihelion_acp::{AgentLaunch, AgentPreset, ClientOptions};
 use serde_json::{Map, Value, json};
 
+use crate::engine::Engine;
 use crate::error::{Error, Result};
+use crate::provider_instance::scope_provider;
 
 /// The variable the adapter of `preset` reads the agent's program from, `None`
 /// where what Perihelion starts is the agent itself.
@@ -27,12 +29,48 @@ pub(crate) fn adapter_variable(provider: &str) -> Option<&'static str> {
     }
 }
 
-/// `program` starts the adapter's package instead of being the agent: what
-/// Binary path meant for these agents before.
+/// `program` starts the adapter, or its package, instead of being the agent:
+/// what Binary path meant for these agents before, and still means for these.
 pub fn runs_packages(program: &str) -> bool {
     std::path::Path::new(program)
         .file_stem()
-        .is_some_and(|name| name == "npx" || name == "bunx")
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| matches!(name, "npx" | "bunx" | "claude-agent-acp" | "codex-acp"))
+}
+
+/// Holds the instances whose saved Command changed its meaning with the update
+/// and that the user has not been told of. There once it was looked at.
+const OLD_COMMANDS_KEY: &str = "command_names_agent";
+
+impl Engine {
+    /// Once: lists the Commands saved while they named the adapter.
+    pub(crate) fn note_old_commands(&self) -> Result<()> {
+        if self.inner.store.get_setting(OLD_COMMANDS_KEY)?.is_some() {
+            return Ok(());
+        }
+        let changed: Vec<String> = (self.settings()?.provider_overrides.iter())
+            .filter(|over| {
+                adapter_variable(scope_provider(&over.provider_id)).is_some()
+                    && (over.binary_path.as_deref().map(str::trim))
+                        .is_some_and(|path| !path.is_empty() && !runs_packages(path))
+            })
+            .map(|over| over.provider_id.clone())
+            .collect();
+        let list = serde_json::json!(changed).to_string();
+        Ok(self.inner.store.set_setting(OLD_COMMANDS_KEY, &list)?)
+    }
+
+    /// The instances to tell the user about, each one time.
+    pub fn take_old_commands(&self) -> Result<Vec<String>> {
+        let list = self.inner.store.get_setting(OLD_COMMANDS_KEY)?;
+        let list: Vec<String> = list
+            .and_then(|list| serde_json::from_str(&list).ok())
+            .unwrap_or_default();
+        if !list.is_empty() {
+            self.inner.store.set_setting(OLD_COMMANDS_KEY, "[]")?;
+        }
+        Ok(list)
+    }
 }
 
 fn unquoted(text: &str) -> &str {
@@ -196,6 +234,37 @@ mod tests {
         let opencode = overridden("opencode", "/opt/mine/opencode");
         assert_eq!(opencode.launch.program, "/opt/mine/opencode");
         assert_eq!(opencode.launch.args, ["acp", "--x"]);
+    }
+
+    #[test]
+    fn a_saved_adapter_keeps_its_meaning_and_other_commands_are_told_of_once() {
+        for adapter in [
+            "/opt/homebrew/bin/claude-agent-acp",
+            "codex-acp",
+            "/opt/x/claude-agent-acp.js",
+        ] {
+            assert!(runs_packages(adapter), "{adapter}");
+        }
+        let data = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(data.path()).unwrap();
+        for (provider, path) in [
+            ("claude-code", "/opt/mine/claude"),
+            ("codex", "/opt/homebrew/bin/codex-acp"),
+            ("opencode", "/opt/mine/opencode"),
+        ] {
+            engine
+                .set_provider_override(provider, Some(path.into()), Vec::new())
+                .unwrap();
+        }
+        engine.note_old_commands().unwrap();
+        assert_eq!(engine.take_old_commands().unwrap(), ["claude-code"]);
+        assert!(engine.take_old_commands().unwrap().is_empty());
+        // One saved after the update was saved with the new meaning.
+        engine
+            .set_provider_override("codex", Some("/opt/mine/codex".into()), Vec::new())
+            .unwrap();
+        engine.note_old_commands().unwrap();
+        assert!(engine.take_old_commands().unwrap().is_empty());
     }
 
     #[test]

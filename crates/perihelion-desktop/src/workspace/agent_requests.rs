@@ -421,6 +421,38 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn a_command_saved_before_the_update_is_told_of(cx: &mut gpui_kit::TestAppContext) {
+        let data = tempfile::tempdir().unwrap();
+        // As a version before the update left it: a Command, never looked at.
+        let engine = Engine::open(data.path()).unwrap();
+        engine
+            .set_provider_override("claude-code", Some("/opt/mine/claude".into()), Vec::new())
+            .unwrap();
+        engine
+            .store()
+            .delete_setting("command_names_agent")
+            .unwrap();
+        drop(engine);
+        let engine = Engine::open(data.path()).unwrap();
+        cx.update(gpui_kit::init);
+        let mut owner = None;
+        cx.open_window(gpui_kit::size(px(1000.), px(700.)), |w, app| {
+            let ws = app.new(|cx| Workspace::new(engine.clone(), data.path().into(), w, cx));
+            owner = Some(ws.clone());
+            Root::new(ws, w, app)
+        });
+        owner.unwrap().update(cx, |ws, _| {
+            let notice = ws.notice.clone().unwrap();
+            assert!(
+                notice.contains("Binary path of Claude Code now names"),
+                "{notice}"
+            );
+            assert_eq!(ws.old_command.as_deref(), Some("claude-code"));
+        });
+        assert!(engine.take_old_commands().unwrap().is_empty());
+    }
+
+    #[gpui_kit::test]
     fn a_refused_message_is_still_there_after_a_restart(cx: &mut gpui_kit::TestAppContext) {
         let data = tempfile::tempdir().unwrap();
         let folder = tempfile::tempdir().unwrap();
