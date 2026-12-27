@@ -1621,6 +1621,7 @@ impl SettingsView {
 
 impl Render for SettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::secret_source::offer(&self.settings, cx);
         self.move_panel_preview(window, cx);
         if std::mem::take(&mut self.refused_write) {
             self.writing.show(&self.saved_settings, window, cx);

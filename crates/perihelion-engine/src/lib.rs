@@ -272,7 +272,7 @@ pub use references::{ChatExcerpt, ChatReferencePreview, REFERENCE_DIVIDER};
 pub use secret_keys::{
     PastedKey, key_name_problem, pasted_key_reference, pasted_keys, saved_key_references,
 };
-pub use secret_provider::{SecretProvider, is_secret_reference};
+pub use secret_provider::{SecretProvider, is_secret_reference, split_secret_reference};
 pub use secret_requests::{REQUEST_SECRET_TOOL, SecretAsk, SecretField, Unsaved as SecretUnsaved};
 pub use secrets::EnvVar;
 pub use secrets::SavedSecret;

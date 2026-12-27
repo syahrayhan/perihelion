@@ -650,6 +650,7 @@ pub fn merge_settings(
             || key == "text_generators"
             || key == "github_tokens"
             || key == "secret_provider"
+            || key == "extra_secret_providers"
             || key == "otlp"
             || key == "github_logins"
             || key == "bitbucket"
@@ -1054,6 +1055,9 @@ pub struct AppSettings {
     /// The 1Password account `op://` references are read from.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub secret_provider: Option<crate::SecretProvider>,
+    /// Further accounts, each named in the references that read from it.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub extra_secret_providers: Vec<crate::SecretProvider>,
     /// The managed policy keeps provider launch settings out; never saved.
     #[serde(skip)]
     pub managed_launch: bool,
@@ -1271,6 +1275,7 @@ impl Default for AppSettings {
             provider_env: BTreeMap::new(),
             github_tokens: Vec::new(),
             secret_provider: None,
+            extra_secret_providers: Vec::new(),
             managed_launch: false,
             pins: Default::default(),
             otlp: Default::default(),

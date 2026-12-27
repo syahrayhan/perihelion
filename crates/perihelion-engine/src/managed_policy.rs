@@ -127,7 +127,7 @@ fn locks_rule(policy: &ManagedPolicy, rule: &str) -> bool {
 
 /// Kept by their own methods, with secrets, or in a file of their own, as the
 /// shortcuts are, so no policy value could be laid over them.
-const NOT_MANAGEABLE: [&str; 9] = [
+const NOT_MANAGEABLE: [&str; 10] = [
     "keybindings",
     "bitbucket",
     "mcp_servers",
@@ -136,6 +136,7 @@ const NOT_MANAGEABLE: [&str; 9] = [
     "github_tokens",
     "github_logins",
     "secret_provider",
+    "extra_secret_providers",
     "otlp",
 ];
 

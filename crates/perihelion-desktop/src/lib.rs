@@ -33,6 +33,7 @@ pub mod preview_view;
 mod review_comment;
 pub mod review_view;
 mod script_keys;
+mod secret_source;
 pub mod settings_view;
 pub mod snapshot;
 pub mod terminal_view;

@@ -397,12 +397,15 @@ impl SettingsView {
                         ),
                     )
                     .child(
-                        div().flex_1().min_w_0().child(
+                        div().flex_1().min_w_0().child(crate::secret_source::with(
+                            &row.value,
                             Input::new(&row.value)
                                 .aria_label(format!("Value {}", ix + 1))
                                 .px_3()
                                 .h(theme::layout::input_h()),
-                        ),
+                            row.sensitive,
+                            cx,
+                        )),
                     )
                     .when(!lock_sensitive, |line| {
                         line.child(div().text_xs().text_color(look.muted).child("Sensitive"))

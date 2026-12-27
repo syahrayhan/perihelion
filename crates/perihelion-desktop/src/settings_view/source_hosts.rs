@@ -457,21 +457,22 @@ impl SignInForm {
 }
 
 impl Render for SignInForm {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         v_flex()
             .gap_3()
-            .children(
-                self.group
-                    .fields
-                    .iter()
-                    .zip(&self.inputs)
-                    .map(|(&(_, label, ..), input)| {
-                        v_flex()
-                            .gap_1()
-                            .child(div().text_xs().child(label))
-                            .child(Input::new(input).aria_label(label))
-                    }),
-            )
+            .children(self.group.fields.iter().zip(&self.inputs).map(
+                |(&(_, label, _, secret), input)| {
+                    let control = Input::new(input).aria_label(label);
+                    let control = match secret {
+                        true => crate::secret_source::with(input, control, true, cx),
+                        false => control.into_any_element(),
+                    };
+                    v_flex()
+                        .gap_1()
+                        .child(div().text_xs().child(label))
+                        .child(control)
+                },
+            ))
     }
 }
 

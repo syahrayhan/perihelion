@@ -675,10 +675,10 @@ mod tests {
                 .contains("Settings → Secrets")
         );
         engine
-            .set_secret_provider(Some(crate::SecretProvider {
+            .set_secret_provider(crate::SecretProvider {
                 name: "Work".into(),
                 account: "my".into(),
-            }))
+            })
             .unwrap();
         let locked = engine.save_secret_answer(
             &ThreadId::from("chat"),

@@ -1,4 +1,4 @@
-//! Settings, Secrets: the 1Password account `op://` references are read from,
+//! Settings, Secrets: the 1Password accounts `op://` references are read from,
 //! and the secrets Perihelion keeps, by name only. T3 Code has the providers on
 //! a page of the same name. No value is ever read here.
 
@@ -56,91 +56,114 @@ impl SettingsView {
 
     fn provider_rows(&self, look: &Look, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let note = "Paste a reference like op://vault/item/field into any field that takes a \
-                    key or token. The op command reads the value when it is needed; Perihelion \
-                    keeps only the reference.";
-        let Some(provider) = &self.settings.secret_provider else {
-            let add = h_flex()
-                .gap_2()
-                .flex_wrap()
-                .child(field(&self.secrets.name, "Provider name", 160.))
-                .child(field(&self.secrets.account, "1Password account", 220.))
-                .child(
-                    Button::new("add-secret-provider")
-                        .outline()
-                        .small()
-                        .label("Add provider")
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            let provider = SecretProvider {
-                                name: read_text(&this.secrets.name, cx),
-                                account: read_text(&this.secrets.account, cx),
-                            };
-                            if this.put_secret_provider(Some(provider), cx) {
-                                clear_input(&this.secrets.name, window, cx);
-                                clear_input(&this.secrets.account, window, cx);
-                            }
-                        })),
-                );
-            return vec![setting_row(look, "1Password", Some(note.into()), add)];
-        };
-        let actions = h_flex()
-            .gap_2()
-            .child(
-                Button::new("refresh-secrets")
-                    .outline()
-                    .small()
-                    .label("Refresh")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.engine.refresh_secret_references();
-                        this.status = Some("Secrets are read again at their next use.".into());
-                        cx.notify();
-                    })),
-            )
-            .child(
-                Button::new("remove-secret-provider")
+                    key or token, or pick an account beside it. The op command reads the value \
+                    when it is needed; Perihelion keeps only the reference.";
+        let providers: Vec<SecretProvider> = self.settings.secret_providers().cloned().collect();
+        let mut rows: Vec<AnyElement> = providers
+            .iter()
+            .enumerate()
+            .map(|(ix, provider)| {
+                let name = provider.name.clone();
+                let remove = Button::new(("remove-secret-provider", ix))
                     .ghost()
                     .small()
                     .label("Remove")
-                    .accessibility_label(format!("Remove {}", provider.name))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.put_secret_provider(None, cx);
+                    .accessibility_label(format!("Remove {name}"))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.change_secret_providers(cx, |engine| {
+                            engine.remove_secret_provider(&name)
+                        });
+                    }));
+                let about = format!("{}: {}.", provider.name, provider.account);
+                setting_row(look, "1Password", Some(about.into()), remove)
+            })
+            .collect();
+        let add = h_flex()
+            .gap_2()
+            .flex_wrap()
+            .child(field(&self.secrets.name, "Provider name", 160.))
+            .child(field(&self.secrets.account, "1Password account", 220.))
+            .child(
+                Button::new("add-secret-provider")
+                    .outline()
+                    .small()
+                    .label("Add provider")
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        let provider = SecretProvider {
+                            name: read_text(&this.secrets.name, cx),
+                            account: read_text(&this.secrets.account, cx),
+                        };
+                        let added = this.change_secret_providers(cx, |engine| {
+                            engine.set_secret_provider(provider)
+                        });
+                        if added {
+                            clear_input(&this.secrets.name, window, cx);
+                            clear_input(&this.secrets.account, window, cx);
+                        }
                     })),
             );
-        let account = format!("{}: {}. {note}", provider.name, provider.account);
+        let title = match providers.is_empty() {
+            true => "1Password",
+            false => "Add another account",
+        };
+        rows.push(setting_row(look, title, Some(note.into()), add));
+        if providers.is_empty() {
+            return rows;
+        }
+        let refresh = Button::new("refresh-secrets")
+            .outline()
+            .small()
+            .label("Refresh")
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.engine.refresh_secret_references();
+                this.status = Some("Secrets are read again at their next use.".into());
+                cx.notify();
+            }));
         let check = h_flex()
             .gap_2()
             .flex_wrap()
-            .child(field(&self.secrets.reference, "Secret reference", 260.))
+            .child(div().w(px(360.)).child(crate::secret_source::with(
+                &self.secrets.reference,
+                field(&self.secrets.reference, "Secret reference", 260.),
+                false,
+                cx,
+            )))
             .child(
                 Button::new("check-secret")
                     .outline()
                     .small()
                     .label("Check")
                     .on_click(cx.listener(|this, _, _, cx| this.check_reference(cx))),
-            );
-        vec![
-            setting_row(look, "1Password", Some(account.into()), actions),
-            setting_row(
-                look,
-                "Check a reference",
-                Some(self.secrets.checked.clone().unwrap_or_else(|| {
-                    "Reads it once to see that it works, and shows no value.".into()
-                })),
-                check,
-            ),
-        ]
+            )
+            .child(refresh);
+        rows.push(setting_row(
+            look,
+            "Check a reference",
+            Some(self.secrets.checked.clone().unwrap_or_else(|| {
+                "Reads it once to see that it works, and shows no value.".into()
+            })),
+            check,
+        ));
+        rows
     }
 
-    fn put_secret_provider(
+    fn change_secret_providers(
         &mut self,
-        provider: Option<SecretProvider>,
         cx: &mut Context<Self>,
+        change: impl FnOnce(&Engine) -> perihelion_engine::Result<AppSettings>,
     ) -> bool {
         self.secrets.checked = None;
         self.secrets.forget_saved();
-        let done = match self.engine.set_secret_provider(provider) {
+        let done = match change(&self.engine) {
             Ok(saved) => {
-                let provider = saved.secret_provider;
-                self.adopt_saved(|s| s.secret_provider.clone_from(&provider), cx);
+                self.adopt_saved(
+                    |s| {
+                        s.secret_provider.clone_from(&saved.secret_provider);
+                        s.extra_secret_providers
+                            .clone_from(&saved.extra_secret_providers);
+                    },
+                    cx,
+                );
                 self.notice = None;
                 true
             }
@@ -265,8 +288,27 @@ mod tests {
             ("Work", "my.1password.com")
         );
 
-        frame(&|w, app| w.click("remove-secret-provider", app));
-        assert_eq!(engine.settings().unwrap().secret_provider, None);
+        frame(&|w, app| {
+            view.update(app, |view, cx| {
+                view.secrets
+                    .name
+                    .update(cx, |input, cx| input.set_value("Home", w, cx));
+                view.secrets
+                    .account
+                    .update(cx, |input, cx| input.set_value("home.1password.com", w, cx));
+            });
+            w.render_frame(app);
+            w.click("add-secret-provider", app);
+        });
+        assert_eq!(engine.settings().unwrap().secret_providers().count(), 2);
+
+        frame(&|w, app| w.click(("remove-secret-provider", 0usize), app));
+        let settings = engine.settings().unwrap();
+        let left: Vec<_> = settings
+            .secret_providers()
+            .map(|p| p.name.as_str())
+            .collect();
+        assert_eq!(left, ["Home"]);
     }
 
     #[gpui_kit::test]

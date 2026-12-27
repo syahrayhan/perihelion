@@ -690,7 +690,12 @@ impl SettingsView {
             .when(panel.kind == GeneratorKind::Custom, |this| {
                 this.child(field(&panel.base_url))
             })
-            .child(field(&panel.key))
+            .child(crate::secret_source::with(
+                &panel.key,
+                field(&panel.key),
+                true,
+                cx,
+            ))
             .child(
                 h_flex().child(div().flex_1()).child(
                     Button::new("generator-add")

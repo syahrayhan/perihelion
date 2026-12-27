@@ -580,7 +580,12 @@ impl SettingsView {
                             .items_end()
                             .gap_2p5()
                             .child(labeled_field(look, "Client ID", client_id))
-                            .child(labeled_field(look, "Client secret", secret)),
+                            .child(crate::secret_source::with(
+                                secret,
+                                labeled_field(look, "Client secret", secret),
+                                true,
+                                cx,
+                            )),
                     )
                     .child(
                         h_flex()

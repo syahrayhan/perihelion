@@ -290,6 +290,7 @@ impl Workspace {
         chat: &ThreadId,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
+        crate::secret_source::offer(&self.settings, cx);
         self.secret_cards
             .cards
             .iter()
@@ -338,7 +339,11 @@ impl Workspace {
                                 .child(label),
                         )
                     })
-                    .child(control)
+                    // A reference answers a card of one value, as in T3 Code.
+                    .map(|body| match several {
+                        true => body.child(control),
+                        false => body.child(crate::secret_source::with(input, control, true, cx)),
+                    })
             });
         v_flex()
             .id(("secret-card", id))

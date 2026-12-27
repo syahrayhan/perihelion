@@ -59,6 +59,30 @@ impl OnePassword {
     }
 }
 
+impl AppSettings {
+    /// The 1Password accounts, the one a reference without a name reads from first.
+    pub fn secret_providers(&self) -> impl Iterator<Item = &SecretProvider> {
+        self.secret_provider
+            .iter()
+            .chain(&self.extra_secret_providers)
+    }
+}
+
+/// The account `value` names, as in `op://Work@vault/item/field`, and what
+/// follows: `vault/item/field`. `None` when it is no reference.
+pub fn split_secret_reference(value: &str) -> Option<(Option<&str>, &str)> {
+    let rest = value.strip_prefix(PREFIX)?;
+    let first = rest.split('/').next().unwrap_or_default();
+    Some(match first.split_once('@') {
+        Some((name, _)) => {
+            let path = &rest[name.len() + 1..];
+            // A whole reference pasted after the name the picker put there.
+            (Some(name), path.strip_prefix(PREFIX).unwrap_or(path))
+        }
+        None => (None, rest),
+    })
+}
+
 /// Whether a credential field holds a reference and not a value.
 pub fn is_secret_reference(value: &str) -> bool {
     value.starts_with(PREFIX)
@@ -93,27 +117,45 @@ impl Engine {
         op.read.clear();
     }
 
-    /// Adds, changes or removes the 1Password account.
-    pub fn set_secret_provider(&self, provider: Option<SecretProvider>) -> Result<AppSettings> {
-        let provider = match provider {
-            None => None,
-            Some(provider) => {
-                let name = provider.name.trim().to_owned();
-                let account = provider.account.trim().to_owned();
-                let fine = |text: &str| {
-                    !text.is_empty()
-                        && text.len() <= TEXT_LIMIT
-                        && !text.chars().any(char::is_control)
-                };
-                if !fine(&name) || !fine(&account) || account.starts_with('-') {
-                    return Err(Error::Invalid(
-                        "Enter a name and the 1Password account.".into(),
-                    ));
-                }
-                Some(SecretProvider { name, account })
-            }
+    /// Adds a 1Password account, or changes the one of the same name.
+    pub fn set_secret_provider(&self, provider: SecretProvider) -> Result<AppSettings> {
+        let name = provider.name.trim().to_owned();
+        let account = provider.account.trim().to_owned();
+        let fine = |text: &str| {
+            !text.is_empty() && text.len() <= TEXT_LIMIT && !text.chars().any(char::is_control)
         };
-        let saved = self.update_settings(|s| s.secret_provider = provider)?;
+        // A reference spells the name before an `@`, ahead of the vault.
+        if !fine(&name) || name.contains(['@', '/']) || !fine(&account) || account.starts_with('-')
+        {
+            return Err(Error::Invalid(
+                "Enter a name without @ or / and the 1Password account.".into(),
+            ));
+        }
+        self.save_secret_providers(|providers| {
+            let new = SecretProvider { name, account };
+            match providers.iter_mut().find(|old| old.name == new.name) {
+                Some(old) => *old = new,
+                None => providers.push(new),
+            }
+        })
+    }
+
+    /// Removes the account called `name`. 1Password is not touched.
+    pub fn remove_secret_provider(&self, name: &str) -> Result<AppSettings> {
+        self.save_secret_providers(|providers| providers.retain(|old| old.name != name))
+    }
+
+    fn save_secret_providers(
+        &self,
+        change: impl FnOnce(&mut Vec<SecretProvider>),
+    ) -> Result<AppSettings> {
+        let saved = self.update_settings(|s| {
+            let mut providers: Vec<SecretProvider> = s.secret_providers().cloned().collect();
+            change(&mut providers);
+            let mut providers = providers.into_iter();
+            s.secret_provider = providers.next();
+            s.extra_secret_providers = providers.collect();
+        })?;
         self.refresh_secret_references();
         Ok(saved)
     }
@@ -147,7 +189,7 @@ impl Engine {
         if !is_secret_reference(&value) {
             return Ok(value);
         }
-        let account = self.account_for_references()?;
+        let account = self.provider_for_reference(&value)?.account;
         let key = (account, value);
         if let Some(read) = self.onepassword().read.get(&key) {
             return Ok(read.clone());
@@ -163,8 +205,7 @@ impl Engine {
         if !is_secret_reference(typed) {
             return Ok(typed.to_owned());
         }
-        check_reference(typed)?;
-        let provider = self.provider_for_references()?;
+        let provider = self.provider_for_reference(typed)?;
         self.read_secret_reference(typed).map_err(|error| {
             log::warn!("a card's 1Password reference was not read: {error}");
             Error::Invalid(format!(
@@ -175,21 +216,29 @@ impl Engine {
         })
     }
 
-    fn account_for_references(&self) -> Result<String> {
-        Ok(self.provider_for_references()?.account)
-    }
-
-    fn provider_for_references(&self) -> Result<SecretProvider> {
-        self.settings()?.secret_provider.ok_or_else(|| {
-            Error::Invalid(
-                "This value is a 1Password reference. Add 1Password in Settings → Secrets.".into(),
-            )
+    fn provider_for_reference(&self, reference: &str) -> Result<SecretProvider> {
+        let named = split_secret_reference(reference).and_then(|(name, _)| name);
+        let settings = self.settings()?;
+        let found = settings
+            .secret_providers()
+            .find(|provider| named.is_none_or(|name| provider.name == name))
+            .cloned();
+        found.ok_or_else(|| {
+            Error::Invalid(match named {
+                Some(name) => format!(
+                    "There is no 1Password account called {name}. Add it in Settings → Secrets."
+                ),
+                None => "This value is a 1Password reference. Add 1Password in Settings → Secrets."
+                    .into(),
+            })
         })
     }
 
     fn read_secret_reference(&self, reference: &str) -> Result<String> {
-        check_reference(reference)?;
-        let account = self.account_for_references()?;
+        let path = split_secret_reference(reference).map_or("", |(_, path)| path);
+        let plain = format!("{PREFIX}{path}");
+        check_reference(&plain)?;
+        let account = self.provider_for_reference(reference)?.account;
         let (program, quitting, running) = {
             let op = self.onepassword();
             (op.program.clone(), op.quitting.clone(), op.running.clone())
@@ -199,14 +248,7 @@ impl Engine {
         let mut command = Command::new(program);
         // The reference names a secret and is none; the value never is an argument.
         command
-            .args([
-                "read",
-                "--no-newline",
-                "--account",
-                &account,
-                "--",
-                reference,
-            ])
+            .args(["read", "--no-newline", "--account", &account, "--", &plain])
             .env("PATH", perihelion_acp::login_path());
         running.fetch_add(1, Ordering::SeqCst);
         let out = perihelion_git::cancellable(quitting, || {
@@ -275,10 +317,10 @@ mod tests {
         let error = engine.provider_env("codex").unwrap_err().to_string();
         assert!(error.contains("Settings → Secrets"), "{error}");
         engine
-            .set_secret_provider(Some(SecretProvider {
+            .set_secret_provider(SecretProvider {
                 name: "Work".into(),
                 account: "my.1password.com".into(),
-            }))
+            })
             .unwrap();
         let env = engine.provider_env("codex").unwrap();
         assert_eq!(env, [("KEY".to_owned(), VALUE.to_owned())]);
@@ -298,10 +340,10 @@ mod tests {
         assert!(engine.check_secret_reference("op://v/item").is_err());
         assert!(
             engine
-                .set_secret_provider(Some(SecretProvider {
+                .set_secret_provider(SecretProvider {
                     name: "x".into(),
                     account: "--reveal".into(),
-                }))
+                })
                 .is_err()
         );
 
@@ -314,6 +356,45 @@ mod tests {
                 assert!(!bytes.windows(VALUE.len()).any(|w| w == VALUE.as_bytes()));
             }
         }
+    }
+
+    #[test]
+    fn a_reference_names_its_account_and_the_first_one_needs_no_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(dir.path()).unwrap();
+        engine.set_onepassword_program(fake_op(dir.path()));
+        let provider = |name: &str, account: &str| SecretProvider {
+            name: name.into(),
+            account: account.into(),
+        };
+        engine
+            .set_secret_provider(provider("Work", "work.example"))
+            .unwrap();
+        engine
+            .set_secret_provider(provider("Home", "home.example"))
+            .unwrap();
+        assert!(engine.set_secret_provider(provider("a@b", "x")).is_err());
+        for reference in [
+            "op://v/item/field",
+            "op://Home@v/item/field",
+            "op://Home@op://v/item/two",
+        ] {
+            engine.check_secret_reference(reference).unwrap();
+        }
+        let asked = std::fs::read_to_string(dir.path().join("asked")).unwrap();
+        assert_eq!(
+            asked.lines().collect::<Vec<_>>(),
+            [
+                "read --no-newline --account work.example -- op://v/item/field",
+                "read --no-newline --account home.example -- op://v/item/field",
+                "read --no-newline --account home.example -- op://v/item/two",
+            ]
+        );
+        engine.remove_secret_provider("Home").unwrap();
+        let gone = engine.check_secret_reference("op://Home@v/item/field");
+        assert!(gone.unwrap_err().to_string().contains("called Home"));
+        engine.remove_secret_provider("Work").unwrap();
+        assert_eq!(engine.settings().unwrap().secret_providers().count(), 0);
     }
 
     #[test]
@@ -330,10 +411,10 @@ mod tests {
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
         engine.set_onepassword_program(program);
         engine
-            .set_secret_provider(Some(SecretProvider {
+            .set_secret_provider(SecretProvider {
                 name: "Work".into(),
                 account: "my".into(),
-            }))
+            })
             .unwrap();
         let reading = engine.clone();
         let read = std::thread::spawn(move || reading.check_secret_reference("op://v/item/field"));

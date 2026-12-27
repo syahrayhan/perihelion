@@ -469,7 +469,12 @@ impl SettingsView {
                     } else {
                         "API key"
                     }))
-                    .child(Input::new(&panel.key).aria_label("API key").px_3()),
+                    .child(crate::secret_source::with(
+                        &panel.key,
+                        Input::new(&panel.key).aria_label("API key").px_3(),
+                        true,
+                        cx,
+                    )),
             );
         if let Some(error) = &panel.error {
             fields = fields.child(div().text_xs().child(error.clone()));
