@@ -183,10 +183,10 @@ impl Workspace {
                 return;
             }
             this.move_secret_cards(&thread_id, window, cx);
-            if let Some(draft) = this.drafts.remove(&thread_id) {
-                this.apply_composer_draft(draft, true, window, cx);
-                this.flush_composer_draft(cx);
-            }
+            // With what the main window added while the chat was away.
+            let mut draft = this.drafts.remove(&thread_id).unwrap_or_default();
+            draft.merge(this.current_draft(cx));
+            this.apply_composer_draft(draft, true, window, cx);
         });
     }
 

@@ -54,11 +54,13 @@ impl Workspace {
         let mut held = self.current_draft(cx);
         // A comment still being typed stays in its box.
         held.boxes.clear();
-        if held.is_empty() {
-            return;
-        }
+        let empty = held.is_empty();
+        // Also when empty: what an earlier run kept is in the composer already,
+        // so it must not be read from the store again.
         self.drafts.entry(id).or_default().merge(held);
-        self.clear_composer(window, cx);
+        if !empty {
+            self.clear_composer(window, cx);
+        }
     }
 
     /// The words typed in the window of `id`.

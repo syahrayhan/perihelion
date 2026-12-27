@@ -46,7 +46,15 @@ impl ComposerDraft {
         self.attachment_origins.extend(other.attachment_origins);
         self.references.extend(other.references);
         self.comments.extend(other.comments);
-        self.boxes.extend(other.boxes);
+        // Each viewer holds one comment being typed: an older one is kept as a
+        // comment on the message.
+        for typed in other.boxes {
+            let same = |held: &ReviewComment| held.side.is_some() == typed.side.is_some();
+            if let Some(ix) = self.boxes.iter().position(same) {
+                self.comments.push(self.boxes.remove(ix));
+            }
+            self.boxes.push(typed);
+        }
         self.reply = other.reply.or(self.reply.take());
     }
 
@@ -243,15 +251,31 @@ impl Workspace {
             return;
         }
         for id in self.popouts.keys() {
-            if let Some(draft) = self.drafts.get(id) {
-                self.persist_composer_draft(id, draft);
-            }
+            self.persist_popped_draft(id, cx);
         }
         let Some(open) = &self.open else { return };
         let id = &open.thread.id;
         let draft = self.current_draft(cx);
         // A chat that was popped out keeps its draft apart from the empty box.
         if !self.popped(id) && !(draft.is_empty() && self.drafts.contains_key(id)) {
+            self.persist_composer_draft(id, &draft);
+        }
+    }
+
+    /// All that waits to be sent in a popped-out chat: its window's draft, and
+    /// what the main window added while it shows the chat.
+    pub(super) fn popped_draft(&self, id: &ThreadId, cx: &App) -> ComposerDraft {
+        let mut draft = self.drafts.get(id).cloned().unwrap_or_default();
+        if self.open.as_ref().is_some_and(|open| open.thread.id == *id) {
+            draft.merge(self.current_draft(cx));
+        }
+        draft
+    }
+
+    pub(super) fn persist_popped_draft(&self, id: &ThreadId, cx: &App) {
+        let draft = self.popped_draft(id, cx);
+        // Without either, what an earlier run kept stays.
+        if self.drafts.contains_key(id) || !draft.is_empty() {
             self.persist_composer_draft(id, &draft);
         }
     }

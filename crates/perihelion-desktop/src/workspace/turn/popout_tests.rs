@@ -3,6 +3,10 @@
 use super::prompt_tests::{AGENT, Fake};
 use super::question_tests;
 use super::*;
+use crate::review_comment::ReviewComment;
+use crate::workspace::drafts::ComposerDraft;
+use crate::workspace::references::ChatReference;
+use crate::workspace::terminal_context::TerminalExcerpt;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AnyWindowHandle, TestAppContext};
 
@@ -384,5 +388,109 @@ fn a_paste_goes_to_the_chat_of_its_window_and_keys_are_refused(cx: &mut TestAppC
     fake.workspace.read_with(cx, |ws, cx| {
         assert!(!ws.drafts.contains_key(&other));
         assert_eq!(ws.composer.read(cx).value().as_ref(), "");
+    });
+}
+
+/// What the main window adds to a popped chat it shows: a review comment, a
+/// screenshot or recording, a terminal excerpt and a comment still being typed.
+fn add_in_main(fake: &Fake, cx: &mut TestAppContext) {
+    fake.act(cx, |ws, w, cx| {
+        ws.open_thread(&fake.thread, w, cx);
+        let comment = |text| ReviewComment::on_file("a.rs", "one", 1, 1, text).unwrap();
+        let said = comment("a finished comment");
+        ws.review_comments.update(cx, |list, _| list.push(said));
+        std::fs::write(fake.folder.path().join("shot.png"), "png").unwrap();
+        ws.attached_files.push("shot.png".into());
+        ws.attached_references
+            .push(ChatReference::terminal(TerminalExcerpt {
+                name: "Shell 1".into(),
+                line_start: 1,
+                line_end: 1,
+                text: "boom".into(),
+            }));
+        let typed = comment("half a comment");
+        ws.file_box
+            .update(cx, |b, cx| b.set_draft(Some(typed), w, cx));
+    });
+}
+
+fn has_all_that_was_added(draft: &ComposerDraft) {
+    assert_eq!(draft.text, "typed in the window");
+    assert_eq!(draft.files, ["shot.png"]);
+    assert_eq!(draft.references.len(), 1);
+    assert_eq!(draft.comments.len(), 1);
+    assert_eq!(draft.boxes.len(), 1);
+    assert_eq!(draft.boxes[0].text, "half a comment");
+}
+
+/// Brings the chat back with `back` and finds everything in the composer.
+fn brought_back_whole(
+    cx: &mut TestAppContext,
+    back: impl FnOnce(&Fake, AnyWindowHandle, &mut TestAppContext),
+) {
+    let (fake, window, _) = popped(cx, AGENT);
+    write(cx, window, "typed in the window", "");
+    add_in_main(&fake, cx);
+    back(&fake, window, cx);
+    fake.act(cx, |ws, _, cx| {
+        has_all_that_was_added(&ws.current_draft(cx))
+    });
+}
+
+#[gpui_kit::test]
+fn what_the_main_window_added_comes_back_with_the_chat(cx: &mut TestAppContext) {
+    brought_back_whole(cx, |fake, _, cx| {
+        fake.act(cx, |ws, _, cx| ws.return_popout(&fake.thread, cx));
+    });
+}
+
+#[gpui_kit::test]
+fn closing_the_window_keeps_what_the_main_window_added(cx: &mut TestAppContext) {
+    brought_back_whole(cx, |_, window, cx| {
+        cx.update_window(window, |_, window, _| window.remove_window())
+            .unwrap();
+        cx.run_until_parked();
+    });
+}
+
+#[gpui_kit::test]
+fn a_quit_keeps_what_the_main_window_added(cx: &mut TestAppContext) {
+    let (fake, window, _) = popped(cx, AGENT);
+    fake.act(cx, |ws, _, _| {
+        ws.settings.recover_composer_drafts = true;
+        ws.engine
+            .update_settings(|settings| settings.recover_composer_drafts = true)
+            .unwrap();
+    });
+    write(cx, window, "typed in the window", "");
+    add_in_main(&fake, cx);
+    fake.act(cx, |ws, _, cx| {
+        ws.flush_composer_draft(cx);
+        has_all_that_was_added(&ws.restore_composer_draft(&fake.thread, &[]));
+    });
+}
+
+#[gpui_kit::test]
+fn what_the_main_window_added_goes_with_a_send_from_the_window(cx: &mut TestAppContext) {
+    let (fake, window, _) = popped(cx, AGENT);
+    add_in_main(&fake, cx);
+    write(cx, window, "typed in the window", "enter");
+    fake.wait(cx, |ws| fake.idle(ws) && !fake.prompts().is_empty());
+    let sent = &fake.prompts()[0];
+    for part in [
+        "typed in the window",
+        "a finished comment",
+        "shot.png",
+        "boom",
+    ] {
+        assert!(sent.contains(part), "{part}: {sent}");
+    }
+    // The comment still being typed waits in its box.
+    assert!(!sent.contains("half a comment"));
+    fake.act(cx, |ws, _, cx| ws.return_popout(&fake.thread, cx));
+    fake.act(cx, |ws, _, cx| {
+        let draft = ws.current_draft(cx);
+        assert_eq!(draft.boxes[0].text, "half a comment");
+        assert!(draft.text.is_empty() && draft.files.is_empty());
     });
 }
