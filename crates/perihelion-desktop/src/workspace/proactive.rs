@@ -145,6 +145,7 @@ mod tests {
     use super::super::right_panel::Surface;
     use super::super::shortcuts::tests::window_with_chats;
     use gpui_kit::{AppContext as _, Context, Focusable as _, TestAppContext, Window};
+    use perihelion_core::{Item, ItemId, ItemKind, ItemStatus};
 
     #[gpui_kit::test]
     fn a_new_subagent_opens_its_tab_again_after_it_was_closed(cx: &mut TestAppContext) {
@@ -212,26 +213,46 @@ mod tests {
             .unwrap();
             cx.run_until_parked();
         };
-        cx.update_window(window, |_, window, app| {
-            owner.update(app, |view, cx| {
-                view.settings.open_changes_proactively = true;
-                view.open_thread(&ids[0], window, cx);
-                view.open_surface(Surface::SideChat, window, cx);
-                // As a turn that begins does.
-                view.right.note(&ids[0]);
-            });
-        })
-        .unwrap();
+        // Only a chat with a message can start a side chat.
+        let said = Item {
+            id: ItemId::generate(),
+            thread_id: ids[0].clone(),
+            kind: ItemKind::UserMessage,
+            text: "Hi".into(),
+            status: ItemStatus::Completed,
+            run_id: None,
+            run_ordinal: 0,
+            session_id: None,
+            run_status: None,
+            detail: None,
+            created_at: 1,
+        };
+        let side = cx
+            .update_window(window, |_, window, app| {
+                owner.update(app, |view, cx| {
+                    view.engine.store().insert_item(&said).unwrap();
+                    view.settings.open_changes_proactively = true;
+                    view.open_thread(&ids[0], window, cx);
+                    view.open_surface(Surface::SideChat, window, cx);
+                    // As a turn that begins does.
+                    view.right.note(&ids[0]);
+                    view.tabs_mut().and_then(|tabs| tabs.active)
+                })
+            })
+            .unwrap();
+        cx.run_until_parked();
+        assert!(matches!(side, Some(Surface::Thread(_))), "{side:?}");
         offer(cx);
         owner.update(cx, |view, _| {
             let tabs = view.tabs_mut().unwrap();
-            assert_eq!(tabs.active, Some(Surface::SideChat));
+            assert_eq!(tabs.active, side);
             assert!(tabs.all.contains(&Surface::Subagents));
         });
         // With the panel closed it opens, and the message box keeps the keys.
         act(cx, |view, window, cx| {
             view.close_surface(Surface::Subagents, window, cx);
-            view.close_surface(Surface::SideChat, window, cx);
+            let side = view.tabs_mut().and_then(|tabs| tabs.active).unwrap();
+            view.close_surface(side, window, cx);
             view.composer
                 .update(cx, |state, cx| state.focus(window, cx));
         });
