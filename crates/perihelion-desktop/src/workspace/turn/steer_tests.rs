@@ -296,3 +296,23 @@ fn a_steer_without_an_answer_gives_the_message_back_paused(cx: &mut TestAppConte
     fake.wait(cx, |_| fake.prompts().len() >= 2);
     assert!(fake.prompts()[1].contains("second"));
 }
+
+#[gpui_kit::test]
+fn rewinding_a_steered_turn_gives_back_every_message(cx: &mut TestAppContext) {
+    let fake = steerable(cx);
+    working(&fake, cx);
+    answer(&fake, "injected");
+    fake.act(cx, |ws, w, cx| {
+        ws.composer
+            .update(cx, |state, cx| state.set_value("more", w, cx));
+        ws.steer(w, cx);
+    });
+    fake.wait(cx, |ws| said(ws, &fake).len() == 2);
+    fake.act(cx, |ws, w, cx| {
+        end_turn(ws, &fake.key, cx);
+        let started = said(ws, &fake)[0].id.clone();
+        ws.rewind_to(&started, false, w, cx);
+        let text = ws.composer.read(cx).value();
+        assert!(text.contains("first") && text.ends_with("more"), "{text:?}");
+    });
+}

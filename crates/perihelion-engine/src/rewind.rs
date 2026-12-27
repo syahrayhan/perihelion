@@ -14,6 +14,8 @@ use crate::repos::{is_own_worktree, unlinked_worktrees};
 pub struct Rewind {
     /// The text of the message rewound to, as it was sent, ready to edit.
     pub text: String,
+    /// The messages steered into that turn, oldest first.
+    pub steered: Vec<String>,
     /// Runs taken out of the thread, the message's own run included.
     pub runs_removed: usize,
     /// Whether the work tree went back to how it was before the message.
@@ -171,6 +173,10 @@ impl Engine {
             ));
         }
         let ordinal = item.run_ordinal;
+        let steered = (store.list_items(&thread.id)?.into_iter())
+            .filter(|other| other.run_id == item.run_id && crate::joined_turn(other))
+            .map(|other| other.text)
+            .collect();
 
         // Files first: when the restore fails, nothing else has changed.
         let mut files_restored = false;
@@ -229,6 +235,7 @@ impl Engine {
         }
         Ok(Rewind {
             text: item.text,
+            steered,
             runs_removed,
             files_restored,
             left_alone,
