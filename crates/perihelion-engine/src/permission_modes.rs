@@ -228,9 +228,10 @@ impl Engine {
     /// with can run it.
     pub fn chat_runtime_mode(&self, chat: &ThreadId) -> RuntimeMode {
         let mode = self.stored_runtime_mode(chat);
-        // Only Codex is limited: nothing to look up while no requirement is.
+        // Every agent has these two, unless Codex's requirements rule the second out.
         if mode == RuntimeMode::ApprovalRequired
-            || self.allowed_runtime_modes("codex").contains(&mode)
+            || mode == RuntimeMode::FullAccess
+                && self.allowed_runtime_modes("codex").contains(&mode)
         {
             return mode;
         }

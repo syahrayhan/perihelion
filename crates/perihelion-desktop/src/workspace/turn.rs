@@ -662,6 +662,19 @@ impl Workspace {
             );
         }
         let provider = choice.provider.clone();
+        // Said as the agent starts, when it has no such mode as the chat's.
+        let picked = self.engine.stored_runtime_mode(&thread_id);
+        if needs_connection && picked != chat_mode {
+            self.notice_about(
+                &thread_id,
+                format!(
+                    "{} does not offer {}, so this chat runs in {}.",
+                    choice.label,
+                    picked.label(),
+                    chat_mode.label()
+                ),
+            );
+        }
         // A running session is put back in the chat's mode: the selectors may
         // have changed while another agent was picked. A command also waits for
         // plan mode's answer, see `plan_hold`.
