@@ -2050,7 +2050,10 @@ fn queued_messages_are_kept_for_their_chat_alone() {
             .save_queued_messages(&thread.id, std::slice::from_ref(&queued))
             .unwrap();
     }
-    assert_eq!(store.queued_messages(&a.id).unwrap(), [queued.clone()]);
+    assert_eq!(
+        store.queued_messages(&a.id).unwrap(),
+        std::slice::from_ref(&queued)
+    );
     assert_eq!(store.threads_with_queues().unwrap().len(), 2);
     // Turning draft recovery off keeps what was sent.
     store.save_settings_without_composer_drafts("{}").unwrap();
