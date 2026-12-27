@@ -28,7 +28,11 @@ impl ItemRef {
         let url = url.strip_suffix("/overview").unwrap_or(url);
         let (base, number) = url.rsplit_once('/')?;
         let number: u64 = number.parse().ok()?;
-        let (issue, as_pull) = if let Some(base) = base.strip_suffix("/-/issues") {
+        let (issue, as_pull) = if let Some(project) = base.strip_suffix("/_workitems/edit") {
+            // A work item belongs to its project, whose first repository has its name.
+            let (_, name) = project.rsplit_once('/')?;
+            (true, format!("{project}/_git/{name}/pullrequest/{number}"))
+        } else if let Some(base) = base.strip_suffix("/-/issues") {
             (true, format!("{base}/-/merge_requests/{number}"))
         } else if let Some(base) = base.strip_suffix("/issues") {
             (true, format!("{base}/{}/{number}", pull_word(base)))
@@ -44,7 +48,11 @@ impl ItemRef {
 
     pub fn url(repo: &RepoId, number: u64, issue: bool) -> String {
         if repo.host == PrHost::AzureDevOps {
-            return crate::azure::web_url(repo, number);
+            return if issue {
+                crate::azure::work_items::web_url(repo, number)
+            } else {
+                crate::azure::web_url(repo, number)
+            };
         }
         if repo.host == PrHost::Bitbucket && repo.domain != "bitbucket.org" {
             let server = crate::forge::source_hosts()

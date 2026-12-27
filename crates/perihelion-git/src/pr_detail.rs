@@ -35,6 +35,22 @@ impl RepoId {
         self.host == other.host && self.slug().eq_ignore_ascii_case(&other.slug())
     }
 
+    /// Whether `item` is of this repository; an Azure work item is of the whole project.
+    pub fn holds(&self, item: &crate::ItemRef) -> bool {
+        if !item.issue || self.host != PrHost::AzureDevOps {
+            return self.same(&item.repo);
+        }
+        let project = |repo: &RepoId| {
+            let project = repo.path.rsplit_once('/').map(|(project, _)| project);
+            (
+                repo.host,
+                format!("{}/{}", repo.domain, project.unwrap_or_default()),
+            )
+        };
+        let (host, path) = project(&item.repo);
+        host == self.host && path.eq_ignore_ascii_case(&project(self).1)
+    }
+
     /// Reads `https://domain/owner/repo/pull/N`, `https://domain/group/project/-/merge_requests/N`
     /// or Forgejo's `https://domain/owner/repo/pulls/N`.
     /// `None` when the URL has another shape or a part that could be read as a flag.

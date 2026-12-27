@@ -155,7 +155,7 @@ fn named(
     let url = ItemRef::url(&repo, number, issue);
     // What is not a repository's name would not read back.
     let item = ItemRef::parse(&url)
-        .filter(|item| item.repo.same(&repo) && !repo.path.contains(char::is_whitespace))
+        .filter(|item| repo.holds(item) && !repo.path.contains(char::is_whitespace))
         .ok_or("repository is not owner/name")?;
     Ok(Some(ItemRef { issue, ..item }))
 }

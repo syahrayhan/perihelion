@@ -195,10 +195,12 @@ impl Workspace {
                 })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
-                match (
-                    item.filter(|item| page.as_ref().is_some_and(|page| page.same(&item.repo))),
-                    commit,
-                ) {
+                // A work item's address does not name a repository: the page's one reads it.
+                let item = item.zip(page.as_ref()).and_then(|(item, page)| {
+                    let repo = page.clone();
+                    page.holds(&item).then_some(ItemRef { repo, ..item })
+                });
+                match (item, commit) {
                     (Some(item), _) if item.issue => this.show_issue(item, window, cx),
                     (Some(item), _) => this.show_pr(item, window, cx),
                     (None, Some(commit)) => this.show_commit(commit, window, cx),
