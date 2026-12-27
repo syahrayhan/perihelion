@@ -280,12 +280,18 @@ fn typed_words(sent: &str) -> std::borrow::Cow<'_, str> {
     if !comments.is_empty() && (prompt.is_empty() || only_mentions(prompt)) {
         return comments.swap_remove(0).text.into();
     }
+    // Chips alone say what the first of them is called.
+    let mut rest = prompt.to_owned();
+    for mark in references.iter().filter_map(|r| r.mark()) {
+        rest = rest.replace(&*mark, "");
+    }
     if let Some(first) = references.first()
-        && (prompt.is_empty() || only_mentions(prompt))
+        && (rest.trim().is_empty() || only_mentions(rest.trim()))
     {
         return first.title().to_owned().into();
     }
-    without_attachment_line(prompt).into()
+    let named = super::composer_chips::named(without_attachment_line(prompt), &references);
+    named.into()
 }
 
 /// `text` without a leading line made only of `@path` references, when words

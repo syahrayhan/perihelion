@@ -59,7 +59,8 @@ pub(super) fn without_markers(text: &str, references: &[ChatReference]) -> Strin
 /// `text` with each quote among `references` written where its marker is, for
 /// a row or a box that shows no chips.
 pub(super) fn written_out(text: &str, references: &[ChatReference]) -> String {
-    plain_citations(&with_citations(text.to_owned(), references)).into_owned()
+    let text = composer_chips::named(text, references);
+    plain_citations(&with_citations(text, references)).into_owned()
 }
 
 /// Adds the block of the cites among `references` to `prompt`.
@@ -197,7 +198,7 @@ impl Workspace {
         if !self.attach_pointer(reference.clone(), cx) {
             return;
         }
-        self.cites_made.push(reference);
+        self.keep_made(reference);
         TextSelection::clear(window, cx);
         *self.citable.borrow_mut() = None;
         self.composer.update(cx, |state, cx| {
@@ -206,28 +207,61 @@ impl Workspace {
         });
     }
 
-    /// The chips follow the markers, as T3's follow its inline links: a marker deleted
-    /// by hand takes its quote along, one pasted or undone back brings it again.
+    /// What was made in the open chat's composer: only there does its mark bring it
+    /// back, so equal words elsewhere attach nothing. A quote's marker holds a random
+    /// id, so no words are equal to it by chance and it comes back in any chat.
+    pub(super) fn made_here(&self) -> impl DoubleEndedIterator<Item = &ChatReference> {
+        let id = self.open.as_ref().map(|open| &open.thread.id);
+        (self.cites_made.iter())
+            .filter_map(move |(at, r)| (Some(at) == id || r.quote.is_some()).then_some(r))
+    }
+
+    /// Remembers `reference` for the open chat, as the newest one made there.
+    pub(super) fn keep_made(&mut self, reference: ChatReference) {
+        let Some(open) = &self.open else { return };
+        let id = open.thread.id.clone();
+        (self.cites_made).retain(|(at, r)| *at != id || !r.same(&reference));
+        self.cites_made.push((id, reference));
+    }
+
+    /// The chips follow their marks, as T3's follow its inline links: a mark deleted
+    /// by hand takes its reference along, one pasted or undone back brings it again.
     pub(super) fn sync_cites(&mut self, cx: &mut Context<Self>) {
         let text = self.composer.read(cx).value().to_string();
-        let marked = |r: &ChatReference| {
-            (r.quote.as_ref()).is_none_or(|citation| text.contains(&marker(citation)))
-        };
+        let marked = |r: &ChatReference| r.mark().is_none_or(|mark| text.contains(&*mark));
         let (kept, dropped): (Vec<_>, Vec<_>) = std::mem::take(&mut self.attached_references)
             .into_iter()
             .partition(marked);
         self.attached_references = kept;
-        // A draft brought its quotes along, so this may be the only copy.
+        // A draft brought its references along, so this may be the only copy.
         for reference in dropped {
-            self.cites_made.retain(|r| !r.same(&reference));
-            self.cites_made.push(reference);
+            self.keep_made(reference);
         }
-        let back: Vec<_> = (self.cites_made.iter())
-            .filter(|r| marked(r) && !self.attached_references.iter().any(|a| a.same(r)))
-            .cloned()
-            .collect();
-        for reference in back {
-            self.attach_pointer(reference, cx);
+        // One mark takes one reference: the one held now, or else the newest made.
+        let mut back: Vec<ChatReference> = Vec::new();
+        for reference in self.made_here().rev() {
+            let Some(mark) = reference.mark() else {
+                continue;
+            };
+            let held = (self.attached_references.iter().chain(&back))
+                .any(|r| r.same(reference) || r.mark().as_deref() == Some(&*mark));
+            if !held && text.contains(&*mark) {
+                back.push(reference.clone());
+            }
+        }
+        if back.is_empty() {
+            return;
+        }
+        back.reverse();
+        back.retain(|reference| self.attach_pointer(reference.clone(), cx));
+        // What it names may be gone since, or shared no longer.
+        let mut lost = self.attached_references.clone();
+        self.drop_unusable_references(cx);
+        // That is forgotten here, or each key press would say so again.
+        lost.retain(|r| !self.attached_references.iter().any(|a| a.same(r)));
+        if let Some(open) = &self.open {
+            (self.cites_made)
+                .retain(|(at, r)| *at != open.thread.id || !lost.iter().any(|b| b.same(r)));
         }
     }
 
@@ -241,6 +275,25 @@ impl Workspace {
         taken
     }
 
+    /// Takes every reference marked in `text` off the composer, for a chat that goes
+    /// on with those words; `write_with_cites` puts them beside it.
+    pub(super) fn take_marked(&mut self, text: &str) -> Vec<ChatReference> {
+        let (taken, kept) = std::mem::take(&mut self.attached_references)
+            .into_iter()
+            .partition(|r| r.mark().is_some_and(|mark| text.contains(&*mark)));
+        self.attached_references = kept;
+        taken
+    }
+
+    /// `text` as words, for where it goes without chips: a quote goes along written
+    /// out, and another reference stays with the composer, its mark a name in `text`.
+    pub(super) fn carried_away(&mut self, text: &str) -> String {
+        let words = written_out(text, &self.attached_references);
+        self.take_cites(text);
+        self.unmark(text);
+        words
+    }
+
     /// Writes `text` into the composer with the chips `take_cites` took for it.
     pub(super) fn write_with_cites(
         &mut self,
@@ -249,29 +302,32 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.attached_references.extend(cites);
+        let text = self.replace_marked(text, cites, cx);
         self.write_draft_text(text, window, cx);
+        // Setting the text tells nobody.
+        self.sync_cites(cx);
     }
 
-    /// Takes the marker of a removed cite out of the composer.
-    pub(super) fn forget_cite(
+    /// Takes the mark of a removed reference out of the composer.
+    pub(super) fn forget_mark(
         &mut self,
         reference: &ChatReference,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(citation) = &reference.quote else {
-            return;
-        };
-        if self
-            .cite_comment
-            .as_ref()
-            .is_some_and(|edit| edit.id == citation.id)
+        if let Some(citation) = &reference.quote
+            && self
+                .cite_comment
+                .as_ref()
+                .is_some_and(|edit| edit.id == citation.id)
         {
             self.cite_comment = None;
         }
         let text = self.composer.read(cx).value().to_string();
-        let kept = without_markers(&text, std::slice::from_ref(reference));
+        let kept = match reference.mark() {
+            Some(mark) => text.replace(&format!("{mark} "), "").replace(&*mark, ""),
+            None => return,
+        };
         if kept != text {
             self.write_draft_text(kept, window, cx);
         }
@@ -369,11 +425,8 @@ impl Workspace {
     }
 
     fn comment_cite(&mut self, id: &str, comment: String, cx: &mut Context<Self>) {
-        for reference in self
-            .attached_references
-            .iter_mut()
-            .chain(&mut self.cites_made)
-        {
+        let made = self.cites_made.iter_mut().map(|(_, r)| r);
+        for reference in self.attached_references.iter_mut().chain(made) {
             reference.set_comment(id, &comment);
         }
         self.schedule_composer_draft_save(cx);

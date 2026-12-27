@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A link with `pr=` opens the chat linked to that pull request, or asks to check it out in a new worktree, without running setup scripts, Git hooks or actions.
 - Drag a thread group's heading to move the whole group, and give a group an icon in Edit group; agents can set the icon too.
 - With proactive panels on, the Subagents tab opens when a subagent starts, without taking the place of a tab you opened.
+- Threads, pull requests, terminal lines and quotes sit in your message where you put them, as chips.
 - Add project can clone `owner/repo` from a source host you are signed in to.
 - A project without a chosen icon takes one found in its repository.
 - Settings → Tools also finds GitHub Copilot's MCP servers.
@@ -422,6 +423,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - Claude runs a skill named with `$` on any line of a message, not only at its start.
 - A rule in `keybindings.json` can take the keys of Find, close, hide and minimize.
+- Markdown markers and link addresses in the message box are dimmed while the cursor is elsewhere.
+- Long messages keep their styling up to 120,000 bytes.
 - Below Full access, an agent's pull request push asks before it runs repository hooks.
 - A reply typed while Claude asks for approval declines the request and is sent to Claude.
 - Codex offers only the permission modes its requirements allow.

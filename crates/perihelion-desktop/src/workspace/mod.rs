@@ -689,8 +689,9 @@ pub struct Workspace {
     toasts: toasts::Toasts,
     link_menu: Option<file_links::LinkMenu>,
     file_dialog: Option<file_dialog::FileDialog>,
-    /// Cites of this run, so a pasted marker brings its chip.
-    cites_made: Vec<references::ChatReference>,
+    /// Cites and other marked references of this run, each with the chat whose composer
+    /// held it, so a mark pasted or undone back there brings its chip.
+    cites_made: Vec<(ThreadId, references::ChatReference)>,
     cite_comment: Option<cite::CiteComment>,
     /// The reply and words last drawn as selected, for the cite shortcut.
     citable: std::cell::RefCell<Option<(ItemId, String)>>,
@@ -743,8 +744,6 @@ pub struct Workspace {
     rich_text: composer_rich::RichText,
     /// The sent message the up arrow brought back into the composer.
     recalled_prompt: Option<prompt_history::Recalled>,
-    /// The chats that came back with it.
-    recalled_mentions: Vec<references::ChatReference>,
     /// Threads waiting to continue after a usage limit.
     resumes: kept::Kept<resume::PendingResume>,
     /// Chats whose last turn Perihelion's closing cut off, until it is continued
@@ -883,6 +882,7 @@ mod code_workspace;
 mod command_notice;
 mod compare;
 mod composer_attachments;
+mod composer_chips;
 mod composer_format;
 mod composer_limits;
 mod composer_paste;
@@ -1558,7 +1558,6 @@ impl Workspace {
             mention_loading: None,
             suggestion_menu: Default::default(),
             recalled_prompt: None,
-            recalled_mentions: Vec::new(),
             stash,
             dictation: Default::default(),
             read_aloud: Default::default(),

@@ -506,17 +506,16 @@ impl Workspace {
             Pick::Skill(skill) => format!("${}", skill.name),
             Pick::Path(path) | Pick::Project(path) => mention_ref(&path),
             Pick::Model(written) => written,
+            // The word gives way to the mark of what was picked.
             Pick::Pull(pull) => {
-                if self.reference_pull(pull, cx) {
-                    self.replace_composer_word(trigger.range, "", window, cx);
-                }
-                return;
+                return self.replace_word_with(trigger.range, window, cx, |this, window, cx| {
+                    this.reference_pull(pull, window, cx)
+                });
             }
             Pick::Chat(id) => {
-                if self.reference_chat(&id, cx) {
-                    self.replace_composer_word(trigger.range, "", window, cx);
-                }
-                return;
+                return self.replace_word_with(trigger.range, window, cx, |this, window, cx| {
+                    this.reference_chat(&id, window, cx)
+                });
             }
         };
         self.replace_composer_word(trigger.range, &format!("{written} "), window, cx);
@@ -561,6 +560,23 @@ impl Workspace {
             });
         })
         .detach();
+    }
+
+    /// Takes the word at `range` away and lets `attach` write at its place. A word it
+    /// refuses stays.
+    fn replace_word_with(
+        &mut self,
+        range: Range<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        attach: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) -> bool,
+    ) {
+        let word = self.composer.read(cx).value()[range.clone()].to_owned();
+        self.replace_composer_word(range.clone(), "", window, cx);
+        if !attach(self, window, cx) {
+            let at = range.start..range.start;
+            self.replace_composer_word(at, &word, window, cx);
+        }
     }
 
     /// Replaces `range` of the message and leaves the caret behind it.
@@ -615,8 +631,8 @@ impl Workspace {
             .relative()
             .w_full()
             .on_prepaint(move |bounds, _, _| place.set(bounds))
-            .on_drop(cx.listener(|this, dragged: &DraggedThread, _, cx| {
-                this.reference_dragged(&dragged.id, cx);
+            .on_drop(cx.listener(|this, dragged: &DraggedThread, window, cx| {
+                this.reference_dragged(&dragged.id, window, cx);
             }))
             .capture_action(cx.listener(move |this, _: &MoveUp, window, cx| {
                 if typing(this, window, cx)

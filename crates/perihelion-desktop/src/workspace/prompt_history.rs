@@ -1,19 +1,8 @@
 //! The up arrow in an empty message brings back what was sent before in this
 //! chat, and the down arrow goes on to newer messages, as in T3 Code.
 
+use super::references::ChatReference;
 use super::*;
-
-/// The chats the sent message `id` mentioned. Cited words, terminal lines and pull
-/// requests do not come back.
-fn mentions_of(items: &[Item], id: &ItemId) -> Vec<super::references::ChatReference> {
-    let Some(item) = items.iter().find(|item| item.id == *id) else {
-        return Vec::new();
-    };
-    let text = crate::review_comment::split_comments(&item.text).0;
-    let mut references = super::references::split_references(text).1;
-    references.retain(super::references::ChatReference::is_chat);
-    references
-}
 
 /// The sent message now in the composer, and its text when it came back.
 pub(super) type Recalled = (ItemId, String);
@@ -25,8 +14,8 @@ fn step(
     at: Option<&Recalled>,
     draft: &str,
     back: bool,
-) -> Option<Option<Recalled>> {
-    let mut sent: Vec<(&ItemId, String)> = Vec::new();
+) -> Option<Option<(Recalled, Vec<ChatReference>)>> {
+    let mut sent: Vec<(&ItemId, String, Vec<ChatReference>)> = Vec::new();
     for item in items.iter().filter(|i| i.kind == ItemKind::UserMessage) {
         let text = item.text.strip_prefix(PLAN_PREFIX).unwrap_or(&item.text);
         // Comments quote lines that may have changed; they do not come back.
@@ -35,19 +24,22 @@ fn step(
         // Cited words do not come back either, so their markers go.
         let text = super::cite::without_markers(text, &references);
         let text = text.trim();
+        // What a mark in the words stands for comes back with them.
+        let mut references = references;
+        references.retain(|r| r.quote.is_none() && r.mark().is_some());
         if text.is_empty() {
             continue;
         }
         // Sent twice in a row, it counts once.
-        if sent.last().is_some_and(|(_, last)| last == text) {
+        if sent.last().is_some_and(|(_, last, _)| last == text) {
             sent.pop();
         }
-        sent.push((&item.id, text.to_owned()));
+        sent.push((&item.id, text.to_owned(), references));
     }
     let now = at.filter(|(_, text)| text == draft).and_then(|(id, text)| {
         sent.iter()
-            .position(|(sent, _)| *sent == id)
-            .or_else(|| sent.iter().rposition(|(_, sent)| sent == text))
+            .position(|(sent, ..)| *sent == id)
+            .or_else(|| sent.iter().rposition(|(_, sent, _)| sent == text))
     });
     let next = match (now, back) {
         (None, true) if draft.is_empty() => sent.len().checked_sub(1)?,
@@ -56,8 +48,8 @@ fn step(
         (Some(now), false) if now + 1 == sent.len() => return Some(None),
         (Some(now), false) => now + 1,
     };
-    let (id, text) = sent.swap_remove(next);
-    Some(Some((id.clone(), text)))
+    let (id, text, references) = sent.swap_remove(next);
+    Some(Some(((id.clone(), text), references)))
 }
 
 impl Workspace {
@@ -70,13 +62,14 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> bool {
         let Some(open) = &self.open else { return false };
+        // Files, chats and replies belong to the message being written. What came
+        // back with a recalled message steps on with it.
         let draft = self.composer.read(cx).value();
-        // Files, chats and replies belong to the message being written; the chats a
-        // recalled message brought go with it, while it is left as it came.
-        let recalled = (self.recalled_prompt.as_ref()).is_some_and(|(_, text)| *text == draft)
-            && self.attached_references == self.recalled_mentions;
+        let recalled = (self.recalled_prompt.as_ref()).is_some_and(|(_, text)| *text == *draft);
+        let came_back =
+            |r: &ChatReference| recalled && r.mark().is_some_and(|mark| draft.contains(&*mark));
         if !self.attached_files.is_empty()
-            || (!self.attached_references.is_empty() && !recalled)
+            || !self.attached_references.iter().all(came_back)
             || self.reply_draft.is_some()
         {
             return false;
@@ -94,11 +87,11 @@ impl Workspace {
         let Some(next) = step(&open.items, self.recalled_prompt.as_ref(), &draft, back) else {
             return false;
         };
+        let (next, references) = next.unzip();
         let text = next.as_ref().map_or("", |(_, text)| text).to_owned();
-        let mentions = next
-            .as_ref()
-            .map(|(id, _)| mentions_of(&open.items, id))
-            .unwrap_or_default();
+        self.attached_references = references.unwrap_or_default();
+        let text = self.name_unusable(text, cx);
+        let next = next.map(|(id, _)| (id, text.clone()));
         // A message that ends in a command does not open the list.
         self.suggestion_menu.dismissed =
             suggestions::trigger_at(&text, text.len()).map(|trigger| trigger.range.start);
@@ -108,10 +101,6 @@ impl Workspace {
             state.set_selected_range(end..end, cx);
         });
         self.recalled_prompt = next;
-        self.attached_references = mentions;
-        // A chat that is gone does not come back.
-        self.drop_unusable_references(cx);
-        self.recalled_mentions = self.attached_references.clone();
         self.schedule_composer_draft_save(cx);
         cx.notify();
         true
@@ -146,7 +135,9 @@ mod tests {
                 created_at: 0,
             });
         }
-        let walk = |at: Option<&Recalled>, draft: &str, back| step(&items, at, draft, back);
+        let walk = |at: Option<&Recalled>, draft: &str, back| {
+            step(&items, at, draft, back).map(|next| next.map(|(at, _)| at))
+        };
 
         // Only an empty message starts it.
         assert_eq!(walk(None, "typed", true), None);
@@ -167,56 +158,6 @@ mod tests {
         // From another chat, or taken out by a rewind: found again by its text.
         let gone = (ItemId::generate(), "second".to_owned());
         assert_eq!(walk(Some(&gone), "second", true), Some(Some(first)));
-    }
-
-    #[gpui_kit::test]
-    fn a_recalled_message_brings_its_thread_mentions_back(cx: &mut gpui_kit::TestAppContext) {
-        use gpui_kit::test::TestWindowExt as _;
-        let (view, window, ids, _dirs) = shortcuts::tests::window_with_chats(cx, &["One", "Two"]);
-        cx.update_window(window, |_, w, app| {
-            view.update(app, |view, cx| {
-                view.open_thread(&ids[0], w, cx);
-                view.settings.share_chats_with_agents = true;
-                assert!(view.reference_chat(&ids[1], cx));
-                assert_eq!(view.attached_references.len(), 1);
-                let text = super::super::references::with_references(
-                    "look".to_owned(),
-                    &view.attached_references,
-                );
-                view.attached_references.clear();
-                let sent = |text: String| Item {
-                    id: ItemId::generate(),
-                    thread_id: ids[0].clone(),
-                    run_id: None,
-                    run_ordinal: 1,
-                    session_id: None,
-                    kind: ItemKind::UserMessage,
-                    text,
-                    detail: None,
-                    status: ItemStatus::Completed,
-                    run_status: None,
-                    created_at: 0,
-                };
-                view.open.as_mut().unwrap().items = vec![sent("older".into()), sent(text)];
-                view.composer.update(cx, |state, cx| state.focus(w, cx));
-            });
-            w.render_frame(app);
-            let mut press = |key: &str| {
-                w.press(key, app);
-                w.render_frame(app);
-                let view = view.read(app);
-                let text = view.composer.read(app).value().to_string();
-                let chats: Vec<_> = (view.attached_references.iter())
-                    .map(|r| r.source.clone())
-                    .collect();
-                (text, chats)
-            };
-            assert_eq!(press("up"), ("look".to_owned(), vec![ids[1].clone()]));
-            assert_eq!(press("up"), ("older".to_owned(), vec![]));
-            assert_eq!(press("down"), ("look".to_owned(), vec![ids[1].clone()]));
-            assert_eq!(press("down"), (String::new(), vec![]));
-        })
-        .unwrap();
     }
 
     #[gpui_kit::test]

@@ -155,11 +155,11 @@ impl Workspace {
             cx.notify();
             return;
         }
-        if !self.attach_pointer(ChatReference::terminal(excerpt), cx) {
+        self.uncover_chat(window, cx);
+        if !self.attach_at_cursor(ChatReference::terminal(excerpt), window, cx) {
             return;
         }
         view.update(cx, |view, cx| view.deselect(cx));
-        self.uncover_chat(window, cx);
         self.composer
             .update(cx, |state, cx| state.focus(window, cx));
     }
@@ -268,7 +268,7 @@ mod tests {
             assert_eq!(terminal.text, "$ cargo test\nerror: boom");
             let draft = view.current_draft(app);
             assert!(draft.prompt().contains("2 | error: boom"));
-            assert!(draft.text.is_empty(), "nothing is typed for the user");
+            assert_eq!(draft.text, "[Terminal: Shell 1 lines 1-2] ");
         })
         .unwrap();
     }

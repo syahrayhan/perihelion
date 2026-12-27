@@ -27,7 +27,9 @@ impl Workspace {
     /// Copies a link that opens a new chat with what is in the composer;
     /// `with_context` adds the repository and the model.
     pub(super) fn copy_prompt_link(&mut self, with_context: bool, cx: &mut Context<Self>) {
-        let prompt = self.current_draft(cx).text;
+        let draft = self.current_draft(cx);
+        // Whoever opens the link has none of the chips.
+        let prompt = cite::written_out(&draft.text, &draft.references);
         if !with_context {
             return self.put_prompt_link(&prompt, &LinkWants::default(), "Prompt link copied.", cx);
         }

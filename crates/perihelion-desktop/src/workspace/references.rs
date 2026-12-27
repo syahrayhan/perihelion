@@ -6,6 +6,7 @@ use super::*;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::tooltip::Tooltip;
 use perihelion_engine::{ChatExcerpt, ChatReferencePreview, REFERENCE_DIVIDER};
+use std::borrow::Cow;
 
 const MAX_REFERENCES: usize = 3;
 /// What "Copy link" puts before a chat's id. Pasted, it becomes that chat's chip.
@@ -35,6 +36,10 @@ pub(super) struct ChatReference {
     /// Set for lines taken from a terminal.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) terminal: Option<TerminalExcerpt>,
+    /// The words that stand for it in the message, such as `[Thread: Fix login]`. A cite
+    /// has its own; none for one kept beside the text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) mark: Option<String>,
 }
 
 impl ChatReference {
@@ -46,6 +51,7 @@ impl ChatReference {
             pull: None,
             quote: Some(quote),
             terminal: None,
+            mark: None,
         }
     }
 
@@ -57,6 +63,7 @@ impl ChatReference {
             pull: None,
             quote: None,
             terminal: Some(excerpt),
+            mark: None,
         }
     }
 
@@ -120,9 +127,35 @@ impl ChatReference {
         &self.title
     }
 
-    /// A mentioned chat, not a pull request, cited words or terminal lines.
-    pub(super) fn is_chat(&self) -> bool {
-        self.pull.is_none() && self.quote.is_none() && self.terminal.is_none()
+    /// The words of the message that stand for it.
+    pub(super) fn mark(&self) -> Option<Cow<'_, str>> {
+        match &self.quote {
+            Some(quote) => Some(cite::marker(quote).into()),
+            None => self.mark.as_deref().map(Cow::from),
+        }
+    }
+
+    /// The kind a mark opens with, and the name in it.
+    pub(super) fn mark_words(&self) -> (&'static str, String) {
+        use composer_chips::{PULL, TERMINAL, THREAD};
+        match (&self.pull, &self.terminal) {
+            (Some(pull), _) => (PULL, format!("#{} {}", pull.number, self.title)),
+            (_, Some(_)) => (TERMINAL, self.title.clone()),
+            _ => (THREAD, self.title.clone()),
+        }
+    }
+
+    pub(super) fn is_pull(&self) -> bool {
+        self.pull.is_some()
+    }
+
+    pub(super) fn icon(&self) -> IconName {
+        match (&self.pull, &self.quote, &self.terminal) {
+            (Some(pull), ..) => pull.icon(),
+            (_, Some(_), _) => IconName::MessageSquareQuote,
+            (_, _, Some(_)) => IconName::SquareTerminal,
+            _ => IconName::MessagesSquare,
+        }
     }
 }
 
@@ -142,6 +175,8 @@ struct SentTerminal {
     line_start: usize,
     line_end: usize,
     output: String,
+    #[serde(default)]
+    mark: Option<String>,
 }
 
 #[derive(serde::Deserialize)]
@@ -153,6 +188,8 @@ struct SentPull {
     state: String,
     head_branch: String,
     base_branch: String,
+    #[serde(default)]
+    mark: Option<String>,
 }
 
 #[derive(serde::Deserialize)]
@@ -163,6 +200,8 @@ struct SentChat {
     title: String,
     #[serde(default)]
     excerpts: Vec<SentQuote>,
+    #[serde(default)]
+    mark: Option<String>,
 }
 
 #[derive(serde::Deserialize)]
@@ -184,13 +223,17 @@ impl Sent {
     /// `None` for what Perihelion did not write.
     fn read(self) -> Option<ChatReference> {
         Some(match self {
-            Sent::Terminal(sent) => ChatReference::terminal(TerminalExcerpt::from_numbered(
-                sent.terminal,
-                sent.line_start,
-                sent.line_end,
-                &sent.output,
-            )?),
+            Sent::Terminal(sent) => ChatReference {
+                mark: sent.mark,
+                ..ChatReference::terminal(TerminalExcerpt::from_numbered(
+                    sent.terminal,
+                    sent.line_start,
+                    sent.line_end,
+                    &sent.output,
+                )?)
+            },
             Sent::Pull(sent) => ChatReference {
+                mark: sent.mark,
                 terminal: None,
                 source: ThreadId::from(sent.pull_request.clone()),
                 title: sent.title.clone(),
@@ -207,6 +250,7 @@ impl Sent {
                 }),
             },
             Sent::Chat(sent) => ChatReference {
+                mark: sent.mark,
                 terminal: None,
                 source: ThreadId::from(sent.source_chat_id),
                 title: if sent.title.is_empty() {
@@ -259,7 +303,12 @@ fn split_chats(prompt: &str) -> (&str, Vec<ChatReference>) {
                 .unwrap_or(rest)
         })
         .and_then(|json| serde_json::from_str::<Vec<Sent>>(json).ok())
-        .and_then(|sent| sent.into_iter().map(Sent::read).collect());
+        .and_then(|sent| sent.into_iter().map(Sent::read).collect())
+        // A mark is words of the message: one that is not there would hide them.
+        .filter(|sent: &Vec<ChatReference>| {
+            let here = |mark: &str| body.contains(mark);
+            sent.iter().all(|r| r.mark.as_deref().is_none_or(here))
+        });
     match references {
         Some(references) if !references.is_empty() => (body.trim_end(), references),
         _ => none,
@@ -303,41 +352,21 @@ pub(super) fn with_references(mut prompt: String, references: &[ChatReference]) 
     if references.is_empty() {
         return prompt;
     }
-    let context: Vec<_> = references.iter().map(|reference| {
-        if let Some(terminal) = &reference.terminal {
-            return serde_json::json!({
-                "terminal": terminal.name,
-                "line_start": terminal.line_start,
-                "line_end": terminal.line_end,
-                "output": terminal.numbered(),
-            });
-        }
-        if let Some(pull) = &reference.pull {
-            return serde_json::json!({
-                "pull_request": reference.source.as_str(),
-                "number": pull.number,
-                "title": reference.title,
-                "state": pull.state,
-                "head_branch": pull.head,
-                "base_branch": pull.base,
-            });
-        }
-        if reference.messages.is_empty() {
-            return serde_json::json!({
-                "source_chat_id": reference.source.as_str(),
-                "title": reference.title,
-            });
-        }
-        serde_json::json!({
-            "source_chat_id": reference.source.as_str(),
-            "title": reference.title,
-            "excerpts": reference.messages.iter().map(|message| serde_json::json!({
-                "speaker": if message.kind == ItemKind::UserMessage { "user" } else { "assistant" },
-                "quote": message.text,
-                "truncated": message.truncated,
-            })).collect::<Vec<_>>(),
+    let context: Vec<_> = references
+        .iter()
+        .map(|reference| {
+            let mut entry = entry_of(reference);
+            // Which place in the sentence the entry is for.
+            if let Some(mark) = reference
+                .mark
+                .as_deref()
+                .filter(|mark| prompt.contains(mark))
+            {
+                entry["mark"] = mark.into();
+            }
+            entry
         })
-    }).collect();
+        .collect();
     prompt.push_str(REFERENCE_DIVIDER);
     prompt.push_str(HEADER);
     if references
@@ -350,10 +379,52 @@ pub(super) fn with_references(mut prompt: String, references: &[ChatReference]) 
     prompt
 }
 
+/// What the block says about one reference.
+fn entry_of(reference: &ChatReference) -> serde_json::Value {
+    if let Some(terminal) = &reference.terminal {
+        return serde_json::json!({
+            "terminal": terminal.name,
+            "line_start": terminal.line_start,
+            "line_end": terminal.line_end,
+            "output": terminal.numbered(),
+        });
+    }
+    if let Some(pull) = &reference.pull {
+        return serde_json::json!({
+            "pull_request": reference.source.as_str(),
+            "number": pull.number,
+            "title": reference.title,
+            "state": pull.state,
+            "head_branch": pull.head,
+            "base_branch": pull.base,
+        });
+    }
+    if reference.messages.is_empty() {
+        return serde_json::json!({
+            "source_chat_id": reference.source.as_str(),
+            "title": reference.title,
+        });
+    }
+    serde_json::json!({
+        "source_chat_id": reference.source.as_str(),
+        "title": reference.title,
+        "excerpts": reference.messages.iter().map(|message| serde_json::json!({
+            "speaker": if message.kind == ItemKind::UserMessage { "user" } else { "assistant" },
+            "quote": message.text,
+            "truncated": message.truncated,
+        })).collect::<Vec<_>>(),
+    })
+}
+
 impl Workspace {
     /// Attaches the chat `source` to the message: by reference when the agent may read
     /// chats, else through the picker of its quotes. False when it could not.
-    pub(super) fn reference_chat(&mut self, source: &ThreadId, cx: &mut Context<Self>) -> bool {
+    pub(super) fn reference_chat(
+        &mut self,
+        source: &ThreadId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let Some(open) = self.open.as_ref().filter(|open| &open.thread.id != source) else {
             return false;
         };
@@ -374,7 +445,7 @@ impl Workspace {
         let Ok(Some(thread)) = self.engine.store().get_thread(source) else {
             return false;
         };
-        self.attach_pointer(
+        self.attach_at_cursor(
             ChatReference {
                 source: thread.id,
                 title: thread.title,
@@ -382,14 +453,21 @@ impl Workspace {
                 pull: None,
                 quote: None,
                 terminal: None,
+                mark: None,
             },
+            window,
             cx,
         )
     }
 
     /// Attaches a pull request as a chip. False when the message holds too many.
-    pub(super) fn reference_pull(&mut self, pull: PullPick, cx: &mut Context<Self>) -> bool {
-        self.attach_pointer(
+    pub(super) fn reference_pull(
+        &mut self,
+        pull: PullPick,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.attach_at_cursor(
             ChatReference {
                 source: ThreadId::from(pull.url.clone()),
                 title: pull.title.clone(),
@@ -397,7 +475,9 @@ impl Workspace {
                 pull: Some(pull),
                 quote: None,
                 terminal: None,
+                mark: None,
             },
+            window,
             cx,
         )
     }
@@ -462,10 +542,15 @@ impl Workspace {
         }
     }
 
-    pub(super) fn paste_chat_reference(&mut self, text: &str, cx: &mut Context<Self>) -> bool {
+    pub(super) fn paste_chat_reference(
+        &mut self,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let link = text.trim().strip_prefix(THREAD_LINK);
         if let Some(source) = link.and_then(copied_thread_id) {
-            return self.reference_chat(&source, cx);
+            return self.reference_chat(&source, window, cx);
         }
         let (Some(source), Some(open)) = (copied_thread_id(text), self.open.as_ref()) else {
             return false;
@@ -481,7 +566,7 @@ impl Workspace {
         true
     }
 
-    fn attach_chat_reference(&mut self, cx: &mut Context<Self>) {
+    fn attach_chat_reference(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (Some(picker), Some(open)) = (&self.reference_picker, &self.open) else {
             return;
         };
@@ -495,6 +580,7 @@ impl Workspace {
             pull: None,
             quote: None,
             terminal: None,
+            mark: None,
             messages: picker
                 .preview
                 .messages
@@ -509,12 +595,16 @@ impl Workspace {
             .iter_mut()
             .find(|r| r.quote.is_none() && r.source == reference.source)
         {
+            let mark = existing.mark.take();
             *existing = reference;
+            existing.mark = mark;
         } else {
             if self.quoted_references() >= MAX_REFERENCES {
                 return;
             }
-            self.attached_references.push(reference);
+            self.reference_picker = None;
+            self.attach_at_cursor(reference, window, cx);
+            return;
         }
         self.reference_picker = None;
         self.schedule_composer_draft_save(cx);
@@ -657,52 +747,49 @@ impl Workspace {
     }
 
     pub(super) fn render_chat_references(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if self.reference_picker.is_none() && self.attached_references.is_empty() {
+        let text = self.composer.read(cx).value();
+        // What the message shows itself is not said twice.
+        let row: Vec<_> = (self.attached_references.iter().enumerate())
+            .filter(|(_, reference)| !self.shown_in_text(reference, &text))
+            .collect();
+        if self.reference_picker.is_none() && row.is_empty() {
             return None;
         }
         let mut content = v_flex().gap_2().min_w_0();
-        if !self.attached_references.is_empty() {
-            content =
-                content.child(
-                    h_flex().flex_wrap().gap_1().children(
-                        self.attached_references
-                            .iter()
-                            .enumerate()
-                            .map(|(ix, reference)| {
-                                let title = reference.title.clone();
-                                let cited = reference.quote.as_ref().map(|quote| quote.id.clone());
-                                let comment = cited.map(|id| {
-                                    Button::new(SharedString::from(format!("edit-cite-{ix}")))
-                                        .ghost()
-                                        .xsmall()
-                                        .icon(IconName::Pencil)
-                                        .accessibility_label(format!("Comment on {title}"))
-                                        .tooltip("Comment on this quote")
-                                        .on_click(cx.listener(move |this, _, window, cx| {
-                                            this.toggle_cite_comment(&id, window, cx)
-                                        }))
-                                });
-                                let chip = Self::reference_chip(&ix.to_string(), reference, cx);
-                                chip.children(comment).child(
-                                    Button::new(SharedString::from(format!(
-                                        "remove-chat-reference-{ix}"
-                                    )))
-                                    .ghost()
-                                    .xsmall()
-                                    .icon(IconName::X)
-                                    .accessibility_label(format!("Remove reference to {title}"))
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        if ix < this.attached_references.len() {
-                                            let removed = this.attached_references.remove(ix);
-                                            this.forget_cite(&removed, window, cx);
-                                        }
-                                        this.schedule_composer_draft_save(cx);
-                                        cx.notify();
-                                    })),
-                                )
-                            }),
-                    ),
-                );
+        if !row.is_empty() {
+            content = content.child(h_flex().flex_wrap().gap_1().children(row.into_iter().map(
+                |(ix, reference)| {
+                    let title = reference.title.clone();
+                    let cited = reference.quote.as_ref().map(|quote| quote.id.clone());
+                    let comment = cited.map(|id| {
+                        Button::new(SharedString::from(format!("edit-cite-{ix}")))
+                            .ghost()
+                            .xsmall()
+                            .icon(IconName::Pencil)
+                            .accessibility_label(format!("Comment on {title}"))
+                            .tooltip("Comment on this quote")
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.toggle_cite_comment(&id, window, cx)
+                            }))
+                    });
+                    let chip = Self::reference_chip(&ix.to_string(), reference, cx);
+                    chip.children(comment).child(
+                        Button::new(SharedString::from(format!("remove-chat-reference-{ix}")))
+                            .ghost()
+                            .xsmall()
+                            .icon(IconName::X)
+                            .accessibility_label(format!("Remove reference to {title}"))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                if ix < this.attached_references.len() {
+                                    let removed = this.attached_references.remove(ix);
+                                    this.forget_mark(&removed, window, cx);
+                                }
+                                this.schedule_composer_draft_save(cx);
+                                cx.notify();
+                            })),
+                    )
+                },
+            )));
         }
         content = content.children(self.render_cite_comment());
         if let Some(picker) = &self.reference_picker {
@@ -834,9 +921,9 @@ impl Workspace {
                                 .primary()
                                 .label(format!("Attach selected ({})", picker.selected.len()))
                                 .disabled(picker.selected.is_empty() || limited)
-                                .on_click(
-                                    cx.listener(|this, _, _, cx| this.attach_chat_reference(cx)),
-                                ),
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.attach_chat_reference(window, cx)
+                                })),
                         )
                 });
             content = content.child(section);
@@ -1008,7 +1095,8 @@ mod tests {
             w.render_frame(app);
             w.click("attach-chat-reference", app);
             let draft = workspace.read(app).current_draft(app);
-            assert_eq!(draft.text, "Compare this result");
+            // At the cursor, which `set_value` left at the start.
+            assert_eq!(draft.text, "[Thread: Reference A] Compare this result");
             assert_eq!(draft.files, ["b.txt"]);
             let prompt = draft.prompt();
             assert!(prompt.contains("CHOSEN QUOTE"));
@@ -1056,8 +1144,8 @@ mod tests {
                     .update_settings(|s| s.recover_composer_drafts = true)
                     .unwrap();
                 view.open_thread(&ids[0], w, cx);
-                assert!(view.reference_chat(&ids[1], cx));
-                assert!(view.reference_pull(pull(7, "https://github.com/up/r/pull/7"), cx));
+                assert!(view.reference_chat(&ids[1], w, cx));
+                assert!(view.reference_pull(pull(7, "https://github.com/up/r/pull/7"), w, cx));
                 // Picked quotes stay in memory only.
                 let mut quoted = view.attached_references[0].clone();
                 quoted.source = ThreadId::generate();
@@ -1103,13 +1191,13 @@ mod tests {
                 view.open_thread(&ids[0], w, cx);
                 let url = |n: u64| format!("https://github.com/up/r/pull/{n}");
                 for n in 1..=MAX_POINTERS as u64 {
-                    assert!(view.reference_pull(pull(n, &url(n)), cx));
+                    assert!(view.reference_pull(pull(n, &url(n)), w, cx));
                 }
                 // The same one written another way is not a second chip.
-                assert!(view.reference_pull(pull(1, "https://github.com/Up/R/pull/1/"), cx));
+                assert!(view.reference_pull(pull(1, "https://github.com/Up/R/pull/1/"), w, cx));
                 assert_eq!(view.attached_references.len(), MAX_POINTERS);
                 assert!(view.notice.is_none());
-                assert!(!view.reference_pull(pull(99, &url(99)), cx));
+                assert!(!view.reference_pull(pull(99, &url(99)), w, cx));
                 assert_eq!(
                     view.notice.as_deref(),
                     Some("A message holds at most 20 attached references.")
@@ -1128,6 +1216,7 @@ mod tests {
             pull: None,
             quote: None,
             terminal: None,
+            mark: None,
         };
         let quoted = ChatReference {
             source: ThreadId::generate(),
@@ -1140,6 +1229,7 @@ mod tests {
             pull: None,
             quote: None,
             terminal: None,
+            mark: None,
         };
         let mut picked = pull(7, "https://github.com/up/r/pull/7");
         picked.title = "Pull 7".into();
@@ -1150,6 +1240,7 @@ mod tests {
             pull: Some(picked),
             quote: None,
             terminal: None,
+            mark: None,
         };
         let all = vec![pointer, quoted, pulled];
         let sent = with_references("Compare".into(), &all);

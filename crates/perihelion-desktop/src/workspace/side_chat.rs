@@ -188,6 +188,7 @@ impl Workspace {
             });
         if sent {
             self.take_cites(question);
+            self.unmark(question);
         } else if !question.is_empty() {
             // What was typed stays for another try.
             self.composer.update(cx, |state, cx| {
