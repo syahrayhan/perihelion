@@ -77,33 +77,38 @@ pub fn codex_marks(text: &str) -> Cow<'_, str> {
     }
 }
 
+type Attributes<'a> = Vec<(&'a str, &'a str)>;
+
 /// The attributes between the braces `text` starts inside of, and what comes
-/// after the closing one.
-fn attributes(mut text: &str) -> Option<(Vec<(&str, &str)>, &str)> {
+/// after the closing one. Else where it stops being a list of attributes, or
+/// nothing when `text` ends before that.
+fn attributes(mut text: &str) -> Result<(Attributes<'_>, &str), Option<&str>> {
     let mut found = Vec::new();
     loop {
         text = text.trim_start_matches([' ', '\t']);
         if let Some(rest) = text.strip_prefix('}') {
-            return Some((found, rest));
+            return Ok((found, rest));
         }
-        let end = text.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-'))?;
-        let (key, rest) = text.split_at(end);
-        if key.is_empty() {
-            return None;
-        }
-        let rest = rest.trim_start().strip_prefix('=')?.trim_start();
-        let (value, rest) = match rest.chars().next()? {
+        let end = text.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-'));
+        let (key, rest) = text.split_at(end.ok_or(None)?);
+        let rest = rest.trim_start();
+        let Some(rest) = rest.strip_prefix('=').filter(|_| !key.is_empty()) else {
+            return Err(Some(rest).filter(|rest| !rest.is_empty()));
+        };
+        let rest = rest.trim_start();
+        let (value, rest) = match rest.chars().next().ok_or(None)? {
             quote @ ('"' | '\'') => {
                 let mut escaped = false;
                 let end = rest[1..].find(|c| {
                     let ends = c == quote && !escaped;
                     escaped = c == '\\' && !escaped;
                     ends
-                })?;
+                });
+                let end = end.ok_or(None)?;
                 (&rest[1..=end], &rest[end + 2..])
             }
             _ => {
-                let end = rest.find([' ', '\t', '}'])?;
+                let end = rest.find([' ', '\t', '}']).ok_or(None)?;
                 rest.split_at(end)
             }
         };
@@ -123,7 +128,7 @@ fn template(line: &str) -> Option<String> {
     if line.len() - bare.len() > 3 {
         return None;
     }
-    let (found, rest) = attributes(bare.strip_prefix(TEMPLATE)?)?;
+    let (found, rest) = attributes(bare.strip_prefix(TEMPLATE)?).ok()?;
     let name = value_of(&found, "display_name")?;
     let kind = value_of(&found, "artifact_kind")?;
     let (_, label) = TEMPLATE_KINDS.iter().find(|(known, _)| *known == kind)?;
@@ -202,7 +207,8 @@ fn follow_ups(block: &str, out: &mut String) {
 enum Read<'a> {
     /// The label, and what follows the mark.
     Words(&'a str, &'a str),
-    /// A mark without a label or a prompt, and what follows it.
+    /// A mark without a label or a prompt, or with broken attributes, and what
+    /// follows it.
     Kept(&'a str),
     Not,
     /// Its label or attributes have no end within reach.
@@ -233,10 +239,13 @@ fn follow_up(text: &str) -> Read<'_> {
     let reach = &body[..body.floor_char_boundary(MOST_ATTRIBUTES)];
     // A mark is on one line.
     let reach = &reach[..reach.find('\n').unwrap_or(reach.len())];
-    let Some((found, rest)) = attributes(reach) else {
-        return Read::Unclosed;
+    let after = |rest: &str| &body[reach.len() - rest.len()..];
+    let (found, rest) = match attributes(reach) {
+        Ok(read) => read,
+        Err(Some(rest)) => return Read::Kept(after(rest)),
+        Err(None) => return Read::Unclosed,
     };
-    let after = &body[reach.len() - rest.len()..];
+    let after = after(rest);
     if value_of(&found, "prompt").is_some() && !label.trim().is_empty() {
         Read::Words(label, after)
     } else {
@@ -253,6 +262,10 @@ mod tests {
         assert_eq!(
             codex_marks("Next: :codex-followup[Add [more] tests]{prompt=\"Add } tests\"} or not"),
             "Next: Add [more] tests or not"
+        );
+        assert_eq!(
+            codex_marks(":codex-followup[a]{bad attr} :codex-followup[b]{prompt=\"x\"}"),
+            ":codex-followup[a]{bad attr} b"
         );
         assert_eq!(
             codex_marks(

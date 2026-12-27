@@ -15,7 +15,7 @@ use gpui_kit::{
 };
 use perihelion_core::ThreadId;
 
-use super::{Workspace, file_links};
+use super::{Surface, Workspace, file_links};
 use crate::motion::Button;
 use crate::theme;
 use crate::voice::{self, Sound};
@@ -229,6 +229,7 @@ impl Workspace {
             .as_ref()
             .is_some_and(|open| open.thread.id == *chat)
             || (self.split.as_ref()).is_some_and(|split| split.thread.id == *chat)
+            || matches!(self.surface(), Some(Surface::Thread(tab)) if self.tab_thread(tab) == Some(chat))
     }
 
     fn start_sound(
@@ -255,6 +256,8 @@ impl Workspace {
                 true
             }
             Err(error) => {
+                // The next click asks again.
+                self.sound.playing = None;
                 self.error_line(format!("Can't play the sound: {error}"));
                 false
             }
@@ -390,6 +393,58 @@ mod tests {
         .unwrap();
         cx.run_until_parked();
         assert_eq!(fake.0.lock().unwrap().played, [b"sound".to_vec()]);
+    }
+
+    #[gpui_kit::test]
+    fn a_sound_that_could_not_be_read_plays_once_it_can(cx: &mut gpui_kit::TestAppContext) {
+        let (owner, window, _ids, _dirs) = window_with_chats(cx, &["One"]);
+        let fake = voice::fake::Fake::default();
+        cx.update(|app| voice::install(Arc::new(fake.clone()), app));
+        let folder = cx.read(|app| owner.read(app).open.as_ref().unwrap().workdir.clone());
+        let ask = |cx: &mut gpui_kit::TestAppContext| {
+            cx.update_window(window, |_, _, app| {
+                owner.update(app, |this, cx| {
+                    this.toggle_open_sound(folder.join("late.wav"), cx)
+                });
+            })
+            .unwrap();
+            cx.run_until_parked();
+        };
+        ask(cx);
+        assert!(fake.0.lock().unwrap().played.is_empty());
+        std::fs::write(folder.join("late.wav"), "late").unwrap();
+        ask(cx);
+        assert_eq!(fake.0.lock().unwrap().played, [b"late".to_vec()]);
+    }
+
+    #[gpui_kit::test]
+    fn a_sound_in_a_chats_tab_plays_while_the_tab_is_shown(cx: &mut gpui_kit::TestAppContext) {
+        let (owner, window, ids, _dirs) = window_with_chats(cx, &["One", "Two"]);
+        let fake = voice::fake::Fake::default();
+        cx.update(|app| voice::install(Arc::new(fake.clone()), app));
+        cx.update_window(window, |_, window, app| {
+            owner.update(app, |this, cx| {
+                let shown = this.open.as_ref().unwrap().thread.id.clone();
+                let other = ids.iter().find(|id| **id != shown).unwrap().clone();
+                let folder = this.chat_folder(&other).unwrap();
+                std::fs::write(folder.join("take.wav"), "tab").unwrap();
+                this.settings.open_side_threads_in_main = false;
+                this.open_helper(&other, false, window, cx);
+                this.toggle_sound(other, folder.join("take.wav"), cx);
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(fake.0.lock().unwrap().played, [b"tab".to_vec()]);
+        cx.update_window(window, |_, window, app| {
+            owner.update(app, |this, cx| {
+                this.open_surface(Surface::Files, window, cx)
+            });
+        })
+        .unwrap();
+        cx.executor().advance_clock(Duration::from_millis(300));
+        cx.run_until_parked();
+        assert_eq!(fake.0.lock().unwrap().speaking, 0, "its button is gone");
     }
 
     #[gpui_kit::test]
