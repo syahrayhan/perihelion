@@ -245,9 +245,18 @@ pub(crate) fn resolve(dir: &Path, id: &str) -> Result<Checkpoint> {
 /// staged after the checkpoint stays in the index even though it disappears from disk.
 ///
 /// # Errors
-/// [`Error::CheckpointNotFound`] for an unknown id.
+/// [`Error::CheckpointNotFound`] for an unknown id, and [`Error::Refused`] in a folder its
+/// repository does not track, where the files are not the folder's alone.
 pub fn restore_checkpoint(worktree: &Path, id: &str) -> Result<()> {
     let dir = absolute(worktree)?;
+    if let Some(parent) = crate::untracking_parent(&dir) {
+        return Err(Error::Refused(format!(
+            "Files can't be restored: {} is not committed to the repository at {}, so a restore \
+             would change files outside it.",
+            dir.display(),
+            parent.display()
+        )));
+    }
     let checkpoint = resolve(&dir, id)?;
     let root = crate::Repo::discover(&dir)?.root().to_path_buf();
     let target_tree = Git::new(&root, ["rev-parse", &format!("{}^{{tree}}", checkpoint.id)])

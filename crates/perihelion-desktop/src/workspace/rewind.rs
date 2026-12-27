@@ -141,18 +141,19 @@ impl Workspace {
         if shown && self.composer.read(cx).value() == asked.typed {
             self.reply_draft = asked.reply;
             self.notice = None;
-            self.put_back_in_composer(&rewind.text, window, cx);
+            let sent = std::iter::once(&rewind.text).chain(&rewind.steered);
+            let sent: Vec<&str> = sent.map(String::as_str).collect();
+            self.put_back_all(&sent, window, cx);
             // What could not be put back is said too.
             if let Some(left_out) = self.notice.take() {
                 done = format!("{done} {left_out}");
             }
         } else {
-            let text = rewind.text.strip_prefix(PLAN_PREFIX);
-            let text = text.unwrap_or(&rewind.text);
-            let (text, comments) = crate::review_comment::split_comments(text);
-            let (text, references) = super::references::split_references(text);
+            let sent = std::iter::once(&rewind.text).chain(&rewind.steered);
+            let sent: Vec<&str> = sent.map(String::as_str).collect();
+            let (text, comments, references) = unsent(&sent);
             let draft = ComposerDraft {
-                text: text.to_owned(),
+                text,
                 comments,
                 references,
                 reply: asked.reply,
@@ -177,9 +178,12 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let text = sent.strip_prefix(PLAN_PREFIX).unwrap_or(sent);
-        let (text, comments) = crate::review_comment::split_comments(text);
-        let (text, references) = super::references::split_references(text);
+        self.put_back_all(&[sent], window, cx);
+    }
+
+    /// [`Self::put_back_in_composer`] for the messages of one turn.
+    fn put_back_all(&mut self, sent: &[&str], window: &mut Window, cx: &mut Context<Self>) {
+        let (text, comments, references) = unsent(sent);
         for reference in references {
             match (self.attached_references.iter_mut()).find(|r| r.same(&reference)) {
                 Some(held) => held.take_quotes_of(reference),
@@ -192,7 +196,7 @@ impl Workspace {
             cx.notify();
         });
         self.composer.update(cx, |state, cx| {
-            state.set_value(text.to_owned(), window, cx);
+            state.set_value(text.clone(), window, cx);
             state.set_selected_range(text.len()..text.len(), cx);
             state.focus(window, cx);
         });
@@ -200,6 +204,27 @@ impl Workspace {
         self.sync_cites(cx);
         self.flush_composer_draft(cx);
     }
+}
+
+/// Sent messages as one to change: their words in turn, their chips together.
+fn unsent(
+    sent: &[&str],
+) -> (
+    String,
+    Vec<crate::review_comment::ReviewComment>,
+    Vec<super::references::ChatReference>,
+) {
+    let (mut words, mut comments, mut references) = (Vec::new(), Vec::new(), Vec::new());
+    for sent in sent {
+        let text = sent.strip_prefix(PLAN_PREFIX).unwrap_or(sent);
+        let (text, more) = crate::review_comment::split_comments(text);
+        comments.extend(more);
+        let (text, more) = super::references::split_references(text);
+        references.extend(more);
+        words.push(text.to_owned());
+    }
+    words.retain(|text| !text.is_empty());
+    (words.join("\n\n"), comments, references)
 }
 
 /// What a finished rewind tells the user.
@@ -339,6 +364,7 @@ mod tests {
     fn rewind_notice_says_what_happened_to_the_files() {
         let rewind = |runs, files| perihelion_engine::Rewind {
             text: String::new(),
+            steered: Vec::new(),
             runs_removed: runs,
             files_restored: files,
             left_alone: Vec::new(),

@@ -93,6 +93,8 @@ mod layout;
 pub use kept_files::remove_recording;
 mod find;
 mod folder_browse;
+mod folder_worktree;
+pub use folder_worktree::is_folder_worktree_root;
 mod licenses;
 mod limit_sources;
 mod limits;
@@ -417,7 +419,9 @@ pub use multitask::{
     parse_subtasks, subtask_prompt,
 };
 pub use perihelion_acp::processes::{Process, child_processes, stop_process};
-pub use perihelion_store::{SavedComposerDraft, SavedFile, SearchHit};
+pub use perihelion_store::{
+    GOAL_PREFIX, RESUME_PREFIX, SavedComposerDraft, SavedFile, SavedQueued, SearchHit,
+};
 pub use perihelion_store::{Subagent, SubagentStatus};
 pub use permission_modes::{
     ModeStanding, ToolChange, acp_mode_for, folder_check_applies, mode_permission, mode_standing,
@@ -537,6 +541,7 @@ pub use triage::{
 };
 pub use turn::{
     Automation, Steer, TurnPlan, Unsent, UserMessageContext, automation_of, delivery_of,
+    joined_turn,
 };
 pub use turn_changes::RepoTurnChanges;
 pub use watch::{WATCH_FAILURE_LIMIT, WATCH_WAKE_LIMIT, WatchWake};

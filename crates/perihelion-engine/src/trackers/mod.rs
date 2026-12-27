@@ -651,6 +651,7 @@ impl Engine {
             number,
             issue: true,
             title: title.trim().to_owned(),
+            plain: false,
         };
         Some(self.add_item(thread_id, item, true))
     }

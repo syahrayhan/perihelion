@@ -44,6 +44,7 @@ impl Workspace {
         };
         let repositories = self.review_repositories();
         review.update(cx, |review, cx| {
+            review.set_engine(self.engine.clone());
             review.set_thread(open.thread.id.as_str(), cx);
             review.set_repositories(repositories, cx);
             review.set_pending_comments(self.review_comments.clone(), self.diff_box.clone(), cx);

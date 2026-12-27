@@ -15,6 +15,7 @@
 mod agent_native;
 #[cfg(any(target_os = "macos", test))]
 mod annotate;
+pub(crate) mod asks;
 mod audio;
 mod automation;
 #[cfg(target_os = "macos")]
@@ -23,12 +24,18 @@ pub(crate) use automation::Picture;
 use profile::StoresGoing;
 pub(crate) use profile::profile_cleared;
 #[cfg(target_os = "macos")]
+mod before_leave;
+#[cfg(target_os = "macos")]
 pub(crate) mod data_store;
+#[cfg(target_os = "macos")]
+mod departure;
 pub(crate) mod element_context;
 pub(crate) mod empty;
 #[cfg(target_os = "macos")]
 mod find;
 pub(crate) mod keys;
+#[cfg(target_os = "macos")]
+mod mirror;
 mod more;
 #[cfg(target_os = "macos")]
 mod native_js;
@@ -45,6 +52,8 @@ mod unreachable;
 mod windows;
 #[cfg(target_os = "macos")]
 pub(crate) use record::finish_recordings_on_quit;
+#[cfg(target_os = "macos")]
+pub(crate) use video::Picture as Bitmap;
 pub(crate) mod size_fields;
 #[cfg(target_os = "macos")]
 mod video;
@@ -175,6 +184,12 @@ pub enum BrowserEvent {
     ControlChanged,
     /// The page started or stopped playing sound, or was muted or unmuted.
     AudioChanged,
+    /// Ask "Leave this page?"; the answer goes to [`BrowserView::answer_leave`].
+    LeaveAsked,
+    /// Ask a site's question; the answer goes to [`BrowserView::answer_site`].
+    SiteAsked { serial: u64, question: String },
+    /// The system refuses a device the user allowed a site.
+    SystemBlocked(String),
 }
 
 /// What the pane is doing with its address.
@@ -232,6 +247,20 @@ enum PageMessage {
     },
     /// The user clicked or typed into the page.
     Human,
+    /// The page has unsaved changes and the user is leaving it.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    LeaveAsked,
+    /// The page stayed, without a question.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    Stayed,
+    /// A site wants the camera, the microphone or the location.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    SiteWanted,
+    /// The page was refused the camera or microphone.
+    MediaRefused(Vec<asks::Device>),
+    /// A load for another site the page started is held in the view's questions.
+    #[cfg(target_os = "macos")]
+    Departing,
     /// Delivered only by the isolated native WebKit completion, never page IPC.
     #[cfg(target_os = "macos")]
     RegionPicked {
@@ -272,6 +301,8 @@ pub struct BrowserView {
     pending_address: Option<String>,
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     messages: Sender<PageMessage>,
+    /// What WebKit waits on the user for. Before `page`, which it must not outlive unanswered.
+    asks: Rc<asks::Asks>,
     #[cfg(target_os = "macos")]
     page: Option<gpui_kit::Entity<gpui_webview::WebView>>,
     /// The address last handed to the page.
@@ -291,6 +322,8 @@ pub struct BrowserView {
     /// How often a page's question (another app, a certificate) was answered no since the
     /// user last moved.
     declined: u8,
+    /// It was told that macOS refuses a page the camera or microphone.
+    told_blocked: bool,
     /// "Details" of the failure are open.
     failure_details: bool,
     /// Holds the delegate the page reports failures to, which it holds weakly.
@@ -331,6 +364,14 @@ pub struct BrowserView {
     panel_guard: Option<objc2::rc::Retained<agent_native::PanelGuard>>,
     /// The page floats over the chat.
     floating: bool,
+    /// The move that waits for the page's or the user's answer.
+    _departure: Task<()>,
+    /// The page is shown in a window of its own too.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    mirrored: bool,
+    /// Its secrets are hidden, so it may be pictured for that window.
+    #[cfg(target_os = "macos")]
+    mirror_dressed: Rc<Cell<bool>>,
     /// Focus the address bar at the next render.
     pending_focus_address: bool,
     /// Page zoom in percent, and the setting it started from.
@@ -386,6 +427,7 @@ impl BrowserView {
             shown: false,
             pending_address: None,
             messages,
+            asks: Rc::default(),
             #[cfg(target_os = "macos")]
             page: None,
             #[cfg(target_os = "macos")]
@@ -397,6 +439,7 @@ impl BrowserView {
             page_error: None,
             failure: None,
             declined: 0,
+            told_blocked: false,
             failure_details: false,
             #[cfg(target_os = "macos")]
             navigation_guard: None,
@@ -430,6 +473,10 @@ impl BrowserView {
             #[cfg(target_os = "macos")]
             panel_guard: None,
             floating: false,
+            _departure: Task::ready(()),
+            mirrored: false,
+            #[cfg(target_os = "macos")]
+            mirror_dressed: Rc::default(),
             pending_focus_address: false,
             zoom: 100,
             default_zoom: 100,
@@ -462,6 +509,12 @@ impl BrowserView {
         self.shown
     }
 
+    /// The user takes the page elsewhere: what a page was told no to, or told, may come again.
+    fn user_moved(&mut self) {
+        self.declined = 0;
+        self.told_blocked = false;
+    }
+
     /// Shows `url`. An address on this machine is loaded once a server
     /// listens there; until then the pane says it is waiting.
     pub fn navigate(&mut self, url: String, cx: &mut Context<Self>) {
@@ -473,7 +526,7 @@ impl BrowserView {
         }
         self.failure = None;
         self.title = None;
-        self.declined = 0;
+        self.user_moved();
         self.reset_element_pick(cx);
         self.pause_visual_review();
         self.pending_address = Some(url.clone());
@@ -486,7 +539,7 @@ impl BrowserView {
     /// Loads the current address again, waiting for its server if needed.
     pub fn reload(&mut self, cx: &mut Context<Self>) {
         let Some(url) = self.url.clone() else { return };
-        self.declined = 0;
+        self.user_moved();
         self.reset_element_pick(cx);
         self.pause_visual_review();
         self.errors.clear();
@@ -505,6 +558,7 @@ impl BrowserView {
         }
         #[cfg(target_os = "macos")]
         if let Some(page) = &self.page {
+            self.asks.leaving();
             self.loading = page.read(cx).raw().reload().is_ok();
         }
         cx.notify();
@@ -611,8 +665,9 @@ impl BrowserView {
 
     /// Shows or hides the native page to match [`Self::shown`] and the phase.
     fn sync_native(&mut self, cx: &mut Context<Self>) {
-        // An agent's page is moved off screen instead, so it keeps drawing.
-        if self.agent.is_some() && !self.shown {
+        // An agent's page, and one with a window of its own, is moved off screen instead,
+        // so it keeps drawing.
+        if (self.agent.is_some() || self.mirrored) && !self.shown {
             return self.sync_hidden(cx);
         }
         #[cfg(target_os = "macos")]
@@ -679,6 +734,7 @@ impl BrowserView {
                 self.sync_native(cx);
             }
             PageMessage::Failed(mut failure) => {
+                self.asks.settled();
                 self.loading = false;
                 // WebKit did not say which address: the one asked for.
                 if failure.url.is_empty() {
@@ -703,7 +759,10 @@ impl BrowserView {
                 self.failure = Some(failure);
                 self.sync_native(cx);
             }
-            PageMessage::Stopped => self.loading = false,
+            PageMessage::Stopped => {
+                self.asks.settled();
+                self.loading = false;
+            }
             #[cfg(target_os = "macos")]
             PageMessage::Certificate(ask) => {
                 if self.declined < 2 && self.waits_for(&ask) {
@@ -715,7 +774,7 @@ impl BrowserView {
                 #[cfg(target_os = "macos")]
                 self.find_in_page("start", cx);
                 #[cfg(target_os = "macos")]
-                self.recording_page_loaded(cx);
+                self.dress_shown(cx);
                 self.came_to(url, cx);
             }
             PageMessage::Title(title) => {
@@ -762,15 +821,15 @@ impl BrowserView {
                 // The address shows once its page is there: one that never answers must
                 // not stand over what the page that asked still shows.
                 #[cfg(target_os = "macos")]
-                if let Some(page) = &self.page {
-                    page.update(cx, |page, _| page.load_url(&url));
+                if self.page.is_some() {
                     self.loading = true;
+                    self.depart(departure::Move::Load(url), false, cx);
                     return cx.notify();
                 }
-                // The page asked, not the user: a "no" still stands.
-                let declined = self.declined;
+                // The page asked, not the user: a "no" still stands, and what was said.
+                let said = (self.declined, self.told_blocked);
                 self.navigate(url.clone(), cx);
-                self.declined = declined;
+                (self.declined, self.told_blocked) = said;
                 cx.emit(BrowserEvent::Navigated(url));
             }
             // Only a click or key of the user's own makes a tab, and never from an agent's page.
@@ -790,8 +849,58 @@ impl BrowserView {
             }
             PageMessage::External(url) => self.ask_to_leave(url, cx),
             PageMessage::Human => self.human_input(),
+            PageMessage::LeaveAsked => cx.emit(BrowserEvent::LeaveAsked),
+            // While the user's move is checked, only the page's own can have been kept.
+            PageMessage::Stayed if self.asks.is_checking() => {}
+            PageMessage::Stayed => self.stayed_here(cx),
+            PageMessage::SiteWanted => self.site_wanted(cx),
+            PageMessage::MediaRefused(devices) => self.media_refused(devices, cx),
+            #[cfg(target_os = "macos")]
+            PageMessage::Departing => self.page_departs(cx),
         }
         cx.notify();
+    }
+
+    /// The page was not left: the address bar, the title and the loading line say so.
+    fn stayed_here(&mut self, cx: &mut Context<Self>) {
+        self.asks.checked();
+        #[cfg(target_os = "macos")]
+        let (url, title) = (self.address_on_show(cx), self.title_on_show(cx));
+        #[cfg(not(target_os = "macos"))]
+        let (url, title) = (None, None);
+        self.stayed(url, title, cx);
+    }
+
+    fn stayed(&mut self, url: Option<String>, title: Option<String>, cx: &mut Context<Self>) {
+        self.loading = false;
+        if let Some(url) = url
+            && self.phase == Phase::Showing
+            && self.failure.is_none()
+            && (self.url.as_deref()).is_some_and(|asked| !perihelion_engine::same_page(asked, &url))
+        {
+            #[cfg(target_os = "macos")]
+            {
+                self.requested = Some(url.clone());
+            }
+            self.url = Some(url.clone());
+            self.pending_address = Some(url.clone());
+            self.title = title;
+            cx.emit(BrowserEvent::Navigated(url));
+        }
+        cx.notify();
+    }
+
+    #[cfg(target_os = "macos")]
+    fn title_on_show(&self, cx: &gpui_kit::App) -> Option<String> {
+        use objc2::msg_send;
+        use wry::WebViewExtMacOS as _;
+        let webview = self.page.as_ref()?.read(cx).raw().webview();
+        // SAFETY: on the main thread; a property of `WKWebView`, nil without a title.
+        let title: Option<objc2::rc::Retained<objc2_foundation::NSString>> =
+            unsafe { msg_send![&*webview, title] };
+        title
+            .map(|title| title.to_string())
+            .filter(|title| !title.is_empty())
     }
 
     /// Passes on a page's wish to open another app. An agent's tab never may, and after two
@@ -833,6 +942,7 @@ impl BrowserView {
         let messages = self.messages.clone();
         let loads = messages.clone();
         let windows = messages.clone();
+        let asks = self.asks.clone();
         let builder = wry::WebViewBuilder::new()
             .with_devtools(true)
             .with_initialization_script(ERROR_HOOK)
@@ -840,11 +950,17 @@ impl BrowserView {
             .with_ipc_handler(move |request| {
                 if let Some(key) = keys::page_key(request.body()) {
                     let _ = messages.try_send(PageMessage::Shortcut(key));
+                } else if let Some(devices) = asks::refused_media(request.body()) {
+                    let _ = messages.try_send(PageMessage::MediaRefused(devices));
                 } else if let Some(text) = page_error(request.body()) {
                     let _ = messages.try_send(PageMessage::Error(text));
                 }
             })
             .with_on_page_load_handler(move |event, url| {
+                // Here and not with the message: the new page may ask before that is read.
+                if matches!(event, wry::PageLoadEvent::Started) {
+                    asks.started();
+                }
                 let message = match event {
                     wry::PageLoadEvent::Started => PageMessage::Started(url),
                     wry::PageLoadEvent::Finished => PageMessage::Finished(url),
@@ -870,6 +986,7 @@ impl BrowserView {
             });
             // Another app's address opens only after the user is asked.
             let leaves = self.messages.clone();
+            let builder = builder.with_initialization_script(asks::MEDIA_HOOK);
             let builder = builder.with_navigation_handler(move |url| {
                 let stays = perihelion_engine::external_scheme(&url).is_none();
                 if !stays {
@@ -900,10 +1017,15 @@ impl BrowserView {
                     .is_none()
                     .then(|| self.profiles.current().to_owned());
                 if self.agent.is_none() {
-                    self.window_guard = windows::guard(page.raw(), self.messages.clone());
+                    self.window_guard =
+                        windows::guard(page.raw(), self.messages.clone(), self.asks.clone());
                 }
-                self.navigation_guard =
-                    navigation::guard(page.raw(), self.messages.clone(), profile);
+                self.navigation_guard = navigation::guard(
+                    page.raw(),
+                    self.messages.clone(),
+                    profile,
+                    self.asks.clone(),
+                );
                 let page = cx.new(|_| page);
                 self.page = Some(page);
                 self.requested = None;
@@ -926,8 +1048,8 @@ impl BrowserView {
         };
         if self.phase == Phase::Showing && self.requested != self.url {
             if let Some(url) = self.url.clone() {
-                page.update(cx, |page, _| page.load_url(&url));
                 self.loading = true;
+                self.depart(departure::Move::Load(url), true, cx);
             }
             self.requested = self.url.clone();
         }
@@ -1097,7 +1219,7 @@ impl BrowserView {
     }
 
     fn history(&mut self, forward: bool, cx: &mut Context<Self>) {
-        self.declined = 0;
+        self.user_moved();
         self.reset_element_pick(cx);
         self.pause_visual_review();
         // A failed load is not in the page's history: "back" is the page still behind it.
@@ -1105,16 +1227,12 @@ impl BrowserView {
             return;
         }
         #[cfg(target_os = "macos")]
-        if let Some(page) = &self.page {
-            let raw = page.read(cx).raw();
-            let result = if forward {
-                raw.go_forward()
-            } else {
-                raw.go_back()
+        {
+            let to = match forward {
+                true => departure::Move::Forward,
+                false => departure::Move::Back,
             };
-            if let Err(error) = result {
-                log::debug!("browser pane history: {error}");
-            }
+            self.depart(to, true, cx);
         }
         #[cfg(not(target_os = "macos"))]
         let _ = (forward, cx);
@@ -1481,6 +1599,35 @@ mod tests {
         }
         cx.update(|app| view.update(app, |view, _| view.for_agent()));
         assert_eq!(wish(cx, b, true, false, false), []);
+    }
+
+    #[gpui_kit::test]
+    fn staying_puts_the_address_and_the_loading_line_back(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::{AppContext as _, base::Root, size};
+
+        cx.update(gpui_kit::init);
+        let mut owner = None;
+        let _frame = cx.open_window(size(px(600.), px(400.)), |window, app| {
+            let view = app.new(|cx| BrowserView::new(window, cx));
+            owner = Some(view.clone());
+            Root::new(view, window, app)
+        });
+        let view = owner.unwrap();
+        cx.update(|app| {
+            view.update(app, |view, cx| {
+                view.navigate("https://b.invalid/".into(), cx);
+                view.loading = true;
+                view.stayed(Some("https://a.invalid/".into()), Some("A".into()), cx);
+                assert_eq!(view.url(), Some("https://a.invalid/"));
+                assert_eq!(view.pending_address.as_deref(), Some("https://a.invalid/"));
+                assert_eq!(view.title(), Some("A"));
+                assert!(!view.loading);
+                // A page behind one that is waited for moves nothing.
+                view.phase = Phase::Waiting;
+                view.stayed(Some("https://c.invalid/".into()), None, cx);
+                assert_eq!(view.url(), Some("https://a.invalid/"));
+            })
+        });
     }
 
     #[test]

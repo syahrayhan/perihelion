@@ -1242,6 +1242,7 @@ fn a_goal_is_not_resumed_into_a_turn_that_is_stopping(cx: &mut TestAppContext) {
                 text: "ship it".into(),
                 round: 0,
                 paused: false,
+                agent: None,
             },
         );
         ws.start_goal("pause", w, cx);

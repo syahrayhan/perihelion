@@ -49,6 +49,30 @@ impl Workspace {
         false
     }
 
+    /// [`Self::check_reply_draft`] for `chat`, on screen or not.
+    pub(super) fn check_reply_in(
+        &mut self,
+        chat: &ThreadId,
+        composer: &ComposerDraft,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if composer.reply.is_none() {
+            return true;
+        }
+        let stands = match &self.open {
+            Some(open) if open.thread.id == *chat => reply_stands(composer, chat, &open.items),
+            _ => {
+                let items = self.engine.store().list_items(chat).unwrap_or_default();
+                reply_stands(composer, chat, &items)
+            }
+        };
+        if !stands {
+            self.notice_about(chat, REPLY_GONE);
+            cx.notify();
+        }
+        stands
+    }
+
     pub(super) fn reply_action(&self, item: &Item, cx: &Context<Self>) -> Option<Button> {
         if !ReplyContext::can_reply_to(item) || self.read_only(&item.thread_id) {
             return None;

@@ -1055,6 +1055,11 @@ impl Engine {
         id: &str,
     ) -> Result<()> {
         let dir = self.workdir_of(thread_id)?;
+        if self.is_folder_worktree(&dir) {
+            return Err(Error::Invalid(
+                "Files can't be reverted: this folder is not a git repository.".into(),
+            ));
+        }
         Ok(perihelion_git::restore_checkpoint(&dir, id)?)
     }
 
@@ -1233,6 +1238,7 @@ impl Engine {
         thread_id: &perihelion_core::ThreadId,
     ) -> Result<Option<perihelion_git::PullRequestInfo>> {
         let dir = self.workdir_of(thread_id)?;
+        self.link_repo_prs(thread_id);
         if !is_git_repo(&dir) {
             return Ok(None);
         }
@@ -1246,6 +1252,39 @@ impl Engine {
             }
         }
         Ok(pr)
+    }
+
+    /// Links the open pull request of the chat's branch in each other repository it has a
+    /// worktree of its own in. A shared checkout is not read: another chat can move it.
+    fn link_repo_prs(&self, thread_id: &perihelion_core::ThreadId) {
+        let Ok(thread) = self.thread_of(thread_id) else {
+            return;
+        };
+        let Some(branch) = thread.branch.as_deref() else {
+            return;
+        };
+        let own = thread.worktree_path.as_deref().map(Path::new);
+        let Some(own) = own else {
+            return;
+        };
+        for repo in self.thread_repos(&thread).unwrap_or_default() {
+            let beside = crate::repos::linked_worktree_dir(own, &repo.name) == repo.path;
+            let on_branch = beside
+                && perihelion_git::Repo::discover(&repo.path)
+                    .and_then(|found| found.current_branch())
+                    .is_ok_and(|now| now.as_deref() == Some(branch))
+                && !perihelion_git::is_protected_branch(branch);
+            if !on_branch {
+                continue;
+            }
+            match perihelion_git::current_pr(&repo.path) {
+                Ok(Some(pr)) if pr.state == "OPEN" => {
+                    self.auto_link(thread_id, &pr.url, &pr.title);
+                }
+                Ok(_) => {}
+                Err(error) => log::debug!("pull request of {}: {error}", repo.name),
+            }
+        }
     }
 
     /// Creates a PR/MR for the thread's current branch via `gh` or `glab`.
@@ -1344,9 +1383,16 @@ impl Engine {
         Ok(self.inner.store.search_memories(query, project_id, limit)?)
     }
 
-    /// Fetches `origin` for the thread's repository.
+    /// Fetches `origin` for the thread's repository, in the background: no password dialog.
     pub fn fetch_origin(&self, thread_id: &perihelion_core::ThreadId) -> Result<()> {
         Ok(perihelion_git::fetch_origin(&self.workdir_of(thread_id)?)?)
+    }
+
+    /// [`Engine::fetch_origin`] when the user asked for it, so git may ask for a password.
+    pub fn fetch_origin_asking(&self, thread_id: &perihelion_core::ThreadId) -> Result<()> {
+        Ok(perihelion_git::fetch_origin_asking(
+            &self.workdir_of(thread_id)?,
+        )?)
     }
 
     /// The directory the thread's agent works in.
