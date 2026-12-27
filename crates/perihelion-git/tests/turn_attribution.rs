@@ -157,3 +157,44 @@ fn work_pushed_and_fetched_back_stays_the_turns() {
     });
     assert_eq!(files, ["mine.txt"]);
 }
+
+#[test]
+fn a_commit_the_host_squashed_stays_the_turns_work() {
+    let Some(repos) = with_remote() else { return };
+    let t = &repos.work;
+    let (files, _) = turn(t, || {
+        t.git(&["switch", "-q", "-c", "feature"]);
+        t.write("mine.txt", "mine\n");
+        t.commit_all("mine");
+        t.git(&["push", "-q", "origin", "feature"]);
+        repos.upstream("upstream.txt", "theirs\n");
+        let other = &repos.other;
+        other.git(&["fetch", "-q", "origin"]);
+        other.git(&["merge", "-q", "--squash", "origin/feature"]);
+        other.commit_all("mine, squashed");
+        other.git(&["push", "-q", "origin", "main"]);
+        t.git(&["switch", "-q", "main"]);
+        t.git(&["pull", "-q", "--ff-only"]);
+    });
+    assert_eq!(files, ["mine.txt"]);
+}
+
+#[test]
+fn a_commit_dated_before_the_turn_stays_its_work() {
+    let Some(repos) = with_remote() else { return };
+    let t = &repos.work;
+    repos.upstream("upstream.txt", "theirs\n");
+    let (files, _) = turn(t, || {
+        t.git(&["pull", "-q", "--ff-only"]);
+        t.write("mine.txt", "mine\n");
+        t.git(&["add", "-A"]);
+        let committed = std::process::Command::new("git")
+            .args(["commit", "-qm", "mine"])
+            .env("GIT_COMMITTER_DATE", "2001-01-01T00:00:00Z")
+            .current_dir(&t.root)
+            .status()
+            .unwrap();
+        assert!(committed.success());
+    });
+    assert_eq!(files, ["mine.txt"]);
+}

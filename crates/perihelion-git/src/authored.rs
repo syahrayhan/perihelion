@@ -61,18 +61,58 @@ pub(crate) fn authored_paths(
     } else {
         imported_commits(root, &recent, since, start_head).unwrap_or_default()
     };
-    let own: Vec<&str> = recent
+    let made = made_here_since(root, since, start_head)?;
+    let own: HashSet<&str> = recent
         .iter()
         .filter(|commit| !imported.contains(*commit))
+        .chain(&made)
         .map(String::as_str)
         .collect();
     if !own.is_empty() {
         let log = commit_paths(root)
             .args(&["--no-walk=unsorted", "--stdin"])
-            .stdin(format!("{}\n", own.join("\n")));
+            .stdin(format!("{}\n", Vec::from_iter(own).join("\n")));
         collect(log, &mut paths)?;
     }
     Ok(Some(paths))
+}
+
+/// The commits `HEAD`'s reflog shows as made here since the turn started, in the range or not:
+/// one the host squashed is gone from it, and a commit can carry a date older than itself. The
+/// reflog is in the order things happened, whatever its dates say.
+fn made_here_since(root: &Path, since: &str, start_head: &str) -> Result<Vec<String>> {
+    let args = [
+        "log",
+        "--walk-reflogs",
+        "--date=unix",
+        "--format=%H %gd %gs",
+        "HEAD",
+    ];
+    let since: u64 = since.parse().unwrap_or(u64::MAX);
+    let (mut made, mut dated) = (Vec::new(), Vec::new());
+    for line in lines(git(root, &args))? {
+        let mut parts = line.splitn(3, ' ');
+        let (Some(commit), Some(entry)) = (parts.next(), parts.next()) else {
+            continue;
+        };
+        let date: Option<u64> = entry
+            .strip_prefix("HEAD@{")
+            .and_then(|entry| entry.strip_suffix('}'))
+            .and_then(|date| date.parse().ok());
+        let date = date.unwrap_or_default();
+        // Where the turn started: what follows in the log is older.
+        if commit == start_head && date <= since {
+            return Ok(made);
+        }
+        if !only_moves(parts.next().unwrap_or_default()) {
+            made.push(commit.to_owned());
+            if date >= since {
+                dated.push(commit.to_owned());
+            }
+        }
+    }
+    // The start is not in the log, so only the dates can tell.
+    Ok(dated)
 }
 
 /// The `candidates` that a fetch delivered since the turn started and no reflog shows this
