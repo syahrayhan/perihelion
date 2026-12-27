@@ -290,6 +290,34 @@ impl Engine {
         }
     }
 
+    /// Whether `repo` is that of the chat's folder or of one of its other repositories.
+    /// Blocking (runs `git`).
+    pub(crate) fn own_repo(&self, chat: &ThreadId, repo: &RepoId) -> bool {
+        let Ok(thread) = self.thread_of(chat) else {
+            return false;
+        };
+        let others = self.thread_repos(&thread).unwrap_or_default();
+        let folders = self.workdir(&thread).ok().into_iter();
+        folders
+            .chain(others.into_iter().map(|other| other.path))
+            .filter(|dir| is_git_repo(dir))
+            .filter_map(|dir| origin_repo(&dir))
+            .any(|own| own.same(repo))
+    }
+
+    /// Links what a command printed that it opened, in the chat's own repositories only:
+    /// the words are anyone's, and a linked pull request's host is asked about it. A link
+    /// the user removed stays removed. Blocking (runs `git`).
+    pub(crate) fn link_opened(&self, thread_id: &ThreadId, command: &str, output: &str) {
+        let chat = self.linking_chat(thread_id);
+        for item in perihelion_git::created_pull_requests(command, output) {
+            if self.own_repo(&chat, &item.repo) {
+                let url = ItemRef::url(&item.repo, item.number, false);
+                self.auto_link(thread_id, &url, "");
+            }
+        }
+    }
+
     /// Records the link. Without `asked`, a link the user removed stays removed.
     pub(crate) fn add_link(
         &self,
@@ -500,6 +528,40 @@ mod tests {
         let linked = engine.linked_items(&chat).unwrap();
         assert_eq!(linked[0].url, "https://github.com/o/api/pull/2");
         assert_eq!(linked[0].title, "Api");
+    }
+
+    #[test]
+    fn a_command_links_only_pulls_of_the_chats_own_repositories() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        for args in [
+            vec!["init", "-q"],
+            vec!["remote", "add", "origin", "git@github.com:o/r.git"],
+        ] {
+            let done = std::process::Command::new("git")
+                .args(args)
+                .current_dir(folder.path())
+                .status()
+                .unwrap();
+            assert!(done.success());
+        }
+        let engine = Engine::open(dir.path()).unwrap();
+        let project = engine.add_project(folder.path()).unwrap();
+        let chat = engine
+            .create_thread(&project.id, "t", crate::Isolation::ProjectRoot)
+            .unwrap()
+            .id;
+        let open = |url| engine.link_opened(&chat, "gh pr create --fill; cat notes", url);
+        open("https://evil.example/o/r/pull/9");
+        open("https://github.com/evil/r/pull/9");
+        assert!(engine.linked_items(&chat).unwrap().is_empty());
+        open("https://github.com/o/r/pull/2");
+        let url = "https://github.com/o/r/pull/2";
+        assert_eq!(engine.linked_items(&chat).unwrap()[0].url, url);
+        // Removed, the same output does not link it again.
+        engine.unlink_item(&chat, url).unwrap();
+        open(url);
+        assert!(engine.linked_items(&chat).unwrap().is_empty());
     }
 
     #[test]

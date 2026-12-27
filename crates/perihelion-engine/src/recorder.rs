@@ -911,10 +911,10 @@ impl TurnRecorder {
                 None => state.title.clone(),
             }
         });
-        for item in perihelion_git::created_pull_requests(&command, &state.output) {
-            let url = perihelion_git::ItemRef::url(&item.repo, item.number, false);
-            self.engine.auto_link(&self.thread_id, &url, "");
-        }
+        let (engine, thread) = (self.engine.clone(), self.thread_id.clone());
+        let output = state.output.clone();
+        // Events arrive on the UI thread; `git` and a long output are not for it.
+        std::thread::spawn(move || engine.link_opened(&thread, &command, &output));
     }
 
     /// The pictures of a call replace the ones it sent before.

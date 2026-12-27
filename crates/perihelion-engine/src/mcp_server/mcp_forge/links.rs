@@ -5,11 +5,11 @@
 use std::path::Path;
 
 use perihelion_core::ThreadId;
-use perihelion_git::{CheckStatus, ItemRef, PrState, RepoId};
+use perihelion_git::{CheckStatus, ItemRef, PrState};
 use serde_json::{Value, json};
 
 use super::{Args, answer, origin, repository, shown};
-use crate::engine::{Engine, is_git_repo};
+use crate::engine::Engine;
 use crate::linked::{LinkedItem, PullLink};
 
 pub(super) const PULL_READS: [&str; 1] = ["list_thread_pull_requests"];
@@ -165,20 +165,6 @@ fn linked_pulls(engine: &Engine, chat: &ThreadId) -> Result<Vec<(LinkedItem, Pul
     let mut links = engine.linked_with_links(chat).map_err(shown)?;
     links.retain(|(item, _)| !item.issue);
     Ok(links)
-}
-
-/// Whether `repo` is that of the chat's folder or of one of its other repositories.
-fn own_repo(engine: &Engine, chat: &ThreadId, repo: &RepoId) -> bool {
-    let Ok(thread) = engine.thread_of(chat) else {
-        return false;
-    };
-    let others = engine.thread_repos(&thread).unwrap_or_default();
-    let folders = engine.workdir(&thread).ok().into_iter();
-    folders
-        .chain(others.into_iter().map(|other| other.path))
-        .filter(|dir| is_git_repo(dir))
-        .filter_map(|dir| perihelion_git::origin_repo(&dir))
-        .any(|own| own.same(repo))
 }
 
 pub(super) fn call(
@@ -444,7 +430,7 @@ fn watch(
         Some(item) => item,
         None => branch_pr(engine, cwd, caller)?,
     };
-    if !own_repo(engine, caller, &item.repo) {
+    if !engine.own_repo(caller, &item.repo) {
         return Err(format!(
             "Perihelion watches pull requests of this chat's own repositories only, not of {}.",
             item.repo.path
