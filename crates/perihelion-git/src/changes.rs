@@ -11,9 +11,12 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use crate::git::{Git, absolute, diff_base, empty_tree, head_sha, snapshot_tree};
+use crate::git::{Git, absolute, commit_of, diff_base, empty_tree, head_sha, snapshot_tree};
 use crate::repo::Repo;
-use crate::{Error, Result, checkpoint};
+use crate::{Error, Result, authored, checkpoint};
+
+/// Paths given to one `git diff`.
+const PATHS_PER_DIFF: usize = 200;
 
 /// What happened to a file relative to `HEAD`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -160,7 +163,7 @@ pub(crate) fn diff_file_bytes(worktree: &Path, path: &str) -> Result<Vec<u8>> {
         .unwrap_or(path);
     let base = diff_base(&root)?;
     let tree = snapshot_tree(&root)?;
-    Ok(diff_command(&root, &base, &tree, Some(rel), false)
+    Ok(diff_command(&root, &base, &tree, &[rel], false)
         .run()?
         .stdout)
 }
@@ -231,13 +234,21 @@ pub fn diff_range(
     ignore_whitespace: bool,
 ) -> Result<String> {
     let dir = absolute(worktree)?;
+    // For a turn: the `HEAD` it ended on, to tell its own work from what it pulled.
+    let mut turn_head = None;
     let (from, to) = match range {
         DiffRange::Uncommitted => (diff_base(&dir)?, snapshot_tree(&dir)?),
-        DiffRange::Checkpoint(id) => (checkpoint::resolve(&dir, id)?.id, snapshot_tree(&dir)?),
-        DiffRange::Checkpoints(from, to) => (
-            checkpoint::resolve(&dir, from)?.id,
-            checkpoint::resolve(&dir, to)?.id,
-        ),
+        DiffRange::Checkpoint(id) => {
+            let from = checkpoint::resolve(&dir, id)?.id;
+            turn_head = Some(head_sha(&dir)?);
+            (from, snapshot_tree(&dir)?)
+        }
+        DiffRange::Checkpoints(from, to) => {
+            let from = checkpoint::resolve(&dir, from)?.id;
+            let to = checkpoint::resolve(&dir, to)?.id;
+            turn_head = Some(commit_of(&dir, &format!("{to}^"))?);
+            (from, to)
+        }
         DiffRange::BranchBase(base) => {
             if base.is_empty() || base.starts_with('-') {
                 return Err(Error::InvalidInput(format!("invalid ref: {base:?}")));
@@ -261,9 +272,72 @@ pub fn diff_range(
             (parent, id.to_string())
         }
     };
-    Ok(diff_command(&dir, &from, &to, None, ignore_whitespace)
+    if let Some(head) = turn_head
+        && let Some(patch) = authored_patch(&dir, &from, &to, head.as_deref(), ignore_whitespace)?
+    {
+        return Ok(patch);
+    }
+    Ok(diff_command(&dir, &from, &to, &[], ignore_whitespace)
         .run()?
         .raw_text())
+}
+
+/// The patch from `from` to `to` without the files the turn did not author. `None` when it
+/// authored all of them, or that cannot be told: the whole diff is shown then.
+fn authored_patch(
+    dir: &Path,
+    from: &str,
+    to: &str,
+    end_head: Option<&str>,
+    ignore_whitespace: bool,
+) -> Result<Option<String>> {
+    let root = Repo::discover(dir)?.root().to_path_buf();
+    let authored = match authored::authored_paths(&root, from, to, end_head) {
+        Ok(Some(authored)) => authored,
+        Ok(None) => return Ok(None),
+        Err(error) => {
+            log::warn!("couldn't tell a turn's own changes from pulled ones: {error}");
+            return Ok(None);
+        }
+    };
+    let args = [
+        "diff",
+        "--name-status",
+        "-z",
+        "-M",
+        "--no-ext-diff",
+        from,
+        to,
+    ];
+    let changed = parse_name_status(&Git::new(&root, args).run()?.stdout)?;
+    let kept: Vec<&NameStatus> = changed
+        .iter()
+        .filter(|entry| {
+            authored.contains(&entry.path)
+                || entry
+                    .old_path
+                    .as_ref()
+                    .is_some_and(|old| authored.contains(old))
+        })
+        .collect();
+    if kept.len() == changed.len() {
+        return Ok(None);
+    }
+    // In batches, to stay under the command line's limit; a rename's two names stay together.
+    let mut patch = String::new();
+    for batch in kept.chunks(PATHS_PER_DIFF) {
+        let paths: Vec<&str> = batch
+            .iter()
+            .flat_map(|entry| entry.old_path.iter().chain([&entry.path]))
+            .map(String::as_str)
+            .collect();
+        patch.push_str(
+            &diff_command(&root, from, to, &paths, ignore_whitespace)
+                .run()?
+                .raw_text(),
+        );
+    }
+    Ok(Some(patch))
 }
 
 /// Unified patch for every change of the work tree against `HEAD`, with rename detection.
@@ -331,14 +405,14 @@ pub fn diff_between(worktree: &Path, from_ref: &str, to_ref: &str) -> Result<Str
 
 /// Runs a deterministic `git diff <a> <b>` between two tree-ish values.
 pub(crate) fn patch_between(dir: &Path, a: &str, b: &str) -> Result<String> {
-    Ok(diff_command(dir, a, b, None, false).run()?.raw_text())
+    Ok(diff_command(dir, a, b, &[], false).run()?.raw_text())
 }
 
 fn diff_command<'a>(
     dir: &'a Path,
     a: &str,
     b: &str,
-    path: Option<&str>,
+    paths: &[&str],
     ignore_whitespace: bool,
 ) -> Git<'a> {
     let mut git = Git::new(
@@ -358,11 +432,7 @@ fn diff_command<'a>(
     if ignore_whitespace {
         git = git.arg("--ignore-all-space");
     }
-    git = git.arg(a).arg(b).arg("--");
-    if let Some(p) = path {
-        git = git.arg(p);
-    }
-    git
+    git.arg(a).arg(b).arg("--").args(paths)
 }
 
 struct NameStatus {
