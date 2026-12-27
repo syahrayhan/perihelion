@@ -259,3 +259,22 @@ fn the_parent_alone_speaks_for_its_side_chats(cx: &mut TestAppContext) {
     click(&fake, cx, "side-stop");
     fake.wait(cx, |ws| !ws.thread_busy(&side));
 }
+
+#[gpui_kit::test]
+fn the_parent_can_mention_a_side_chat_something_was_said_in(cx: &mut TestAppContext) {
+    let fake = started(cx);
+    let offered = |cx: &mut TestAppContext, query: &str| {
+        fake.workspace.read_with(cx, |ws, _| {
+            (ws.chat_rows(query).into_iter())
+                .map(|row| row.label)
+                .collect::<Vec<_>>()
+        })
+    };
+    fake.act(cx, |ws, w, cx| ws.new_side_chat(w, cx));
+    assert!(offered(cx, "new").is_empty(), "nothing to quote yet");
+    fake.act(cx, |ws, w, cx| ws.slash_btw("about ropes", w, cx));
+    fake.wait(cx, |_| fake.prompts().len() == 2);
+    let side = shown(&fake, cx);
+    fake.wait(cx, |ws| !ws.thread_busy(&side));
+    assert_eq!(offered(cx, "ropes"), ["about ropes"]);
+}
