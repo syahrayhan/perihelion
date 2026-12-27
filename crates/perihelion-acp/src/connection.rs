@@ -1347,7 +1347,7 @@ impl Core {
                 Pending::Steer { session_id, token } => self.emit(AgentEvent::Steered {
                     session_id,
                     token,
-                    outcome: SteerOutcome::Failed,
+                    outcome: SteerOutcome::Unanswered,
                 }),
                 _ => {}
             }

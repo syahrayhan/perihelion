@@ -318,6 +318,13 @@ impl Workspace {
             }
             None => self.start_turn(message, images, window, cx),
         };
+        // The chat's own window says it too.
+        if on_screen
+            && !started
+            && let Some(popout) = self.popouts.get_mut(&thread_id)
+        {
+            popout.error = self.notice.clone();
+        }
         if !started {
             // Keep the words: the agent can't take them right now.
             self.queue.put_back(item);
@@ -829,16 +836,12 @@ impl Workspace {
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.preparing.remove(&thread_id);
-                // A queued message of a chat off screen that could not go
-                // waits in its queue again; on screen it is the composer's.
+                // A queued message that could not go waits in its queue again,
+                // unless its chat's message box is here: that one takes it.
                 let waited = queued
                     .then(|| this.queue.take_going(&thread_id))
                     .flatten()
-                    .filter(|_| {
-                        this.open
-                            .as_ref()
-                            .is_none_or(|open| open.thread.id != thread_id)
-                    });
+                    .filter(|_| !this.composer_holds(&thread_id));
                 match outcome {
                     Ok((plan, connection, blocks, bound_quota, (mcp, own_server), held)) => {
                         // The engine forgot any cut-off turn when this one began.

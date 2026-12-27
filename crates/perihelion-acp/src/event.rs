@@ -327,6 +327,8 @@ pub enum SteerOutcome {
     PromptRequired,
     /// It was not taken.
     Failed,
+    /// The agent went away before it said: it may have been taken.
+    Unanswered,
 }
 
 /// Events arrive in the order the agent produced them. The last event is

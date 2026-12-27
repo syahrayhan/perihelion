@@ -271,6 +271,7 @@ impl Workspace {
                 self.queue.put_returned(steering.item);
                 self.notice_about(&thread_id, REFUSED);
             }
+            SteerOutcome::Unanswered => self.hold_unanswered(steering.item),
         }
         // The turn may have ended while this was on its way.
         if !self.thread_busy(&thread_id) && !self.queue.is_steering(&thread_id) {
@@ -281,6 +282,15 @@ impl Workspace {
             }
         }
         cx.notify();
+    }
+
+    /// The agent may have `item` already, so it waits for the user's word.
+    fn hold_unanswered(&mut self, item: QueuedPrompt) {
+        let (id, thread_id) = (item.id, item.thread_id.clone());
+        self.queue.put_returned(item);
+        self.queue.set_maybe_sent(id, true);
+        self.queue.pause(thread_id.clone());
+        self.notice_about(&thread_id, UNANSWERED);
     }
 
     /// The turn of `thread_id` ended with a steer still open: an agent that
@@ -295,21 +305,21 @@ impl Workspace {
             cx.background_executor().timer(ANSWER_WAIT).await;
             let _ = this.update(cx, |this, cx| {
                 // An answer that comes after this finds nothing and is ignored.
-                let mut unanswered = false;
-                for token in open {
-                    if let Some(steering) = this.queue.end_steering(token) {
-                        unanswered = true;
-                        this.queue.put_returned(steering.item);
-                        this.queue.set_maybe_sent(token, true);
-                    }
-                }
-                if !unanswered {
+                let unanswered: Vec<_> = open
+                    .into_iter()
+                    .filter_map(|token| this.queue.end_steering(token))
+                    .collect();
+                if unanswered.is_empty() {
                     return;
                 }
-                this.queue.pause(thread_id.clone());
-                this.notice_about(&thread_id, UNANSWERED);
+                // Stop leaves out what follows a turn.
+                let stopped = this.queue.is_paused(&thread_id);
+                for steering in unanswered {
+                    this.hold_unanswered(steering.item);
+                }
                 // What the end of the turn left to the answer.
-                if !this.thread_busy(&thread_id) && !this.queue.is_steering(&thread_id) {
+                if !stopped && !this.thread_busy(&thread_id) && !this.queue.is_steering(&thread_id)
+                {
                     this.after_turn(&thread_id, cx);
                 }
                 cx.notify();

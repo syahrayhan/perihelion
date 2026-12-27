@@ -56,14 +56,16 @@ impl Workspace {
         composer: &ComposerDraft,
         cx: &mut Context<Self>,
     ) -> bool {
-        if (self.open.as_ref()).is_some_and(|open| open.thread.id == *chat) {
-            return self.check_reply_draft(composer, cx);
-        }
         if composer.reply.is_none() {
             return true;
         }
-        let items = self.engine.store().list_items(chat).unwrap_or_default();
-        let stands = reply_stands(composer, chat, &items);
+        let stands = match &self.open {
+            Some(open) if open.thread.id == *chat => reply_stands(composer, chat, &open.items),
+            _ => {
+                let items = self.engine.store().list_items(chat).unwrap_or_default();
+                reply_stands(composer, chat, &items)
+            }
+        };
         if !stands {
             self.notice_about(chat, REPLY_GONE);
             cx.notify();

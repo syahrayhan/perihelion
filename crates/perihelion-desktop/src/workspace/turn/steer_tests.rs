@@ -14,6 +14,7 @@ pub(super) fn takes_steers() -> String {
         r#""agentCapabilities":{"loadSession":true}}' ;;"#,
         r#""agentCapabilities":{"loadSession":true},"_meta":{"steering":{"supported":true}}}' ;;
 *'"method":"_session/steering"'*) steer=$(cat "$0.steer" 2>/dev/null)
+  [ "$steer" = die ] && exit 1
   [ -n "$steer" ] && reply "\"result\":{\"outcome\":\"$steer\"}" ;;"#,
     )
 }
@@ -298,6 +299,26 @@ fn a_steer_without_an_answer_gives_the_message_back_paused(cx: &mut TestAppConte
     fake.act(cx, |ws, w, cx| ws.resume_queue(w, cx));
     fake.wait(cx, |_| fake.prompts().len() >= 2);
     assert!(fake.prompts()[1].contains("second"));
+}
+
+#[gpui_kit::test]
+fn an_agent_that_dies_with_a_steer_open_is_not_sent_it_again(cx: &mut TestAppContext) {
+    let fake = steerable(cx);
+    working(&fake, cx);
+    answer(&fake, "die");
+    fake.act(cx, |ws, w, cx| {
+        ws.queue.push(fake.thread.clone(), "second".into());
+        let id = id_of(ws, &fake, "second");
+        ws.steer_queued(id, w, cx);
+    });
+    fake.wait(cx, |ws| fake.idle(ws) && ws.queue.has(&fake.thread));
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    cx.run_until_parked();
+    assert_eq!(fake.prompts().len(), 1);
+    fake.workspace.read_with(cx, |ws, _| {
+        let held = ws.queue.for_thread(&fake.thread).next().unwrap();
+        assert!(held.maybe_sent && ws.queue.is_paused(&fake.thread));
+    });
 }
 
 #[gpui_kit::test]
