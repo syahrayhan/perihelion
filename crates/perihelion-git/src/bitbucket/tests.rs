@@ -221,6 +221,13 @@ fn server_answer(at: &str, line: &str) -> (u16, String, String) {
                 .to_owned(),
         ),
         ("GET", "api/latest/users") => values(json!([{"name": "me", "slug": "me"}])),
+        ("GET", "api/latest/projects/KEY/repos/r/settings/auto-merge") => {
+            ok(json!({"enabled": true}))
+        }
+        ("GET", "api/latest/projects/KEY/repos/r/pull-requests/3/auto-merge") => {
+            ok(json!({"strategyId": "squash"}))
+        }
+        ("DELETE", "api/latest/projects/KEY/repos/r/pull-requests/3/auto-merge") => ok(json!({})),
         ("GET", p) if p.starts_with("build-status/") => values(json!([])),
         ("POST", "api/latest/projects/KEY/repos/r/pull-requests/3/comments") => ok(json!({})),
         ("POST", "api/latest/projects/KEY/repos/r/pull-requests/3/merge") => ok(json!({})),
@@ -277,8 +284,25 @@ fn a_data_center_server_under_a_path_is_read_and_written_with_its_own_token() {
         head: HEAD.to_owned(),
     };
     crate::run_pr_change_with(&home, &repo, 3, &merge, false).unwrap();
+    // The server merges on its own when asked, and the request is read back and taken off.
+    assert!(detail.can_auto_merge);
+    assert_eq!(detail.auto_merge, Some(crate::MergeMethod::Squash));
+    let auto = PrAction::EnableAutoMerge {
+        method: crate::MergeMethod::Squash,
+        head: HEAD.to_owned(),
+    };
+    crate::run_pr_change_with(&home, &repo, 3, &auto, false).unwrap();
+    crate::run_pr_change_with(&home, &repo, 3, &PrAction::DisableAutoMerge, false).unwrap();
 
     let got = got.lock().unwrap();
+    assert!(
+        got.iter().any(|g| g.line.starts_with("POST ")
+            && g.body == r#"{"autoMerge":true,"strategyId":"squash"}"#)
+    );
+    assert!(
+        got.iter()
+            .any(|g| g.line.starts_with("DELETE ") && g.line.ends_with("/auto-merge"))
+    );
     assert!(
         got.iter().all(|g| g.auth == "Bearer server-secret"),
         "{got:?}"
