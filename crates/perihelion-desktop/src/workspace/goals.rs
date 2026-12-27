@@ -49,16 +49,24 @@ impl Workspace {
             _ => true,
         };
         let command = format!("/goal {text}").trim_end().to_owned();
-        if running && interrupts && !self.settings.queue_follow_ups {
-            let id = self.queue.push(thread_id.clone(), command);
+        // A message of its own: what is in the composer stays there.
+        let paused = self.queue.is_paused(&thread_id);
+        let fresh = self.fresh_session_due(&thread_id);
+        let id = self.queue.push(thread_id.clone(), command);
+        if fresh {
+            self.queue.mark_fresh(id);
+        }
+        if !running || (interrupts && !self.settings.queue_follow_ups) {
             self.queue.move_to_front(id);
             self.queue.resume(&thread_id);
-            self.stop_turn(cx);
-        } else {
-            self.composer
-                .update(cx, |state, cx| state.set_value(command, window, cx));
-            if !self.send(window, cx) {
-                return;
+            if running {
+                self.stop_turn(cx);
+            } else {
+                self.dispatch_queued(window, cx);
+                // What else waits goes on waiting.
+                if paused && self.queue.has(&thread_id) {
+                    self.queue.pause(thread_id.clone());
+                }
             }
         }
         match text {

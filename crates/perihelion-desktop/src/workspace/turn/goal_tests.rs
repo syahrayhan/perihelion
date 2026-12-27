@@ -158,3 +158,31 @@ fn a_planned_resume_is_planned_again_after_a_restart(cx: &mut TestAppContext) {
     fake.wait(cx, |ws| fake.prompts().len() == 2 && fake.idle(ws));
     again(cx).update(cx, |ws, _| assert!(ws.resumes.is_empty()));
 }
+
+#[gpui_kit::test]
+fn stopping_an_agents_goal_leaves_the_composer_alone(cx: &mut TestAppContext) {
+    let fake = Fake::new(cx);
+    announce_goals(&fake, cx);
+    fake.act(cx, |ws, w, cx| ws.start_goal("ship it", w, cx));
+    fake.wait(cx, |ws| fake.prompts().len() == 1 && fake.idle(ws));
+    fake.act(cx, |ws, w, cx| {
+        ws.composer
+            .update(cx, |state, cx| state.set_value("half typed", w, cx));
+        ws.attached_files.push("notes.txt".into());
+        // Another follow-up the user had paused stays where it is.
+        ws.queue.push(fake.thread.clone(), "waiting".into());
+        ws.queue.pause(fake.thread.clone());
+        // What "Stop goal" does.
+        ws.start_goal("clear", w, cx);
+        assert_eq!(ws.composer.read(cx).value().as_ref(), "half typed");
+        assert_eq!(ws.attached_files, ["notes.txt"]);
+    });
+    fake.wait(cx, |ws| fake.prompts().len() == 2 && fake.idle(ws));
+    let sent = &fake.prompts()[1];
+    assert!(sent.contains("\"/goal clear\""), "{sent}");
+    assert!(!sent.contains("notes.txt"), "{sent}");
+    fake.act(cx, |ws, _, _| {
+        assert!(ws.queue.is_paused(&fake.thread));
+        assert_eq!(ws.queue.len_for(&fake.thread), 1);
+    });
+}
