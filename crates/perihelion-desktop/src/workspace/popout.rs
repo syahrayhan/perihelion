@@ -62,9 +62,23 @@ impl Workspace {
     pub(super) fn drop_popouts(
         &mut self,
         gone: impl Fn(&ThreadId) -> bool,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.popouts.retain(|thread_id, _| !gone(thread_id));
+        let ids: Vec<ThreadId> = (self.popouts.keys().filter(|id| gone(id)))
+            .cloned()
+            .collect();
+        for id in ids {
+            let draft = self.popped_draft(&id, cx);
+            self.popouts.remove(&id);
+            if self.open.as_ref().is_some_and(|open| open.thread.id == id) {
+                // The composer has it all again, to be left like any chat's.
+                self.drafts.remove(&id);
+                self.apply_composer_draft(draft, false, window, cx);
+            } else if self.drafts.contains_key(&id) {
+                self.persist_composer_draft(&id, &draft);
+            }
+        }
         cx.notify();
     }
 
@@ -161,6 +175,11 @@ impl Workspace {
 
     /// Takes the chat back from its window: the main one has its box again.
     fn take_back(&mut self, thread_id: &ThreadId, cx: &mut Context<Self>) {
+        if !self.popouts.contains_key(thread_id) {
+            return;
+        }
+        // A save still waiting will not look at this chat again.
+        self.persist_popped_draft(thread_id, cx);
         let Some(popout) = self.popouts.remove(thread_id) else {
             return;
         };

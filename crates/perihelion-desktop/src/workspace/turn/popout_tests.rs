@@ -494,3 +494,54 @@ fn what_the_main_window_added_goes_with_a_send_from_the_window(cx: &mut TestAppC
         assert!(draft.text.is_empty() && draft.files.is_empty());
     });
 }
+
+fn keep_drafts(fake: &Fake, cx: &mut TestAppContext) {
+    fake.act(cx, |ws, _, _| {
+        ws.settings.recover_composer_drafts = true;
+        ws.engine
+            .update_settings(|settings| settings.recover_composer_drafts = true)
+            .unwrap();
+    });
+}
+
+fn saved(fake: &Fake, cx: &mut TestAppContext) -> ComposerDraft {
+    fake.workspace
+        .read_with(cx, |ws, _| ws.restore_composer_draft(&fake.thread, &[]))
+}
+
+/// Closed before the save that typing schedules has run.
+#[gpui_kit::test]
+fn what_was_just_typed_is_saved_as_the_window_closes(cx: &mut TestAppContext) {
+    let (fake, window, _) = popped(cx, AGENT);
+    keep_drafts(&fake, cx);
+    write(cx, window, "typed just now", "");
+    cx.update_window(window, |_, window, _| window.remove_window())
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(saved(&fake, cx).text, "typed just now");
+}
+
+#[gpui_kit::test]
+fn a_window_that_goes_with_its_chat_saves_the_draft(cx: &mut TestAppContext) {
+    let (fake, window, _) = popped(cx, AGENT);
+    keep_drafts(&fake, cx);
+    write(cx, window, "typed just now", "");
+    fake.act(cx, |ws, w, cx| {
+        ws.drop_popouts(|gone| *gone == fake.thread, w, cx)
+    });
+    assert_eq!(saved(&fake, cx).text, "typed just now");
+}
+
+#[gpui_kit::test]
+fn a_window_that_goes_while_shown_keeps_both_boxes(cx: &mut TestAppContext) {
+    let (fake, window, _) = popped(cx, AGENT);
+    keep_drafts(&fake, cx);
+    write(cx, window, "typed in the window", "");
+    add_in_main(&fake, cx);
+    fake.act(cx, |ws, w, cx| {
+        ws.drop_popouts(|gone| *gone == fake.thread, w, cx);
+        // As removing the chat leaves it.
+        ws.park_open_draft(cx);
+    });
+    has_all_that_was_added(&saved(&fake, cx));
+}
