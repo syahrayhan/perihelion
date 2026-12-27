@@ -638,6 +638,56 @@ mod thread_tests {
     }
 
     #[test]
+    fn another_repository_branches_from_the_chats_base_or_its_default() {
+        let tmp = tempfile::tempdir().unwrap();
+        let git = |dir: &Path, args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .arg("-C")
+                .arg(dir)
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{args:?}: {out:?}");
+            String::from_utf8(out.stdout).unwrap().trim().to_owned()
+        };
+        let [app, api, web] = ["app", "api", "web"].map(|name| tmp.path().join(name));
+        [&app, &api, &web].into_iter().for_each(|dir| repo(dir));
+        // Only `api` has the branch the chat starts from; both are on another one.
+        for dir in [&app, &api] {
+            git(dir, &["branch", "release"]);
+            git(dir, &["switch", "-q", "release"]);
+            git(dir, &["commit", "-q", "--allow-empty", "-m", "release"]);
+            git(dir, &["switch", "-q", "main"]);
+        }
+        for dir in [&api, &web] {
+            git(dir, &["switch", "-qc", "side"]);
+            git(dir, &["commit", "-q", "--allow-empty", "-m", "side"]);
+        }
+        let engine = Engine::in_memory(&tmp.path().join("data")).unwrap();
+        let project = engine.add_project(&app).unwrap();
+        engine.link_repo(&project.id, &api).unwrap();
+        engine.link_repo(&project.id, &web).unwrap();
+        let chat = engine
+            .create_unstarted_thread(&project.id, "t", Isolation::Worktree, false, None)
+            .unwrap();
+        let choice = crate::WorkspaceChoice::NewWorktree {
+            base: Some("release".into()),
+            from_origin: false,
+        };
+        engine.set_workspace_choice(&chat.id, choice, &[]).unwrap();
+        engine
+            .make_workspace(&chat.id, &Default::default())
+            .unwrap();
+        let made = engine.thread_of(&chat.id).unwrap();
+        let main = PathBuf::from(made.worktree_path.unwrap());
+        let head = |dir: &Path, rev: &str| git(dir, &["rev-parse", rev]);
+        let in_chat = |name: &str| head(&linked_worktree_dir(&main, name), "HEAD");
+        assert_eq!(in_chat("api"), head(&api, "release"));
+        assert_eq!(in_chat("web"), head(&web, "main"));
+    }
+
+    #[test]
     fn a_new_chat_drops_and_takes_back_a_repository_but_never_work() {
         let tmp = tempfile::tempdir().unwrap();
         repo(&tmp.path().join("app"));
