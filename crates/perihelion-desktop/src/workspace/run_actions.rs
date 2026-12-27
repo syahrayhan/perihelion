@@ -482,7 +482,7 @@ impl Workspace {
 mod tests {
     use super::*;
     use gpui_kit::{TestAppContext, base::Root, size};
-    use perihelion_engine::{CustomProviderConfig, Isolation};
+    use perihelion_engine::{CustomProviderConfig, Isolation, WorkspaceChoice};
 
     type Owned = (Entity<Workspace>, gpui_kit::AnyWindowHandle);
 
@@ -715,6 +715,89 @@ mod tests {
             ws.close_action_tab(tab, window, cx);
         });
         until(cx, &owner, |ws, _| said(ws));
+    }
+
+    #[gpui_kit::test]
+    fn a_chosen_page_is_in_the_worktree_before_the_chat_shows_it_there(cx: &mut TestAppContext) {
+        let setup = ProjectAction {
+            run_on_worktree_create: true,
+            run_async: false,
+            ..action("up", "while [ ! -e go ]; do sleep 0.05; done")
+        };
+        let (owner, first, _, _dirs) = window(cx, vec![setup]);
+        // A chat of the project's folder, whose first message makes its worktree.
+        let (id, root) = update(cx, &owner, move |ws, window, cx| {
+            let thread = ws
+                .engine
+                .create_thread(&first.project_id, "Later", Isolation::ProjectRoot)
+                .unwrap();
+            ws.reload_projects();
+            ws.open_thread(&thread.id, window, cx);
+            let choice = WorkspaceChoice::NewWorktree {
+                base: None,
+                from_origin: false,
+            };
+            ws.engine
+                .set_workspace_choice(&thread.id, choice, &[])
+                .unwrap();
+            let agent = ws
+                .engine
+                .add_custom_provider(CustomProviderConfig {
+                    id: String::new(),
+                    label: "Mine".into(),
+                    program: "/usr/bin/true".into(),
+                    args: Vec::new(),
+                    env: Vec::new(),
+                    default_model: "m".into(),
+                    enabled: true,
+                    registry: None,
+                })
+                .unwrap();
+            ws.reload_agents();
+            let (choice, _) = ws
+                .agent_for(&thread.project_id, Some((agent, String::new())))
+                .unwrap();
+            let root = ws.engine.workdir_of(&thread.id).unwrap();
+            // A page the user chose before the worktree is made.
+            ws.browser_urls.insert(
+                (thread.id.clone(), root.clone()),
+                "https://link.invalid/".into(),
+            );
+            let target = TurnTarget {
+                thread_id: thread.id.clone(),
+                workdir: root.clone(),
+                model: Some("m".into()),
+                options: Default::default(),
+            };
+            let message = TurnMessage::Typed("hello".into());
+            assert!(ws.launch_turn(target, choice, message, Vec::new(), window, cx));
+            (thread.id, root)
+        });
+        until(cx, &owner, |ws, _| action_tabs(ws) == 1);
+        // The choice went along while the action runs, and one made then stays.
+        let made = update(cx, &owner, |ws, _, _| {
+            let worktree = ws.engine.workdir_of(&id).unwrap();
+            assert_ne!(worktree, root);
+            let held = ws.browser_urls.remove(&(id.clone(), worktree.clone()));
+            assert_eq!(held.as_deref(), Some("https://link.invalid/"));
+            let chosen = (id.clone(), worktree.clone());
+            ws.browser_urls
+                .insert(chosen, "https://later.invalid/".into());
+            worktree
+        });
+        update(cx, &owner, |ws, window, cx| {
+            let tab = (ws.terminals.values().flatten())
+                .map(|tab| tab.entity_id())
+                .find(|tab| ws.actions.is_run(*tab))
+                .unwrap();
+            ws.close_action_tab(tab, window, cx);
+        });
+        until(cx, &owner, |ws, _| !ws.preparing.contains(&id));
+        cx.read(|app| {
+            let ws = owner.0.read(app);
+            let held = &ws.browser_urls[&(id.clone(), made)];
+            assert_eq!(held, "https://later.invalid/");
+        });
     }
 
     // The app's own browser is macOS only.
