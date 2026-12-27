@@ -218,7 +218,9 @@ pub(super) fn tools() -> Vec<Value> {
         ),
         tool(
             "pull_request_merge",
-            "Merge a pull request. Refuses if the head moved from expectedHeadSha (headSha in pull_request_read).",
+            "Merge a pull request. Refuses if the head moved from expectedHeadSha (headSha in pull_request_read). \
+                The merge can settle this chat: if work or a question for the user is left, call \
+                organize_chat with action unsettle first.",
             pr(json!({
                 "expectedHeadSha": text,
                 "method": {"type": "string", "enum": ["merge", "squash", "rebase"]},
