@@ -717,6 +717,7 @@ impl Engine {
                 Change::Passed(..) => {
                     let mut names: Vec<&str> = now.required.iter().map(String::as_str).collect();
                     names.sort_unstable();
+                    names.dedup();
                     claim(format!("{url}|passed:{}:{}", now.head, names.join(",")))
                 }
                 Change::LeftQueue(_) => {

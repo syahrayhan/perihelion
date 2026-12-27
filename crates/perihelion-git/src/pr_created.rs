@@ -11,7 +11,9 @@ use crate::ItemRef;
 /// none are taken.
 pub fn created_pull_requests(command: &str, output: &str) -> Vec<ItemRef> {
     let (mut creates, mut gitlab, mut github) = (0, false, false);
-    let (code, mut others) = without_heredocs(script_of(command));
+    let Some((code, mut others)) = without_heredocs(script_of(command)) else {
+        return Vec::new();
+    };
     for segment in segments(&code) {
         let words: Vec<&str> = words_of(segment);
         match words.as_slice() {
@@ -70,7 +72,8 @@ fn script_of(command: &str) -> &str {
 
 /// The script without its heredoc bodies, which are text: an apostrophe in one would quote
 /// the rest of the script. Also the bodies no create command opened, for what they name.
-fn without_heredocs(script: &str) -> (String, String) {
+/// `None` when one never closes: what is text and what is code can't be told then.
+fn without_heredocs(script: &str) -> Option<(String, String)> {
     let lines: Vec<&str> = script.lines().collect();
     let (mut code, mut others, mut at) = (String::new(), String::new(), 0);
     while let Some(line) = lines.get(at) {
@@ -78,17 +81,15 @@ fn without_heredocs(script: &str) -> (String, String) {
         code.push('\n');
         at += 1;
         let creates = line.contains(" create") || line.contains(" new");
-        for opener in line.split("<<").skip(1) {
-            let tag = opener.strip_prefix('-').unwrap_or(opener);
-            let tag = tag.trim_start().trim_start_matches(['\'', '"']);
-            let end = tag
-                .find(|c: char| !c.is_alphanumeric() && c != '_')
-                .unwrap_or(tag.len());
-            // `<<<` and an unfinished heredoc leave the lines as they are.
-            let closes = |body: &&str| end > 0 && body.trim() == &tag[..end];
-            let Some(length) = lines[at..].iter().position(closes) else {
-                continue;
+        // `<<<` opens none.
+        for opener in line.replace("<<<", " ").split("<<").skip(1) {
+            let indented = opener.starts_with('-');
+            let tag = tag_of(opener.strip_prefix('-').unwrap_or(opener));
+            let closes = |body: &&str| match indented {
+                true => body.trim_start_matches('\t') == tag,
+                false => **body == *tag,
             };
+            let length = lines[at..].iter().position(closes)?;
             if !creates {
                 for body in &lines[at..at + length] {
                     others.push_str(body);
@@ -98,7 +99,26 @@ fn without_heredocs(script: &str) -> (String, String) {
             at += length + 1;
         }
     }
-    (code, others)
+    Some((code, others))
+}
+
+/// The word that closes a heredoc, from what follows its `<<`, without its quotes.
+fn tag_of(opener: &str) -> String {
+    let (mut tag, mut quote, mut escaped) = (String::new(), None, false);
+    for c in opener.trim_start().chars() {
+        if std::mem::take(&mut escaped) {
+            tag.push(c);
+            continue;
+        }
+        match (quote, c) {
+            (None, '\\') => escaped = true,
+            (None, '\'' | '"') => quote = Some(c),
+            (Some(open), _) if open == c => quote = None,
+            (None, c) if c.is_whitespace() || ";&|<>()".contains(c) => break,
+            _ => tag.push(c),
+        }
+    }
+    tag
 }
 
 /// The commands of a script: cut at `;`, `&`, `|`, newlines and parentheses outside quotes.
@@ -181,6 +201,7 @@ mod tests {
             "if git push; then gh pr create --fill; fi",
             "cat <<'EOF' > body.md\nIt doesn't break.\nEOF\ngh pr create --body-file body.md",
             "gh pr create --body \"$(cat <<-EOF\n\tFixes #7, it doesn't\n\tEOF\n)\"",
+            "tr a b <<< it && gh pr create --body \"$(cat <<'EOF'\nIt's\nEOF\n)\"",
         ] {
             assert_eq!(urls(command, URL), ["o/r#7"], "{command}");
         }
@@ -202,6 +223,15 @@ mod tests {
             ("gh pr view 7; gh pr create --fill", URL),
             ("cat <<EOF\ngh pr create\nEOF", URL),
             ("cat <<EOF\nsee 7\nEOF\ngh pr create --fill", URL),
+            (
+                "cat > n.md <<'END-DOC'\ngh pr create\nEND-DOC\ncat prs",
+                URL,
+            ),
+            ("cat > n.md <<\\EOF\ngh pr create\nEOF\ncat prs", URL),
+            ("cat <<'end of doc' | tee n\ngh pr create\nend of doc", URL),
+            ("cat <<EOF.md\ngh pr create\nEOF.md\ncat prs", URL),
+            ("cat <<EOF\n  EOF\ngh pr create\nEOF\ncat prs", URL),
+            ("cat <<EOF\ngh pr create --fill", URL),
             (
                 "gh pr create --fill",
                 "https://github.com/o/r/pull/7\nhttps://github.com/o/r/pull/8",
