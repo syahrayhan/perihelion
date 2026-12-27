@@ -75,6 +75,20 @@ impl Workspace {
         cx.notify();
     }
 
+    /// The listed projects and their folders, the last worked in first.
+    pub(super) fn recent_folders(&self) -> Vec<(ProjectId, PathBuf)> {
+        let mut listed: Vec<_> = (self.projects.iter())
+            .filter(|entry| !entry.scratch && !entry.meta.archived)
+            .collect();
+        listed.sort_by_key(|entry| Reverse(entry.threads.iter().map(|t| t.updated_at).max()));
+        (listed.into_iter())
+            .map(|entry| {
+                let folder = PathBuf::from(&entry.project.root_path);
+                (entry.project.id.clone(), folder)
+            })
+            .collect()
+    }
+
     /// A link's chat in the project that was last worked in among those of
     /// `repo`; without one, it asks about a chat without a project.
     pub(super) fn open_linked_repo(
@@ -84,17 +98,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let mut listed: Vec<_> = (self.projects.iter())
-            .filter(|entry| !entry.scratch && !entry.meta.archived)
-            .collect();
-        listed.sort_by_key(|entry| Reverse(entry.threads.iter().map(|t| t.updated_at).max()));
-        let folders: Vec<(ProjectId, PathBuf)> = listed
-            .into_iter()
-            .map(|entry| {
-                let folder = PathBuf::from(&entry.project.root_path);
-                (entry.project.id.clone(), folder)
-            })
-            .collect();
+        let folders = self.recent_folders();
         let named = repo_link_name(&repo);
         cx.spawn_in(window, async move |this, cx| {
             let found = cx
@@ -115,7 +119,7 @@ impl Workspace {
         .detach();
     }
 
-    fn ask_without_project(
+    pub(super) fn ask_without_project(
         &mut self,
         repo: String,
         ask: LinkAsk,

@@ -197,6 +197,7 @@ impl Workspace {
                 project: Some(path),
                 wants,
             }) => self.open_linked_folder(path, LinkAsk { prompt, wants }, window, cx),
+            Ok(DeepLink::PullRequest { pr, prompt }) => self.open_linked_pr(pr, prompt, window, cx),
             Ok(DeepLink::Project { path }) => {
                 self.open_linked_folder(path, LinkAsk::default(), window, cx)
             }
@@ -539,7 +540,7 @@ impl Workspace {
 
     /// Puts a linked prompt in the composer of `thread`, never over what is
     /// written there, and never sends it.
-    fn fill_linked_prompt(
+    pub(super) fn fill_linked_prompt(
         &mut self,
         thread: &ThreadId,
         prompt: LinkedPrompt,
@@ -690,9 +691,8 @@ mod tests {
         assert_eq!((text.as_str(), sent), ("Prompt from a link:\n/clear", 0));
     }
 
-    #[gpui_kit::test]
-    fn a_link_that_names_a_repository_opens_its_project(cx: &mut TestAppContext) {
-        let fixture = fixture(cx);
+    /// Makes the fixture's folder a checkout of `owner/name`.
+    fn add_remote(fixture: &Fixture) {
         for args in [
             vec!["init", "-q"],
             vec![
@@ -709,8 +709,65 @@ mod tests {
                 .unwrap();
             assert!(ran.success());
         }
+    }
+
+    #[gpui_kit::test]
+    fn a_link_to_a_linked_pull_request_opens_its_chat(cx: &mut TestAppContext) {
+        let fixture = fixture(cx);
+        add_remote(&fixture);
+        let other = fixture.owner.update(cx, |view, _| {
+            let project = view.projects.iter().find(|e| !e.scratch).unwrap();
+            let id = project.project.id.clone();
+            let other = view
+                .engine
+                .create_thread(&id, "Second", Isolation::ProjectRoot);
+            view.reload_projects();
+            other.unwrap().id
+        });
+        follow(cx, &fixture, &format!("perihelion://chat/{other}"));
+        fixture.owner.update(cx, |view, _| {
+            view.engine
+                .link_item(&fixture.chat, "https://github.com/owner/name/pull/7", "")
+                .unwrap();
+        });
+        follow(
+            cx,
+            &fixture,
+            "perihelion://new?pr=Owner/name/7&prompt=Fix%20it",
+        );
+        let open = fixture.owner.read_with(cx, |view, _| {
+            view.open.as_ref().map(|open| open.thread.id.clone())
+        });
+        assert_eq!(open, Some(fixture.chat.clone()));
+        assert_eq!(composer(cx, &fixture).0, "Fix it");
+    }
+
+    #[gpui_kit::test]
+    fn a_link_that_names_a_repository_opens_its_project(cx: &mut TestAppContext) {
+        let fixture = fixture(cx);
+        add_remote(&fixture);
         follow(cx, &fixture, "perihelion://new?prompt=Fix&repo=Owner/name");
         assert_eq!(composer(cx, &fixture), ("Fix".to_owned(), 0));
+        // A pull request of the project is asked about first: no chat, no worktree.
+        let chats = |cx: &mut TestAppContext| {
+            fixture.owner.read_with(cx, |view, _| {
+                view.projects.iter().map(|e| e.threads.len()).sum::<usize>()
+            })
+        };
+        let before = chats(cx);
+        follow(
+            cx,
+            &fixture,
+            "perihelion://new?pr=owner/name/7&prompt=other",
+        );
+        assert_eq!(
+            (chats(cx), composer(cx, &fixture).0.as_str()),
+            (before, "Fix")
+        );
+        let asked = fixture
+            .owner
+            .read_with(cx, |view, _| view.asking_to_add.upgrade().is_some());
+        assert!(asked);
         // Another repository is asked about, and nothing is made or filled in.
         follow(
             cx,

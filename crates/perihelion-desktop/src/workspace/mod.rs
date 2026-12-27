@@ -964,6 +964,7 @@ mod palette_extras;
 mod panels;
 mod plan;
 mod plan_actions;
+mod pr_link;
 mod proactive;
 mod question_card;
 pub(crate) use app_menu::{

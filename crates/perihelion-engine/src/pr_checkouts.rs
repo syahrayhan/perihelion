@@ -84,7 +84,8 @@ impl Engine {
                         .into(),
                 )
             })?;
-        let name = format!("#{number} {}", title.trim());
+        // A link knows no title.
+        let name = format!("#{number} {}", title.trim()).trim_end().to_owned();
         let thread = self.create_worktree_thread(&project.id, &name, None)?;
         let checked_out = self.workdir(&thread).and_then(|dir| {
             perihelion_git::checkout_pr(&dir, repo, number)?;
