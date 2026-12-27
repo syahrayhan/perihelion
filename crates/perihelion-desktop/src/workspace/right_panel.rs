@@ -841,6 +841,8 @@ impl Workspace {
         }
         let Some(tabs) = self.tabs_mut() else { return };
         tabs.open = true;
+        // Brought back by the user, it is no longer what a proactive panel put there.
+        tabs.offered = None;
         let empty = tabs.active.is_none();
         self.right.highlighted = None;
         if self.chat_covered(window) {

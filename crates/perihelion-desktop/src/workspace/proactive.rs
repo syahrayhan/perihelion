@@ -323,6 +323,14 @@ mod tests {
         proactive(cx);
         subagent(cx);
         assert_eq!(active(cx), Some(Surface::Subagents));
+        // Hidden with the panel and brought back, it is the user's.
+        proactive(cx);
+        act(cx, &|view, window, cx| {
+            view.toggle_right_panel(window, cx);
+            view.toggle_right_panel(window, cx);
+        });
+        subagent(cx);
+        assert_eq!(active(cx), Some(Surface::Diff));
     }
 
     #[gpui_kit::test]
