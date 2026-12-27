@@ -281,10 +281,11 @@ impl Engine {
             };
         }
         let old = servers.iter().find(|m| m.id == server.id);
-        // An edit can rename; two servers of one name would reach agents as one.
-        if old.is_some_and(|m| m.name != server.name)
-            && replaced_by(&servers, &server.name, server.project.as_deref()).is_some()
-        {
+        // An edit can rename or move to another scope; two servers of one name
+        // there would reach agents as one.
+        let elsewhere =
+            old.is_some_and(|m| (&m.name, &m.project) != (&server.name, &server.project));
+        if elsewhere && replaced_by(&servers, &server.name, server.project.as_deref()).is_some() {
             return Err(Error::Invalid(
                 "Another server already has this name.".into(),
             ));
@@ -360,9 +361,9 @@ impl Engine {
         if let Some(oauth) = &mut server.oauth {
             oauth.client_secret.clone_from(&new_secret);
         }
-        // A new or renamed server of one project does not take over the switch
-        // the project set for a global server of that name.
-        let added = (old.is_none_or(|m| m.name != server.name))
+        // A new, renamed or moved server of one project does not take over the
+        // switch the project set for a global server of that name.
+        let added = (old.is_none() || elsewhere)
             .then(|| {
                 Some((
                     ProjectId::from(server.project.clone()?),
@@ -883,6 +884,33 @@ mod tests {
         // Another token endpoint would receive it.
         edit.oauth.as_mut().unwrap().token_endpoint = "https://elsewhere.test/token".into();
         assert!(engine.save_mcp_server(edit).is_err());
+    }
+
+    #[test]
+    fn moving_a_server_to_another_scope_does_not_make_two_of_one_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(&dir.path().join("data")).unwrap();
+        let project = engine
+            .create_demo_project(&dir.path().join("demo"))
+            .unwrap();
+        let mut everywhere = server("docs");
+        everywhere.command = "run".into();
+        engine.save_mcp_server(everywhere.clone()).unwrap();
+        let mut own = everywhere;
+        own.id.clear();
+        own.project = Some(project.id.to_string());
+        let saved = engine.save_mcp_server(own).unwrap();
+        assert_eq!(saved.mcp_servers.len(), 2);
+
+        for edited in &saved.mcp_servers {
+            let mut moved = edited.clone();
+            moved.project = match moved.project {
+                Some(_) => None,
+                None => Some(project.id.to_string()),
+            };
+            assert!(engine.save_mcp_server(moved).is_err(), "name taken there");
+        }
+        assert_eq!(engine.settings().unwrap().mcp_servers, saved.mcp_servers);
     }
 
     #[test]
