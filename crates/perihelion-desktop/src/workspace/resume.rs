@@ -252,15 +252,6 @@ impl Workspace {
     /// agent it ran on is not there to use.
     fn resume_turn(&self, thread_id: &ThreadId) -> Option<(TurnTarget, AgentChoice)> {
         let run = self.last_runs.get(thread_id)?;
-        let thread = self.engine.store().get_thread(thread_id).ok()??;
-        let workdir = self.engine.workdir(&thread).ok()?;
-        let off = self.engine.providers_off(&thread.project_id).ok()?;
-        let agents = self.agents_for(&thread.project_id);
-        let choice = agents.iter().find(|agent| {
-            agent.provider_scope() == run.scope
-                && composer_pick_allowed(&self.engine, agent)
-                && !off.contains(&agent.provider)
-        })?;
         // Effort and the like may have been changed since the stop.
         let options = self
             .saved_chat_pick(thread_id)
@@ -269,10 +260,31 @@ impl Workspace {
                 || run.options.clone(),
                 |pick| pick.options.into_iter().collect(),
             );
+        self.turn_of(thread_id, &run.scope, run.model.clone(), options)
+    }
+
+    /// A turn of `thread_id` with the agent and account `scope` names; `None`
+    /// when the chat is gone or that agent is not there to use.
+    pub(super) fn turn_of(
+        &self,
+        thread_id: &ThreadId,
+        scope: &str,
+        model: Option<String>,
+        options: Vec<(String, String)>,
+    ) -> Option<(TurnTarget, AgentChoice)> {
+        let thread = self.engine.store().get_thread(thread_id).ok()??;
+        let workdir = self.engine.workdir(&thread).ok()?;
+        let off = self.engine.providers_off(&thread.project_id).ok()?;
+        let agents = self.agents_for(&thread.project_id);
+        let choice = agents.iter().find(|agent| {
+            agent.provider_scope() == scope
+                && composer_pick_allowed(&self.engine, agent)
+                && !off.contains(&agent.provider)
+        })?;
         let target = TurnTarget {
             thread_id: thread_id.clone(),
             workdir,
-            model: run.model.clone(),
+            model,
             options,
         };
         Some((target, choice.clone()))

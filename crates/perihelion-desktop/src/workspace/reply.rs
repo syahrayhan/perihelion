@@ -16,29 +16,35 @@ fn author(role: Role) -> &'static str {
     }
 }
 
+pub(super) const REPLY_GONE: &str =
+    "The reply's source changed or is unavailable. Cancel the reply or select it again.";
+
+/// Whether what `draft` quotes is still what `items`, the history of `thread`, say.
+pub(super) fn reply_stands(thread: &ThreadId, draft: &ComposerDraft, items: &[Item]) -> bool {
+    draft.reply.as_ref().is_none_or(|reply| {
+        reply.thread == *thread
+            && reply
+                .source
+                .resolve(thread, items)
+                .and_then(|ix| ReplyContext::from_source(&items[ix]))
+                .as_ref()
+                == Some(&reply.source)
+    })
+}
+
 impl Workspace {
     pub(super) fn check_reply_draft(
         &mut self,
         composer: &ComposerDraft,
         cx: &mut Context<Self>,
     ) -> bool {
-        if composer.reply.as_ref().is_none_or(|draft| {
-            self.open.as_ref().is_some_and(|open| {
-                open.thread.id == draft.thread
-                    && draft
-                        .source
-                        .resolve(&draft.thread, &open.items)
-                        .and_then(|ix| ReplyContext::from_source(&open.items[ix]))
-                        .as_ref()
-                        == Some(&draft.source)
-            })
-        }) {
+        let open = self.open.as_ref();
+        if composer.reply.is_none()
+            || open.is_some_and(|open| reply_stands(&open.thread.id, composer, &open.items))
+        {
             return true;
         }
-        self.notice = Some(
-            "The reply's source changed or is unavailable. Cancel the reply or select it again."
-                .into(),
-        );
+        self.notice = Some(REPLY_GONE.into());
         cx.notify();
         false
     }

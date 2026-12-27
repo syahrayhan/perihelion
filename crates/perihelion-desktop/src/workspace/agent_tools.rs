@@ -141,9 +141,7 @@ impl Workspace {
                     self.start_setup_in(&thread.id, path.into(), &scripts, window, cx);
                 }
             }
-            if open {
-                self.dispatch_queued(window, cx);
-            }
+            self.dispatch_queued_in(&thread.id, window, cx);
         }
     }
 
