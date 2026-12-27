@@ -1,6 +1,8 @@
 //! The rich text composer: lists, quotes and code blocks carry on and nest as
 //! they do in T3 Code, and Markdown is styled where it is written. The marks
 //! stay, so the agent gets exactly what is typed.
+//! T3 Code hides a piece's marks while the cursor is elsewhere; this input cannot
+//! draw text with no width, so they are dimmed there.
 
 use super::*;
 use gpui_kit::component::input::{Enter, IndentInline, OutdentInline, TextDecoration};
@@ -11,10 +13,10 @@ use perihelion_engine::{ComposerEdit, ComposerStyle};
 /// style the edited lines alone if that ever matters.
 const STYLED_BYTES: usize = 20_000;
 
-/// The text last styled, and the colour its marks were given.
+/// The text and selection last styled, and the colour its marks were given.
 #[derive(Default)]
 pub(super) struct RichText {
-    styled: Option<(SharedString, gpui_kit::Hsla)>,
+    styled: Option<(SharedString, std::ops::Range<usize>, gpui_kit::Hsla)>,
 }
 
 impl Workspace {
@@ -22,23 +24,29 @@ impl Workspace {
     pub(super) fn sync_composer_styles(&mut self, cx: &mut Context<Self>) {
         self.sync_chip_tokens(cx);
         let muted = cx.theme().muted_foreground;
-        let text = self.composer.read(cx).value();
+        let composer = self.composer.read(cx);
+        let (text, cursor) = (composer.value(), composer.selected_range());
         let text = match self.settings.rich_text_composer && text.len() <= STYLED_BYTES {
             true => text,
             false => SharedString::default(),
         };
-        let key = Some((text.clone(), muted));
+        let key = Some((text.clone(), cursor.clone(), muted));
         if self.rich_text.styled == key {
             return;
         }
         self.rich_text.styled = key;
         let palette = theme::palette(cx);
+        // Opaque: a see-through colour is laid over the text's own and comes out brighter.
+        let faint = cx.theme().background.blend(muted.opacity(0.5));
         let decorations = perihelion_engine::composer_styles(&text)
             .into_iter()
             .map(|(range, style)| {
                 let mut look = HighlightStyle::default();
                 match style {
-                    ComposerStyle::Mark => look.color = Some(muted),
+                    ComposerStyle::Mark(from, to) => {
+                        let inside = cursor.start <= to && cursor.end >= from;
+                        look.color = Some(if inside { muted } else { faint });
+                    }
                     ComposerStyle::Heading | ComposerStyle::Strong => {
                         look.font_weight = Some(FontWeight::BOLD)
                     }

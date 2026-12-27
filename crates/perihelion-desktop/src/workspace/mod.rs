@@ -685,7 +685,7 @@ pub struct Workspace {
     toasts: toasts::Toasts,
     link_menu: Option<file_links::LinkMenu>,
     file_dialog: Option<file_dialog::FileDialog>,
-    /// Cites of this run, so a pasted marker brings its chip.
+    /// Cites and other marked references of this run, so a pasted mark brings its chip.
     cites_made: Vec<references::ChatReference>,
     cite_comment: Option<cite::CiteComment>,
     /// The reply and words last drawn as selected, for the cite shortcut.
