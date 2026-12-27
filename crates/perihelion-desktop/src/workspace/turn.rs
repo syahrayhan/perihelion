@@ -29,7 +29,7 @@ mod model_options;
 mod picks;
 pub(super) use picks::{LatePicks, Picking};
 mod plan_hold;
-use picks::Pick;
+pub(super) use picks::Pick;
 pub(super) use plan_hold::{ModeState, PromptGate, is_mode_failure};
 use plan_hold::{mode_switch, request_mode};
 
@@ -2153,23 +2153,36 @@ impl Workspace {
     /// Keeps the agent and model the user just picked as the defaults for new
     /// chats, so the pick survives a restart.
     pub(super) fn remember_pick(&mut self) {
+        let Some(agent) = self.agents.get(self.agent_ix) else {
+            return;
+        };
+        let scope = agent.provider_scope();
+        let chat =
+            (self.open.as_ref()).map(|open| (open.project.id.clone(), open.thread.id.clone()));
+        self.remember_pick_of(chat, scope, self.selected_model.clone());
+    }
+
+    /// [`Self::remember_pick`] for a pick made in `chat`, on screen or not.
+    pub(super) fn remember_pick_of(
+        &mut self,
+        chat: Option<(ProjectId, ThreadId)>,
+        scope: String,
+        model: Option<String>,
+    ) {
         // Don't turn one project's picked model into another project's default.
-        if self.open.as_ref().is_some_and(|open| {
+        if chat.is_some_and(|(project, thread)| {
             self.engine
-                .project_defaults(&open.project.id)
+                .project_defaults(&project)
                 .map_or(true, |d| d.chat.is_some())
                 || self
                     .engine
-                    .new_chat_project_default(&open.thread.id)
+                    .new_chat_project_default(&thread)
                     .map_or(true, |d| d.is_some())
         }) {
             return;
         }
-        let Some(agent) = self.agents.get(self.agent_ix) else {
-            return;
-        };
         // The scope stays the same whether the menu lists one account or several.
-        let (provider, model) = (Some(agent.provider_scope()), self.selected_model.clone());
+        let provider = Some(scope);
         self.settings.default_provider_id = provider.clone();
         self.settings.default_model_id = model.clone();
         if let Err(error) = self.engine.update_settings(|settings| {
@@ -2190,24 +2203,9 @@ impl Workspace {
             return;
         }
         self.save_chat_pick();
-        if self.record_pick(Pick::Model(id.clone())) {
-            cx.notify();
-            return;
-        }
-        let result = self.active_live().and_then(|live| {
-            let native = live.native.as_ref()?;
-            let option = live
-                .session_config
-                .as_ref()
-                .and_then(|config| config.config_options.iter().find(|o| is_model_option(o)))
-                .map(|option| option.id.clone());
-            Some(match option {
-                Some(option) => live.connection.set_config_option(native, option, &id),
-                None => live.connection.set_model(native, &id),
-            })
-        });
-        // The pick still applies to the next session when the live one refuses.
-        if let Some(Err(error)) = result {
+        if let Some((chat, key)) = self.active_pick()
+            && let Err(error) = self.pick_in_session(&chat, key, Pick::Model(id))
+        {
             self.fail("The agent couldn't switch model now", error);
         }
         cx.notify();
@@ -2219,20 +2217,53 @@ impl Workspace {
             cx.notify();
             return;
         }
-        if self.record_pick(Pick::Option(id.clone(), value.clone())) {
-            self.save_chat_pick();
-            cx.notify();
-            return;
-        }
-        let result = self.active_live().and_then(|live| {
-            let native = live.native.as_ref()?;
-            Some(live.connection.set_config_option(native, &id, &value))
-        });
-        if let Some(Err(error)) = result {
+        if let Some((chat, key)) = self.active_pick()
+            && let Err(error) = self.pick_in_session(&chat, key, Pick::Option(id, value))
+        {
             self.fail("The agent couldn't change that option now", error);
         }
         self.save_chat_pick();
         cx.notify();
+    }
+
+    /// The open chat and the key of the picked agent's session for it.
+    fn active_pick(&self) -> Option<(ThreadId, String)> {
+        let (open, choice) = self.open.as_ref().zip(self.agents.get(self.agent_ix))?;
+        let chat = open.thread.id.clone();
+        let key = live_key(&chat, choice);
+        Some((chat, key))
+    }
+
+    /// Gives `pick` to the session of `chat` under `key`, on screen or not: to
+    /// one being set up, or to one that is there.
+    pub(super) fn pick_in_session(
+        &mut self,
+        chat: &ThreadId,
+        key: String,
+        pick: Pick,
+    ) -> Result<(), perihelion_acp::AcpError> {
+        if self.record_pick(chat, key.clone(), pick.clone()) {
+            return Ok(());
+        }
+        let Some(live) = self.live.get(&key) else {
+            return Ok(());
+        };
+        let Some(native) = live.native.as_ref() else {
+            return Ok(());
+        };
+        match pick {
+            Pick::Model(model) => {
+                let option = (live.session_config.as_ref())
+                    .and_then(|config| config.config_options.iter().find(|o| is_model_option(o)))
+                    .map(|option| option.id.clone());
+                match option {
+                    Some(option) => live.connection.set_config_option(native, option, &model),
+                    None => live.connection.set_model(native, &model),
+                }
+            }
+            Pick::Option(id, value) => live.connection.set_config_option(native, &id, &value),
+        }
+        .map(drop)
     }
 
     pub(in crate::workspace) fn set_runtime_mode(

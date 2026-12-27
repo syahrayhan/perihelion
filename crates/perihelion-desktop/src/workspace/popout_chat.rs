@@ -7,6 +7,7 @@
 
 use super::*;
 use perihelion_engine::{PastedKey, Steer, pasted_keys};
+use turn::live_key;
 
 const KEYS_PASTE: &str = "That looks like an API key. Paste it in the main window, \
                           which keeps it out of the message.";
@@ -136,17 +137,32 @@ impl Workspace {
 
     pub(super) fn popped_model(&mut self, id: &ThreadId, model: String, cx: &mut Context<Self>) {
         if self.shows(id) {
-            return self.select_model(model, cx);
+            self.select_model(model, cx);
+            return self.remember_pick();
         }
-        let Some((_, mut pick)) = self.popped_thread(id).and_then(|t| self.popped_pick(&t)) else {
+        let Some(thread) = self.popped_thread(id) else {
+            return;
+        };
+        let Some((choice, mut pick)) = self.popped_pick(&thread) else {
             return;
         };
         if pick.model.as_ref() != Some(&model) {
             self.engine.set_continuing(id, false);
             self.resumes.remove(id);
         }
-        pick.model = Some(model);
+        pick.model = Some(model.clone());
+        let scope = pick.agent_id.clone();
         self.keep_chat_pick(id.clone(), pick);
+        self.remember_pick_of(
+            Some((thread.project_id, id.clone())),
+            scope,
+            Some(model.clone()),
+        );
+        let key = live_key(id, &choice);
+        if let Err(error) = self.pick_in_session(id, key, turn::Pick::Model(model)) {
+            let why = format!("The agent couldn't switch model now: {error}");
+            self.refuse_popped(id, why, cx);
+        }
         cx.notify();
     }
 
@@ -160,11 +176,17 @@ impl Workspace {
         if self.shows(id) {
             return self.select_option(option, value, cx);
         }
-        let Some((_, mut pick)) = self.popped_thread(id).and_then(|t| self.popped_pick(&t)) else {
+        let Some((choice, mut pick)) = self.popped_thread(id).and_then(|t| self.popped_pick(&t))
+        else {
             return;
         };
-        pick.options.insert(option, value);
+        pick.options.insert(option.clone(), value.clone());
         self.keep_chat_pick(id.clone(), pick);
+        let (key, pick) = (live_key(id, &choice), turn::Pick::Option(option, value));
+        if let Err(error) = self.pick_in_session(id, key, pick) {
+            let why = format!("The agent couldn't change that option now: {error}");
+            self.refuse_popped(id, why, cx);
+        }
         cx.notify();
     }
 

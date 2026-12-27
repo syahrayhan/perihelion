@@ -829,3 +829,25 @@ fn a_workflow_leaves_the_reply_and_comments_and_never_steers(cx: &mut TestAppCon
         assert_eq!(ws.drafts[&fake.thread].comments.len(), 1);
     });
 }
+
+/// With another chat in the main window, a pick reaches the chat's session and
+/// is what a new chat starts with.
+#[gpui_kit::test]
+fn a_model_picked_in_the_window_reaches_its_session(cx: &mut TestAppContext) {
+    let (fake, window, _) = popped(cx, option_tests::AGENT);
+    fake.how("m1");
+    write(cx, window, "go", "enter");
+    fake.wait(cx, |ws| fake.prompts().len() == 1 && fake.idle(ws));
+    let before = fake.requests("session/set_config_option").len();
+    fake.act(cx, |ws, _, cx| {
+        ws.popped_model(&fake.thread, "m2".into(), cx);
+    });
+    fake.wait(cx, |_| {
+        fake.requests("session/set_config_option").len() > before
+    });
+    let asked = fake.requests("session/set_config_option");
+    assert!(asked.last().unwrap().contains("m2"), "{asked:?}");
+    fake.workspace.read_with(cx, |ws, _| {
+        assert_eq!(ws.settings.default_model_id.as_deref(), Some("m2"));
+    });
+}
