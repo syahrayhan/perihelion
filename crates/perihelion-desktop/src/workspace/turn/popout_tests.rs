@@ -7,9 +7,11 @@ use super::*;
 use crate::review_comment::ReviewComment;
 use crate::workspace::drafts::ComposerDraft;
 use crate::workspace::references::ChatReference;
+use crate::workspace::reply::ReplyDraft;
 use crate::workspace::terminal_context::TerminalExcerpt;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AnyWindowHandle, TestAppContext};
+use perihelion_core::ReplyContext;
 use perihelion_engine::Steer;
 
 /// An agent that asks for permission on each prompt and ends the turn once answered.
@@ -738,4 +740,59 @@ fn send_now_in_the_window_is_the_main_windows_send_now(cx: &mut TestAppContext) 
         let item = ws.queue.for_thread(&fake.thread).next().unwrap();
         assert_eq!(item.steer, Some(Steer::Queued));
     });
+}
+
+/// A reply to a message that is not in the chat any more.
+fn stale_reply(fake: &Fake) -> ReplyDraft {
+    let gone = Item {
+        id: ItemId::generate(),
+        thread_id: fake.thread.clone(),
+        run_id: None,
+        run_ordinal: 1,
+        session_id: None,
+        kind: ItemKind::AssistantMessage,
+        text: "gone".into(),
+        detail: None,
+        status: perihelion_core::ItemStatus::Completed,
+        run_status: None,
+        created_at: 0,
+    };
+    ReplyDraft {
+        thread: fake.thread.clone(),
+        source: ReplyContext::from_source(&gone).unwrap(),
+    }
+}
+
+#[gpui_kit::test]
+fn a_reply_to_what_is_gone_stays_unsent_from_the_window(cx: &mut TestAppContext) {
+    let (fake, window, _) = popped(cx, AGENT);
+    fake.how("hang");
+    write(cx, window, "first", "enter");
+    fake.wait(cx, |_| fake.prompts().len() == 1);
+    // Behind a running turn, where nothing is checked as it starts.
+    fake.act(cx, |ws, _, _| {
+        ws.drafts.entry(fake.thread.clone()).or_default().reply = Some(stale_reply(&fake));
+    });
+    write(cx, window, "about that", "enter");
+    fake.workspace.read_with(cx, |ws, _| {
+        assert!(!ws.queue.has(&fake.thread));
+    });
+    assert_eq!(draft(&fake, cx), "about that");
+}
+
+#[gpui_kit::test]
+fn a_queued_reply_to_what_is_gone_waits(cx: &mut TestAppContext) {
+    let (fake, _, _) = popped(cx, AGENT);
+    fake.act(cx, |ws, w, cx| {
+        let held = ComposerDraft {
+            text: "about that".into(),
+            reply: Some(stale_reply(&fake)),
+            ..Default::default()
+        };
+        ws.queue.push_draft(fake.thread.clone(), held);
+        ws.dispatch_popped(&fake.thread, w, cx);
+        assert!(ws.queue.has(&fake.thread));
+        assert!(ws.queue.is_paused(&fake.thread));
+    });
+    assert!(fake.prompts().is_empty());
 }

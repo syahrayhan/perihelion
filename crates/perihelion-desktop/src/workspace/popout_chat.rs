@@ -222,6 +222,15 @@ impl Workspace {
         cx.notify();
     }
 
+    /// What the popped chat `id` holds: the main window's copy is the fresher
+    /// one while the chat is open there.
+    fn popped_items(&self, id: &ThreadId) -> &[Item] {
+        match &self.open {
+            Some(open) if open.thread.id == *id => &open.items,
+            _ => (self.popouts.get(id)).map_or(&[], |popout| popout.pane.items.as_slice()),
+        }
+    }
+
     fn popped_thread(&self, id: &ThreadId) -> Option<Thread> {
         self.engine.store().get_thread(id).ok().flatten()
     }
@@ -264,12 +273,8 @@ impl Workspace {
             Some("Keys wait in the main window. Bring the chat back to secure them.".to_owned())
         } else if self.multi_models.contains_key(id) {
             Some("Bring the chat back to send to several models.".to_owned())
-        } else if draft
-            .reply
-            .as_ref()
-            .is_some_and(|reply| reply.thread != *id)
-        {
-            Some("The reply belongs to a different chat.".to_owned())
+        } else if !reply::reply_stands(&draft, id, self.popped_items(id)) {
+            Some(reply::REPLY_GONE.to_owned())
         } else {
             composer_paste::too_long(&draft)
                 .or_else(|| composer_limits::over_limit(&draft.files, &workdir).map(str::to_owned))
@@ -357,15 +362,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // The main window's copy is the fresher one while the chat is open there.
-        let items = match &self.open {
-            Some(open) if open.thread.id == *id => Some(open.items.as_slice()),
-            _ => self
-                .popouts
-                .get(id)
-                .map(|popout| popout.pane.items.as_slice()),
-        };
-        let allowed = send_keys::lets_steer(&draft.text, items.unwrap_or_default());
+        let allowed = send_keys::lets_steer(&draft.text, self.popped_items(id));
         let fresh = self.fresh_session_due(id);
         let steer = self.settings.queue_follow_ups == other && allowed && !fresh;
         let queued = self.queue.push_draft(id.clone(), draft);
@@ -407,6 +404,12 @@ impl Workspace {
         });
         if let Some(reason) = held {
             self.refuse_popped(id, reason, cx);
+            self.queue.put_back(item);
+            self.queue.pause(id.clone());
+            return;
+        }
+        if !reply::reply_stands(&item.draft, id, self.popped_items(id)) {
+            self.refuse_popped(id, reply::REPLY_GONE, cx);
             self.queue.put_back(item);
             self.queue.pause(id.clone());
             return;
