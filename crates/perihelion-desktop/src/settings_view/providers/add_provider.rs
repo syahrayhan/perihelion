@@ -199,7 +199,18 @@ impl SettingsView {
             }
             (Step::Provider, false, Some(provider)) => match self.blocked(provider) {
                 Some(why) => self.wizard_problem(why, cx),
-                None => self.wizard_go(Step::Identity, cx),
+                None => {
+                    // The example names a folder of the agent that was picked.
+                    let example = match provider {
+                        "codex" => "~/.codex_work",
+                        _ => "~/.claude_personal",
+                    };
+                    wizard
+                        .config_folder
+                        .clone()
+                        .update(cx, |input, cx| input.set_placeholder(example, window, cx));
+                    self.wizard_go(Step::Identity, cx);
+                }
             },
             (Step::Provider, false, None) => self.wizard_problem("Select a provider.", cx),
             (Step::Identity, true, _) => {
