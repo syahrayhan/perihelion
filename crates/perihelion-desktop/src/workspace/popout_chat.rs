@@ -444,7 +444,12 @@ impl Workspace {
             self.queue.pause(id.clone());
             return;
         }
-        let message = TurnMessage::Queued(item.draft.clone(), item.fresh, item.steer);
+        let message = TurnMessage::Queued(
+            item.draft.clone(),
+            item.fresh,
+            item.steer,
+            item.by_app || item.agent.is_some(),
+        );
         if !self.launch_popped(&thread, workdir, message, window, cx) {
             self.queue.put_back(item);
         }
