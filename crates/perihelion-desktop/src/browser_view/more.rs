@@ -19,13 +19,14 @@ impl BrowserView {
         if self.phase != Phase::Showing || self.failure.is_some() {
             return self.reload(cx);
         }
-        self.declined = 0;
+        self.user_moved();
         self.reset_element_pick(cx);
         self.pause_visual_review();
         self.errors.clear();
         #[cfg(target_os = "macos")]
         if let Some(page) = &self.page {
             use wry::WebViewExtMacOS as _;
+            self.asks.leaving();
             // SAFETY: on the main thread, where the view lives.
             unsafe {
                 page.read(cx).raw().webview().reloadFromOrigin();

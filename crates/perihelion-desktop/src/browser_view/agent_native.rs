@@ -80,6 +80,19 @@ define_class!(
             let wry: &AnyObject = self.ivars().wry.as_ref();
             wry
         }
+
+        // macOS 27 and later: without an answer WebKit would ask the user itself.
+        #[unsafe(method(webView:requestGeolocationPermissionForOrigin:initiatedByFrame:decisionHandler:))]
+        fn location(
+            &self,
+            _: &WKWebView,
+            _: &AnyObject,
+            _: &WKFrameInfo,
+            handler: &Block<dyn Fn(isize)>,
+        ) {
+            // `WKPermissionDecisionDeny`.
+            handler.call((2,));
+        }
     }
 
     unsafe impl WKUIDelegate for PanelGuard {

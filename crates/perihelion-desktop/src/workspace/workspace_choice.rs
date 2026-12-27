@@ -94,8 +94,12 @@ impl Workspace {
                 })
                 .await;
             // Before the message leaves, so that the wait can still hand it back.
-            if matches!(made, Ok(Some(_))) && !stop.load(Ordering::Relaxed) {
+            if let Ok(Some((_, workdir, ..))) = &made
+                && !stop.load(Ordering::Relaxed)
+            {
                 let action = this.update_in(cx, |this, window, cx| {
+                    // Before the chat shows its new folder, which looks the choice up.
+                    this.move_browser_choice(&thread_id, &root, workdir);
                     let action = this.engine.take_worktree_action(&thread_id).ok().flatten();
                     if let Some(action) = &action
                         && !action.run_async
@@ -145,6 +149,7 @@ impl Workspace {
                         let stopped = stop.load(Ordering::Relaxed);
                         if let Some((made, workdir, scripts, warning)) = made {
                             target.workdir = workdir.clone();
+                            this.move_browser_choice(&thread_id, &root, &workdir);
                             if let TurnMessage::Composer(draft) | TurnMessage::Queued(draft, ..) =
                                 &mut message
                             {
