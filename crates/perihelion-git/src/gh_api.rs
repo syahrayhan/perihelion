@@ -1030,12 +1030,7 @@ impl Call<'_> {
             return Ok(self.client.ok(reply)?.body);
         }
         // The log is kept elsewhere, behind an address that signs itself: no token goes there.
-        let kept = &reply.location;
-        let secure = kept.starts_with("https://") || self.client.rest.starts_with("http://");
-        if !secure {
-            return Err(failed("gh: the log's address is not a secure one"));
-        }
-        match http::request("GET", kept, Auth::None, "*/*", None)? {
+        match http::request_signed(&reply.location, &self.client.rest)? {
             Ok(log) if (200..300).contains(&log.status) => Ok(log.body),
             Ok(log) => Err(failed(format!(
                 "gh: the log could not be read (HTTP {})",

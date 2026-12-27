@@ -222,6 +222,21 @@ pub(crate) fn request(
     }))
 }
 
+/// The answer at `location`, which the server at `from` sent a log reader on to: a place that
+/// signs its own address, so the sign-in is not taken there.
+pub(crate) fn request_signed(
+    location: &str,
+    from: &str,
+) -> Result<std::result::Result<Reply, NoReply>> {
+    // A plain address is followed only from a server that is plain itself, as a test's is.
+    if !location.starts_with("https://") && !from.starts_with("http://") {
+        return Err(Error::InvalidInput(
+            "The log's address is not a secure one.".to_owned(),
+        ));
+    }
+    request("GET", location, Auth::None, "*/*", None)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

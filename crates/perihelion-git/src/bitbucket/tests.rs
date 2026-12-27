@@ -303,3 +303,56 @@ fn a_data_center_server_under_a_path_is_read_and_written_with_its_own_token() {
         "{got:?}"
     );
 }
+
+#[test]
+fn a_failed_pipelines_step_logs_are_read_and_the_token_stays_on_bitbucket() {
+    let Some(home) = in_child(
+        "bitbucket::tests::a_failed_pipelines_step_logs_are_read_and_the_token_stays_on_bitbucket",
+        &[],
+    ) else {
+        return;
+    };
+    let (elsewhere, there) = serve(|_| (200, String::new(), "ok\tpkg\t0.1s\nboom\n".to_owned()));
+    let (at, got) = serve(move |line| match line {
+        "GET /2.0/repositories/w/r/pipelines/12" => ok(json!({"uuid": "{p}"})),
+        "GET /2.0/repositories/w/r/pipelines/%7Bp%7D/steps?pagelen=100" => ok(json!({"values": [
+            {"uuid": "{a}", "name": "Build", "started_on": "t",
+             "state": {"result": {"name": "SUCCESSFUL"}}},
+            {"uuid": "{b}", "name": "Test", "started_on": "t",
+             "state": {"result": {"name": "FAILED"}}},
+        ]})),
+        "GET /2.0/repositories/w/r/pipelines/%7Bp%7D/steps/%7Bb%7D/log" => (
+            307,
+            format!("Location: http://{elsewhere}/blob\r\n"),
+            String::new(),
+        ),
+        "GET /2.0/repositories/w/r/pipelines/13" => (403, String::new(), "{}".to_owned()),
+        _ => (404, String::new(), "{}".to_owned()),
+    });
+    signed_in("", &format!("http://{at}/2.0"));
+    let repo = RepoId {
+        host: PrHost::Bitbucket,
+        domain: "bitbucket.org".to_owned(),
+        path: "w/r".to_owned(),
+    };
+    let check = |link: &str| crate::PrCheck {
+        name: "ci".to_owned(),
+        state: "FAILURE".to_owned(),
+        link: Some(link.to_owned()),
+    };
+    let logs = |link: &str| crate::failed_check_logs(&home, Some(&repo), &[check(link)], 4000);
+
+    assert_eq!(
+        logs("https://bitbucket.org/w/r/addon/pipelines/home#!/results/12"),
+        "=== ci (FAILURE) ===\nStep: Test\nok\tpkg\t0.1s\nboom"
+    );
+    assert!(there.lock().unwrap().iter().all(|got| got.auth.is_empty()));
+    assert!(got.lock().unwrap().iter().all(|got| !got.auth.is_empty()));
+    assert!(
+        logs("https://bitbucket.org/w/r/pipelines/results/13").contains("read:pipeline:bitbucket")
+    );
+    // Another repository's run is not asked for.
+    let asked = got.lock().unwrap().len();
+    assert!(logs("https://bitbucket.org/w/other/pipelines/results/12").contains("holds no log"));
+    assert_eq!(got.lock().unwrap().len(), asked);
+}
