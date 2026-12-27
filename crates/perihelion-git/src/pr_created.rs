@@ -11,8 +11,8 @@ use crate::ItemRef;
 /// none are taken.
 pub fn created_pull_requests(command: &str, output: &str) -> Vec<ItemRef> {
     let (mut creates, mut gitlab, mut github) = (0, false, false);
-    let mut others = String::new();
-    for segment in segments(script_of(command)) {
+    let (code, mut others) = without_heredocs(script_of(command));
+    for segment in segments(&code) {
         let words: Vec<&str> = words_of(segment);
         match words.as_slice() {
             ["gh", "pr", "create" | "new", ..] => (creates, github) = (creates + 1, true),
@@ -68,6 +68,39 @@ fn script_of(command: &str) -> &str {
     }
 }
 
+/// The script without its heredoc bodies, which are text: an apostrophe in one would quote
+/// the rest of the script. Also the bodies no create command opened, for what they name.
+fn without_heredocs(script: &str) -> (String, String) {
+    let lines: Vec<&str> = script.lines().collect();
+    let (mut code, mut others, mut at) = (String::new(), String::new(), 0);
+    while let Some(line) = lines.get(at) {
+        code.push_str(line);
+        code.push('\n');
+        at += 1;
+        let creates = line.contains(" create") || line.contains(" new");
+        for opener in line.split("<<").skip(1) {
+            let tag = opener.strip_prefix('-').unwrap_or(opener);
+            let tag = tag.trim_start().trim_start_matches(['\'', '"']);
+            let end = tag
+                .find(|c: char| !c.is_alphanumeric() && c != '_')
+                .unwrap_or(tag.len());
+            // `<<<` and an unfinished heredoc leave the lines as they are.
+            let closes = |body: &&str| end > 0 && body.trim() == &tag[..end];
+            let Some(length) = lines[at..].iter().position(closes) else {
+                continue;
+            };
+            if !creates {
+                for body in &lines[at..at + length] {
+                    others.push_str(body);
+                    others.push('\n');
+                }
+            }
+            at += length + 1;
+        }
+    }
+    (code, others)
+}
+
 /// The commands of a script: cut at `;`, `&`, `|`, newlines and parentheses outside quotes.
 fn segments(script: &str) -> impl Iterator<Item = &str> {
     let (mut quote, mut escaped) = (None, false);
@@ -88,15 +121,23 @@ fn segments(script: &str) -> impl Iterator<Item = &str> {
 
 /// The program and the words that are not flags, past `NAME=value` and wrappers.
 fn words_of(segment: &str) -> Vec<&str> {
+    // `timeout` is followed by how long, not by the program.
+    let mut duration = false;
     let mut words = segment
         .split_whitespace()
         .map(|word| word.trim_matches(['`', '"', '\'', '$']))
-        .skip_while(|word| {
-            (word.contains('=') && !word.starts_with('-'))
+        .skip_while(move |word| {
+            if std::mem::take(&mut duration) {
+                return true;
+            }
+            duration = *word == "timeout";
+            duration
+                || (word.contains('=') && !word.starts_with('-'))
                 || matches!(
                     *word,
                     "sudo" | "command" | "exec" | "time" | "env" | "nohup"
                 )
+                || matches!(*word, "if" | "then" | "do" | "else" | "{" | "!")
         });
     let Some(program) = words.next() else {
         return Vec::new();
@@ -136,6 +177,10 @@ mod tests {
             "gh pr create --fill",
             "cd api && GH_PAGER= gh -R o/r pr create --title 'x; y' --body \"Fixes #3; done\"",
             "/bin/zsh -lc 'git push && gh pr new --fill'",
+            "timeout 60 gh pr create --fill",
+            "if git push; then gh pr create --fill; fi",
+            "cat <<'EOF' > body.md\nIt doesn't break.\nEOF\ngh pr create --body-file body.md",
+            "gh pr create --body \"$(cat <<-EOF\n\tFixes #7, it doesn't\n\tEOF\n)\"",
         ] {
             assert_eq!(urls(command, URL), ["o/r#7"], "{command}");
         }
@@ -155,6 +200,8 @@ mod tests {
             ("gh pr view 7 --json url", URL),
             ("gh pr create --fill; gh pr list", URL),
             ("gh pr view 7; gh pr create --fill", URL),
+            ("cat <<EOF\ngh pr create\nEOF", URL),
+            ("cat <<EOF\nsee 7\nEOF\ngh pr create --fill", URL),
             (
                 "gh pr create --fill",
                 "https://github.com/o/r/pull/7\nhttps://github.com/o/r/pull/8",
