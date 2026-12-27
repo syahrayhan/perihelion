@@ -658,3 +658,42 @@ fn without_gh_checkout_sets_a_fork_that_allows_edits_up_to_push_to_it() {
     let view = view.unwrap().unwrap();
     assert_eq!(view.stdout, r#"{"number":7}"#, "{}", view.stderr);
 }
+
+#[test]
+fn without_gh_a_pull_request_is_readied_drafted_and_reverted() {
+    let name = "gh_api::tests::without_gh_a_pull_request_is_readied_drafted_and_reverted";
+    let Some(home) = in_child(name, &[]) else {
+        return;
+    };
+    let (api, got) = serve(|line| match line {
+        "GET /repos/o/r/pulls/7" => ok(json!({"node_id": "PR_7"})),
+        "POST /graphql" => ok(json!({"data": {"revertPullRequest": {
+            "revertPullRequest": {"url": "https://github.com/o/r/pull/8"}
+        }}})),
+        _ => (404, String::new(), r#"{"message":"Not Found"}"#.to_owned()),
+    });
+    let work = signed_in(&home, &api);
+    let gh = |words: &[&str]| run(&work, &args(words), None, None).unwrap().unwrap();
+
+    assert_eq!(gh(&["pr", "ready", "7"]).code, Some(0));
+    assert_eq!(gh(&["pr", "ready", "7", "--undo"]).code, Some(0));
+    let reverted = gh(&["pr", "revert", "7"]);
+    assert_eq!(reverted.stdout, "https://github.com/o/r/pull/8");
+
+    let got = got.lock().unwrap();
+    let asked: Vec<Value> = got
+        .iter()
+        .filter(|got| got.line == "POST /graphql")
+        .map(|got| serde_json::from_str(&got.body).unwrap())
+        .collect();
+    let mutations = [
+        "markPullRequestReadyForReview",
+        "convertPullRequestToDraft",
+        "revertPullRequest",
+    ];
+    assert_eq!(asked.len(), mutations.len());
+    for (sent, mutation) in asked.iter().zip(mutations) {
+        assert!(sent["query"].as_str().unwrap().contains(mutation), "{sent}");
+        assert_eq!(sent["variables"], json!({"id": "PR_7"}));
+    }
+}
