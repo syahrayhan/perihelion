@@ -235,16 +235,16 @@ fn issue_key(key: &str) -> Option<String> {
 }
 
 /// The address of a tracker issue, taken apart.
-struct IssueUrl {
-    kind: TrackerKind,
-    site: String,
-    key: String,
+pub(crate) struct IssueUrl {
+    pub(crate) kind: TrackerKind,
+    pub(crate) site: String,
+    pub(crate) key: String,
     url: String,
 }
 
 /// `https://linear.app/<workspace>/issue/<KEY>[/…]` or
 /// `https://<site>.atlassian.net/browse/<KEY>`.
-fn parse_issue_url(url: &str) -> Option<IssueUrl> {
+pub(crate) fn parse_issue_url(url: &str) -> Option<IssueUrl> {
     let url = url.trim();
     let rest = url.strip_prefix("https://")?;
     let rest = rest.split(['?', '#']).next()?;

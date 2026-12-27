@@ -899,7 +899,11 @@ impl Workspace {
                                         inline_media::reply_style(
                                             TextView::markdown(
                                                 SharedString::from(format!("side-answer-{ix}")),
-                                                crate::math::shown(text, cx).into_owned(),
+                                                crate::math::shown(
+                                                    &reply_text::markdown(text, cx),
+                                                    cx,
+                                                )
+                                                .into_owned(),
                                             ),
                                             cx,
                                         )
