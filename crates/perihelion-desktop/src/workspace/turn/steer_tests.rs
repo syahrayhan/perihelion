@@ -1,0 +1,261 @@
+//! Steer into the running turn, and what happens when the turn moves on first.
+
+use super::prompt_tests::{AGENT, Fake};
+use super::queue_tests::end_turn;
+use super::*;
+use gpui_kit::TestAppContext;
+use perihelion_acp::SteerOutcome;
+use perihelion_engine::{Steer, delivery_of, joined_turn};
+
+/// The fake agent, taking steers. `<log>.steer` holds its answer; without one
+/// it gives none.
+fn steerable(cx: &mut TestAppContext) -> Fake {
+    let script = AGENT.replace(
+        r#""agentCapabilities":{"loadSession":true}}' ;;"#,
+        r#""agentCapabilities":{"loadSession":true},"_meta":{"steering":{"supported":true}}}' ;;
+*'"method":"_session/steering"'*) steer=$(cat "$0.steer" 2>/dev/null)
+  [ -n "$steer" ] && reply "\"result\":{\"outcome\":\"$steer\"}" ;;"#,
+    );
+    Fake::with_agent(cx, &script)
+}
+
+/// Starts a turn that does not end by itself, with the fake agent picked.
+fn working(fake: &Fake, cx: &mut TestAppContext) {
+    fake.how("hang");
+    fake.send(cx, TurnMessage::Typed("first".into()));
+    fake.wait(cx, |_| fake.prompts().len() == 1);
+    fake.act(cx, |ws, _, _| {
+        let mine = |a: &AgentChoice| a.provider == fake.choice.provider;
+        ws.agent_ix = ws.agents.iter().position(mine).unwrap();
+        ws.interaction_mode = InteractionMode::Plan;
+    });
+}
+
+fn answer(fake: &Fake, outcome: &str) {
+    std::fs::write(fake.file_path("steer"), outcome).unwrap();
+}
+
+/// The agent's late answer to the steer of the follow-up `token`.
+fn answered(
+    ws: &mut Workspace,
+    fake: &Fake,
+    token: u64,
+    outcome: SteerOutcome,
+    cx: &mut Context<Workspace>,
+) {
+    let event = AgentEvent::Steered {
+        session_id: "s1".into(),
+        token,
+        outcome,
+    };
+    ws.on_agent_event(&fake.key, 0, event, cx);
+}
+
+fn queued(ws: &Workspace, fake: &Fake) -> Vec<String> {
+    let items = ws.queue.for_thread(&fake.thread);
+    items.map(|item| item.draft.text.clone()).collect()
+}
+
+fn id_of(ws: &Workspace, fake: &Fake, text: &str) -> u64 {
+    let mut items = ws.queue.for_thread(&fake.thread);
+    items.find(|item| item.draft.text == text).unwrap().id
+}
+
+fn said(ws: &Workspace, fake: &Fake) -> Vec<Item> {
+    let items = ws.engine.store().list_items(&fake.thread).unwrap();
+    let users = items
+        .into_iter()
+        .filter(|i| i.kind == ItemKind::UserMessage);
+    users.collect()
+}
+
+#[gpui_kit::test]
+fn steer_joins_the_running_turn(cx: &mut TestAppContext) {
+    let fake = steerable(cx);
+    working(&fake, cx);
+    answer(&fake, "injected");
+    fake.act(cx, |ws, w, cx| {
+        assert!(ws.joins_turn());
+        ws.composer
+            .update(cx, |state, cx| state.set_value("more", w, cx));
+        ws.steer(w, cx);
+    });
+    fake.wait(cx, |ws| said(ws, &fake).len() == 2);
+    let sent = fake.requests("_session/steering");
+    assert!(
+        sent[0].contains("more") && sent[0].contains("promptRequired"),
+        "{sent:?}"
+    );
+    assert!(fake.requests("session/cancel").is_empty());
+    let mut first = None;
+    fake.act(cx, |ws, _, cx| {
+        let users = said(ws, &fake);
+        assert!(joined_turn(&users[1]) && !joined_turn(&users[0]));
+        assert_eq!(users[0].run_id, users[1].run_id);
+        assert_eq!(delivery_of(&users[1]).0, Some(Steer::Composer));
+        let open = ws.open.as_ref().unwrap();
+        assert!(open.running.is_some());
+        assert!(open.items.iter().any(|item| item.id == users[1].id));
+        assert!(!ws.queue.has(&fake.thread));
+        end_turn(ws, &fake.key, cx);
+        first = Some((users[0].id.clone(), users[1].id.clone()));
+    });
+    assert_eq!(fake.prompts().len(), 1);
+    // The turn is rewound from the message that started it, with both.
+    let (started, joined) = first.unwrap();
+    fake.act(cx, |ws, _, _| {
+        assert!(
+            ws.engine
+                .rewind_thread(&fake.thread, &joined, false)
+                .is_err()
+        );
+        ws.engine
+            .rewind_thread(&fake.thread, &started, false)
+            .unwrap();
+        let kept = ws.engine.thread_view(&fake.thread).unwrap().items;
+        assert!(kept.iter().all(|item| item.id != joined), "{kept:?}");
+    });
+}
+
+#[gpui_kit::test]
+fn a_second_press_sends_once(cx: &mut TestAppContext) {
+    let fake = steerable(cx);
+    working(&fake, cx);
+    fake.act(cx, |ws, w, cx| {
+        ws.queue.push(fake.thread.clone(), "second".into());
+        let id = id_of(ws, &fake, "second");
+        ws.steer_queued(id, w, cx);
+        ws.steer_queued(id, w, cx);
+        // Out of the store before the answer: a restart must not send it again.
+        let kept = ws.engine.store().queued_messages(&fake.thread).unwrap();
+        assert!(kept.is_empty(), "{kept:?}");
+    });
+    fake.wait(cx, |_| !fake.requests("_session/steering").is_empty());
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    assert_eq!(fake.requests("_session/steering").len(), 1);
+}
+
+#[gpui_kit::test]
+fn a_turn_that_ends_first_takes_the_message_as_the_next_one(cx: &mut TestAppContext) {
+    let fake = steerable(cx);
+    working(&fake, cx);
+    let mut token = 0;
+    fake.act(cx, |ws, w, cx| {
+        ws.queue.push(fake.thread.clone(), "third".into());
+        ws.queue.push(fake.thread.clone(), "second".into());
+        token = id_of(ws, &fake, "second");
+        ws.steer_queued(token, w, cx);
+        end_turn(ws, &fake.key, cx);
+    });
+    // Held until the steer is answered, so that nothing overtakes it.
+    assert_eq!(fake.prompts().len(), 1);
+    fake.how("confirm");
+    fake.act(cx, |ws, _, cx| {
+        answered(ws, &fake, token, SteerOutcome::PromptRequired, cx);
+    });
+    fake.wait(cx, |ws| fake.prompts().len() == 3 && fake.idle(ws));
+    assert!(fake.prompts()[1].contains("second"));
+    assert!(fake.prompts()[2].contains("third"));
+}
+
+#[gpui_kit::test]
+fn an_answer_after_the_turn_ended_is_recorded_in_it(cx: &mut TestAppContext) {
+    let fake = steerable(cx);
+    working(&fake, cx);
+    fake.act(cx, |ws, w, cx| {
+        ws.queue.push(fake.thread.clone(), "second".into());
+        let token = id_of(ws, &fake, "second");
+        ws.steer_queued(token, w, cx);
+        end_turn(ws, &fake.key, cx);
+        answered(ws, &fake, token, SteerOutcome::Injected, cx);
+        let users = said(ws, &fake);
+        assert_eq!(users.len(), 2);
+        assert_eq!(users[0].run_id, users[1].run_id);
+        assert!(!ws.queue.has(&fake.thread));
+    });
+    assert_eq!(fake.prompts().len(), 1);
+}
+
+#[gpui_kit::test]
+fn stop_keeps_a_steer_that_did_not_get_in(cx: &mut TestAppContext) {
+    let fake = steerable(cx);
+    working(&fake, cx);
+    fake.act(cx, |ws, w, cx| {
+        ws.queue.push(fake.thread.clone(), "second".into());
+        let token = id_of(ws, &fake, "second");
+        ws.steer_queued(token, w, cx);
+        ws.stop(cx);
+        answered(ws, &fake, token, SteerOutcome::PromptRequired, cx);
+        end_turn(ws, &fake.key, cx);
+    });
+    fake.act(cx, |ws, _, _| {
+        assert_eq!(queued(ws, &fake), ["second"]);
+        assert!(ws.queue.is_paused(&fake.thread));
+    });
+    assert_eq!(fake.prompts().len(), 1);
+}
+
+#[gpui_kit::test]
+fn a_refused_steer_waits_at_the_front(cx: &mut TestAppContext) {
+    let fake = steerable(cx);
+    working(&fake, cx);
+    answer(&fake, "failed");
+    fake.act(cx, |ws, w, cx| {
+        ws.queue.push(fake.thread.clone(), "later".into());
+        ws.composer
+            .update(cx, |state, cx| state.set_value("urgent", w, cx));
+        ws.steer(w, cx);
+    });
+    fake.wait(cx, |ws| queued(ws, &fake) == ["urgent", "later"]);
+    fake.act(cx, |ws, _, _| {
+        assert!(ws.notice.as_deref().unwrap().contains("Couldn't steer"));
+        assert_eq!(said(ws, &fake).len(), 1);
+    });
+    assert!(fake.requests("session/cancel").is_empty());
+}
+
+#[gpui_kit::test]
+fn a_command_and_a_fresh_session_wait_for_the_turn(cx: &mut TestAppContext) {
+    let fake = steerable(cx);
+    working(&fake, cx);
+    fake.act(cx, |ws, w, cx| {
+        ws.queue.push(fake.thread.clone(), "plain".into());
+        ws.queue.push(fake.thread.clone(), "/compact".into());
+        ws.steer_queued(id_of(ws, &fake, "/compact"), w, cx);
+        let fresh = ws.queue.push(fake.thread.clone(), "anew".into());
+        ws.queue.mark_fresh(fresh);
+        ws.steer_queued(fresh, w, cx);
+        assert_eq!(queued(ws, &fake), ["anew", "/compact", "plain"]);
+    });
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    assert!(fake.requests("_session/steering").is_empty());
+    assert!(fake.requests("session/cancel").is_empty());
+}
+
+#[gpui_kit::test]
+fn a_steer_does_not_cancel_an_open_request(cx: &mut TestAppContext) {
+    // An agent without steering would be stopped, which answers the request.
+    let fake = Fake::new(cx);
+    working(&fake, cx);
+    fake.wait(cx, |ws| ws.live[&fake.key].native.is_some());
+    fake.act(cx, |ws, w, cx| {
+        let asks = AgentEvent::PermissionRequest {
+            request_id: "99".into(),
+            session_id: "s1".into(),
+            tool_call_id: "t1".into(),
+            title: "Run a command".into(),
+            options: vec![perihelion_acp::PermissionOption {
+                id: "no".into(),
+                label: "Reject".into(),
+                kind: PermissionKind::RejectOnce,
+            }],
+        };
+        let generation = ws.live[&fake.key].generation;
+        ws.on_agent_event(&fake.key, generation, asks, cx);
+        assert!(ws.live[&fake.key].permission().is_some());
+        let id = ws.queue.push(fake.thread.clone(), "second".into());
+        ws.steer_queued(id, w, cx);
+    });
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    assert!(fake.requests("session/cancel").is_empty());
+}

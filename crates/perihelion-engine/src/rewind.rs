@@ -160,6 +160,11 @@ impl Engine {
             .get_item(item_id)?
             .filter(|item| item.thread_id == thread.id && item.kind == ItemKind::UserMessage)
             .ok_or_else(|| Error::not_found("message", item_id))?;
+        if crate::joined_turn(&item) {
+            return Err(Error::Invalid(
+                "rewind to the message that started this turn".to_owned(),
+            ));
+        }
         if item.run_id.is_none() || item.run_status == Some(RunStatus::RolledBack) {
             return Err(Error::Invalid(
                 "only a message sent in this thread can be rewound to".to_owned(),

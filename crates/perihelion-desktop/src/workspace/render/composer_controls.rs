@@ -41,13 +41,17 @@ impl Controls {
                 "Agent is working. You can draft your next message."
             }
             _ if attached && !self.has_draft => "Add a message to send the attached files.",
-            Primary::Stop => "Queue sends after this turn. Steer interrupts it.",
+            Primary::Stop => INTERRUPTS_HINT,
             Primary::Send if enter_sends => "Enter to send · Shift+Enter for a new line",
             Primary::Send if mac => "⌘+Enter to send · Enter for a new line",
             Primary::Send => "Ctrl+Enter to send · Enter for a new line",
         }
     }
 }
+
+pub(super) const INTERRUPTS_HINT: &str = "Queue sends after this turn. Steer interrupts it.";
+/// For an agent that takes a message into its running turn.
+pub(super) const JOINS_HINT: &str = "Queue sends after this turn. Steer joins it.";
 
 #[cfg(test)]
 mod tests {

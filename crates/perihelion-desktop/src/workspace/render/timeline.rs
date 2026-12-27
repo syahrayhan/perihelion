@@ -161,6 +161,7 @@ impl Workspace {
         let group = element_id("user-turn");
         let expanded = open.expanded.contains(&item.id);
         let rewindable = item.run_id.is_some()
+            && !perihelion_engine::joined_turn(item)
             && open.running.is_none()
             && !self.viewing_subagent(open)
             && !self.preparing.contains(&open.thread.id);

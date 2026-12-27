@@ -103,7 +103,7 @@ impl Workspace {
         }
     }
 
-    /// Whether `text` may stop the running turn to go now. A command of the
+    /// Whether `text` may go into the running turn now, or stop it to go. A command of the
     /// agent waits for the turn, as does anything while it compacts.
     pub(super) fn can_steer(&self, text: &str) -> bool {
         let command = text
@@ -111,11 +111,7 @@ impl Workspace {
             .strip_prefix('/')
             .and_then(|rest| rest.split_whitespace().next())
             .is_some_and(|name| !name.contains('/'));
-        let compacting = self.open.as_ref().is_some_and(|open| {
-            let asked = (open.items.iter().rev()).find(|item| item.kind == ItemKind::UserMessage);
-            asked.is_some_and(|item| item.text.trim_start().starts_with("/compact"))
-        });
-        self.turn_running() && !command && !compacting
+        self.turn_running() && !command && !self.compacting()
     }
 
     /// Sends the new chat's message and opens another empty one like it.

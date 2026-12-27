@@ -977,6 +977,7 @@ mod read_aloud;
 mod read_chat_row;
 mod recent_threads;
 mod restart_session;
+mod steer;
 pub(crate) use recent_threads::{RecentThreadNext, RecentThreadPrevious};
 mod cleanup_preview;
 mod key_actions;

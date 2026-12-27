@@ -2,13 +2,14 @@
 //! and goes out as its own turn, in order, once the running turn ends.
 //!
 //! Stopping a turn pauses that thread's queue so nothing leaves behind the
-//! user's back; steering stops the turn and sends one follow-up first.
+//! user's back; steering sends one follow-up first, see `steer`.
 
 use std::collections::{HashMap, HashSet};
 
 use perihelion_core::ThreadId;
 use perihelion_engine::Steer;
 
+use super::steer::{self, Steering};
 use super::*;
 
 /// One waiting follow-up.
@@ -55,6 +56,10 @@ pub(super) struct FollowUpQueue {
     dirty: HashSet<ThreadId>,
     /// The follow-up of each thread on its way to the agent, until it went.
     going: HashMap<ThreadId, QueuedPrompt>,
+    /// Follow-ups on their way into a running turn, see `steer`.
+    steering: Vec<Steering>,
+    /// Follow-ups that came back from a turn, kept in the order they were sent.
+    returned: HashSet<u64>,
 }
 
 /// A longer queue shows its first two follow-ups and a button for the rest, as in T3 Code.
@@ -207,6 +212,34 @@ impl FollowUpQueue {
         self.going.remove(thread_id)
     }
 
+    pub fn start_steering(&mut self, steering: Steering) {
+        self.steering.push(steering);
+    }
+
+    pub fn steering_mut(&mut self, id: u64) -> Option<&mut Steering> {
+        self.steering.iter_mut().find(|s| s.item.id == id)
+    }
+
+    pub fn end_steering(&mut self, id: u64) -> Option<Steering> {
+        let ix = self.steering.iter().position(|s| s.item.id == id)?;
+        Some(self.steering.remove(ix))
+    }
+
+    pub fn is_steering(&self, thread_id: &ThreadId) -> bool {
+        steer::any_of(&self.steering, thread_id)
+    }
+
+    /// Puts back a follow-up the running turn did not take: ahead of the
+    /// queue, behind those sent before it.
+    pub fn put_returned(&mut self, item: QueuedPrompt) {
+        let ix = (self.items.iter())
+            .position(|q| q.thread_id == item.thread_id && !self.returned.contains(&q.id))
+            .unwrap_or(self.items.len());
+        self.returned.insert(item.id);
+        self.dirty.insert(item.thread_id.clone());
+        self.items.insert(ix, item);
+    }
+
     /// The threads whose follow-ups changed since this was last asked.
     pub fn take_dirty(&mut self) -> HashSet<ThreadId> {
         std::mem::take(&mut self.dirty)
@@ -252,6 +285,7 @@ impl FollowUpQueue {
         self.dirty.extend(lost.map(|item| item.thread_id.clone()));
         self.items.retain(|item| !gone(&item.thread_id));
         self.going.retain(|id, _| !gone(id));
+        self.steering.retain(|s| !gone(&s.item.thread_id));
         self.paused.retain(|id| !gone(id));
         self.unfolded.retain(|id| !gone(id));
     }
@@ -301,32 +335,14 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Sends a waiting follow-up now: when the agent is busy, its turn is
-    /// stopped and this follow-up goes first.
+    /// Sends a waiting follow-up now, into the running turn or ahead of the
+    /// others, see [`Self::send_now`].
     pub(super) fn steer_queued(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
         self.send_now(id, Steer::Queued, window, cx);
     }
 
-    fn send_now(&mut self, id: u64, how: Steer, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(open) = &self.open else { return };
-        let thread_id = open.thread.id.clone();
-        let running = open.running.clone();
-        self.queue.move_to_front(id);
-        self.queue.resume(&thread_id);
-        if let Some(key) = running {
-            self.stop_turn(cx);
-            // A turn the agent refused to stop was not steered.
-            if (self.live.get(&key)).is_none_or(|live| live.stop_requested) {
-                self.queue.mark_steer(id, how);
-            }
-        } else {
-            self.dispatch_queued(window, cx);
-        }
-        cx.notify();
-    }
-
-    /// The composer's Steer: stops the running turn and sends the composer's
-    /// words as soon as it ends, ahead of anything already queued.
+    /// The composer's Steer: sends the composer's words into the running turn,
+    /// or as soon as it ends, ahead of anything already queued.
     pub(super) fn steer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.dictation_takes_send(dictation::SendAs::Steer, cx) {
             return;
@@ -470,7 +486,7 @@ impl Workspace {
                             .icon(IconName::ArrowUp)
                             .accessibility_label("Send now")
                             .tooltip(if running {
-                                "Stop the agent and send this now"
+                                self.steer_tooltip()
                             } else {
                                 "Send this now"
                             })

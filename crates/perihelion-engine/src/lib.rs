@@ -521,6 +521,7 @@ pub use triage::{
 };
 pub use turn::{
     Automation, Steer, TurnPlan, Unsent, UserMessageContext, automation_of, delivery_of,
+    joined_turn,
 };
 pub use turn_changes::RepoTurnChanges;
 pub use watch::{WATCH_FAILURE_LIMIT, WATCH_WAKE_LIMIT, WatchWake};

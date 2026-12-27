@@ -51,6 +51,8 @@ mod queue_tests;
 #[cfg(test)]
 mod send_tests;
 #[cfg(test)]
+mod steer_tests;
+#[cfg(test)]
 mod subagent_tests;
 
 /// The model, options, attachments and MCP servers a turn starts with.
@@ -236,6 +238,8 @@ impl Workspace {
         let on_screen = open.is_some();
         if open.is_some_and(|open| open.running.is_some())
             || self.thread_busy(&thread_id)
+            // A message on its way into a turn may come back to go first.
+            || self.queue.is_steering(&thread_id)
             // It goes out once the chat is in its worktree.
             || self.engine.worktree_handoff_pending(&thread_id)
             || self.queue.is_paused(&thread_id)
@@ -1212,6 +1216,10 @@ impl Workspace {
         event: AgentEvent,
         cx: &mut Context<Self>,
     ) {
+        // Answered by token: a turn or agent that is gone must not lose it.
+        if let AgentEvent::Steered { token, outcome, .. } = event {
+            return self.steered(token, outcome, cx);
+        }
         // Events are routed by key, and a restarted agent reuses its key: the
         // generation tells a dead process's last words from the live one's.
         let Some(live) = self
@@ -1754,7 +1762,12 @@ impl Workspace {
             }
             let limited =
                 !compacted && self.handle_usage_limit(&thread_id, scheduled.is_some(), cx);
-            if !compacted && !limited && !self.queue.is_paused(&thread_id) {
+            if !compacted
+                && !limited
+                && !self.queue.is_paused(&thread_id)
+                // Its answer runs this, see `steered`.
+                && !self.queue.is_steering(&thread_id)
+            {
                 self.after_turn(&thread_id, cx);
             }
         } else if asked
