@@ -202,11 +202,11 @@ impl Workspace {
             return cx.notify();
         }
         card.saving = true;
-        let ask = card.ask.clone();
+        let (chat, ask) = (card.chat.clone(), card.ask.clone());
         cx.notify();
         cx.spawn(async move |this, cx| {
             let saved = cx
-                .background_spawn(async move { engine.save_secret_answer(&ask, &values) })
+                .background_spawn(async move { engine.save_secret_answer(&chat, &ask, &values) })
                 .await;
             let _ = this.update(cx, |this, cx| match saved {
                 Ok(answer) => {
@@ -302,7 +302,9 @@ impl Workspace {
         let palette = theme::palette(cx);
         let id = card.id;
         let several = card.ask.fields.len() > 1 || card.ask.fields[0].name.is_some();
-        let note = if several {
+        let note = if card.ask.by_ref {
+            "Stored securely, never shown to the agent"
+        } else if several {
             "Kept out of chat, in private files this agent's commands can read for 24 hours"
         } else {
             "Kept out of chat, in a private file this agent's commands can read for 24 hours"
@@ -456,13 +458,14 @@ mod tests {
     fn over_the_bridge(
         env: &HashMap<String, String>,
         chat: &ThreadId,
+        delivery: &str,
     ) -> std::thread::JoinHandle<String> {
         let socket = env["PERIHELION_BRIDGE_SOCKET"].clone();
         let line = json!({
             "token": env["PERIHELION_BRIDGE_TOKEN"],
             "chat": chat.to_string(),
             "tool": "request_secret",
-            "args": {"label": "Deploy key", "reason": "For the deploy"},
+            "args": {"label": "Deploy key", "reason": "For the deploy", "delivery": delivery},
             "timeout_ms": 30_000,
         });
         std::thread::spawn(move || {
@@ -542,7 +545,7 @@ mod tests {
             serde_json::from_str::<Value>(&text).unwrap()
         };
 
-        let asked = over_the_bridge(&env, &chat);
+        let asked = over_the_bridge(&env, &chat, "file");
         wait_for_card(cx);
         cx.update_window(window, |_, window, cx| {
             owner.update(cx, |this, cx| this.open_thread(&chat, window, cx));
@@ -571,7 +574,7 @@ mod tests {
         assert_eq!(std::fs::read_to_string(file).unwrap(), SECRET);
         cx.update(|cx| assert!(owner.read(cx).secret_cards.cards.is_empty()));
 
-        let asked = over_the_bridge(&env, &chat);
+        let asked = over_the_bridge(&env, &chat, "file");
         wait_for_card(cx);
         cx.update(|cx| {
             owner.update(cx, |this, cx| {
@@ -581,15 +584,36 @@ mod tests {
         });
         assert_eq!(finish(cx, asked)["status"], "declined");
 
+        // For the app's own tools: a ref, and nothing for the agent to read.
+        let asked = over_the_bridge(&env, &chat, "secretRef");
+        wait_for_card(cx);
+        cx.update_window(window, |_, window, cx| {
+            owner.update(cx, |this, cx| {
+                let id = this.secret_cards.cards[0].id;
+                let input = this.secret_cards.cards[0].inputs[0].clone();
+                input.update(cx, |input, cx| input.set_value(SECRET, window, cx));
+                this.save_secret(id, window, cx);
+            });
+        })
+        .unwrap();
+        let answer = finish(cx, asked);
+        assert!(
+            answer["secretRef"]
+                .as_str()
+                .unwrap()
+                .starts_with("secret-ref:")
+        );
+        assert!(!answer.to_string().contains(SECRET));
+
         // Stopping the turn closes the card.
-        let asked = over_the_bridge(&env, &chat);
+        let asked = over_the_bridge(&env, &chat, "file");
         wait_for_card(cx);
         engine.stop_browser_requests(&chat);
         cx.executor().advance_clock(WATCH);
         assert_eq!(finish(cx, asked)["status"], "cancelled");
 
         // Popped out: the fields, and what is typed in them, go along.
-        let asked = over_the_bridge(&env, &chat);
+        let asked = over_the_bridge(&env, &chat, "file");
         wait_for_card(cx);
         cx.update_window(window, |_, window, cx| {
             owner.update(cx, |this, cx| {
