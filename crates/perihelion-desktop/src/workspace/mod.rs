@@ -757,6 +757,8 @@ pub struct Workspace {
     idle_compaction: idle_compaction::IdleCompactions,
     /// The sidebar thread whose title is being edited in place.
     renaming_thread: Option<ThreadId>,
+    /// Its title when the rename started.
+    rename_from: String,
     /// Chats whose title is being written again.
     regenerating_titles: HashSet<ThreadId>,
     /// The title is edited in the header instead of its sidebar row.
@@ -1007,6 +1009,9 @@ mod send_keys;
 mod skill_card;
 mod ultrathink;
 use send_keys::SendKey;
+mod folder_drop;
+pub(crate) mod row_badges;
+mod row_card;
 #[cfg(test)]
 mod settings_tests;
 mod setup_failed;
@@ -1090,6 +1095,8 @@ struct ProjectKey {
     created_at: i64,
     last_used: i64,
     meta: perihelion_engine::ProjectMeta,
+    /// Where it was dragged to, for the manual order.
+    place: usize,
 }
 
 impl Workspace {
@@ -1236,7 +1243,7 @@ impl Workspace {
                 &rename_input,
                 window,
                 |this, _, event: &InputEvent, _, cx| {
-                    if matches!(event, InputEvent::PressEnter { .. }) {
+                    if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
                         this.commit_rename(cx);
                     }
                 },
@@ -1544,6 +1551,7 @@ impl Workspace {
             queue: queue::FollowUpQueue::default(),
             idle_compaction: Default::default(),
             renaming_thread: None,
+            rename_from: String::new(),
             regenerating_titles: HashSet::new(),
             renaming_in_header: false,
             hovered_row: None,
@@ -1989,7 +1997,7 @@ impl Workspace {
         }
         self.memories.clear();
         self.editing_memory = None;
-        self.renaming_thread = None;
+        self.commit_rename(cx);
         self.hovered_marker = None;
         self.marker_wheel = markers::MarkerWheel::default();
         self.branch_bar_open = false;

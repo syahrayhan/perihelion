@@ -663,6 +663,7 @@ impl Workspace {
             .map(|thread| thread.title.clone())
             .unwrap_or_default();
         self.renaming_thread = Some(thread_id);
+        self.rename_from = title.clone();
         self.renaming_in_header = in_header;
         self.rename_input
             .update(cx, |state, cx| state.set_value(title, window, cx));
@@ -671,12 +672,23 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Closes the rename field and keeps the title.
+    pub(super) fn cancel_rename(&mut self, cx: &mut Context<Self>) {
+        self.renaming_thread = None;
+        cx.notify();
+    }
+
     pub(super) fn commit_rename(&mut self, cx: &mut Context<Self>) {
         let Some(thread_id) = self.renaming_thread.take() else {
             return;
         };
         let title = self.rename_input.read(cx).value().trim().to_string();
-        if !title.is_empty() {
+        // Deleted meanwhile: there is nothing left to name.
+        if matches!(self.engine.store().get_thread(&thread_id), Ok(None)) {
+        } else if title.is_empty() {
+            self.warn_line("Thread title cannot be empty");
+        // Left as it was, it must not undo a title that came meanwhile.
+        } else if title != self.rename_from.trim() {
             match self.engine.rename_thread(&thread_id, &title) {
                 Ok(()) => {
                     if let Some(open) = &mut self.open

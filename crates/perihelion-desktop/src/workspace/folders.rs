@@ -64,6 +64,46 @@ pub(super) fn more_key(id: &ProjectId) -> SharedString {
     format!("project-more-{id}").into()
 }
 
+/// Where `id` stands in the dragged order, after all of it when it is not in it.
+pub(super) fn place_of(order: &[String], id: &ProjectId) -> usize {
+    let place = order.iter().position(|known| known == id.as_str());
+    place.unwrap_or(usize::MAX)
+}
+
+/// `order` with `dragged` in the place of `target`, as T3 Code moves it.
+fn moved(mut order: Vec<String>, dragged: &ProjectId, target: &ProjectId) -> Vec<String> {
+    let at = |order: &[String], id: &ProjectId| order.iter().position(|known| known == id.as_str());
+    if let (Some(from), Some(to)) = (at(&order, dragged), at(&order, target)) {
+        let id = order.remove(from);
+        order.insert(to, id);
+    }
+    order
+}
+
+/// A project's folder while it is dragged.
+#[derive(Clone)]
+struct DraggedProject {
+    id: ProjectId,
+    name: SharedString,
+    /// The section it moves within: pinned, open or archived.
+    section: (bool, bool),
+}
+
+impl Render for DraggedProject {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px_2p5()
+            .py_1()
+            .rounded(cx.theme().radius)
+            .border_1()
+            .border_color(cx.theme().border)
+            .bg(cx.theme().popover)
+            .text_sm()
+            .text_color(cx.theme().popover_foreground)
+            .child(self.name.clone())
+    }
+}
+
 /// Splits a folder's chats into those listed and those out of sight. The open
 /// chat is always listed, and so is all of it when that hides nothing.
 fn preview<T: Copy>(chats: Vec<T>, count: usize, is_open: impl Fn(T) -> bool) -> (Vec<T>, Vec<T>) {
@@ -74,10 +114,10 @@ fn preview<T: Copy>(chats: Vec<T>, count: usize, is_open: impl Fn(T) -> bool) ->
 }
 
 impl Workspace {
-    /// The active chats below their projects' folders.
-    pub(super) fn folder_entries<'a>(&'a self, list: &mut Vec<Entry<'a>>, active: &[Listed<'a>]) {
-        let keys: Vec<ProjectKey> = self
-            .projects
+    /// The projects as their folders are ordered.
+    fn folder_keys(&self) -> Vec<ProjectKey> {
+        let order = &self.settings.manual_project_order;
+        self.projects
             .iter()
             .map(|entry| ProjectKey {
                 name: entry.project.name.to_lowercase(),
@@ -89,8 +129,36 @@ impl Workspace {
                     .max()
                     .unwrap_or(entry.project.created_at),
                 meta: entry.meta.clone(),
+                place: place_of(order, &entry.project.id),
             })
-            .collect();
+            .collect()
+    }
+
+    /// Puts the folder `dragged` in the place of `target` and keeps the order.
+    fn move_project_folder(
+        &mut self,
+        dragged: &ProjectId,
+        target: &ProjectId,
+        cx: &mut Context<Self>,
+    ) {
+        let shown = project_order(&self.folder_keys(), self.settings.project_order);
+        let ids = shown
+            .into_iter()
+            .map(|ix| self.projects[ix].project.id.to_string());
+        let order = moved(ids.collect(), dragged, target);
+        match self
+            .engine
+            .update_settings(|s| s.manual_project_order = order)
+        {
+            Ok(settings) => self.settings = settings,
+            Err(error) => self.fail("Couldn't move the project", error),
+        }
+        cx.notify();
+    }
+
+    /// The active chats below their projects' folders.
+    pub(super) fn folder_entries<'a>(&'a self, list: &mut Vec<Entry<'a>>, active: &[Listed<'a>]) {
+        let keys = self.folder_keys();
         let open = self.open.as_ref().map(|open| &open.thread.id);
         let scope = self.scoped_projects();
         for ix in project_order(&keys, self.settings.project_order) {
@@ -208,6 +276,14 @@ impl Workspace {
         let group = SharedString::from(format!("{key}-line"));
         let held = self.areas.keyboard_row.as_ref() == Some(&key);
         let new_chat = format!("New chat in {}", project.name);
+        let manual = self.settings.project_order == ProjectOrder::Manual;
+        let dragged = DraggedProject {
+            id: project.id.clone(),
+            name: project.name.clone().into(),
+            section: (entry.meta.archived, pinned),
+        };
+        let (section, drop_id) = (dragged.section, project.id.clone());
+        let line = cx.theme().primary;
         div()
             .relative()
             .group(group.clone())
@@ -230,6 +306,20 @@ impl Workspace {
                 .items_center()
                 .rounded(cx.theme().radius)
                 .cursor_pointer()
+                .when(manual, |this| {
+                    this.on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
+                        .drag_over::<DraggedProject>(move |style, moving, _, _| {
+                            match moving.section == section {
+                                true => style.border_color(line),
+                                false => style,
+                            }
+                        })
+                        .on_drop(cx.listener(move |this, moving: &DraggedProject, _, cx| {
+                            if moving.section == section {
+                                this.move_project_folder(&moving.id, &drop_id, cx)
+                            }
+                        }))
+                })
                 .aria_label(label)
                 .aria_expanded(!collapsed)
                 .on_click(
@@ -478,5 +568,22 @@ mod tests {
                 assert_eq!(dot(this), Some(Dot::NeedsYou));
             });
         });
+    }
+
+    #[test]
+    fn a_dragged_folder_takes_the_target_s_place() {
+        let order = |ids: &[&str]| ids.iter().map(|id| (*id).to_owned()).collect::<Vec<_>>();
+        let id = |name: &str| ProjectId::from(name.to_owned());
+        let all = order(&["a", "b", "c"]);
+        assert_eq!(
+            moved(all.clone(), &id("a"), &id("c")),
+            order(&["b", "c", "a"])
+        );
+        assert_eq!(
+            moved(all.clone(), &id("c"), &id("a")),
+            order(&["c", "a", "b"])
+        );
+        assert_eq!(moved(all.clone(), &id("x"), &id("a")), all);
+        assert_eq!(place_of(&all, &id("x")), usize::MAX);
     }
 }

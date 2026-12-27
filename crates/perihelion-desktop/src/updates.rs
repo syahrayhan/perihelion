@@ -166,6 +166,13 @@ fn fresh(at: Instant, check: &ReleaseCheck, now: Instant) -> bool {
     now.saturating_duration_since(at) < if complete { TTL } else { RETRY }
 }
 
+/// Why an update that ran left its CLI behind.
+pub(crate) const STILL_OUTDATED: &str =
+    "Update command completed, but Perihelion still detects an outdated version.";
+
+/// How long the sidebar says what was updated.
+const SUCCESS_SHOWN: Duration = Duration::from_secs(3);
+
 /// What the version read after a command says about it. Only a version that
 /// was read again and is not behind counts as updated.
 fn verdict(result: Result<(), UpdateFailure>, after: &ReleaseCheck) -> Run {
@@ -180,9 +187,7 @@ fn verdict(result: Result<(), UpdateFailure>, after: &ReleaseCheck) -> Run {
         Ok(()) if after.installed.is_none() || after.release.is_none() => {
             failed("Update command completed, but Perihelion could not verify the version.")
         }
-        Ok(()) if after.is_newer() => {
-            failed("Update command completed, but Perihelion still detects an outdated version.")
-        }
+        Ok(()) if after.is_newer() => failed(STILL_OUTDATED),
         Ok(()) => Run::Updated,
     }
 }
@@ -204,7 +209,7 @@ fn merged(old: Option<&ReleaseCheck>, mut new: ReleaseCheck) -> ReleaseCheck {
 }
 
 /// A program the user chose is never checked or updated.
-fn overridden(settings: &AppSettings, vendor: Vendor) -> bool {
+pub(crate) fn overridden(settings: &AppSettings, vendor: Vendor) -> bool {
     settings.provider_overrides.iter().any(|o| {
         o.provider_id == provider_id(vendor)
             && o.binary_path
@@ -260,6 +265,9 @@ pub(crate) struct Updates {
     worker: Option<Task<()>>,
     watcher: Option<Task<()>>,
     pub(crate) app: AppState,
+    /// What was just updated, and to which version, for a short while.
+    pub(crate) succeeded: Vec<(Vendor, Option<String>)>,
+    forget_succeeded: Option<Task<()>>,
 }
 
 struct Shared(Entity<Updates>);
@@ -286,6 +294,8 @@ pub(crate) fn shared(engine: &Engine, cx: &mut App) -> Entity<Updates> {
             worker: None,
             watcher: None,
             app: AppState::default(),
+            succeeded: Vec::new(),
+            forget_succeeded: None,
         }
     });
     cx.set_global(Shared(updates.clone()));
@@ -702,9 +712,13 @@ impl Updates {
             };
             (Run::Failed(changed), None)
         };
+        let updated = run == Run::Updated;
         let agent = self.agents.entry(vendor).or_default();
         agent.check = Some((Instant::now(), check));
         agent.run = run;
+        if updated {
+            self.note_success(vendor, cx);
+        }
         cx.notify();
         command
     }
@@ -732,7 +746,25 @@ impl Updates {
             verdict(result, &after)
         };
         agent.check = Some((Instant::now(), after));
+        if agent.run == Run::Updated {
+            self.note_success(vendor, cx);
+        }
         cx.notify();
+    }
+
+    fn note_success(&mut self, vendor: Vendor, cx: &mut Context<Self>) {
+        let check = self.agents.get(&vendor).and_then(|a| a.check.as_ref());
+        let version = check.and_then(|(_, c)| Some(c.installed.as_ref()?.to_string()));
+        self.succeeded.retain(|(known, _)| *known != vendor);
+        self.succeeded.push((vendor, version));
+        // Another success starts the time over, for all of them.
+        self.forget_succeeded = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(SUCCESS_SHOWN).await;
+            let _ = this.update(cx, |this, cx| {
+                this.succeeded.clear();
+                cx.notify();
+            });
+        }));
     }
 }
 

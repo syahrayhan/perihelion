@@ -109,7 +109,7 @@ impl Workspace {
         })
         .drag_over::<ExternalPaths>(move |style, _, _, _| style.bg(fill))
         .on_drop(cx.listener(move |this, paths: &ExternalPaths, window, cx| {
-            this.attach_to_thread(&files_to, paths, window, cx)
+            this.drop_paths_on_row(files_to.clone(), paths.paths().to_vec(), window, cx)
         }))
         .when(takes_drops, |row| {
             row.drag_over::<DraggedThread>(move |style, _, _, _| {
@@ -119,6 +119,32 @@ impl Workspace {
                 this.drop_on_thread(&dragged.id, &target, cx)
             }))
         })
+    }
+
+    /// Files go to the chat, folders become projects. Which is which is asked
+    /// off the UI thread, as a dropped path may be on a slow disk.
+    fn drop_paths_on_row(
+        &mut self,
+        thread_id: ThreadId,
+        paths: Vec<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        cx.spawn_in(window, async move |this, cx| {
+            let (folders, files): (Vec<_>, Vec<_>) = cx
+                .background_spawn(async move { paths.into_iter().partition(|path| path.is_dir()) })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if !files.is_empty() {
+                    let files = ExternalPaths(files.into_iter().collect());
+                    this.attach_to_thread(&thread_id, &files, window, cx)
+                }
+                if !folders.is_empty() {
+                    this.add_dropped_folders(folders, window, cx)
+                }
+            });
+        })
+        .detach();
     }
 
     /// What a drag of the row `id` carries, as in T3 Code: every selected chat when the
@@ -356,11 +382,15 @@ mod tests {
                 window.dispatch_event(PlatformInput::FileDrop(event), app);
                 window.render_frame(app);
             }
-            let view = owner.read(app);
-            assert_eq!(view.open.as_ref().unwrap().thread.id, ids[1]);
-            assert_eq!(view.attached_files.len(), 1);
+            // Which paths are folders is asked off the UI thread.
+            assert!(owner.read(app).attached_files.is_empty());
         })
         .unwrap();
+        cx.run_until_parked();
+        owner.read_with(cx, |view, _| {
+            assert_eq!(view.open.as_ref().unwrap().thread.id, ids[1]);
+            assert_eq!(view.attached_files.len(), 1);
+        });
     }
 
     #[gpui_kit::test]
