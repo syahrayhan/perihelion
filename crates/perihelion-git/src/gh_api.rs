@@ -18,6 +18,33 @@ const HOPS: usize = 3;
 /// shortcut: 100 pages of 100; raise it if a longer list turns up.
 const PAGES: usize = 100;
 
+const LABELS: &str = "labels(first:100){pageInfo{hasNextPage endCursor} nodes{name color}}";
+const ASSIGNEES: &str = "assignees(first:100){pageInfo{hasNextPage endCursor} nodes{login}}";
+const REVIEW_REQUESTS: &str = "reviewRequests(first:100){pageInfo{hasNextPage endCursor} \
+    nodes{requestedReviewer{__typename ... on User{login} ... on Bot{login} \
+    ... on Mannequin{login} ... on Team{name slug organization{login}}}}}";
+const CHECKS: &str = "statusCheckRollup:commits(last:1){nodes{commit{oid statusCheckRollup{\
+    contexts(first:100){pageInfo{hasNextPage endCursor} nodes{__typename \
+    ... on CheckRun{name status conclusion startedAt completedAt detailsUrl \
+    checkSuite{workflowRun{event workflow{name}}}} \
+    ... on StatusContext{context state targetUrl createdAt}}}}}}}";
+/// The commit [`CHECKS`] are of.
+const CHECKED: &str = "/statusCheckRollup/nodes/0/commit/oid";
+
+/// The `--json` fields that are lists: their selection, and where the list is in the answer.
+fn listed(field: &str) -> Option<(&'static str, &'static str)> {
+    Some(match field {
+        "labels" => (LABELS, "/labels"),
+        "assignees" => (ASSIGNEES, "/assignees"),
+        "reviewRequests" => (REVIEW_REQUESTS, "/reviewRequests"),
+        "statusCheckRollup" => (
+            CHECKS,
+            "/statusCheckRollup/nodes/0/commit/statusCheckRollup/contexts",
+        ),
+        _ => return None,
+    })
+}
+
 /// Why a step ended: what `gh` would have printed, or an error of our own.
 enum Fail {
     Said(CliOutput),
@@ -500,35 +527,63 @@ impl Call<'_> {
 
     /// The GraphQL selection for the `--json` fields `gh` is asked for.
     fn selection(&self, fields: &[&str]) -> Step<String> {
-        let mut out = String::from("number ");
+        let mut out = String::from("id number ");
         for field in fields {
             out.push_str(match *field {
-                "number" => "",
-                "id" | "title" | "url" | "state" | "isDraft" | "body" | "createdAt"
-                | "updatedAt" | "mergedAt" | "closedAt" | "headRefName" | "headRefOid"
-                | "baseRefName" | "additions" | "deletions" | "changedFiles" | "reviewDecision"
-                | "mergeable" | "mergeStateStatus" | "isCrossRepository" => field,
+                "number" | "id" => "",
+                "title" | "url" | "state" | "isDraft" | "body" | "createdAt" | "updatedAt"
+                | "mergedAt" | "closedAt" | "headRefName" | "headRefOid" | "baseRefName"
+                | "additions" | "deletions" | "changedFiles" | "reviewDecision" | "mergeable"
+                | "mergeStateStatus" | "isCrossRepository" => field,
                 "author" => "author{login}",
                 "headRepositoryOwner" => "headRepositoryOwner{login}",
-                "labels" => "labels(first:100){nodes{name color}}",
-                "assignees" => "assignees(first:100){nodes{login}}",
                 "autoMergeRequest" => "autoMergeRequest{mergeMethod}",
-                "reviewRequests" => {
-                    "reviewRequests(first:100){nodes{requestedReviewer{__typename \
-                     ... on User{login} ... on Bot{login} ... on Mannequin{login} \
-                     ... on Team{name slug organization{login}}}}}"
-                }
-                "statusCheckRollup" => {
-                    "statusCheckRollup:commits(last:1){nodes{commit{statusCheckRollup{\
-                     contexts(first:100){nodes{__typename ... on CheckRun{name status conclusion \
-                     startedAt completedAt detailsUrl checkSuite{workflowRun{workflow{name}}}} \
-                     ... on StatusContext{context state targetUrl createdAt}}}}}}}"
-                }
-                _ => return Err(needs_gh(self.args)),
+                field => listed(field).ok_or_else(|| needs_gh(self.args))?.0,
             });
             out.push(' ');
         }
         Ok(out)
+    }
+
+    /// Reads the further pages of `node`'s lists; `on` is its type. What was not read in full
+    /// is an error, so that no check or label is missing without a word.
+    fn read_on(&self, node: &mut Value, on: &str, fields: &[&str]) -> Step<()> {
+        for (selection, at) in fields.iter().filter_map(|field| listed(field)) {
+            let selection = selection.replacen("first:100", "first:100,after:$after", 1);
+            let query = format!(
+                "query($id:ID!,$after:String){{node(id:$id){{... on {on}{{{selection}}}}}}}"
+            );
+            for page in 1.. {
+                let Some(next) = node
+                    .pointer(at)
+                    .map(|list| &list["pageInfo"])
+                    .filter(|next| next["hasNextPage"] == true)
+                else {
+                    break;
+                };
+                if page == PAGES {
+                    return Err(failed("gh: the list goes on for too long"));
+                }
+                let variables = json!({ "id": node["id"], "after": next["endCursor"] });
+                let mut more = self.client.graphql(&query, &variables)?["node"].take();
+                // Checks of a commit pushed meanwhile are not this one's.
+                if at.starts_with("/statusCheckRollup")
+                    && more.pointer(CHECKED) != node.pointer(CHECKED)
+                {
+                    return Err(failed("gh: the pull request changed while it was read"));
+                }
+                let (Some(more), Some(list)) = (more.pointer_mut(at), node.pointer_mut(at)) else {
+                    return Err(failed("gh: the rest of a list could not be read"));
+                };
+                list["pageInfo"] = more["pageInfo"].take();
+                if let (Some(nodes), Some(more)) =
+                    (list["nodes"].as_array_mut(), more["nodes"].as_array_mut())
+                {
+                    nodes.append(more);
+                }
+            }
+        }
+        Ok(())
     }
 
     fn fields<'f>(&self, flags: &Flags<'f>) -> Step<Vec<&'f str>> {
@@ -539,8 +594,14 @@ impl Call<'_> {
     }
 
     /// The pull request the selector (a number, a branch, or nothing for the checked-out
-    /// branch) names, with `selection` read.
-    fn pull(&self, selector: Option<&str>, selection: &str) -> Step<Value> {
+    /// branch) names, with `fields` read.
+    fn pull(&self, selector: Option<&str>, fields: &[&str]) -> Step<Value> {
+        let mut pull = self.find_pull(selector, &self.selection(fields)?)?;
+        self.read_on(&mut pull, "PullRequest", fields)?;
+        Ok(pull)
+    }
+
+    fn find_pull(&self, selector: Option<&str>, selection: &str) -> Step<Value> {
         let (owner, name) = self.repo()?;
         let checked_out = match selector {
             Some(_) => None,
@@ -586,32 +647,40 @@ impl Call<'_> {
             .and_then(|branch| self.push_owner(branch))
             .filter(|of| !of.eq_ignore_ascii_case(owner));
         let query = format!(
-            "query($owner:String!,$name:String!,$branch:String!){{repository(owner:$owner,\
-             name:$name){{pullRequests(headRefName:$branch,first:30,orderBy:{{field:CREATED_AT,\
-             direction:DESC}}){{nodes{{{selection} state isCrossRepository \
+            "query($owner:String!,$name:String!,$branch:String!,$after:String){{repository(\
+             owner:$owner,name:$name){{pullRequests(headRefName:$branch,first:30,after:$after,\
+             orderBy:{{field:CREATED_AT,direction:DESC}}){{pageInfo{{hasNextPage endCursor}} \
+             nodes{{{selection} state isCrossRepository \
              ownedBy:headRepositoryOwner{{login}}}}}}}}}}"
         );
-        let data = self.client.graphql(
-            &query,
-            &json!({ "owner": owner, "name": name, "branch": branch }),
-        )?;
-        let of_branch: Vec<&Value> = data["repository"]["pullRequests"]["nodes"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|pull| match &fork {
-                Some(fork) => pull["ownedBy"]["login"]
-                    .as_str()
-                    .is_some_and(|login| login.eq_ignore_ascii_case(fork)),
-                None => pull["isCrossRepository"] != true,
-            })
-            .collect();
-        of_branch
-            .iter()
-            .find(|pull| pull["state"] == "OPEN")
-            .or_else(|| of_branch.first())
-            .map(|pull| (*pull).clone())
-            .ok_or_else(|| failed(format!("no pull requests found for branch \"{branch}\"")))
+        let mut variables = json!({ "owner": owner, "name": name, "branch": branch });
+        let mut newest = None;
+        // Forks often share a branch's name, so the one asked for may be pages down.
+        for _ in 0..PAGES {
+            let data = self.client.graphql(&query, &variables)?;
+            let found = &data["repository"]["pullRequests"];
+            for pull in found["nodes"].as_array().into_iter().flatten() {
+                let ours = match &fork {
+                    Some(fork) => pull["ownedBy"]["login"]
+                        .as_str()
+                        .is_some_and(|login| login.eq_ignore_ascii_case(fork)),
+                    None => pull["isCrossRepository"] != true,
+                };
+                if ours && pull["state"] == "OPEN" {
+                    return Ok(pull.clone());
+                }
+                if ours && newest.is_none() {
+                    newest = Some(pull.clone());
+                }
+            }
+            if found["pageInfo"]["hasNextPage"] != true {
+                return newest.ok_or_else(|| {
+                    failed(format!("no pull requests found for branch \"{branch}\""))
+                });
+            }
+            variables["after"] = found["pageInfo"]["endCursor"].clone();
+        }
+        Err(failed("gh: the list goes on for too long"))
     }
 
     fn current_branch(&self) -> Step<String> {
@@ -648,7 +717,7 @@ impl Call<'_> {
     fn view(&self, flags: &Flags<'_>) -> Step<String> {
         let fields = self.fields(flags)?;
         let selector = flags.words.first().copied();
-        let pull = self.pull(selector, &self.selection(&fields)?)?;
+        let pull = self.pull(selector, &fields)?;
         Ok(shaped(&pull, &fields).to_string())
     }
 
@@ -659,7 +728,7 @@ impl Call<'_> {
         let state = flags.value(&["--state"]).unwrap_or("open");
         let limit = limit(flags);
         let search = flags.value(&["--search"]).unwrap_or_default();
-        let nodes = if search.is_empty() {
+        let mut nodes = if search.is_empty() {
             let states = match state {
                 "closed" => json!(["CLOSED", "MERGED"]),
                 "merged" => json!(["MERGED"]),
@@ -684,7 +753,15 @@ impl Call<'_> {
             let found = format!("repo:{owner}/{name} is:pr{state} {search}");
             self.search(&found, "PullRequest", &selection, limit)?
         };
-        Ok(Value::Array(nodes.iter().map(|node| shaped(node, &fields)).collect()).to_string())
+        self.rows(&mut nodes, "PullRequest", &fields)
+    }
+
+    /// The `--json` rows of `nodes`, each with its lists read to their end.
+    fn rows(&self, nodes: &mut [Value], on: &str, fields: &[&str]) -> Step<String> {
+        for node in nodes.iter_mut() {
+            self.read_on(node, on, fields)?;
+        }
+        Ok(Value::Array(nodes.iter().map(|node| shaped(node, fields)).collect()).to_string())
     }
 
     /// The nodes of the connection at `at` of `query`, at most `limit`.
@@ -739,14 +816,14 @@ impl Call<'_> {
             flags.value(&["--search"]).unwrap_or_default()
         ));
         let found = found.replace("\"@me\"", "@me");
-        let nodes = self.search(&found, "Issue", &self.selection(&fields)?, limit(flags))?;
-        Ok(Value::Array(nodes.iter().map(|node| shaped(node, &fields)).collect()).to_string())
+        let mut nodes = self.search(&found, "Issue", &self.selection(&fields)?, limit(flags))?;
+        self.rows(&mut nodes, "Issue", &fields)
     }
 
     fn checks(&self) -> Step<String> {
-        let pull = self.pull(None, &self.selection(&["statusCheckRollup"])?)?;
+        let pull = self.pull(None, &["statusCheckRollup"])?;
         let shaped = shaped(&pull, &["statusCheckRollup"]);
-        // Of the runs of one workflow's job, the latest counts.
+        // Of the runs of one workflow's job for one event, the latest counts, as in `gh`.
         let mut latest: Vec<(String, String, Value)> = Vec::new();
         for check in shaped["statusCheckRollup"].as_array().into_iter().flatten() {
             let (name, state, link) = if check["__typename"] == "StatusContext" {
@@ -762,7 +839,12 @@ impl Call<'_> {
                 };
                 (opt_str(check, "name"), state, opt_str(check, "detailsUrl"))
             };
-            let key = format!("{}\n{name}", opt_str(check, "workflowName"));
+            let key = format!(
+                "{}\n{}\n{}\n{name}",
+                opt_str(check, "__typename"),
+                opt_str(check, "workflowName"),
+                opt_str(&check["checkSuite"]["workflowRun"], "event"),
+            );
             let started = opt_str(check, "startedAt");
             let row = json!({ "name": name, "state": state, "link": link });
             match latest.iter_mut().find(|(of, _, _)| *of == key) {
@@ -1005,11 +1087,23 @@ impl Call<'_> {
             return self.job_log(&base, job);
         }
         let run = self.number(flags)?;
-        let jobs = self.client.get(&format!(
-            "{base}/actions/runs/{run}/jobs?filter=latest&per_page=100"
-        ))?;
+        let mut jobs = Vec::new();
+        for page in 1.. {
+            let found = self.client.get(&format!(
+                "{base}/actions/runs/{run}/jobs?filter=latest&per_page=100&page={page}"
+            ))?;
+            let found = found["jobs"].as_array().cloned().unwrap_or_default();
+            let full = found.len() == 100;
+            jobs.extend(found);
+            if !full {
+                break;
+            }
+            if page == PAGES {
+                return Err(failed("gh: the list goes on for too long"));
+            }
+        }
         let mut logs = Vec::new();
-        for job in jobs["jobs"].as_array().into_iter().flatten() {
+        for job in jobs {
             let failed = matches!(
                 job["conclusion"].as_str(),
                 Some("failure" | "timed_out" | "startup_failure")

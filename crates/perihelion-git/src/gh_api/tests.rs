@@ -422,3 +422,113 @@ fn each_host_has_its_own_api() {
         )
     );
 }
+
+/// A pull request node whose checks are `checks`, of the commit `oid`.
+fn checked(oid: &str, more: bool, checks: Value) -> Value {
+    let mut node = pull_node();
+    node["id"] = json!("PR_7");
+    node["statusCheckRollup"] = json!({"nodes": [{"commit": {"oid": oid, "statusCheckRollup": {
+        "contexts": {"pageInfo": {"hasNextPage": more, "endCursor": "c1"}, "nodes": checks}
+    }}}]});
+    node
+}
+
+/// A run of the job `build` in the workflow `CI`.
+fn build(event: &str, conclusion: &str, started: &str) -> Value {
+    json!({
+        "__typename": "CheckRun", "name": "build", "status": "COMPLETED",
+        "conclusion": conclusion, "startedAt": started,
+        "detailsUrl": format!("https://ci.example/{event}"),
+        "checkSuite": {"workflowRun": {"event": event, "workflow": {"name": "CI"}}}
+    })
+}
+
+/// A host whose branch query answers `first` and whose next page answers `then`.
+fn serve_pages(first: Value, then: Value) -> String {
+    let body = json!({"data": {
+        "repository": {"pullRequests": {"nodes": [first]}},
+        "node": then,
+    }});
+    serve(move |_| ok(body.clone())).0
+}
+
+#[test]
+fn without_gh_a_failed_run_of_another_event_is_not_hidden() {
+    let name = "gh_api::tests::without_gh_a_failed_run_of_another_event_is_not_hidden";
+    let Some(home) = in_child(name, &[]) else {
+        return;
+    };
+    let runs = json!([
+        build("push", "FAILURE", "2026-01-01T00:00:00Z"),
+        build("pull_request", "SUCCESS", "2026-01-02T00:00:00Z"),
+    ]);
+    let work = signed_in(&home, &serve_pages(checked("a1", false, runs), Value::Null));
+
+    let status = crate::ci_status(&work).unwrap().unwrap();
+    assert!(matches!(
+        crate::ci_verdict(&status.checks),
+        crate::CiVerdict::Failing(_)
+    ));
+}
+
+#[test]
+fn without_gh_a_failed_check_on_the_second_page_is_read() {
+    let name = "gh_api::tests::without_gh_a_failed_check_on_the_second_page_is_read";
+    let Some(home) = in_child(name, &[]) else {
+        return;
+    };
+    let first = json!([build("push", "SUCCESS", "2026-01-01T00:00:00Z")]);
+    let late = json!([build("pull_request", "FAILURE", "2026-01-01T00:00:00Z")]);
+    let api = serve_pages(
+        checked("a1", true, first.clone()),
+        checked("a1", false, late.clone()),
+    );
+    let work = signed_in(&home, &api);
+
+    let status = crate::ci_status(&work).unwrap().unwrap();
+    assert_eq!(status.checks.len(), 2);
+    assert!(matches!(
+        crate::ci_verdict(&status.checks),
+        crate::CiVerdict::Failing(_)
+    ));
+
+    // Checks of a commit pushed between the pages are not mixed in.
+    let api = serve_pages(checked("a1", true, first), checked("b2", false, late));
+    crate::set_source_hosts(Some(crate::SourceHosts {
+        tokens: crate::HostTokens {
+            read: None,
+            apis: vec![(PrHost::GitHub, format!("http://{api}"))],
+        },
+        ..Default::default()
+    }));
+    assert!(crate::ci_status(&work).is_err());
+}
+
+#[test]
+fn without_gh_a_failed_job_past_the_first_page_of_a_run_is_read() {
+    let name = "gh_api::tests::without_gh_a_failed_job_past_the_first_page_of_a_run_is_read";
+    let Some(home) = in_child(name, &[]) else {
+        return;
+    };
+    let (api, _) = serve(|line| match line {
+        "GET /repos/o/r/actions/runs/1/jobs?filter=latest&per_page=100&page=1" => ok(json!({
+            "jobs": vec![json!({"id": 1, "conclusion": "success"}); 100]
+        })),
+        "GET /repos/o/r/actions/runs/1/jobs?filter=latest&per_page=100&page=2" => {
+            ok(json!({"jobs": [{"id": 2, "conclusion": "failure"}]}))
+        }
+        "GET /repos/o/r/actions/jobs/2/logs" => (200, String::new(), "it broke".to_owned()),
+        _ => (404, String::new(), r#"{"message":"Not Found"}"#.to_owned()),
+    });
+    let work = signed_in(&home, &api);
+
+    let out = run(
+        &work,
+        &args(&["run", "view", "1", "--log-failed"]),
+        None,
+        None,
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(out.stdout, "it broke");
+}
