@@ -71,14 +71,15 @@ impl Workspace {
         }
     }
 
-    fn thread_activity(&self, id: &ThreadId) -> Option<TabActivity> {
+    pub(super) fn thread_activity(&self, id: &ThreadId) -> Option<TabActivity> {
         // Listed nowhere else: its turn says how it stands.
         if self.side_chat(id).is_some() {
-            let (running, waiting) = self.split_state(id);
-            return if waiting {
+            return if self.question_card_of(id).is_some() {
                 Some(TabActivity::NeedsInput)
+            } else if self.split_state(id).1 {
+                Some(TabActivity::NeedsApproval)
             } else {
-                running.then_some(TabActivity::Running)
+                self.thread_busy(id).then_some(TabActivity::Running)
             };
         }
         // A native subagent's chat keeps its own record of how it stands.

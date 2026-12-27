@@ -5,6 +5,8 @@
 use super::ci::session_hint;
 use super::drafts::ComposerDraft;
 use super::last_run::LastRun;
+use super::render::details_card::row;
+use super::tab_state::TabActivity;
 use super::*;
 use gpui_kit::base::TestSupportExt as _;
 
@@ -40,6 +42,76 @@ impl Workspace {
         std::iter::once(chat.clone())
             .chain(sides.map(|side| side.id.clone()))
             .collect()
+    }
+
+    /// What the side chats of `chat` are at, for the row that lists it: one
+    /// that asks before one that works.
+    pub(super) fn side_activity(&self, chat: &ThreadId) -> Option<TabActivity> {
+        (self.side_chats.get(chat).into_iter().flatten())
+            .filter_map(|side| self.thread_activity(&side.id))
+            .min()
+    }
+
+    /// The details card's "Side chats": those of the open chat, or in a side
+    /// chat the way back to the chat it is beside.
+    pub(super) fn side_chat_rows(
+        &self,
+        open: &OpenThread,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let chat = &open.thread.id;
+        if self.side_chat(chat).is_some() {
+            let parent = open.thread.parent_thread_id.clone();
+            return parent
+                .map(|parent| {
+                    row("side-chat-parent", IconName::ArrowUp, "Main chat", cx)
+                        .w_full()
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.open_thread(&parent, window, cx)
+                        }))
+                        .into_any_element()
+                })
+                .into_iter()
+                .collect();
+        }
+        let mut rows: Vec<AnyElement> = (self.side_chats.get(chat).into_iter().flatten())
+            .map(|side| {
+                let state = match self.thread_activity(&side.id) {
+                    Some(TabActivity::NeedsApproval | TabActivity::NeedsInput) => {
+                        " · Needs your answer"
+                    }
+                    Some(TabActivity::Running) => " · Working",
+                    None => "",
+                };
+                let label = format!("{}{state}", side_title(side));
+                let id = side.id.clone();
+                row(
+                    SharedString::from(format!("side-chat-row-{id}")),
+                    IconName::MessagesSquare,
+                    &label,
+                    cx,
+                )
+                .w_full()
+                .on_click(
+                    cx.listener(move |this, event: &gpui_kit::ClickEvent, window, cx| {
+                        let other = event.modifiers().secondary(cx);
+                        this.open_helper(&id, other, window, cx)
+                    }),
+                )
+                .into_any_element()
+            })
+            .collect();
+        if !rows.is_empty() {
+            let heading = div()
+                .px_4()
+                .py_1()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child("Side chats")
+                .into_any_element();
+            rows.insert(0, heading);
+        }
+        rows
     }
 
     /// A side chat of the open chat, on its agent and model; `None` with the

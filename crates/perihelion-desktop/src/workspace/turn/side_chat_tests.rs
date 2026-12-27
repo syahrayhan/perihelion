@@ -3,6 +3,7 @@
 use super::prompt_tests::{AGENT, Fake};
 use super::*;
 use crate::workspace::right_panel::Surface;
+use crate::workspace::tab_state::TabActivity;
 use gpui_kit::TestAppContext;
 use gpui_kit::test::TestWindowExt as _;
 
@@ -219,4 +220,42 @@ fn a_side_chat_asks_for_permission_in_its_own_tab(cx: &mut TestAppContext) {
     fake.workspace.read_with(cx, |ws, _| {
         assert_eq!(ws.split_state(&side), (true, false));
     });
+}
+
+#[gpui_kit::test]
+fn the_parent_alone_speaks_for_its_side_chats(cx: &mut TestAppContext) {
+    let fake = started(cx);
+    fake.how("slow");
+    fake.act(cx, |ws, w, cx| ws.slash_btw("a slow one", w, cx));
+    let side = shown(&fake, cx);
+    fake.wait(cx, |_| fake.prompts().len() == 2);
+    fake.act(cx, |ws, _, cx| {
+        let listed: Vec<_> = (ws.projects.iter().flat_map(|entry| &entry.threads))
+            .map(|thread| thread.id.clone())
+            .collect();
+        assert_eq!(listed, std::slice::from_ref(&fake.thread));
+        let parent = listed[0].clone();
+        let row = ws.row_status(&ws.projects[0].threads[0], now_ms(), cx);
+        assert_eq!(row.unwrap().label.as_ref(), "Working");
+        assert_eq!(ws.side_activity(&parent), Some(TabActivity::Running));
+    });
+    // Listed in the details card, and opened from there.
+    fake.act(cx, |ws, w, cx| {
+        let tab = ws.surface().unwrap();
+        ws.close_surface(tab, w, cx);
+        ws.settings.open_side_threads_in_main = false;
+    });
+    let row = SharedString::from(format!("side-chat-row-{side}"));
+    fake.act(cx, |ws, _, cx| {
+        ws.settings.show_details = true;
+        ws.details_over_chat = true;
+        cx.notify();
+    });
+    draw(&fake, cx);
+    cx.update_window(fake.frame, |_, w, app| w.click(row, app))
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(shown(&fake, cx), side);
+    click(&fake, cx, "side-stop");
+    fake.wait(cx, |ws| !ws.thread_busy(&side));
 }

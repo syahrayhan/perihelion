@@ -329,3 +329,20 @@ fn a_rewind_without_a_checkpoint_changes_nothing() {
     assert!(error.to_string().contains("no checkpoint"), "{error}");
     assert_eq!(fx.engine.thread_view(&thread.id).unwrap().items, view.items);
 }
+
+#[test]
+fn a_side_chat_that_has_worked_since_keeps_the_files_from_being_reverted() {
+    let fx = Fixture::new();
+    let mut driver = fx.driver();
+    let own = fx.thread("Own worktree", Isolation::Worktree);
+    driver.turn(&own, &fx.a, "only request");
+    let view = fx.engine.thread_view(&own.id).unwrap();
+    let sent = of_kind(&view.items, ItemKind::UserMessage)[0].id.clone();
+    let blocker = || fx.engine.file_rewind_blocker(&own.id, &sent).unwrap();
+
+    // One that was never written to has changed nothing.
+    let side = fx.engine.create_side_chat(&own.id, "Side").unwrap();
+    assert_eq!(blocker(), None);
+    driver.turn(&side, &fx.a, "a side question");
+    assert!(blocker().unwrap().contains("a side chat"));
+}

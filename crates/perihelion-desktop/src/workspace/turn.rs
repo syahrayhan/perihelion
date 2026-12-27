@@ -1693,6 +1693,12 @@ impl Workspace {
         what: &str,
         cx: &mut Context<Self>,
     ) {
+        // A side chat is listed nowhere: its news is told as its parent's.
+        let parent = (self.side_chat(thread_id)).and_then(|side| side.parent_thread_id.clone());
+        let (thread_id, side) = match &parent {
+            Some(parent) => (parent, ": side chat"),
+            None => (thread_id, ""),
+        };
         let title = self
             .projects
             .iter()
@@ -1700,7 +1706,7 @@ impl Workspace {
             .find(|thread| thread.id == *thread_id)
             .map(|thread| thread.title.clone())
             .unwrap_or_else(|| UNTITLED.to_owned());
-        let body = format!("{title} {what}");
+        let body = format!("{title}{side} {what}");
         let foreground = crate::notifications::app_in_foreground(cx);
         // T3 tells of the other chats inside the app while it has the focus.
         if let Some(heading) = kind.heading()
