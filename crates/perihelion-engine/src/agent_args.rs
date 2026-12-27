@@ -15,7 +15,12 @@ pub(crate) fn program_variable(preset: &AgentPreset) -> Option<&'static str> {
     if preset.launch.program != "npx" {
         return None;
     }
-    match preset.id.as_str() {
+    adapter_variable(&preset.id)
+}
+
+/// The variable the adapter of `provider` names the agent's program by.
+pub(crate) fn adapter_variable(provider: &str) -> Option<&'static str> {
+    match provider {
         "claude-code" => Some("CLAUDE_CODE_EXECUTABLE"),
         "codex" => Some("CODEX_PATH"),
         _ => None,

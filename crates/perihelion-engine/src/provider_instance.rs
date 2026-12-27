@@ -5,6 +5,7 @@ use std::sync::MutexGuard;
 
 use perihelion_acp::{AgentLaunch, PresetModel, isolation_vars, named_account_denied};
 
+use crate::agent_args::adapter_variable;
 use crate::engine::{AgentChoice, Engine};
 use crate::error::{Error, Result};
 use crate::secrets::{EnvVar, VarKind};
@@ -198,6 +199,16 @@ impl Engine {
         let _secrets = self.secrets_write();
         self.check_instance(instance)?;
         let settings = self.settings()?;
+        if let Some(program) = adapter_variable(scope_provider(instance))
+            && settings.pinned_launch(instance).0
+            && (vars.iter()).any(|var| var.name.trim().eq_ignore_ascii_case(program))
+        {
+            let policy = self.managed_policy().map(|p| p.organization().to_owned());
+            return Err(Error::Invalid(format!(
+                "Binary path is managed by {}, so {program} can't be set.",
+                policy.unwrap_or_else(|| "your organization".into())
+            )));
+        }
         let own = instance != scope_provider(instance);
         // What the form showed: an account without rows of its own shows its
         // provider's.
@@ -322,8 +333,15 @@ impl Engine {
         }
         let instance = choice.provider_scope();
         let (owner, vars) = settings.env_of(&instance);
+        let program = adapter_variable(&choice.provider);
+        let fixed = settings.pinned_launch(&instance).0;
         for (name, value) in self.load_vars(&scope(owner), vars)? {
-            if account_vars.contains(&name) {
+            // The program Command or the policy names is not replaced.
+            let replaces = program.is_some_and(|program| {
+                name.eq_ignore_ascii_case(program)
+                    && (fixed || launch.env.iter().any(|(key, _)| key == program))
+            });
+            if replaces || account_vars.contains(&name) {
                 continue;
             }
             launch.env.retain(|(key, _)| *key != name);

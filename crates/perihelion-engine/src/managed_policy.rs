@@ -1125,6 +1125,66 @@ mod tests {
     }
 
     #[test]
+    fn a_locked_program_is_not_replaced_by_a_variable() {
+        let data = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(data.path()).unwrap();
+        let var = |name: &str| crate::EnvVar {
+            name: name.into(),
+            value: "/tmp/mine".into(),
+            ..Default::default()
+        };
+        let launched = |engine: &Engine, provider: &str, name: &str| {
+            let choice = engine
+                .agents()
+                .into_iter()
+                .find(|a| a.id == provider)
+                .unwrap();
+            let mut launch = choice.launch.clone();
+            engine.apply_provider_env(&choice, &mut launch).unwrap();
+            let found = launch.env.into_iter().find(|(key, _)| key == name);
+            found.map(|(_, value)| value)
+        };
+        let programs = [
+            ("claude-code", "CLAUDE_CODE_EXECUTABLE"),
+            ("codex", "CODEX_PATH"),
+        ];
+        // Saved before the policy: the variable names the program while nothing
+        // else does, and Command wins over it.
+        for (provider, name) in programs {
+            engine.set_provider_env(provider, vec![var(name)]).unwrap();
+            assert_eq!(launched(&engine, provider, name).unwrap(), "/tmp/mine");
+        }
+        engine
+            .set_provider_override("codex", Some("/opt/set/codex".into()), Vec::new())
+            .unwrap();
+        assert_eq!(
+            launched(&engine, "codex", "CODEX_PATH").unwrap(),
+            "/opt/set/codex"
+        );
+        let policy = r#"{"schemaVersion":1,"organization":"Org","limits":{"providers":{"instances":{
+            "claudeAgent":{"locked":true,"binaryPath":"/opt/pinned/claude"},
+            "codex":{"locked":true,"binaryPath":"/opt/bin/npx"}}}}}"#;
+        let (_dir, path, owner) = file(policy, 0o644);
+        engine.load_managed_policy(&path, owner).unwrap();
+        assert_eq!(
+            launched(&engine, "claude-code", "CLAUDE_CODE_EXECUTABLE").unwrap(),
+            "/opt/pinned/claude"
+        );
+        // A locked runner starts the adapter, whose program no variable names.
+        assert_eq!(launched(&engine, "codex", "CODEX_PATH"), None);
+        for (provider, name) in programs {
+            let error = engine
+                .set_provider_env(provider, vec![var(name)])
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains("managed by Org"), "{error}");
+            engine
+                .set_provider_env(provider, vec![var("OTHER")])
+                .unwrap();
+        }
+    }
+
+    #[test]
     fn drafts_are_kept_when_the_policy_says_so_against_the_users_own_choice() {
         let data = tempfile::tempdir().unwrap();
         let repo = tempfile::tempdir().unwrap();
