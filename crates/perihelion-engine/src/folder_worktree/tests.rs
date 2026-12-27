@@ -354,3 +354,17 @@ fn deleting_a_chat_with_work_in_one_repository_keeps_them_all() {
         (1, 1)
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn the_boundary_is_never_written_through_a_link_to_the_project() {
+    let shop = shop();
+    let (_, dir) = shop.chat();
+    std::fs::remove_dir_all(&dir).unwrap();
+    link(&shop.root, &dir).unwrap();
+
+    // Still the chat's folder, so still never a repository.
+    assert!(shop.engine.is_folder_worktree(&dir));
+
+    assert!(!shop.root.join(".git").exists());
+}

@@ -210,7 +210,11 @@ impl Engine {
     /// back should something have taken it.
     pub(crate) fn is_folder_worktree(&self, dir: &Path) -> bool {
         let is = self.folder_worktree_of(dir).is_some() && dir.is_dir();
-        if is && let Err(error) = set_boundary(dir) {
+        // Never through a link: it may lead to the project itself.
+        if is
+            && !dir.is_symlink()
+            && let Err(error) = set_boundary(dir)
+        {
             log::warn!("couldn't close {} to Git: {error}", dir.display());
         }
         is
