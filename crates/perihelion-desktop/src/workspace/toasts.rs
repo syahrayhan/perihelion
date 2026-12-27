@@ -291,6 +291,7 @@ impl Toasts {
         let waits = stays
             || said.starts_with(SETTINGS_UNREAD)
             || kind == Kind::Loading
+            || said.contains(command_notice::TAIL)
             || notice_button(&said, cx).is_some();
         self.next += 1;
         let toast = Toast {
@@ -802,7 +803,7 @@ impl Workspace {
         self.toasts.heard.remove(&source);
     }
 
-    fn dismiss_toast(&mut self, id: u64, cx: &mut Context<Self>) {
+    pub(super) fn dismiss_toast(&mut self, id: u64, cx: &mut Context<Self>) {
         self.forget_line(id, cx);
         let now = cx.background_executor().now();
         self.toasts.dismiss(id, now);
@@ -994,6 +995,7 @@ impl Workspace {
             .map(IntoElement::into_any_element)
             .into_iter()
             .chain(self.stop_submodules_button(&said, cx))
+            .chain(self.command_setting_button(&said, id, cx))
             .chain(open_thread)
             .collect();
         let copy = (error && toast.open.is_none()).then(|| {

@@ -268,9 +268,8 @@ impl ProviderInstancePanel {
     fn override_typed(&self, cx: &App) -> bool {
         self.override_provider.is_some()
             && (read_text(&self.override_path, cx) != self.loaded.path.trim()
-                || !read_text(&self.override_args, cx)
-                    .split_whitespace()
-                    .eq(self.loaded.args.split_whitespace()))
+                || perihelion_engine::split_cli_args(&read_text(&self.override_args, cx))
+                    != perihelion_engine::split_cli_args(&self.loaded.args))
     }
 
     fn env_typed(&self, cx: &App) -> bool {
@@ -485,8 +484,14 @@ impl SettingsView {
         self.settings.env_of(provider).1.to_vec()
     }
 
-    fn saved_compact(&self) -> String {
-        let window = self.settings.claude_auto_compact_window;
+    /// The auto-compact window the instance `scope` has itself.
+    fn saved_compact(&self, scope: &str) -> String {
+        let window = if scope == "claude-code" {
+            self.settings.claude_auto_compact_window
+        } else {
+            let instance = self.settings.instances.get(scope);
+            instance.and_then(|i| i.compact_window)
+        };
         window.map(|w| w.to_string()).unwrap_or_default()
     }
 
@@ -784,7 +789,16 @@ impl SettingsView {
         self.instance
             .name
             .update(cx, |s, cx| s.set_value(name, window, cx));
-        let compact = self.saved_compact();
+        // What an account left empty follows.
+        let shared = self.settings.claude_auto_compact_window;
+        let hint = match shared.filter(|_| provider != "claude-code") {
+            Some(window) => window.to_string(),
+            None => String::new(),
+        };
+        self.instance
+            .compact
+            .update(cx, |s, cx| s.set_placeholder(hint, window, cx));
+        let compact = self.saved_compact(provider);
         self.instance.loaded.compact.clone_from(&compact);
         self.instance
             .compact
@@ -854,7 +868,7 @@ impl SettingsView {
             let forms = &mut self.instance;
             follow(&forms.name, &mut forms.loaded.name, name, window, cx);
             let saved = self.saved_env(&id);
-            let compact = self.saved_compact();
+            let compact = self.saved_compact(&id);
             let forms = &mut self.instance;
             if forms.loaded.env != saved {
                 forms.env.rebase(&forms.loaded.env, &saved, window, cx);
@@ -1012,6 +1026,9 @@ impl SettingsView {
 
     fn save_compact_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.catch_up(window, cx);
+        let Some(scope) = self.instance.provider.clone() else {
+            return;
+        };
         let typed = self
             .instance
             .compact
@@ -1023,16 +1040,21 @@ impl SettingsView {
             text => text.parse().map(Some),
         };
         let result = match tokens {
-            Ok(tokens) => self.engine.set_claude_auto_compact_window(tokens),
+            Ok(tokens) => self.engine.set_claude_auto_compact_window(&scope, tokens),
             Err(_) => Err(perihelion_engine::Error::Invalid(
                 "Enter the window as a number of tokens.".into(),
             )),
         };
         match result {
             Ok(saved) => {
-                let tokens = saved.claude_auto_compact_window;
-                self.adopt_saved(|s| s.claude_auto_compact_window = tokens, cx);
-                let text = self.saved_compact();
+                self.adopt_saved(
+                    |s| {
+                        s.claude_auto_compact_window = saved.claude_auto_compact_window;
+                        s.instances.clone_from(&saved.instances);
+                    },
+                    cx,
+                );
+                let text = self.saved_compact(&scope);
                 self.instance.loaded.compact.clone_from(&text);
                 self.instance
                     .compact
@@ -1061,7 +1083,7 @@ impl SettingsView {
         setting_row(
             look,
             "Auto-compact after",
-            Some("Claude compacts a conversation as it nears this many tokens, from 100,000 to 1,000,000. Empty keeps its default.".into()),
+            Some("Claude compacts a conversation as it nears this many tokens, from 100,000 to 1,000,000. Empty keeps its default; on an account, empty follows your own sign-in.".into()),
             control,
         )
     }
@@ -1254,7 +1276,7 @@ mod tests {
                 this.instance.env = VarRows::new(&[plain("MINE")], false, window, cx);
                 this.instance
                     .override_args
-                    .update(cx, |s, cx| s.set_value("--mine", window, cx));
+                    .update(cx, |s, cx| s.set_value("--enable=mine", window, cx));
             });
         })
         .unwrap();
@@ -1283,7 +1305,7 @@ mod tests {
         assert_eq!(names(&saved.provider_env["codex"]), ["LATER", "MINE"]);
         let over = &saved.provider_overrides[0];
         assert_eq!(over.binary_path.as_deref(), Some("/opt/theirs"));
-        assert_eq!(over.extra_args, ["--mine"]);
+        assert_eq!(over.extra_args, ["--enable=mine"]);
     }
 
     #[gpui_kit::test]
@@ -1472,10 +1494,10 @@ mod tests {
                 })
                 .unwrap()
             };
-        typed("--one", Some("enter"), cx);
+        typed("--enable=one", Some("enter"), cx);
         cx.run_until_parked();
-        assert_eq!(saved_args(), Some(vec!["--one".to_owned()]));
-        assert_eq!(typed("--two", Some("escape"), cx), "--one");
+        assert_eq!(saved_args(), Some(vec!["--enable=one".to_owned()]));
+        assert_eq!(typed("--enable=two", Some("escape"), cx), "--enable=one");
         // Emptied is the default again.
         typed("", Some("enter"), cx);
         cx.run_until_parked();

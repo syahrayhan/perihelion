@@ -61,6 +61,10 @@ pub struct AgentRequest {
     /// asking agent named one.
     #[serde(default)]
     pub agent: Option<String>,
+    /// `agent` is one instance's id. Else it is a name the asking agent or the
+    /// user wrote, and a provider's bare name means its account in use.
+    #[serde(default)]
+    pub exact: bool,
     /// The chat whose agent asked; its mode limits what this turn may run in.
     #[serde(default)]
     pub caller: Option<ThreadId>,
@@ -95,6 +99,7 @@ pub(crate) struct RequestExtras {
     pub user: bool,
     pub wake: bool,
     pub fresh: bool,
+    pub exact: bool,
 }
 
 /// Where a chat stands for an agent that started or messaged it.
@@ -167,6 +172,7 @@ impl Engine {
                 .map(str::trim)
                 .filter(|agent| !agent.is_empty())
                 .map(str::to_owned),
+            exact: extras.exact,
             caller: caller.cloned(),
             model: extras.model,
             user: extras.user,

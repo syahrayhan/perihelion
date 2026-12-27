@@ -867,7 +867,10 @@ impl Engine {
             model_context_window: session.context_window,
             used_tokens: session.used_tokens,
             max_tokens: None,
-            auto_compact_threshold: self.auto_compact_threshold(&session.provider),
+            auto_compact_threshold: self.auto_compact_threshold(&perihelion_core::provider_scope(
+                &session.provider,
+                session.account_id.as_deref(),
+            )),
             native_context_estimate,
             user_text,
             attachment_allowance: attached,

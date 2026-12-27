@@ -855,6 +855,11 @@ impl SettingsView {
             async {}
         })
         .detach();
+        cx.subscribe(
+            &updates,
+            |this: &mut Self, _, _: &crate::updates::Installed, cx| this.welcome_recheck(cx),
+        )
+        .detach();
         cx.observe(&updates, |this: &mut Self, updates, cx| {
             this.releases = updates.read(cx).checks();
             cx.notify();
@@ -1003,16 +1008,21 @@ impl SettingsView {
         let agents = std::mem::replace(&mut self.agents, self.engine.agents());
         let accounts = std::mem::take(&mut self.accounts);
         self.writing.refresh_agents(&self.engine);
+        let mut unread = None;
         self.accounts = perihelion_engine::MULTI_ACCOUNT_PROVIDERS
             .iter()
             .map(|&id| {
                 let list = self.engine.provider_accounts(id).unwrap_or_else(|e| {
                     log::warn!("reading {id} accounts failed: {e}");
+                    unread = Some(format!("Couldn't read the accounts: {e}"));
                     Vec::new()
                 });
                 (id.to_owned(), list)
             })
             .collect();
+        if let Some(unread) = unread {
+            self.notice = Some(unread.into());
+        }
         self.keep_removed(agents, accounts);
         self.clis = CLI_TOOLS
             .iter()
