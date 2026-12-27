@@ -20,7 +20,9 @@ use wry::{WebViewBuilderExtDarwin as _, WebViewExtMacOS as _};
 
 use super::Picture;
 use super::agent_native::{self, PanelGuard};
-use perihelion_engine::{PageEvent, content_rules, page_event, public_proxy_port};
+use perihelion_engine::{
+    PAGE_SCHEME, PageEvent, PageFolder, content_rules, page_event, public_proxy_port,
+};
 
 /// What a visual's web view reports.
 #[derive(Debug)]
@@ -61,6 +63,63 @@ pub(crate) fn builder(messages: Sender<VisualMessage>) -> wry::WebViewBuilder<'s
         .with_on_web_content_process_terminate_handler(move || {
             let _ = crashed.try_send(VisualMessage::Crashed);
         })
+}
+
+/// Tells the app a web link the user clicked in an HTML file; it asks first.
+const LINKS: &str = r#"window.addEventListener("click", (event) => {
+  if (!event.isTrusted) return;
+  const link = event.composedPath().find((node) => node.matches?.("a[href]"));
+  if (!link) return;
+  let url;
+  try { url = new URL(link.getAttribute("href"), document.baseURI); } catch (_) { return; }
+  if (url.protocol !== "http:" && url.protocol !== "https:") return;
+  event.preventDefault();
+  window.ipc.postMessage(JSON.stringify({ kind: "link", url: url.href }));
+}, true);"#;
+
+/// [`builder`] for an HTML file: it loads and goes to what `folder` serves.
+pub(crate) fn file_builder(
+    messages: Sender<VisualMessage>,
+    folder: PageFolder,
+) -> wry::WebViewBuilder<'static> {
+    // One reader, so a page that asks for thousands of files starts no more.
+    let (asked, asks) = std::sync::mpsc::channel::<(String, wry::RequestAsyncResponder)>();
+    std::thread::spawn(move || {
+        for (path, answer) in asks {
+            answer.respond(file_response(&folder, &path));
+        }
+    });
+    builder(messages)
+        .with_initialization_script_for_main_only(LINKS, false)
+        .with_asynchronous_custom_protocol(PAGE_SCHEME.to_owned(), move |_, request, answer| {
+            let _ = asked.send((request.uri().path().to_owned(), answer));
+        })
+        .with_navigation_handler(|url| is_own_address(&url) || is_file_address(&url))
+}
+
+fn is_file_address(url: &str) -> bool {
+    url.strip_prefix(PAGE_SCHEME)
+        .is_some_and(|rest| rest.starts_with("://folder.page/"))
+}
+
+fn file_response(folder: &PageFolder, path: &str) -> wry::http::Response<Vec<u8>> {
+    let respond = wry::http::Response::builder()
+        .header("Cache-Control", "no-store")
+        .header("X-Content-Type-Options", "nosniff")
+        // The page has no origin, so its own fonts and modules need this.
+        .header("Access-Control-Allow-Origin", "*");
+    let response = match folder.file(path) {
+        Some(file) => {
+            let respond = respond.header("Content-Type", file.mime);
+            match file.policy {
+                Some(policy) => respond.header("Content-Security-Policy", policy),
+                None => respond,
+            }
+            .body(file.body)
+        }
+        None => respond.status(404).body(Vec::new()),
+    };
+    response.unwrap_or_default()
 }
 
 /// Only what the page itself holds: nothing else is ever loaded in it.
@@ -111,14 +170,14 @@ impl Drop for Hardened {
     }
 }
 
-/// Closes what the builder cannot: file panels, WebRTC and the network. Loads
-/// `document` into the web view `holder` keeps once the content rules are in
-/// place; `Err` means the page must not be loaded here at all.
+/// Closes what the builder cannot: file panels, WebRTC and the network. Has
+/// `load` fill the web view `holder` keeps once the content rules are in place;
+/// `Err` means the page must not be loaded here at all.
 pub(crate) fn harden<H: 'static>(
     holder: H,
     raw: fn(&H) -> &wry::WebView,
     dark: bool,
-    document: String,
+    load: impl FnOnce(&wry::WebView) -> wry::Result<()> + 'static,
 ) -> Result<Hardened, &'static str> {
     const UNSAFE: &str = "This macOS version can't show the visual safely.";
     let mtm = MainThreadMarker::new().ok_or(UNSAFE)?;
@@ -171,7 +230,7 @@ pub(crate) fn harden<H: 'static>(
         let page = raw(&holder);
         // SAFETY: on the main thread, as every content rule callback is.
         unsafe { page.manager().addContentRuleList(&list) };
-        if let Err(error) = page.load_html(&document) {
+        if let Err(error) = load(page) {
             log::warn!("loading a visual: {error}");
         }
     });
@@ -262,6 +321,29 @@ pub(crate) fn ping(page: &wry::WebView) -> Receiver<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_html_file_is_answered_with_its_policy_or_not_at_all() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.html"), "<p>x</p>").unwrap();
+        let folder = PageFolder::open(dir.path(), &dir.path().join("a.html")).unwrap();
+        let page = file_response(&folder, "/a.html");
+        assert_eq!(page.status(), 200);
+        assert_eq!(
+            page.headers()["Content-Security-Policy"],
+            "sandbox allow-scripts allow-forms"
+        );
+        assert_eq!(file_response(&folder, "/../secret.js").status(), 404);
+        assert!(is_file_address(&folder.url()));
+        for other in [
+            "perihelion-file://elsewhere/a.html",
+            "perihelion-file:///etc/hosts",
+            "file:///etc/hosts",
+            "https://folder.page/",
+        ] {
+            assert!(!is_file_address(other), "{other}");
+        }
+    }
 
     #[test]
     fn a_page_navigates_nowhere_but_within_itself() {

@@ -293,6 +293,22 @@ impl Workspace {
         self.panel != Panel::Chat || self.overlay_open()
     }
 
+    /// Hides the pages of shown HTML files that this frame does not paint or
+    /// that something has to show above. Once a frame, from `render`.
+    pub(super) fn sweep_html_pages(&self, cx: &mut Context<Self>) {
+        #[cfg(target_os = "macos")]
+        {
+            let covered = self.native_views_covered();
+            let over_dialog = self.panel == Panel::Settings
+                || self.palette.is_some()
+                || self.link_menu.is_some()
+                || self.recent.lists();
+            cx.defer(move |cx| crate::preview_view::html_page::sweep(covered, over_dialog, cx));
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = cx;
+    }
+
     /// The native page draws above everything in its bounds, so it is hidden
     /// while the pane is closed or [`Self::native_views_covered`].
     pub(super) fn sync_browser_visibility(&mut self, cx: &mut Context<Self>) {
