@@ -2255,6 +2255,9 @@ impl Workspace {
         self.interaction_mode = mode;
         // The reply in progress moves with the switch, see `push_mode_to_live`.
         let holding = self.holding_send();
+        if let Some(open) = self.open.as_ref().filter(|_| !holding) {
+            self.window_modes.remove(&open.thread.id);
+        }
         if let Some(open) = self
             .open
             .as_ref()

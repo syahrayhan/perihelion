@@ -828,6 +828,8 @@ pub struct Workspace {
     /// A second chat shown beside the open one.
     split: Option<split::SplitPane>,
     popouts: HashMap<ThreadId, popout::Popout>,
+    /// The plan mode a chat brought back from its window, until it is set here.
+    window_modes: HashMap<ThreadId, InteractionMode>,
     _subscriptions: Vec<Subscription>,
     /// The call a dialog asks the user about, for an outside MCP client. It goes with the dialog.
     asking_for_client: std::rc::Weak<std::cell::RefCell<Option<perihelion_engine::AppCall>>>,
@@ -1592,6 +1594,7 @@ impl Workspace {
             side_chat_input,
             split: None,
             popouts: HashMap::new(),
+            window_modes: HashMap::new(),
             settings,
             asking_for_client: Default::default(),
             asking_to_add: Default::default(),

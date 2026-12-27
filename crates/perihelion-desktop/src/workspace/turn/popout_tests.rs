@@ -545,3 +545,60 @@ fn a_window_that_goes_while_shown_keeps_both_boxes(cx: &mut TestAppContext) {
     });
     has_all_that_was_added(&saved(&fake, cx));
 }
+
+/// Plan mode set in the window, then the chat brought back with `back`.
+fn brought_back_in_plan_mode(
+    cx: &mut TestAppContext,
+    back: impl FnOnce(&Fake, AnyWindowHandle, &ThreadId, &mut TestAppContext),
+) {
+    let (fake, window, other) = popped(cx, AGENT);
+    fake.act(cx, |ws, _, cx| {
+        ws.popped_plan_mode(&fake.thread, InteractionMode::Plan, cx)
+    });
+    back(&fake, window, &other, cx);
+    let mode = |thread: &ThreadId, cx: &mut TestAppContext| {
+        fake.act(cx, |ws, w, cx| ws.open_thread(thread, w, cx));
+        fake.workspace.read_with(cx, |ws, _| {
+            (ws.interaction_mode, ws.interaction_for(thread))
+        })
+    };
+    let plan = (InteractionMode::Plan, InteractionMode::Plan);
+    let not = (InteractionMode::Default, InteractionMode::Default);
+    assert_eq!(mode(&fake.thread, cx), plan);
+    assert_eq!(mode(&other, cx), not, "the other chat is left alone");
+    assert_eq!(mode(&fake.thread, cx), plan, "it stays with its chat");
+    fake.act(cx, |ws, _, cx| {
+        ws.set_interaction_mode(InteractionMode::Default, cx)
+    });
+    assert_eq!(mode(&other, cx), not);
+    assert_eq!(mode(&fake.thread, cx), not, "until it is set here");
+}
+
+#[gpui_kit::test]
+fn plan_mode_comes_back_with_a_chat_that_is_not_shown(cx: &mut TestAppContext) {
+    brought_back_in_plan_mode(cx, |fake, _, _, cx| {
+        fake.act(cx, |ws, _, cx| ws.return_popout(&fake.thread, cx));
+    });
+}
+
+#[gpui_kit::test]
+fn plan_mode_comes_back_with_the_chat_the_main_window_shows(cx: &mut TestAppContext) {
+    brought_back_in_plan_mode(cx, |fake, window, _, cx| {
+        fake.act(cx, |ws, w, cx| ws.open_thread(&fake.thread, w, cx));
+        fake.workspace.read_with(cx, |ws, _| {
+            assert_eq!(ws.interaction_mode, InteractionMode::Plan);
+        });
+        cx.update_window(window, |_, window, _| window.remove_window())
+            .unwrap();
+        cx.run_until_parked();
+    });
+}
+
+#[gpui_kit::test]
+fn plan_mode_stays_with_a_chat_whose_window_went_with_it(cx: &mut TestAppContext) {
+    brought_back_in_plan_mode(cx, |fake, _, _, cx| {
+        fake.act(cx, |ws, w, cx| {
+            ws.drop_popouts(|gone| *gone == fake.thread, w, cx)
+        });
+    });
+}

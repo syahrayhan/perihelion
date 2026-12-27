@@ -70,7 +70,10 @@ impl Workspace {
             .collect();
         for id in ids {
             let draft = self.popped_draft(&id, cx);
-            self.popouts.remove(&id);
+            if let Some(popout) = self.popouts.remove(&id) {
+                // An archive can be undone.
+                self.window_modes.insert(id.clone(), popout.interaction);
+            }
             if self.open.as_ref().is_some_and(|open| open.thread.id == id) {
                 // The composer has it all again, to be left like any chat's.
                 self.drafts.remove(&id);
@@ -184,6 +187,8 @@ impl Workspace {
             return;
         };
         cx.notify();
+        self.window_modes
+            .insert(thread_id.clone(), popout.interaction);
         let shown = self
             .open
             .as_ref()
