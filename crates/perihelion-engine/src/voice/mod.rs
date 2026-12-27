@@ -4,6 +4,7 @@
 
 mod audio;
 mod cloud;
+mod openrouter;
 mod read;
 mod speakable;
 mod text;
@@ -19,6 +20,7 @@ use serde::{Deserialize, Serialize};
 pub use audio::{MAX_RECORDING_SAMPLES, SAMPLE_RATE, speech_only, wav};
 pub(crate) use cloud::base64_decode;
 pub use cloud::base64_encode;
+pub use openrouter::{OpenRouterSignIn, openrouter_sign_in};
 pub use read::{
     READ_CLOUDS, Sender as SpeechSender, Speech, SpeechCatalog, SpeechModel, SpeechReply,
     SpeechRequest, SpokenWord, Voice as SpeechVoice, estimated_words, read_company, read_label,

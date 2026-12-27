@@ -289,11 +289,12 @@ pub use trackers::{
 };
 pub use voice::{
     Access, Capture, CloudKind, CustomWord, Destination, DraftAround, MAX_RECORDING_SAMPLES,
-    MAX_WORDS, Microphone, READ_CLOUDS, SAMPLE_RATE, ShortcutMode, Speech, SpeechCatalog,
-    SpeechModel, SpeechReply, SpeechRequest, SpeechSender, SpeechService, SpeechVoice, SpokenWord,
-    VoiceHost, VoiceSettings, apply_words, base64_encode, estimated_words, merge_words,
-    pick_microphone, read_company, read_label, remove_fillers, sentence_start, spaced, speakable,
-    speech_only, speech_pieces, spoken_offset, spoken_word_start, wav, word_at,
+    MAX_WORDS, Microphone, OpenRouterSignIn, READ_CLOUDS, SAMPLE_RATE, ShortcutMode, Speech,
+    SpeechCatalog, SpeechModel, SpeechReply, SpeechRequest, SpeechSender, SpeechService,
+    SpeechVoice, SpokenWord, VoiceHost, VoiceSettings, apply_words, base64_encode, estimated_words,
+    merge_words, openrouter_sign_in, pick_microphone, read_company, read_label, remove_fillers,
+    sentence_start, spaced, speakable, speech_only, speech_pieces, spoken_offset,
+    spoken_word_start, wav, word_at,
 };
 
 pub use account_folders::AccountFolders;
