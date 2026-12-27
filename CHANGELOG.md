@@ -508,6 +508,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - CI runs `cargo clippy` and `cargo test` with `--locked`.
 
 ### Fixed
+- Restoring a checkpoint no longer changes files outside a project folder that its repository does not track.
 - A project folder inside a repository that does not track it is refused a worktree, with that repository named, instead of getting a copy of all of it.
 - The first browser tab follows the app's new address again after it was closed and reopened, and a page you opened stays when the chat gets a worktree.
 - Switching agents keeps review comments when captured diffs or terminal output are too long.
