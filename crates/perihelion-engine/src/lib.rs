@@ -171,6 +171,7 @@ mod sha256;
 mod ship;
 mod side_chat;
 mod sidebar;
+mod skill_folders;
 mod skills;
 pub mod snapshots;
 mod snooze;
