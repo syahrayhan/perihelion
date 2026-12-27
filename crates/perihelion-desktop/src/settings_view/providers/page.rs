@@ -1115,7 +1115,12 @@ impl SettingsView {
             }
         }
         let locked = self.locked_by(&["provider_overrides"]);
-        let field = |input, label: &'static str| {
+        let (path_pinned, args_pinned) = self.settings.pinned_launch(&agent.id);
+        let organization = (self.engine.managed_policy()).map(|p| p.organization().to_owned());
+        let field = |input, label: &'static str, pinned: bool| {
+            let locked = locked
+                .clone()
+                .or_else(|| organization.clone().filter(|_| pinned));
             let field = div().id(label).test_support().w(px(240.)).child(
                 Input::new(input)
                     .aria_label(label)
@@ -1123,7 +1128,7 @@ impl SettingsView {
                     .h(theme::layout::input_h())
                     .disabled(locked.is_some()),
             );
-            managed_note(locked.clone(), field)
+            managed_note(locked, field)
         };
         if self.is_builtin(agent) {
             rows.push(setting_row(
@@ -1137,7 +1142,7 @@ impl SettingsView {
                     }
                     _ => "Path to the agent's program. Leave empty to use the one on PATH.".into(),
                 }),
-                field(&self.instance.override_path, "Binary path"),
+                field(&self.instance.override_path, "Binary path", path_pinned),
             ));
             rows.push(setting_row(
                 look,
@@ -1151,7 +1156,11 @@ impl SettingsView {
                     }
                     _ => "Extra arguments the agent starts with.".into(),
                 }),
-                field(&self.instance.override_args, "Launch arguments"),
+                field(
+                    &self.instance.override_args,
+                    "Launch arguments",
+                    args_pinned,
+                ),
             ));
         } else if let Some(provider) = self.custom_providers.iter().find(|c| c.id == agent.id) {
             let id = provider.id.clone();

@@ -29,6 +29,7 @@
 //! ```
 
 mod native;
+pub(crate) mod providers;
 mod remote;
 mod tool;
 
@@ -159,12 +160,16 @@ struct Limits {
     _preview_tunnel: Option<bool>,
     #[serde(rename = "linkedEnvironments")]
     _linked_environments: Option<bool>,
+    // T3 Code's example has these two. Perihelion has nothing they could say
+    // anything to, so they are read, named in the log and left alone.
+    clients: Option<Value>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 struct Providers {
     allowed_drivers: Option<Vec<String>>,
+    instances: providers::Pins,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -172,6 +177,7 @@ struct Providers {
 struct Updates {
     mode: Option<UpdateMode>,
     allow_nightly: Option<bool>,
+    feed_url: Option<Value>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
@@ -230,6 +236,7 @@ fn driver_name(driver: &str) -> &str {
         "codex" => "Codex",
         "antigravity" => "Antigravity",
         "cursor" => "Cursor",
+        "githubCopilot" => "GitHub Copilot",
         "fx" => "FX",
         "gemini" => "Gemini",
         "kiro" => "Kiro",
@@ -389,6 +396,27 @@ impl ManagedPolicy {
             }
             remote.check()?;
         }
+        providers::check(&policy.pins())?;
+        let ignored: Vec<&str> = [
+            ("limits.clients", policy.limits.clients.is_some()),
+            (
+                "limits.updates.feedUrl",
+                policy
+                    .limits
+                    .updates
+                    .as_ref()
+                    .is_some_and(|u| u.feed_url.is_some()),
+            ),
+        ]
+        .into_iter()
+        .filter_map(|(key, set)| set.then_some(key))
+        .collect();
+        if !ignored.is_empty() {
+            log::warn!(
+                "the managed policy's {} have no meaning in Perihelion and are ignored",
+                ignored.join(" and ")
+            );
+        }
         let defaults = serde_json::to_value(AppSettings::default()).map_err(|e| e.to_string())?;
         for (setting, managed) in &policy.settings {
             let first = setting.split('.').next().unwrap_or_default();
@@ -432,6 +460,11 @@ impl ManagedPolicy {
         self.support_url.as_deref()
     }
 
+    fn pins(&self) -> providers::Pins {
+        let providers = self.limits.providers.as_ref();
+        providers.map_or_else(Default::default, |p| p.instances.clone())
+    }
+
     /// What the policy limits and fixes, for Settings.
     pub fn in_words(&self) -> Vec<String> {
         let mut lines = Vec::new();
@@ -451,6 +484,14 @@ impl ManagedPolicy {
         {
             let names: Vec<&str> = allowed.iter().map(|driver| driver_name(driver)).collect();
             lines.push(format!("Agents allowed: {}.", names.join(", ")));
+        }
+        let pins = self.pins();
+        if !pins.is_empty() {
+            let names: Vec<&str> = pins.keys().map(|driver| driver_name(driver)).collect();
+            lines.push(format!(
+                "Your organization sets how these agents start: {}.",
+                names.join(", ")
+            ));
         }
         for (off, what) in [
             (!self.allows_cookie_import(), "Importing browser cookies"),
@@ -597,6 +638,7 @@ impl ManagedPolicy {
             out.update_track = Some(UpdateTrack::Stable);
         }
         out.managed_launch = self.max_runtime_mode() < RuntimeMode::FullAccess;
+        out.pins = self.pins();
         out
     }
 
@@ -904,7 +946,10 @@ mod tests {
             r#"{"schemaVersion":1,"organization":""}"#,
             r#"{"schemaVersion":1,"organization":"x","limit":{}}"#,
             r#"{"schemaVersion":1,"organization":"x","limits":{"maxMode":"auto"}}"#,
-            r#"{"schemaVersion":1,"organization":"x","limits":{"providers":{"instances":{}}}}"#,
+            r#"{"schemaVersion":1,"organization":"x","limits":{"providers":{"instance":{}}}}"#,
+            r#"{"schemaVersion":1,"organization":"x","limits":{"providers":{"instances":{"claude":{"locked":true}}}}}"#,
+            r#"{"schemaVersion":1,"organization":"x","limits":{"providers":{"instances":{"codex":{"locked":true,"home":"/x"}}}}}"#,
+            r#"{"schemaVersion":1,"organization":"x","limits":{"updates":{"feed":"x"}}}"#,
             r#"{"schemaVersion":1,"organization":"x","settings":{"nope":{"value":1,"locked":true}}}"#,
             r#"{"schemaVersion":1,"organization":"x","settings":{"provider_env":{"value":{},"locked":true}}}"#,
             r#"{"schemaVersion":1,"organization":"x","settings":{"runtime_mode":{"value":"all","locked":true}}}"#,
@@ -1156,5 +1201,70 @@ mod tests {
         let stored: ProjectDefaults = serde_json::from_str(&raw).unwrap();
         assert_eq!(stored.agent_browser_access, Some(true));
         assert_eq!(stored.merge_method.as_deref(), Some("rebase"));
+    }
+
+    #[test]
+    fn t3_codes_limits_example_loads_and_its_pins_reach_the_agent() {
+        // The example of T3 Code's managed-policy.md, with a program added.
+        let text = r#"{
+          "schemaVersion": 1,
+          "organization": "Example Corp",
+          "limits": {
+            "maxRuntimeMode": "auto-accept-edits",
+            "clients": ["desktop"],
+            "connect": false,
+            "webhookTasks": false,
+            "browserCookieImport": false,
+            "previewTunnel": false,
+            "worktreeLayoutCommands": false,
+            "telemetry": false,
+            "providers": {
+              "allowedDrivers": ["claudeAgent", "codex"],
+              "instances": {
+                "claudeAgent": {
+                  "locked": true,
+                  "binaryPath": "/opt/claude/bin/claude",
+                  "environment": [{ "name": "CLAUDE_CODE_USE_BEDROCK", "value": "1" }]
+                }
+              }
+            },
+            "updates": { "mode": "auto", "feedUrl": "https://updates.example.com/t3code/" }
+          }
+        }"#;
+        let data = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(data.path()).unwrap();
+        let (_dir, path, owner) = file(text, 0o644);
+        engine.load_managed_policy(&path, owner).unwrap();
+
+        let bedrock = ("CLAUDE_CODE_USE_BEDROCK".to_owned(), "1".to_owned());
+        assert!(
+            engine
+                .instance_env("claude-code")
+                .unwrap()
+                .contains(&bedrock)
+        );
+        assert!(engine.instance_env("codex").unwrap().is_empty());
+        let claude = engine
+            .agents()
+            .into_iter()
+            .find(|a| a.id == "claude-code")
+            .unwrap();
+        let runs = |launch: &perihelion_acp::AgentLaunch| {
+            launch.env.contains(&(
+                "CLAUDE_CODE_EXECUTABLE".to_owned(),
+                "/opt/claude/bin/claude".to_owned(),
+            ))
+        };
+        assert!(runs(&claude.launch), "{:?}", claude.launch.env);
+        let words = engine.managed_policy().unwrap().in_words().join(" ");
+        assert!(words.contains("how these agents start: Claude."), "{words}");
+
+        // Saving settings keeps nothing of the pins.
+        engine.update_settings(|s| s.auto_pull = true).unwrap();
+        let raw = engine.store().get_setting("app_settings").unwrap().unwrap();
+        assert!(
+            !raw.contains("BEDROCK") && !raw.contains("/opt/claude"),
+            "{raw}"
+        );
     }
 }

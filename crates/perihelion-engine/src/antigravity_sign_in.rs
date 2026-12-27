@@ -231,7 +231,8 @@ impl Engine {
             return Ok(Vec::new());
         };
         let settings = self.settings()?;
-        crate::engine::apply_override(&mut preset, settings.override_of(&scope_of(account)));
+        let over = settings.launch_of(&scope_of(account));
+        crate::engine::apply_override(&mut preset, over.as_deref());
         let dir = self.provider_account_dir(account)?;
         let profile = perihelion_acp::Profile {
             dir: Some(&dir),

@@ -1057,6 +1057,10 @@ pub struct AppSettings {
     /// The managed policy keeps provider launch settings out; never saved.
     #[serde(skip)]
     pub managed_launch: bool,
+    /// What the managed policy sets on each agent's instances; never saved.
+    #[serde(skip)]
+    #[doc(hidden)]
+    pub pins: crate::managed_policy::providers::Pins,
     /// Where the local diagnostics are also sent; see [`Engine::set_otlp_export`].
     pub otlp: crate::diagnostics::OtlpExport,
     /// The `gh` logins chosen per host; see [`Engine::set_github_login`].
@@ -1268,6 +1272,7 @@ impl Default for AppSettings {
             github_tokens: Vec::new(),
             secret_provider: None,
             managed_launch: false,
+            pins: Default::default(),
             otlp: Default::default(),
             github_logins: BTreeMap::new(),
             bitbucket: Vec::new(),

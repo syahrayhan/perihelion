@@ -484,7 +484,7 @@ impl Engine {
             .into_iter()
             .find(|p| p.id == provider);
         Ok(preset.map(|mut preset| {
-            crate::engine::apply_override(&mut preset, settings.override_of(scope));
+            crate::engine::apply_override(&mut preset, settings.launch_of(scope).as_deref());
             preset
         }))
     }

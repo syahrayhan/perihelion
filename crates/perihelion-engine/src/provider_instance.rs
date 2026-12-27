@@ -281,6 +281,8 @@ impl Engine {
                 .collect();
             vars.retain(|(name, _)| !denied.contains(name) && !HOME_VARS.contains(&name.as_str()));
         }
+        // After the account's own limits: the policy's hold on every instance.
+        self.settings()?.pin_env(instance, &mut vars);
         Ok(vars)
     }
 
@@ -327,6 +329,7 @@ impl Engine {
             launch.env.retain(|(key, _)| *key != name);
             launch.env.push((name, value));
         }
+        settings.pin_env(&instance, &mut launch.env);
         Ok(())
     }
 

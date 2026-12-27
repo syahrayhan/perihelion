@@ -669,7 +669,7 @@ impl Engine {
                 &preset.id,
                 account.as_ref().map(|a| a.id.as_str()),
             );
-            apply_override(&mut preset, settings.override_of(&instance));
+            apply_override(&mut preset, settings.launch_of(&instance).as_deref());
             let account_dir = account
                 .as_ref()
                 .and_then(|a| crate::accounts::account_dir_in(&self.inner.data_dir, a));
@@ -949,7 +949,7 @@ impl Engine {
             let off = self.disabled_skills(project);
             crate::skills::switch_off(&choice.provider, &off, &mut launch, &mut options);
             // After the skills, which start the session's settings anew.
-            if let Some(over) = self.settings()?.override_of(&choice.provider_scope()) {
+            if let Some(over) = self.settings()?.launch_of(&choice.provider_scope()) {
                 let args = &over.extra_args;
                 crate::agent_args::apply(&choice.provider, args, &mut launch, &mut options);
             }

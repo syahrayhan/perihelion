@@ -129,6 +129,10 @@ impl Engine {
             .and_then(|launch| launch.env.into_iter().find(|(key, _)| key == home_var))
             .map(|(_, value)| PathBuf::from(value))
             .or_else(|| {
+                let pinned = settings.pinned_var(&choice.provider_scope(), home_var);
+                pinned.map(PathBuf::from)
+            })
+            .or_else(|| {
                 settings
                     .env_of(&choice.provider_scope())
                     .1

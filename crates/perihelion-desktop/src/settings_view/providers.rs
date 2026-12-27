@@ -569,11 +569,10 @@ impl SettingsView {
     /// The saved binary override of an instance, if any.
     pub(super) fn binary_override(&self, scope: &str) -> Option<String> {
         self.settings
-            .override_of(scope)
-            .and_then(|o| o.binary_path.as_deref())
-            .map(str::trim)
+            .launch_of(scope)
+            .and_then(|o| o.binary_path.clone())
+            .map(|path| path.trim().to_owned())
             .filter(|path| !path.is_empty())
-            .map(str::to_owned)
     }
 
     /// Re-reads every built-in provider's account status off the UI thread:

@@ -210,12 +210,13 @@ fn merged(old: Option<&ReleaseCheck>, mut new: ReleaseCheck) -> ReleaseCheck {
 
 /// A program the user chose is never checked or updated.
 pub(crate) fn overridden(settings: &AppSettings, vendor: Vendor) -> bool {
-    settings.provider_overrides.iter().any(|o| {
-        o.provider_id == provider_id(vendor)
-            && o.binary_path
-                .as_deref()
-                .is_some_and(|p| !p.trim().is_empty())
-    })
+    settings.pinned_launch(provider_id(vendor)).0
+        || settings.provider_overrides.iter().any(|o| {
+            o.provider_id == provider_id(vendor)
+                && o.binary_path
+                    .as_deref()
+                    .is_some_and(|p| !p.trim().is_empty())
+        })
 }
 
 /// Whether nothing uses this CLI: every instance its provider has is off.
