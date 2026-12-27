@@ -66,6 +66,9 @@ pub struct SavedQueued {
     /// The app or an agent wrote it, not the user.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub by_app: bool,
+    /// The agent may already have it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub maybe_sent: bool,
 }
 
 impl Store {

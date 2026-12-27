@@ -1778,6 +1778,7 @@ impl Workspace {
             if self.queue.has(&thread_id) {
                 self.dispatch_queued_soon(&thread_id, cx);
             }
+            self.expire_steers(&thread_id, cx);
             let limited =
                 !compacted && self.handle_usage_limit(&thread_id, scheduled.is_some(), cx);
             if !compacted

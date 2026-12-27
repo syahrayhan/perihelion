@@ -19,6 +19,7 @@ impl Workspace {
                     agent: item.agent.clone(),
                     steer: item.steer.and_then(|how| serde_json::to_value(how).ok()),
                     by_app: item.by_app,
+                    maybe_sent: item.maybe_sent,
                 })
                 .collect();
             if self.engine.save_queued_messages(&id, &queued).is_err() {
@@ -51,7 +52,7 @@ impl Workspace {
                     let steer = queued
                         .steer
                         .and_then(|how| serde_json::from_value(how).ok());
-                    self.queue.restore(
+                    let item = self.queue.restore(
                         id.clone(),
                         draft,
                         queued.fresh,
@@ -59,6 +60,7 @@ impl Workspace {
                         steer,
                         queued.by_app,
                     );
+                    self.queue.set_maybe_sent(item, queued.maybe_sent);
                 }
             }
             self.queue.pause(id);

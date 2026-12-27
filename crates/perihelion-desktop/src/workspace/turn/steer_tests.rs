@@ -259,3 +259,39 @@ fn a_steer_does_not_cancel_an_open_request(cx: &mut TestAppContext) {
     std::thread::sleep(std::time::Duration::from_millis(200));
     assert!(fake.requests("session/cancel").is_empty());
 }
+
+#[gpui_kit::test]
+fn a_steer_without_an_answer_gives_the_message_back_paused(cx: &mut TestAppContext) {
+    let fake = steerable(cx);
+    working(&fake, cx);
+    let mut token = 0;
+    fake.act(cx, |ws, w, cx| {
+        ws.queue.push(fake.thread.clone(), "third".into());
+        ws.queue.push(fake.thread.clone(), "second".into());
+        token = id_of(ws, &fake, "second");
+        ws.steer_queued(token, w, cx);
+        end_turn(ws, &fake.key, cx);
+    });
+    fake.how("confirm");
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(6));
+    cx.run_until_parked();
+    fake.act(cx, |ws, w, cx| {
+        assert_eq!(queued(ws, &fake), ["second", "third"]);
+        assert!(ws.queue.is_paused(&fake.thread));
+        assert!(ws.notice.as_deref().unwrap().contains("may already have"));
+        // Too late to count.
+        answered(ws, &fake, token, SteerOutcome::Injected, cx);
+        assert_eq!(said(ws, &fake).len(), 1);
+        // Nothing that resumes the queue sends it by itself.
+        ws.queue.resume(&fake.thread);
+        ws.dispatch_queued(w, cx);
+        assert_eq!(queued(ws, &fake), ["second", "third"]);
+        assert!(ws.queue.is_paused(&fake.thread));
+    });
+    assert_eq!(fake.prompts().len(), 1);
+    // The user's word does.
+    fake.act(cx, |ws, w, cx| ws.resume_queue(w, cx));
+    fake.wait(cx, |_| fake.prompts().len() >= 2);
+    assert!(fake.prompts()[1].contains("second"));
+}

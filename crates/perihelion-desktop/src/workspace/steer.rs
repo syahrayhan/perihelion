@@ -11,6 +11,10 @@ use super::queue::QueuedPrompt;
 use super::turn::live_key;
 use super::*;
 
+/// How long after its turn ended a steer may still be answered.
+const ANSWER_WAIT: Duration = Duration::from_secs(5);
+const UNANSWERED: &str = "The agent didn't answer the steer. It may already have the message, \
+    which waits in the queue, paused.";
 const REFUSED: &str = "Couldn't steer the running turn. The message waits in the queue.";
 
 /// A follow-up on its way into a running turn. Its id is the request's token.
@@ -112,6 +116,7 @@ impl Workspace {
         let way = running.as_ref().map(|key| self.steer_way(key, item));
         self.queue.move_to_front(id);
         self.queue.resume(&thread_id);
+        self.queue.set_maybe_sent(id, false);
         match (running, way) {
             (Some(key), Some(Way::Join)) => self.join_turn(&key, id, how, cx),
             (Some(key), Some(Way::Interrupt)) => {
@@ -266,6 +271,41 @@ impl Workspace {
             }
         }
         cx.notify();
+    }
+
+    /// The turn of `thread_id` ended with a steer still open: an agent that
+    /// never answers must not hold the queue for ever.
+    pub(super) fn expire_steers(&mut self, thread_id: &ThreadId, cx: &mut Context<Self>) {
+        let open = self.queue.steering_of(thread_id);
+        if open.is_empty() {
+            return;
+        }
+        let thread_id = thread_id.clone();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(ANSWER_WAIT).await;
+            let _ = this.update(cx, |this, cx| {
+                // An answer that comes after this finds nothing and is ignored.
+                let mut unanswered = false;
+                for token in open {
+                    if let Some(steering) = this.queue.end_steering(token) {
+                        unanswered = true;
+                        this.queue.put_returned(steering.item);
+                        this.queue.set_maybe_sent(token, true);
+                    }
+                }
+                if !unanswered {
+                    return;
+                }
+                this.queue.pause(thread_id.clone());
+                this.notice_about(&thread_id, UNANSWERED);
+                // What the end of the turn left to the answer.
+                if !this.thread_busy(&thread_id) && !this.queue.is_steering(&thread_id) {
+                    this.after_turn(&thread_id, cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// Puts an injected message in its turn's transcript.
