@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- A project can override branch naming, title instructions, the models that write text, commit style, review guide instructions, settling, device access, continuing after an update and reply streaming.
+- Worktree cleanup can keep only worktrees with edited tracked files, also covers folders of chats without a project, and lists folders nothing knows.
+- Settings → Projects pins, unpins, archives and unarchives projects.
+- Saved MCP servers can be edited, and a project's own servers can start with every session.
+- Password-protected ZIP, Office and OpenDocument files open after a password, and a ZIP's text and images can be viewed.
+- `Ctrl+V` pastes in the terminal on Windows.
 - GitHub works without the `gh` program, with a saved token or one from the environment.
 - Agents can read the logs of failed Bitbucket pipeline steps and GitLab jobs.
 - Auto-merge can be turned on and off on Bitbucket Data Center.
@@ -427,6 +433,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `/side`, "Ask in side chat" for text selected in a reply, "Add to chat" on a side chat answer, and "Fork from this response".
 
 ### Changed
+- Deleting a chat deletes the scheduled tasks bound to it, and the question before says how many.
 - Clicking a visual on macOS runs it in place. Full screen stays on its button, and the buttons sit beside the visual.
 - Markdown markers and link addresses in the message box are dimmed while the cursor is elsewhere.
 - Long messages keep their styling up to 120,000 bytes.

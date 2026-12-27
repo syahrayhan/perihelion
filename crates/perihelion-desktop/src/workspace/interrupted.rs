@@ -27,7 +27,7 @@ impl Workspace {
             }
             Err(error) => log::warn!("couldn't read the interrupted turns: {error}"),
         }
-        if self.interrupted.is_empty() || !self.settings.continue_interrupted_turns {
+        if !(self.interrupted.keys()).any(|chat| self.continues_after_restart(chat)) {
             return;
         }
         for turn in self.continued_by_itself() {
@@ -47,9 +47,17 @@ impl Workspace {
         let mut turns: Vec<InterruptedTurn> = self.interrupted.values().cloned().collect();
         // The most recent first.
         turns.sort_by_key(|turn| std::cmp::Reverse(turn.interrupted_at));
-        turns.retain(|turn| self.engine.resumes_by_itself(turn));
+        turns.retain(|turn| {
+            self.continues_after_restart(&turn.thread_id) && self.engine.resumes_by_itself(turn)
+        });
         turns.truncate(AUTO_CONTINUE_MAX);
         turns
+    }
+
+    /// "Continue threads after restarts" as the chat's project has it.
+    fn continues_after_restart(&self, chat: &ThreadId) -> bool {
+        (self.engine.chat_settings(Some(chat)))
+            .is_ok_and(|settings| settings.continue_interrupted_turns)
     }
 
     fn continue_all_interrupted(&mut self, window: &mut Window, cx: &mut Context<Self>) {

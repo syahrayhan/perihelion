@@ -1113,7 +1113,7 @@ impl Render for TaskEditor {
                     div()
                         .text_xs()
                         .text_color(cx.theme().muted_foreground)
-                        .child("Deleting the thread pauses the task."),
+                        .child("Deleting the thread also deletes this task."),
                 )
             })
             .when(self.draft.destination == TaskDestination::Continue, |form| {

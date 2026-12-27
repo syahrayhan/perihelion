@@ -339,12 +339,20 @@ impl Engine {
             return Err("Stop the agents before removing this project.".into());
         }
         let reply = json!({"projectId": project.id.to_string(), "deleted": true});
+        let tasks = self
+            .scheduled_tasks_of_project(&project.id)
+            .map_err(failed)?;
         let said = format!(
-            "An agent removed the project {} with {} from Perihelion. Its folder is still there.",
+            "An agent removed the project {} with {}{} from Perihelion. Its folder is still there.",
             crate::untrusted::label(&project.name, 80),
             match chats.len() {
                 1 => "1 chat".to_owned(),
                 count => format!("{count} chats"),
+            },
+            match tasks.len() {
+                0 => String::new(),
+                1 => " and 1 scheduled task".to_owned(),
+                count => format!(" and {count} scheduled tasks"),
             }
         );
         // Said only once it is gone.

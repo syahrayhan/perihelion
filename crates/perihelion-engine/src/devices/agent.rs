@@ -902,10 +902,10 @@ impl Engine {
         std::thread::spawn(move || devices.release_agent_chats(|chat| gone.contains(chat)));
     }
 
-    /// Whether agents may use devices now: devices are on and set up, and the
-    /// switch for agents is on.
-    pub fn agent_device_access(&self) -> bool {
-        self.settings()
+    /// Whether the agent of `chat` may use devices now: devices are on and set
+    /// up, and the switch for agents is on for the chat's project.
+    pub fn agent_device_access(&self, chat: &ThreadId) -> bool {
+        self.chat_settings(Some(chat))
             .is_ok_and(|s| s.use_devices && s.devices_set_up && s.agent_device_access)
     }
 
@@ -919,7 +919,7 @@ impl Engine {
         context: &DeviceContext,
     ) -> Result<DeviceOutcome, String> {
         let request = Request::parse(tool, args)?;
-        let settings = self.settings().map_err(|e| e.to_string())?;
+        let settings = self.chat_settings(Some(chat)).map_err(|e| e.to_string())?;
         if !settings.use_devices || !settings.devices_set_up {
             return Err(OFF.into());
         }

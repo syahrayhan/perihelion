@@ -1272,7 +1272,7 @@ impl ListPage {
                         Quick::Close => PrAction::Close,
                     };
                     let remove_credits = engine
-                        .settings()
+                        .folder_settings(&folder)
                         .is_ok_and(|settings| settings.remove_agent_credits_on_merge);
                     perihelion_git::run_pr_change_with(
                         &folder,

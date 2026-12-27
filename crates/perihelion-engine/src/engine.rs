@@ -601,7 +601,12 @@ impl Engine {
             self.forget_workspace_choice(&thread)?;
             chats.push(thread.id);
         }
+        // Found while the chats are there; they go with them.
+        let tasks = self.scheduled_tasks_bound_to(&chats)?;
         if self.inner.store.delete_project(project_id)? {
+            for task in &tasks {
+                self.delete_scheduled_task(&task.id)?;
+            }
             for chat in &chats {
                 self.forget_answer_files(chat);
             }

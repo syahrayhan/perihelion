@@ -76,14 +76,20 @@ fn read_pull(dir: &Path, item: &ItemRef) -> Result<PullRead> {
 
 impl Engine {
     /// Quiet days after which `thread_id` settles by itself; 0 never.
-    pub fn quiet_days(&self, settings: &AppSettings, thread_id: &ThreadId) -> u32 {
+    pub fn quiet_days(&self, settings: &AppSettings, thread: &Thread) -> u32 {
+        let (thread_id, own) = (&thread.id, self.project_overrides(&thread.project_id));
         let held = settings
             .keep_active
             .iter()
             .any(|id| id == thread_id.as_str())
             || self.watches_any(thread_id)
-            || (settings.settle_keep_pr && self.has_pull_request(thread_id));
-        if held { 0 } else { settings.auto_settle_days }
+            || (own.settle_keep_pr.unwrap_or(settings.settle_keep_pr)
+                && self.has_pull_request(thread_id));
+        if held {
+            0
+        } else {
+            own.auto_settle_days.unwrap_or(settings.auto_settle_days)
+        }
     }
 
     /// When the user last asked something of `thread`, or made it.
@@ -203,15 +209,15 @@ mod tests {
         let id = &thread.id;
         let mut settings = engine.settings().unwrap();
         assert!(settings.auto_settle_merged && !settings.settle_keep_pr);
-        assert_eq!(engine.quiet_days(&settings, id), 7);
+        assert_eq!(engine.quiet_days(&settings, &thread), 7);
         settings.settle_keep_pr = true;
-        assert_eq!(engine.quiet_days(&settings, id), 7);
+        assert_eq!(engine.quiet_days(&settings, &thread), 7);
         let (one, two) = (
             "https://github.com/o/r/pull/1",
             "https://github.com/o/r/pull/2",
         );
         engine.auto_link(id, one, "One");
-        assert_eq!(engine.quiet_days(&settings, id), 0);
+        assert_eq!(engine.quiet_days(&settings, &thread), 0);
         engine.auto_link(id, two, "Two");
 
         // A linked one still open, or never read, holds the others.
@@ -401,17 +407,17 @@ mod tests {
         let project = app.add_project(repo.path()).unwrap();
         let chat = app
             .create_thread(&project.id, "Chat", Isolation::ProjectRoot)
-            .unwrap()
-            .id;
+            .unwrap();
         let settings = AppSettings {
             settle_keep_pr: true,
             auto_settle_days: 7,
             ..Default::default()
         };
         assert_eq!(app.quiet_days(&settings, &chat), 7);
+        let (thread, chat) = (chat.clone(), chat.id);
         let tool = Engine::on_file(data.path(), &db).unwrap();
         tool.auto_link(&chat, "https://github.com/o/r/pull/1", "One");
         assert!(app.has_pull_request(&chat));
-        assert_eq!(app.quiet_days(&settings, &chat), 0);
+        assert_eq!(app.quiet_days(&settings, &thread), 0);
     }
 }
