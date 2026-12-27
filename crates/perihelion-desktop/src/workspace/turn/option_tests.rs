@@ -15,7 +15,7 @@ use std::time::Duration;
 /// leave a pick unanswered (`mute`), or bring a session back without listing
 /// options (`bare`). `$0.hold` holds the answer to a pick back and `$0.wait`
 /// the new session.
-const AGENT: &str = r#"backend=a; model=; fast=off
+pub(super) const AGENT: &str = r#"backend=a; model=; fast=off
 ch() { printf '{"value":"%s","name":"%s"}' "$1" "$1"; }
 opt() { printf '{"id":"%s","name":"%s","type":"select","currentValue":"%s","options":[%s]}' "$1" "$1" "$2" "$3"; }
 config() {

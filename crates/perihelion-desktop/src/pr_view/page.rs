@@ -1158,6 +1158,7 @@ impl ListPage {
             | PrViewEvent::SetAutoSendReview(_)
             | PrViewEvent::SendReview
             | PrViewEvent::UpdateBranch
+            | PrViewEvent::OpenPull(..)
             | PrViewEvent::OpenPage => {}
         }
     }

@@ -9,14 +9,17 @@ use perihelion_engine::{Steer, delivery_of, joined_turn};
 
 /// The fake agent, taking steers. `<log>.steer` holds its answer; without one
 /// it gives none.
-fn steerable(cx: &mut TestAppContext) -> Fake {
-    let script = AGENT.replace(
+pub(super) fn takes_steers() -> String {
+    AGENT.replace(
         r#""agentCapabilities":{"loadSession":true}}' ;;"#,
         r#""agentCapabilities":{"loadSession":true},"_meta":{"steering":{"supported":true}}}' ;;
 *'"method":"_session/steering"'*) steer=$(cat "$0.steer" 2>/dev/null)
   [ -n "$steer" ] && reply "\"result\":{\"outcome\":\"$steer\"}" ;;"#,
-    );
-    Fake::with_agent(cx, &script)
+    )
+}
+
+fn steerable(cx: &mut TestAppContext) -> Fake {
+    Fake::with_agent(cx, &takes_steers())
 }
 
 /// Starts a turn that does not end by itself, with the fake agent picked.

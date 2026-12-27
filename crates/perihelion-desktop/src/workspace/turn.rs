@@ -29,12 +29,13 @@ mod model_options;
 mod picks;
 pub(super) use picks::{LatePicks, Picking};
 mod plan_hold;
+pub(super) use picks::Pick;
+pub(super) use plan_hold::{ModeState, PromptGate, is_mode_failure};
+use plan_hold::{mode_switch, request_mode};
+
 /// Why the queue of a chat off screen waits for the user.
 const QUEUE_NO_AGENT: &str =
     "This chat's queued message waits: open the chat and pick an agent to send it.";
-use picks::Pick;
-pub(super) use plan_hold::{ModeState, PromptGate, is_mode_failure};
-use plan_hold::{mode_switch, request_mode};
 
 #[cfg(test)]
 mod account_tests;
@@ -44,6 +45,8 @@ mod force_stop_tests;
 mod goal_tests;
 #[cfg(test)]
 mod option_tests;
+#[cfg(test)]
+mod popout_tests;
 #[cfg(test)]
 mod prompt_tests;
 #[cfg(test)]
@@ -290,19 +293,7 @@ impl Workspace {
             cx.notify();
             return;
         }
-        let stands = if on_screen {
-            self.check_reply_draft(&item.draft, cx)
-        } else if item.draft.reply.is_none() {
-            true
-        } else {
-            let items = self.engine.store().list_items(&thread_id);
-            let stands = reply::reply_stands(&thread_id, &item.draft, &items.unwrap_or_default());
-            if !stands {
-                self.notice_about(&thread_id, reply::REPLY_GONE);
-            }
-            stands
-        };
-        if !stands {
+        if !self.check_reply_in(&thread_id, &item.draft, cx) {
             self.queue.put_back(item);
             self.queue.pause(thread_id);
             return;
@@ -334,9 +325,12 @@ impl Workspace {
         cx.notify();
     }
 
-    /// What a chat off screen sends with: the pick its composer was left with,
-    /// else what it last ran with.
-    fn chat_turn(&self, thread_id: &ThreadId) -> Option<(TurnTarget, AgentChoice)> {
+    /// What a chat off screen sends with: what its own window shows, else the
+    /// pick its composer was left with, else what it last ran with.
+    pub(super) fn chat_turn(&self, thread_id: &ThreadId) -> Option<(TurnTarget, AgentChoice)> {
+        if self.popped(thread_id) {
+            return self.popped_turn(thread_id);
+        }
         let (scope, model, options) = if let Some(pick) = self.saved_chat_pick(thread_id) {
             (
                 pick.agent_id,
@@ -354,7 +348,7 @@ impl Workspace {
 
     /// [`Self::launch_turn`] for a chat that is not on screen: what the screen
     /// says stays, and what goes wrong is said about that chat.
-    fn launch_hidden_turn(
+    pub(super) fn launch_hidden_turn(
         &mut self,
         target: TurnTarget,
         choice: AgentChoice,
@@ -367,8 +361,15 @@ impl Workspace {
         let notice = self.notice.take();
         let missing = self.missing_folder.clone();
         let started = self.launch_turn(target, choice, message, images, window, cx);
-        self.missing_folder = missing;
-        if let Some(said) = std::mem::replace(&mut self.notice, notice) {
+        // A chat in its own window can be on screen here too.
+        if (self.open.as_ref()).is_none_or(|open| open.thread.id != thread_id) {
+            self.missing_folder = missing;
+        }
+        let said = std::mem::replace(&mut self.notice, notice);
+        if let Some(popout) = self.popouts.get_mut(&thread_id) {
+            popout.error = None;
+        }
+        if let Some(said) = said {
             self.notice_about(&thread_id, said);
         }
         started
@@ -961,6 +962,10 @@ impl Workspace {
             log::warn!("turn planning: {warning}");
         }
 
+        for pane in self.panes_of(&plan.thread_id) {
+            upsert(&mut pane.items, plan.user_item.clone());
+            pane.scroll_to_bottom();
+        }
         // A new chat takes its title from the first prompt, on screen or not.
         let stored = self.engine.store().get_thread(&plan.thread_id);
         if let Ok(Some(thread)) = stored
@@ -1866,24 +1871,28 @@ impl Workspace {
     /// The Stop button: ends the turn and holds this thread's queued
     /// follow-ups until the user sends one.
     pub(super) fn stop(&mut self, cx: &mut Context<Self>) {
-        if self.stop_making() {
+        match self.open.as_ref().map(|open| open.thread.id.clone()) {
+            Some(chat) => self.press_stop(&chat, cx),
+            None => self.stop_turn(cx),
+        }
+    }
+
+    /// The Stop of `chat`, on screen or not: also pauses its goal.
+    pub(super) fn press_stop(&mut self, chat: &ThreadId, cx: &mut Context<Self>) {
+        if self.stop_making_of(chat) {
             return;
         }
-        if let Some(open) = &self.open
-            && open.running.is_some()
-        {
-            self.queue.pause(open.thread.id.clone());
-            if let Some(goal) = self.goals.get_mut(&open.thread.id) {
+        if self.running_key(chat).is_some() {
+            self.queue.pause(chat.clone());
+            if let Some(goal) = self.goals.get_mut(chat) {
                 goal.on_stop();
             }
         }
         // Stop also ends the chat's watches and what it delegated.
-        if let Some(chat) = self.open.as_ref().map(|open| open.thread.id.clone()) {
-            self.end_app_plans(&chat, cx);
-            self.engine.unwatch_all(&chat);
-            self.stop_delegated(&chat, cx);
-        }
-        self.stop_turn(cx);
+        self.end_app_plans(chat, cx);
+        self.engine.unwatch_all(chat);
+        self.stop_delegated(chat, cx);
+        self.cancel_chat_turn(chat, cx);
     }
 
     /// Cancels the open thread's running turn.
@@ -1894,40 +1903,61 @@ impl Workspace {
         if let Some(open) = &self.open {
             self.engine.stop_browser_requests(&open.thread.id);
         }
-        // Nothing was sent yet, so there is nothing to cancel.
-        let unpicked = self.live.get(&key).is_some_and(|l| l.picking.is_some());
-        self.drop_held_command(&key, plan_hold::STOPPED, cx);
-        if unpicked {
-            self.abandon_unpicked(&key, None, cx);
-        } else {
-            self.withdraw_prompt(&key, None, cx);
-        }
-        let running = self.open.as_ref().is_some_and(|o| o.running.is_some());
-        if running && let Some(live) = self.live.get_mut(&key) {
-            match &live.native {
-                Some(native) => match live.connection.cancel(native) {
-                    Ok(()) => live.stop_requested = true,
-                    Err(error) => {
-                        live.stop_requested = false;
-                        self.notice = Some(format!("Couldn't stop the agent: {error}").into());
-                    }
-                },
-                // No session to cancel yet: end the process, which fails the turn.
-                None => {
-                    live.connection.shutdown();
-                    live.stop_requested = true;
-                }
-            }
-        }
+        self.stop_run(&key, cx);
         self.note_stops(cx);
         cx.notify();
     }
 
-    pub(super) fn answer_permission(&mut self, option_id: Option<String>, cx: &mut Context<Self>) {
-        let Some(open) = &mut self.open else { return };
-        let (Some(key), Some(permission)) = (&open.running, open.permission.take()) else {
+    /// Ends the run under `key`: a prompt that has not left is taken back,
+    /// else the agent is told to stop.
+    pub(super) fn stop_run(&mut self, key: &str, cx: &mut Context<Self>) {
+        // Nothing was sent yet, so there is nothing to cancel.
+        let unpicked = self.live.get(key).is_some_and(|l| l.picking.is_some());
+        self.drop_held_command(key, plan_hold::STOPPED, cx);
+        if unpicked {
+            self.abandon_unpicked(key, None, cx);
+        } else {
+            self.withdraw_prompt(key, None, cx);
+        }
+        let Some(live) = self.live.get_mut(key).filter(|l| l.recorder.is_some()) else {
             return;
         };
+        match &live.native {
+            Some(native) => match live.connection.cancel(native) {
+                Ok(()) => live.stop_requested = true,
+                Err(error) => {
+                    live.stop_requested = false;
+                    self.notice = Some(format!("Couldn't stop the agent: {error}").into());
+                }
+            },
+            // No session to cancel yet: end the process, which fails the turn.
+            None => {
+                live.connection.shutdown();
+                live.stop_requested = true;
+            }
+        }
+    }
+
+    pub(super) fn answer_permission(&mut self, option_id: Option<String>, cx: &mut Context<Self>) {
+        let Some(open) = &mut self.open else { return };
+        let (Some(key), Some(permission)) = (open.running.clone(), open.permission.take()) else {
+            return;
+        };
+        self.send_permission(&key, permission, option_id);
+        // Another subagent may be waiting behind the one just answered.
+        if let Some(open) = &mut self.open {
+            open.permission = self.live.get(&key).and_then(Live::permission);
+        }
+        cx.notify();
+    }
+
+    /// Gives the agent under `key` the user's answer to `permission`.
+    pub(super) fn send_permission(
+        &mut self,
+        key: &str,
+        permission: Permission,
+        option_id: Option<String>,
+    ) {
         if let Some(live) = self.live.get_mut(key) {
             let offered = live.mcp.offers.remove(&permission.request_id);
             let option_id = match (option_id, offered) {
@@ -1969,10 +1999,7 @@ impl Workspace {
             {
                 self.notice = Some(format!("Couldn't send your answer: {error}").into());
             }
-            // Another subagent may be waiting behind the one just answered.
-            open.permission = live.permission();
         }
-        cx.notify();
     }
 
     /// The running agent for the open thread and the picked provider, if any.
@@ -2271,23 +2298,36 @@ impl Workspace {
     /// Keeps the agent and model the user just picked as the defaults for new
     /// chats, so the pick survives a restart.
     pub(super) fn remember_pick(&mut self) {
+        let Some(agent) = self.agents.get(self.agent_ix) else {
+            return;
+        };
+        let scope = agent.provider_scope();
+        let chat =
+            (self.open.as_ref()).map(|open| (open.project.id.clone(), open.thread.id.clone()));
+        self.remember_pick_of(chat, scope, self.selected_model.clone());
+    }
+
+    /// [`Self::remember_pick`] for a pick made in `chat`, on screen or not.
+    pub(super) fn remember_pick_of(
+        &mut self,
+        chat: Option<(ProjectId, ThreadId)>,
+        scope: String,
+        model: Option<String>,
+    ) {
         // Don't turn one project's picked model into another project's default.
-        if self.open.as_ref().is_some_and(|open| {
+        if chat.is_some_and(|(project, thread)| {
             self.engine
-                .project_defaults(&open.project.id)
+                .project_defaults(&project)
                 .map_or(true, |d| d.chat.is_some())
                 || self
                     .engine
-                    .new_chat_project_default(&open.thread.id)
+                    .new_chat_project_default(&thread)
                     .map_or(true, |d| d.is_some())
         }) {
             return;
         }
-        let Some(agent) = self.agents.get(self.agent_ix) else {
-            return;
-        };
         // The scope stays the same whether the menu lists one account or several.
-        let (provider, model) = (Some(agent.provider_scope()), self.selected_model.clone());
+        let provider = Some(scope);
         self.settings.default_provider_id = provider.clone();
         self.settings.default_model_id = model.clone();
         if let Err(error) = self.engine.update_settings(|settings| {
@@ -2308,24 +2348,9 @@ impl Workspace {
             return;
         }
         self.save_chat_pick();
-        if self.record_pick(Pick::Model(id.clone())) {
-            cx.notify();
-            return;
-        }
-        let result = self.active_live().and_then(|live| {
-            let native = live.native.as_ref()?;
-            let option = live
-                .session_config
-                .as_ref()
-                .and_then(|config| config.config_options.iter().find(|o| is_model_option(o)))
-                .map(|option| option.id.clone());
-            Some(match option {
-                Some(option) => live.connection.set_config_option(native, option, &id),
-                None => live.connection.set_model(native, &id),
-            })
-        });
-        // The pick still applies to the next session when the live one refuses.
-        if let Some(Err(error)) = result {
+        if let Some((chat, key)) = self.active_pick()
+            && let Err(error) = self.pick_in_session(&chat, key, Pick::Model(id))
+        {
             self.fail("The agent couldn't switch model now", error);
         }
         cx.notify();
@@ -2337,20 +2362,53 @@ impl Workspace {
             cx.notify();
             return;
         }
-        if self.record_pick(Pick::Option(id.clone(), value.clone())) {
-            self.save_chat_pick();
-            cx.notify();
-            return;
-        }
-        let result = self.active_live().and_then(|live| {
-            let native = live.native.as_ref()?;
-            Some(live.connection.set_config_option(native, &id, &value))
-        });
-        if let Some(Err(error)) = result {
+        if let Some((chat, key)) = self.active_pick()
+            && let Err(error) = self.pick_in_session(&chat, key, Pick::Option(id, value))
+        {
             self.fail("The agent couldn't change that option now", error);
         }
         self.save_chat_pick();
         cx.notify();
+    }
+
+    /// The open chat and the key of the picked agent's session for it.
+    fn active_pick(&self) -> Option<(ThreadId, String)> {
+        let (open, choice) = self.open.as_ref().zip(self.agents.get(self.agent_ix))?;
+        let chat = open.thread.id.clone();
+        let key = live_key(&chat, choice);
+        Some((chat, key))
+    }
+
+    /// Gives `pick` to the session of `chat` under `key`, on screen or not: to
+    /// one being set up, or to one that is there.
+    pub(super) fn pick_in_session(
+        &mut self,
+        chat: &ThreadId,
+        key: String,
+        pick: Pick,
+    ) -> Result<(), perihelion_acp::AcpError> {
+        if self.record_pick(chat, key.clone(), pick.clone()) {
+            return Ok(());
+        }
+        let Some(live) = self.live.get(&key) else {
+            return Ok(());
+        };
+        let Some(native) = live.native.as_ref() else {
+            return Ok(());
+        };
+        match pick {
+            Pick::Model(model) => {
+                let option = (live.session_config.as_ref())
+                    .and_then(|config| config.config_options.iter().find(|o| is_model_option(o)))
+                    .map(|option| option.id.clone());
+                match option {
+                    Some(option) => live.connection.set_config_option(native, option, &model),
+                    None => live.connection.set_model(native, &model),
+                }
+            }
+            Pick::Option(id, value) => live.connection.set_config_option(native, &id, &value),
+        }
+        .map(drop)
     }
 
     pub(in crate::workspace) fn set_runtime_mode(
@@ -2375,33 +2433,55 @@ impl Workspace {
             return;
         }
         self.runtime_mode = mode;
-        self.push_mode_to_live();
+        if let Some(chat) = self.open.as_ref().map(|open| open.thread.id.clone()) {
+            self.push_mode_to_live(&chat);
+        }
         cx.notify();
     }
 
     pub(super) fn set_interaction_mode(&mut self, mode: InteractionMode, cx: &mut Context<Self>) {
         self.interaction_mode = mode;
-        // The reply in progress moves with the switch, see `push_mode_to_live`.
-        let holding = self.holding_send();
-        if let Some(open) = self
-            .open
-            .as_ref()
-            .filter(|open| !holding && open.running.is_some())
-            && let Err(error) = self
-                .engine
-                .record_chat_interaction(&open.thread.id, mode, true)
-        {
-            self.fail("Couldn't save the chat's mode", error);
-        }
-        if mode != InteractionMode::Plan
-            && !holding
-            && let Some(key) = self.open.as_ref().and_then(|o| o.running.clone())
-        {
-            self.drop_held_command(&key, plan_hold::TURNED_OFF, cx);
-        }
+        // The reply in progress moves with the switch, see `switch_interaction`.
+        let chat = (self.open.as_ref())
+            .filter(|_| !self.holding_send())
+            .map(|open| open.thread.id.clone());
         self.persist_modes();
-        self.push_mode_to_live();
+        if let Some(chat) = chat {
+            self.window_modes.remove(&chat);
+            if let Some(popout) = self.popouts.get_mut(&chat) {
+                popout.interaction = mode;
+            }
+            self.switch_interaction(&chat, mode, cx);
+        }
         cx.notify();
+    }
+
+    /// Moves a turn of `chat` that runs, on screen or not, to plan mode `mode`.
+    pub(super) fn switch_interaction(
+        &mut self,
+        chat: &ThreadId,
+        mode: InteractionMode,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(key) = self.running_key(chat) {
+            if let Err(error) = self.engine.record_chat_interaction(chat, mode, true) {
+                self.fail("Couldn't save the chat's mode", error);
+            }
+            if mode != InteractionMode::Plan {
+                self.drop_held_command(&key, plan_hold::TURNED_OFF, cx);
+            }
+        }
+        self.push_mode_to_live(chat);
+    }
+
+    /// The key in `live` of the turn of `chat` that runs.
+    pub(super) fn running_key(&self, chat: &ThreadId) -> Option<String> {
+        if let Some(open) = self.open.as_ref().filter(|open| open.thread.id == *chat) {
+            return open.running.clone();
+        }
+        (self.live.iter())
+            .find(|(_, live)| live.thread_id == *chat && live.recorder.is_some())
+            .map(|(key, _)| key.clone())
     }
 
     pub(super) fn persist_modes(&mut self) {
@@ -2414,30 +2494,41 @@ impl Workspace {
         }
     }
 
-    /// Gives the open chat the modes the composer shows, and asks its agent to
-    /// switch to them.
-    pub(super) fn push_mode_to_live(&mut self) {
+    /// Gives `chat` the modes its composer shows, in the main window or its
+    /// own, and asks its agent to switch to them.
+    pub(super) fn push_mode_to_live(&mut self, chat: &ThreadId) {
+        let shown = (self.open.as_ref()).is_some_and(|open| open.thread.id == *chat);
         // The composer already belongs to the next draft.
-        if self.holding_send() {
+        if shown && self.holding_send() {
             return;
         }
-        let Some(open) = &self.open else { return };
-        if let Some(run) = self.last_runs.get_mut(&open.thread.id) {
-            run.interaction = self.interaction_mode;
+        let interaction = self.interaction_for(chat);
+        let runtime = if shown {
+            self.runtime_mode
+        } else {
+            self.engine.chat_runtime_mode(chat)
+        };
+        if let Some(run) = self.last_runs.get_mut(chat) {
+            run.interaction = interaction;
         }
-        let picked = self.agents.get(self.agent_ix);
-        let Some(key) = open
-            .running
-            .clone()
-            .or_else(|| picked.map(|choice| live_key(&open.thread.id, choice)))
-        else {
+        // Without a running turn, the session of the agent picked for the chat.
+        let idle = || {
+            let choice = if shown {
+                self.agents.get(self.agent_ix).cloned()
+            } else {
+                let thread = self.engine.store().get_thread(chat).ok().flatten()?;
+                self.popped_pick(&thread).map(|(choice, _)| choice)
+            };
+            choice.map(|choice| live_key(chat, &choice))
+        };
+        let Some(key) = self.running_key(chat).or_else(idle) else {
             return;
         };
         let Some(live) = self.live.get_mut(&key) else {
             return;
         };
-        live.mode.interaction = self.interaction_mode;
-        if live.recorder.is_some() && plan_hold::acts_unasked(live, self.runtime_mode) {
+        live.mode.interaction = interaction;
+        if live.recorder.is_some() && plan_hold::acts_unasked(live, runtime) {
             self.notice = Some(
                 "This reply keeps Full access until it ends or you stop it. The new mode applies \
                  from the next message."
@@ -2447,12 +2538,7 @@ impl Workspace {
         let (Some(native), Some(config)) = (live.native.clone(), &live.session_config) else {
             return;
         };
-        if let Some(mode) = mode_switch(
-            &live.provider,
-            self.runtime_mode,
-            self.interaction_mode,
-            config,
-        ) {
+        if let Some(mode) = mode_switch(&live.provider, runtime, interaction, config) {
             // Muse fixes a session's permissions for the reply that runs.
             if live.recorder.is_some() && live.provider == "muse" {
                 self.notice = Some(
@@ -2700,8 +2786,19 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let Some(open) = &self.open else { return };
-        let workdir = open.workdir.clone();
-        let origin = open.thread.id.clone();
+        let (origin, workdir) = (open.thread.id.clone(), open.workdir.clone());
+        self.attach_picked(origin, workdir, folders, window, cx);
+    }
+
+    /// Asks for files or folders and adds them to the draft of `origin`.
+    pub(super) fn attach_picked(
+        &mut self,
+        origin: ThreadId,
+        workdir: PathBuf,
+        folders: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let paths = cx.prompt_for_paths(PathPromptOptions {
             files: !folders,
             directories: folders,

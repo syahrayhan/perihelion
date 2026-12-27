@@ -37,23 +37,11 @@ enum Way {
 }
 
 impl Workspace {
-    /// Whether the running turn compacts the chat.
-    pub(super) fn compacting(&self) -> bool {
-        self.open.as_ref().is_some_and(|open| {
-            let asked = open.items.iter().rev().find(|item| {
-                item.kind == ItemKind::UserMessage && !perihelion_engine::joined_turn(item)
-            });
-            asked.is_some_and(|item| item.text.trim_start().starts_with("/compact"))
-        })
-    }
-
     /// Whether Steer puts a message into the running turn instead of stopping it.
     pub(super) fn joins_turn(&self) -> bool {
-        let key = self.open.as_ref().and_then(|open| open.running.as_ref());
-        !self.compacting()
-            && key
-                .and_then(|key| self.live.get(key))
-                .is_some_and(|live| live.connection.can_steer())
+        let Some(open) = &self.open else { return false };
+        let live = open.running.as_ref().and_then(|key| self.live.get(key));
+        !send_keys::compacts(&open.items) && live.is_some_and(|live| live.connection.can_steer())
     }
 
     pub(super) fn steer_tooltip(&self) -> &'static str {
@@ -65,11 +53,9 @@ impl Workspace {
     }
 
     fn steer_way(&self, key: &str, item: &QueuedPrompt) -> Way {
+        let chat = &item.thread_id;
         // A command, `/compact` and a fresh session are turns of their own.
-        let command = (item.draft.text.trim_start().strip_prefix('/'))
-            .and_then(|rest| rest.split_whitespace().next())
-            .is_some_and(|name| !name.contains('/'));
-        if command || item.fresh || self.compacting() {
+        if item.fresh || !send_keys::lets_steer(&item.draft.text, self.items_shown(chat)) {
             return Way::Wait;
         }
         let Some(live) = self.live.get(key) else {
@@ -83,10 +69,19 @@ impl Workspace {
             return interrupt;
         }
         // Another agent, model or mode was picked: the running turn has the old.
-        let picked = self.agents.get(self.agent_ix);
-        if picked.is_none_or(|choice| live_key(&live.thread_id, choice) != key)
-            || self.selected_model != live.model
-            || self.interaction_for(&live.thread_id) != live.mode.interaction
+        let picked = if self
+            .open
+            .as_ref()
+            .is_some_and(|open| open.thread.id == *chat)
+        {
+            (self.agents.get(self.agent_ix))
+                .map(|choice| (choice.clone(), self.selected_model.clone()))
+        } else {
+            (self.chat_turn(chat)).map(|(target, choice)| (choice, target.model))
+        };
+        if picked
+            .is_none_or(|(choice, model)| live_key(chat, &choice) != key || model != live.model)
+            || self.interaction_for(chat) != live.mode.interaction
         {
             return interrupt;
         }
@@ -106,9 +101,22 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(open) = &self.open else { return };
-        let thread_id = open.thread.id.clone();
-        let running = open.running.clone();
+        if let Some(chat) = self.open.as_ref().map(|open| open.thread.id.clone()) {
+            self.send_now_in(&chat, id, how, window, cx);
+        }
+    }
+
+    /// [`Self::send_now`] for the follow-up `id` of `chat`, on screen or not.
+    pub(super) fn send_now_in(
+        &mut self,
+        chat: &ThreadId,
+        id: u64,
+        how: Steer,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let thread_id = chat.clone();
+        let running = self.running_key(chat);
         // Already on its way: a second press does nothing.
         let Some(item) = self.queue.for_thread(&thread_id).find(|item| item.id == id) else {
             return;
@@ -120,23 +128,25 @@ impl Workspace {
         match (running, way) {
             (Some(key), Some(Way::Join)) => self.join_turn(&key, id, how, cx),
             (Some(key), Some(Way::Interrupt)) => {
-                self.stop_turn(cx);
+                self.cancel_chat_turn(chat, cx);
                 // A turn the agent refused to stop was not steered.
                 if (self.live.get(&key)).is_none_or(|live| live.stop_requested) {
                     self.queue.mark_steer(id, how);
                 }
             }
             (Some(_), _) => {}
-            (None, _) => self.dispatch_queued(window, cx),
+            (None, _) => self.dispatch_queued_in(chat, window, cx),
         }
         cx.notify();
     }
 
     fn join_turn(&mut self, key: &str, id: u64, how: Steer, cx: &mut Context<Self>) {
-        let Some(open) = &self.open else { return };
-        let workdir = open.workdir.clone();
-        let thread_id = open.thread.id.clone();
         let Some(live) = self.live.get(key) else {
+            return;
+        };
+        let thread_id = live.thread_id.clone();
+        let stored = self.engine.store().get_thread(&thread_id).ok().flatten();
+        let Some(workdir) = stored.and_then(|thread| self.engine.workdir(&thread).ok()) else {
             return;
         };
         let generation = live.generation;
@@ -163,7 +173,7 @@ impl Workspace {
             self.queue.pause(thread_id);
             return;
         }
-        if !self.check_reply_draft(&item.draft, cx) {
+        if !self.check_reply_in(&thread_id, &item.draft, cx) {
             self.queue.pause(thread_id);
             return;
         }

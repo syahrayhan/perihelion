@@ -30,6 +30,34 @@ impl ComposerDraft {
             && self.boxes.is_empty()
     }
 
+    /// Adds what `other` holds after what is here.
+    pub(super) fn merge(&mut self, other: Self) {
+        if !other.text.is_empty() {
+            if !self.text.is_empty() {
+                self.text.push_str("\n\n");
+            }
+            self.text.push_str(&other.text);
+        }
+        for file in other.files {
+            if !self.files.contains(&file) {
+                self.files.push(file);
+            }
+        }
+        self.attachment_origins.extend(other.attachment_origins);
+        self.references.extend(other.references);
+        self.comments.extend(other.comments);
+        // Each viewer holds one comment being typed: an older one is kept as a
+        // comment on the message.
+        for typed in other.boxes {
+            let same = |held: &ReviewComment| held.side.is_some() == typed.side.is_some();
+            if let Some(ix) = self.boxes.iter().position(same) {
+                self.comments.push(self.boxes.remove(ix));
+            }
+            self.boxes.push(typed);
+        }
+        self.reply = other.reply.or(self.reply.take());
+    }
+
     /// What tells it from other drafts: its first line, else how much is
     /// attached. None without either.
     pub(super) fn label(&self) -> Option<SharedString> {
@@ -213,7 +241,16 @@ impl Workspace {
     /// Save after idle typing instead of touching SQLite on each keystroke.
     /// Switching chats, closing, and clearing flush immediately.
     pub(super) fn schedule_composer_draft_save(&mut self, cx: &mut Context<Self>) {
-        if !self.settings.recover_composer_drafts || self.open.is_none() {
+        // What was added to a chat in its own window shows there.
+        if self
+            .open
+            .as_ref()
+            .is_some_and(|open| self.popped(&open.thread.id))
+        {
+            self.in_main(cx, |this, window, cx| this.stow_composer(window, cx));
+        }
+        if !self.settings.recover_composer_drafts || self.open.is_none() && self.popouts.is_empty()
+        {
             return;
         }
         self._persist_draft = cx.spawn(async move |this, cx| {
@@ -231,8 +268,34 @@ impl Workspace {
         if !self.settings.recover_composer_drafts {
             return;
         }
+        for id in self.popouts.keys() {
+            self.persist_popped_draft(id, cx);
+        }
         let Some(open) = &self.open else { return };
-        self.persist_composer_draft(&open.thread.id, &self.current_draft(cx));
+        let id = &open.thread.id;
+        let draft = self.current_draft(cx);
+        // A chat that was popped out keeps its draft apart from the empty box.
+        if !self.popped(id) && !(draft.is_empty() && self.drafts.contains_key(id)) {
+            self.persist_composer_draft(id, &draft);
+        }
+    }
+
+    /// All that waits to be sent in a popped-out chat: its window's draft, and
+    /// what the main window added while it shows the chat.
+    pub(super) fn popped_draft(&self, id: &ThreadId, cx: &App) -> ComposerDraft {
+        let mut draft = self.drafts.get(id).cloned().unwrap_or_default();
+        if self.open.as_ref().is_some_and(|open| open.thread.id == *id) {
+            draft.merge(self.current_draft(cx));
+        }
+        draft
+    }
+
+    pub(super) fn persist_popped_draft(&self, id: &ThreadId, cx: &App) {
+        let draft = self.popped_draft(id, cx);
+        // Without either, what an earlier run kept stays.
+        if self.drafts.contains_key(id) || !draft.is_empty() {
+            self.persist_composer_draft(id, &draft);
+        }
     }
 
     /// Returns false when what should be kept was not.
@@ -491,7 +554,11 @@ impl Workspace {
             boxes,
         };
         if !draft.is_empty() {
-            self.drafts.insert(open.thread.id.clone(), draft);
+            // A popped-out chat's draft is there already.
+            self.drafts
+                .entry(open.thread.id.clone())
+                .or_default()
+                .merge(draft);
         }
     }
 
@@ -525,7 +592,7 @@ impl Workspace {
             cx.notify();
             return;
         }
-        if self.open.as_ref().is_some_and(|open| &open.thread.id == id) {
+        if self.composer_holds(id) {
             if self.current_draft(cx).is_empty() {
                 self.apply_composer_draft(draft, false, window, cx);
                 cx.notify();
@@ -542,10 +609,9 @@ impl Workspace {
                     self.drafts.insert(id.clone(), kept);
                 }
             }
-            if let std::collections::hash_map::Entry::Vacant(entry) = self.drafts.entry(id.clone())
-            {
+            if self.drafts.get(id).is_none_or(ComposerDraft::is_empty) {
                 let saved = draft.clone();
-                entry.insert(draft);
+                self.drafts.insert(id.clone(), draft);
                 self.persist_composer_draft(id, &saved);
                 return;
             }
@@ -566,7 +632,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.discard_dictation(id);
-        let on_screen = self.open.as_ref().is_some_and(|open| &open.thread.id == id);
+        let on_screen = self.composer_holds(id);
         let draft = if on_screen {
             let mut draft = self.current_draft(cx);
             // Comments still being typed stay in their boxes.

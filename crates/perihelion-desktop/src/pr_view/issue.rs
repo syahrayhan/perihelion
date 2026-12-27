@@ -40,7 +40,7 @@ pub(super) struct Pane {
     pub(super) comment: Entity<TextareaState>,
     /// The title and body boxes while the issue is edited.
     pub(super) editing: Option<(Entity<InputState>, Entity<TextareaState>)>,
-    busy: bool,
+    pub(super) busy: bool,
     /// The comment that was posted; a box still holding it is emptied when next drawn.
     posted: Option<String>,
     _task: Task<()>,
@@ -159,7 +159,7 @@ impl PrView {
     }
 
     /// Applies `action`, if any, to the shown issue and reads it again.
-    pub(super) fn change_issue(&mut self, action: Option<IssueAction>, cx: &mut Context<Self>) {
+    pub(crate) fn change_issue(&mut self, action: Option<IssueAction>, cx: &mut Context<Self>) {
         let dir = self.worktree.clone();
         let Some(pane) = &mut self.issue else { return };
         if pane.busy {

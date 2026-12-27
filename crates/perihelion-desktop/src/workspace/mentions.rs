@@ -170,12 +170,23 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> bool {
         let Some(open) = &self.open else { return false };
+        let (thread, workdir) = (open.thread.id.clone(), open.workdir.clone());
+        self.paste_attachments_to(&thread, &workdir, images, paths, cx)
+    }
+
+    /// [`Self::paste_attachments`] for the draft of `thread`, on screen or not.
+    pub(super) fn paste_attachments_to(
+        &mut self,
+        thread: &ThreadId,
+        workdir: &std::path::Path,
+        images: Vec<(&'static str, Vec<u8>)>,
+        paths: Vec<PathBuf>,
+        cx: &mut Context<Self>,
+    ) -> bool {
         if images.is_empty() && paths.is_empty() {
             return false;
         }
-        let workdir = open.workdir.clone();
-        let thread = open.thread.id.clone();
-        self.attach_to_draft(&thread, &paths, &workdir, false, cx);
+        self.attach_to_draft(thread, &paths, workdir, false, cx);
         if !images.is_empty() {
             let dir = crate::attachment_preview::pasted_root();
             if let Err(error) = std::fs::create_dir_all(&dir) {
@@ -192,8 +203,8 @@ impl Workspace {
                 match result {
                     Ok(()) => {
                         let pasted = std::slice::from_ref(&path);
-                        self.attach_to_draft(&thread, pasted, &workdir, true, cx);
-                        self.restore_copied(&path, &workdir, &bytes);
+                        self.attach_to_draft(thread, pasted, workdir, true, cx);
+                        self.restore_copied(&path, workdir, &bytes);
                     }
                     Err(error) => self.fail("Couldn't keep the pasted picture", error),
                 }

@@ -46,6 +46,8 @@ pub(super) enum Surface {
     Thread(u32),
     /// A tab the chat's agent drives, by its slot.
     AgentBrowser(u8),
+    /// One pull request or issue: a tab of [`Tabs::items`].
+    Item(u32),
 }
 
 impl Surface {
@@ -85,6 +87,7 @@ impl Surface {
             Self::Subagents => "Subagents",
             Self::SideChat => "Side chat",
             Self::Thread(_) => "Subagent",
+            Self::Item(_) => "Pull request or issue",
             Self::AgentBrowser(_) => "Browser",
         }
     }
@@ -96,7 +99,7 @@ impl Surface {
             Self::Files => IconName::Files,
             Self::File(_) => IconName::FileText,
             Self::Diff => IconName::FileDiff,
-            Self::PullRequest => IconName::GitPullRequest,
+            Self::PullRequest | Self::Item(_) => IconName::GitPullRequest,
             Self::Linked => IconName::Link,
             Self::Device(_) => IconName::Smartphone,
             Self::Subagents | Self::Thread(_) => IconName::Bot,
@@ -111,7 +114,7 @@ impl Surface {
             Self::Browser(_) => "B",
             Self::Terminal => "T",
             Self::Files => "F",
-            Self::File(_) | Self::AgentBrowser(_) | Self::Thread(_) => "",
+            Self::File(_) | Self::AgentBrowser(_) | Self::Thread(_) | Self::Item(_) => "",
             Self::Diff => "D",
             Self::PullRequest => "P",
             Self::Linked => "L",
@@ -125,6 +128,7 @@ impl Surface {
         match self {
             Self::File(id) => format!("file-{id}").into(),
             Self::Thread(id) => format!("thread-{id}").into(),
+            Self::Item(id) => format!("item-{id}").into(),
             Self::AgentBrowser(slot) => format!("agent-browser-{slot}").into(),
             Self::Device(slot) if slot > 1 => format!("device-{slot}").into(),
             Self::Browser(slot) if slot > 0 => format!("browser-{slot}").into(),
@@ -155,6 +159,9 @@ pub(super) struct Tabs {
     /// The chat of each [`Surface::Thread`] tab.
     pub(super) threads: HashMap<u32, ThreadId>,
     next_thread: u32,
+    /// The pull request or issue of each [`Surface::Item`] tab.
+    pub(super) items: HashMap<u32, item_tabs::ItemTab>,
+    pub(super) next_item: u32,
     /// The name the user gave a Device tab, by its slot, with the device it was given for.
     pub(super) device_names: HashMap<u8, (String, SharedString)>,
     /// What was on show when the chat was opened or its turn began.
@@ -285,6 +292,8 @@ pub(super) struct RightPanel {
     /// The chat, the tab on show and the other end of a selection of tabs.
     pub(super) selection: Option<(ThreadId, Surface, Surface)>,
     pub(super) renaming: Option<super::device_names::Renaming>,
+    /// Views of closed item tabs that still write to the host.
+    pub(super) kept: Vec<item_tabs::KeptItem>,
 }
 
 impl RightPanel {
@@ -324,6 +333,7 @@ impl RightPanel {
             dialog: false,
             selection: None,
             renaming: None,
+            kept: Vec::new(),
         }
     }
 
@@ -600,6 +610,7 @@ impl Workspace {
             Some(Surface::PullRequest) => self.ensure_prs(window, cx),
             Some(Surface::Device(slot)) => self.ensure_devices(slot, window, cx),
             Some(Surface::Subagents) => self.refresh_subagent_list(),
+            Some(Surface::Item(slot)) => self.ensure_item(slot, window, cx),
             Some(Surface::Thread(slot)) => {
                 self.ensure_thread_tab(slot);
                 self.refresh_subagent_list();
@@ -660,8 +671,20 @@ impl Workspace {
         self.close_surfaces(|tab| tab != surface, window, cx);
     }
 
-    /// Closes the tabs `keep` turns down, and remembers them for reopening.
+    /// Closes the tabs `keep` turns down, after asking when that would lose typed text.
     pub(super) fn close_surfaces(
+        &mut self,
+        keep: impl Fn(Surface) -> bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.ask_before_closing(&keep, window, cx) {
+            self.close_surfaces_now(keep, window, cx);
+        }
+    }
+
+    /// Closes the tabs `keep` turns down, and remembers them for reopening.
+    pub(super) fn close_surfaces_now(
         &mut self,
         keep: impl Fn(Surface) -> bool,
         window: &mut Window,
@@ -718,6 +741,10 @@ impl Workspace {
                         tabs.device_names.remove(&slot);
                         None
                     }
+                    Surface::Item(id) => tabs.items.remove(&id).map(|item| {
+                        let kept = &mut self.right.kept;
+                        Reopen::Item(Workspace::retire_item(kept, &thread, item, cx))
+                    }),
                     _ => None,
                 };
                 (tab, file)
@@ -877,7 +904,13 @@ impl Workspace {
     }
 
     /// Forgets the panels of chats that are gone.
-    pub(super) fn drop_right_panels(&mut self, gone: impl Fn(&ThreadId) -> bool) {
+    pub(super) fn drop_right_panels(&mut self, gone: impl Fn(&ThreadId) -> bool, cx: &App) {
+        // An item view still writing lives on, or its change would be cancelled.
+        for (chat, tabs) in self.right.tabs.iter_mut().filter(|(chat, _)| gone(chat)) {
+            for (_, tab) in std::mem::take(&mut tabs.items) {
+                Self::retire_item(&mut self.right.kept, chat, tab, cx);
+            }
+        }
         self.right.tabs.retain(|thread, _| !gone(thread));
         self.agent_browsers.drop_chats(&gone);
         self.browsers.drop_chats(&gone);
@@ -919,6 +952,7 @@ impl Workspace {
             self.right.selection = None;
         }
         self.right.dialog = window.has_active_dialog(cx);
+        self.settle_items(cx);
         // The panel's own shell was in the drawer's area until this frame.
         let drawer = self.terminal_open.then_some(Area::Terminal);
         if self.chat_covered(window)
@@ -960,6 +994,7 @@ impl Workspace {
                 .and_then(|view| view.read(cx).url())
                 .and_then(crate::browser_view::host),
             Surface::Thread(slot) => self.thread_tab_title(slot),
+            Surface::Item(slot) => self.item_title(slot, cx),
             _ => None,
         };
         named.unwrap_or_else(|| surface.label().into())
@@ -1055,6 +1090,7 @@ impl Workspace {
             Some(Surface::Linked) => self.render_linked_panel(cx),
             Some(Surface::Subagents) => self.render_subagents_panel(cx),
             Some(Surface::Thread(slot)) => view(self.render_thread_tab(slot, cx)),
+            Some(Surface::Item(slot)) => view(self.item_view(slot)),
             Some(Surface::SideChat) => view(self.render_side_chat(cx)),
         };
         let strip = self.render_tab_strip(tabs, cx).into_any_element();
@@ -1210,7 +1246,13 @@ impl Workspace {
             .then(|| self.tab_pull_request(cx))
             .flatten()
             .map(|(_, state)| state);
-        let mark = state.map(|state| crate::pr_view::state_mark(state, cx));
+        let item = match tab {
+            Surface::Item(slot) => self.item_mark(slot, cx),
+            _ => None,
+        };
+        let mark = state
+            .map(|state| crate::pr_view::state_mark(state, cx))
+            .or_else(|| item.map(|(icon, color, _)| (icon, color)));
         let (icon, preview, unsaved) = match tab {
             Surface::File(id) => (
                 crate::file_explorer::file_icon(&title),
@@ -1233,7 +1275,8 @@ impl Workspace {
         let activity = self.tab_activity(tab);
         let said = activity
             .map(|activity| activity.words())
-            .or_else(|| state.map(super::tab_state::state_words));
+            .or_else(|| state.map(super::tab_state::state_words))
+            .or_else(|| item.and_then(|(.., words)| words));
         let name: SharedString = match said {
             Some(words) => format!("{title}, {words}").into(),
             None => title.clone(),
@@ -1746,6 +1789,9 @@ impl Workspace {
                 let _ = owner.update(cx, |this, cx| this.duplicate_browser_tab(slot, window, cx));
             });
             rows.push(duplicate.disabled(empty));
+        }
+        if let Surface::Item(slot) = tab {
+            rows.extend(self.item_entries(slot, owner, cx));
         }
         rows.extend(self.mute_entry(tab, cx));
         let selected = self.selected_tabs();
