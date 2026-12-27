@@ -175,6 +175,11 @@ impl Toasts {
         }
     }
 
+    /// Whether a toast is held, and so may be anywhere.
+    pub(super) fn held(&self) -> bool {
+        self.drag.is_some()
+    }
+
     /// The toasts on screen beside `open`, oldest first.
     fn shown(&self, open: &[ThreadId]) -> Vec<(u64, &Toast, ToastTransitionStatus)> {
         let mut newer = 0;
