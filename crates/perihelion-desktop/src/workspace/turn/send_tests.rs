@@ -1464,6 +1464,22 @@ fn a_quote_in_the_plan_notes_goes_to_the_build_thread(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_marked_chat_in_the_plan_notes_goes_to_the_build_thread(cx: &mut TestAppContext) {
+    let fake = Fake::new(cx);
+    use_fake(&fake, cx);
+    let other = new_chat(&fake, cx);
+    fake.act(cx, |ws, w, cx| {
+        ws.settings.share_chats_with_agents = true;
+        assert!(ws.reference_chat(&other, w, cx));
+        ws.approve_plan_in_new_thread(w, cx);
+        let draft = ws.current_draft(cx);
+        assert!(draft.text.contains("[Thread: Elsewhere]"), "{}", draft.text);
+        let prompt = draft.prompt();
+        assert!(prompt.contains(other.as_str()), "{prompt}");
+    });
+}
+
+#[gpui_kit::test]
 fn a_quote_is_written_out_for_a_box_without_chips(cx: &mut TestAppContext) {
     let fake = Fake::new(cx);
     use_fake(&fake, cx);

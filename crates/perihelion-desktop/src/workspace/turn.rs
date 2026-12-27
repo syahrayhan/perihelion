@@ -2610,6 +2610,15 @@ impl Workspace {
         self.suggestion_menu.dismissed = None;
         self.composer
             .update(cx, |state, cx| state.set_value("", window, cx));
+        // A goal is kept and said again with no chips beside it.
+        let goal;
+        let args = match command {
+            SlashCommand::Goal => {
+                goal = self.carried_away(args);
+                &goal
+            }
+            _ => args,
+        };
         match command {
             SlashCommand::Plan | SlashCommand::Default => {
                 let mode = if command == SlashCommand::Plan {

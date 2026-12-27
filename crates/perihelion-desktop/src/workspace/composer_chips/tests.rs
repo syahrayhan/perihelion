@@ -314,3 +314,18 @@ fn restored_marks_are_all_rewritten_at_once() {
     let marks: Vec<_> = other.iter().filter_map(|r| r.mark.as_deref()).collect();
     assert_eq!(marks, ["[Thread: Fix]", "[Thread: Fix 3]"]);
 }
+
+#[gpui_kit::test]
+fn a_prompt_link_says_the_name_a_mark_stood_for(cx: &mut TestAppContext) {
+    let (view, window, ids, _dirs) = open(cx, &["One", "Login"]);
+    act(cx, window, &view, |view, w, cx| {
+        assert!(view.reference_chat(&ids[1], w, cx));
+        view.copy_prompt_link(false, cx);
+    });
+    let copied = cx.update(|app| app.read_from_clipboard().and_then(|item| item.text()));
+    let copied = copied.unwrap();
+    assert!(
+        copied.contains("Login") && !copied.contains("Thread"),
+        "{copied}"
+    );
+}

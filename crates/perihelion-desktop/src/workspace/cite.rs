@@ -267,6 +267,25 @@ impl Workspace {
         taken
     }
 
+    /// Takes every reference marked in `text` off the composer, for a chat that goes
+    /// on with those words; `write_with_cites` puts them beside it.
+    pub(super) fn take_marked(&mut self, text: &str) -> Vec<ChatReference> {
+        let (taken, kept) = std::mem::take(&mut self.attached_references)
+            .into_iter()
+            .partition(|r| r.mark().is_some_and(|mark| text.contains(&*mark)));
+        self.attached_references = kept;
+        taken
+    }
+
+    /// `text` as words, for where it goes without chips: a quote goes along written
+    /// out, and another reference stays with the composer, its mark a name in `text`.
+    pub(super) fn carried_away(&mut self, text: &str) -> String {
+        let words = written_out(text, &self.attached_references);
+        self.take_cites(text);
+        self.unmark(text);
+        words
+    }
+
     /// Writes `text` into the composer with the chips `take_cites` took for it.
     pub(super) fn write_with_cites(
         &mut self,
