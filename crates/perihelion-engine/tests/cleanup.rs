@@ -5,7 +5,7 @@ mod common;
 use std::path::PathBuf;
 
 use common::{Fixture, git};
-use perihelion_core::now_ms;
+use perihelion_core::{Item, ItemId, ItemKind, ItemStatus, Thread, ThreadId, now_ms};
 use perihelion_engine::{
     CleanupOutcome, CleanupRules, CleanupScope, Isolation, KeepWhen, ProjectCleanup,
     ProjectDefaults, Schedule, ScheduledTask, TaskDestination,
@@ -624,6 +624,112 @@ fn folders_of_chats_without_a_project_go_by_the_inactive_rule() {
     assert!(fx.engine.restorable_worktree(&with_files.id));
     fx.engine.restore_worktree(&with_files.id).unwrap();
     assert!(files.is_dir());
+}
+
+/// A side chat of `parent`, last used at `at`.
+fn side_chat(fx: &Fixture, parent: &Thread, at: i64) -> ThreadId {
+    let message = Item {
+        id: ItemId::generate(),
+        thread_id: parent.id.clone(),
+        run_id: None,
+        run_ordinal: 0,
+        session_id: None,
+        kind: ItemKind::UserMessage,
+        text: "Hello".into(),
+        detail: None,
+        status: ItemStatus::Completed,
+        run_status: None,
+        created_at: 1,
+    };
+    fx.engine.store().insert_item(&message).unwrap();
+    let side = fx.engine.create_side_chat(&parent.id, "Side").unwrap();
+    used_at(fx, &side.id, at);
+    side.id
+}
+
+fn used_at(fx: &Fixture, chat: &ThreadId, at: i64) {
+    fx.engine
+        .store()
+        .modify_thread(chat, |chat| chat.updated_at = at)
+        .unwrap();
+}
+
+#[test]
+fn a_side_chats_activity_and_task_keep_the_folder_it_shares() {
+    const DAY: i64 = 86_400_000;
+    let fx = Fixture::new();
+    let week = now_ms() + 7 * DAY;
+    let scratch = fx.engine.scratch_project().unwrap();
+    let chat = |title: &str| {
+        let chat = fx
+            .engine
+            .create_thread(&scratch.id, title, Isolation::ProjectRoot)
+            .unwrap();
+        let dir = fx.engine.workdir(&chat).unwrap();
+        (chat, dir)
+    };
+    let (parent, asked) = chat("Asked");
+    let asked_side = side_chat(&fx, &parent, week - 60_000);
+    let (parent, bound) = chat("Scheduled");
+    let task_side = side_chat(&fx, &parent, now_ms());
+    fx.engine
+        .save_scheduled_task(
+            ScheduledTask {
+                name: "Check".into(),
+                prompt: "Check it.".into(),
+                schedule: Schedule::Every { minutes: 30 },
+                destination: TaskDestination::Continue,
+                thread_id: Some(task_side),
+                ..ScheduledTask::default()
+            },
+            &jiff::ZonedDateTime::now(),
+        )
+        .unwrap();
+    let parent = fx.thread("Tree", Isolation::Worktree);
+    let tree = PathBuf::from(parent.worktree_path.clone().unwrap());
+    let tree_side = side_chat(&fx, &parent, week - 60_000);
+    let sweep_then = |after_days: u32| {
+        rules(
+            &fx,
+            CleanupRules {
+                worktree_after_days: Some(after_days),
+                ..Default::default()
+            },
+        );
+        let report = fx.engine.storage_cleanup(&[], week).unwrap();
+        report
+            .entries
+            .into_iter()
+            .map(|e| e.reason)
+            .collect::<Vec<_>>()
+    };
+
+    let reasons = sweep_then(1);
+    assert!(asked.exists() && tree.exists(), "asked a minute ago");
+    assert!(bound.exists());
+    assert!(reasons.contains(&"Its chat has a scheduled task.".to_owned()));
+    let reasons = sweep_then(0);
+    assert!(asked.exists() && tree.exists());
+    assert!(reasons.contains(&"It was used in the last hour.".to_owned()));
+
+    // Settled long enough, but for the side chat.
+    fx.engine.archive_thread(&parent.id, false).unwrap();
+    used_at(&fx, &parent.id, now_ms());
+    used_at(&fx, &tree_side, week - 2 * 60 * 60 * 1000);
+    rules(
+        &fx,
+        CleanupRules {
+            worktree_settled_after_days: Some(1),
+            ..Default::default()
+        },
+    );
+    fx.engine.storage_cleanup(&[], week).unwrap();
+    assert!(tree.exists(), "the side chat was asked today");
+
+    used_at(&fx, &tree_side, now_ms());
+    used_at(&fx, &asked_side, now_ms());
+    sweep_then(1);
+    assert!(!asked.exists() && !tree.exists(), "quiet for a week");
 }
 
 #[test]

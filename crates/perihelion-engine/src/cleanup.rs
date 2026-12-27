@@ -314,6 +314,9 @@ impl Drop for RemovalClaim {
 struct Facts {
     /// Chats by the worktree they work in.
     threads: HashMap<PathBuf, Vec<Thread>>,
+    /// Side chats not at work, by the folder they share. They say how long it
+    /// has been quiet, and nothing else.
+    sides: HashMap<PathBuf, Vec<Thread>>,
     /// Every linked worktree of every repository, by folder.
     owners: HashMap<PathBuf, PathBuf>,
     /// Worktrees git has locked against removal.
@@ -846,22 +849,21 @@ impl Engine {
             }
         }
         let mut threads: HashMap<PathBuf, Vec<Thread>> = HashMap::new();
+        let mut sides: HashMap<PathBuf, Vec<Thread>> = HashMap::new();
         for project in &projects {
             for thread in self.inner.store.list_threads(&project.id)? {
                 // A side chat shares its chat's worktree, and speaks for it only at work.
-                if !matches!(
+                let idle_side = !matches!(
                     thread.status,
                     ThreadStatus::Running | ThreadStatus::NeedsApproval
-                ) && self.side_chat_parent(&thread.id)?.is_some()
-                {
-                    continue;
-                }
+                ) && self.side_chat_parent(&thread.id)?.is_some();
                 let folder = match &thread.worktree_path {
                     Some(path) => Some(PathBuf::from(path)),
                     None => self.thread_folder(&thread.id)?,
                 };
                 if let Some(path) = folder {
-                    threads.entry(canonical(&path)).or_default().push(thread);
+                    let by_folder = if idle_side { &mut sides } else { &mut threads };
+                    by_folder.entry(canonical(&path)).or_default().push(thread);
                 }
             }
         }
@@ -895,6 +897,7 @@ impl Engine {
                 .map(|root| canonical(Path::new(root)))
                 .collect(),
             threads,
+            sides,
             messaged,
             project_roots,
             overrides,
@@ -935,7 +938,7 @@ impl Engine {
             }
             return None;
         }
-        if let Some(rule) = self.aged(settings, &rules, using, now) {
+        if let Some(rule) = self.aged(settings, &rules, using, sides(group, facts), now) {
             return wanted(rule);
         }
         // A worktree has no commit of its own before the first one, so only
@@ -951,26 +954,28 @@ impl Engine {
         None
     }
 
-    /// The inactive and settled rules: whether `using`, not empty, are old enough.
+    /// The inactive and settled rules: whether `using`, not empty, and their
+    /// side chats are old enough.
     pub(crate) fn aged(
         &self,
         settings: &AppSettings,
         rules: &CleanupRules,
         using: &[Thread],
+        sides: &[Thread],
         now: TimestampMs,
     ) -> Option<&'static str> {
-        let newest = using.iter().map(|t| t.updated_at).max()?;
+        let newest = using.iter().chain(sides).map(|t| t.updated_at).max()?;
         if let Some(days) = rules.worktree_after_days
             && now - newest >= TimestampMs::from(days) * DAY_MS
         {
             return Some("Its chats have been inactive long enough.");
         }
         let days = rules.worktree_settled_after_days?;
-        (using.iter())
-            .all(|thread| {
-                settled_at(self, settings, thread, now)
-                    .is_some_and(|at| now - at >= TimestampMs::from(days) * DAY_MS)
-            })
+        let long = TimestampMs::from(days) * DAY_MS;
+        let settled = using.iter().all(|thread| {
+            settled_at(self, settings, thread, now).is_some_and(|at| now - at >= long)
+        });
+        (settled && sides.iter().all(|side| now - side.updated_at >= long))
             .then_some("Its chats have been settled long enough.")
     }
 
@@ -1161,7 +1166,8 @@ impl Engine {
         }) {
             return Err("Its chat is working.".to_owned());
         }
-        for thread in using {
+        let chats = || using.iter().chain(sides(group, facts));
+        for thread in chats() {
             if self.shipping(&thread.id).map_err(|e| e.to_string())? {
                 return Err("Its chat is being shipped.".to_owned());
             }
@@ -1170,7 +1176,7 @@ impl Engine {
             }
         }
         if now - modified(&group.dirs[0]) < GRACE_MS
-            || using.iter().any(|t| now - t.updated_at < GRACE_MS)
+            || chats().any(|t| now - t.updated_at < GRACE_MS)
         {
             return Err("It was used in the last hour.".to_owned());
         }
@@ -1314,6 +1320,15 @@ impl Engine {
 fn using<'a>(group: &Group, facts: &'a Facts) -> &'a [Thread] {
     facts
         .threads
+        .get(&canonical(&group.dirs[0]))
+        .map(Vec::as_slice)
+        .unwrap_or_default()
+}
+
+/// The side chats of the chats [`using`] a group that are not at work.
+fn sides<'a>(group: &Group, facts: &'a Facts) -> &'a [Thread] {
+    facts
+        .sides
         .get(&canonical(&group.dirs[0]))
         .map(Vec::as_slice)
         .unwrap_or_default()

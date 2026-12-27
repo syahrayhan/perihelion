@@ -40,7 +40,8 @@ impl Engine {
             if chats.is_empty() {
                 continue;
             }
-            let Some(rule) = self.aged(settings, &settings.cleanup, chats, now) else {
+            let sides = sides(&group, &facts);
+            let Some(rule) = self.aged(settings, &settings.cleanup, chats, sides, now) else {
                 continue;
             };
             match self.scratch_guard(settings, &group, &facts, &in_use, now) {
@@ -117,8 +118,9 @@ impl Engine {
         // Each run of a task works on what the earlier ones left.
         if tasks.iter().any(|task| {
             task.enabled
-                && (task.thread_id.as_ref())
-                    .is_some_and(|id| chats.iter().any(|chat| chat.id == *id))
+                && (task.thread_id.as_ref()).is_some_and(|id| {
+                    (chats.iter().chain(sides(group, facts))).any(|chat| chat.id == *id)
+                })
         }) {
             return Err("Its chat has a scheduled task.".to_owned());
         }
@@ -152,7 +154,8 @@ impl Engine {
         let bytes = dir_size(dir);
         let chats = using(&group, facts);
         // Again under the claim: the folder may have been swapped since.
-        if self.aged(settings, &settings.cleanup, chats, now).is_none()
+        let sides = sides(&group, facts);
+        if (self.aged(settings, &settings.cleanup, chats, sides, now)).is_none()
             || !real_dirs(&self.scratch_root()).contains(dir)
         {
             return report.add(kept(&group, facts, CHANGED.to_owned()));
