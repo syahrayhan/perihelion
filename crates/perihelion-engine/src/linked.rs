@@ -274,7 +274,9 @@ impl Engine {
         }
         let origin = self.origin_of(thread_id)?;
         let item = resolve(&origin, input)?;
-        let plain = !item.repo.domain.eq_ignore_ascii_case(&origin.domain);
+        // A repository of the chat's own is read, whatever host it is on.
+        let plain = !item.repo.domain.eq_ignore_ascii_case(&origin.domain)
+            && !self.own_repo(thread_id, &item.repo);
         self.add_link_as(thread_id, &item, title, true, plain)
     }
 
@@ -562,6 +564,36 @@ mod tests {
         engine.unlink_item(&chat, url).unwrap();
         open(url);
         assert!(engine.linked_items(&chat).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_second_repository_on_another_host_can_be_watched() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        let beside = tempfile::tempdir().unwrap();
+        for (folder, remote) in [
+            (&folder, "git@github.com:o/r.git"),
+            (&beside, "git@gitlab.com:o/api.git"),
+        ] {
+            for args in [vec!["init", "-q"], vec!["remote", "add", "origin", remote]] {
+                let done = std::process::Command::new("git")
+                    .args(args)
+                    .current_dir(folder.path())
+                    .status()
+                    .unwrap();
+                assert!(done.success());
+            }
+        }
+        let engine = Engine::open(dir.path()).unwrap();
+        let project = engine.add_project(folder.path()).unwrap();
+        engine.link_repo(&project.id, beside.path()).unwrap();
+        let chat = engine
+            .create_thread(&project.id, "t", crate::Isolation::ProjectRoot)
+            .unwrap()
+            .id;
+        let url = "https://gitlab.com/o/api/-/merge_requests/3";
+        assert!(!engine.link_item(&chat, url, "").unwrap().plain);
+        engine.watch_item(&chat, url).unwrap();
     }
 
     #[test]
