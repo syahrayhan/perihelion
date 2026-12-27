@@ -32,5 +32,6 @@ Product claims follow the [README](../README.md), the [changelog](../CHANGELOG.m
 
 - Look at 1440, 1240, 1024, 820, 390 and 320 pixels wide. Nothing may scroll sideways, and no words may meet a chip, a flight or a phone.
 - Use the page with the keyboard only: skip link, menu, agents, tabs, copy button.
+- For a new release, change the version and the link of the disk image in `index.html`. Publish the release first.
 - Turn on reduced motion. The star, the orbit and the flights stand still, and nothing is hidden.
 - Turn off JavaScript. All three review panels, every step and the build commands stay readable.
