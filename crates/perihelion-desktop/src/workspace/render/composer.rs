@@ -170,6 +170,7 @@ impl Workspace {
                             .when_some(theme::prompt_font_size(), |input, size| {
                                 input.text_size(size)
                             })
+                            .map(|input| self.with_chip_tokens(input, cx))
                             .readonly(self.dictation_sends())
                             .on_paste({
                                 let workspace = cx.entity().downgrade();
@@ -192,7 +193,8 @@ impl Workspace {
                                             workspace
                                                 .update(cx, |this, cx| {
                                                     this.paste_secret_keys(&text, window, cx)
-                                                        || this.paste_chat_reference(&text, cx)
+                                                        || this
+                                                            .paste_chat_reference(&text, window, cx)
                                                         || this.paste_large_text(&text, cx)
                                                 })
                                                 .unwrap_or(false)

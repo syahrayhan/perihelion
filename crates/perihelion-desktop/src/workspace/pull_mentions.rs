@@ -388,13 +388,16 @@ mod tests {
             assert!(w.try_find("pull-9").is_none());
             w.press("enter", app);
             w.render_frame(app);
-            assert!(w.try_find("pull-chip-0").is_some());
         })
         .unwrap();
         cx.update(|app| {
             let view = view.read(app);
             let draft = view.current_draft(app);
-            assert_eq!(draft.text, "see ");
+            assert!(
+                draft.text.starts_with("see [Pull request: #3 ") && draft.text.ends_with("] "),
+                "{}",
+                draft.text
+            );
             let prompt = draft.prompt();
             assert!(
                 prompt.contains("https://github.com/up/r/pull/3"),

@@ -1348,6 +1348,7 @@ impl Workspace {
         let project_id = open.project.id.clone();
         let workdir = open.workdir.clone();
         let thread_id = open.thread.id.clone();
+        let asked_in = thread_id.clone();
         // Clear the panel input immediately so double-Enter cannot create duplicates.
         if clear_panel_input {
             self.memory_text
@@ -1371,12 +1372,33 @@ impl Workspace {
             let _ = this.update_in(cx, |this, window, cx| {
                 match result {
                     Ok(_) => {
+                        // The words went to memory: their chips stay with the message. What
+                        // was typed meanwhile has marks of its own.
+                        if let Some((command, _)) = &restore_composer
+                            && this.composer_holds(&asked_in)
+                            && this.composer.read(cx).value().is_empty()
+                        {
+                            this.unmark(command);
+                        }
                         this.notice = Some("Saved to project memory".into());
                         this.refresh_side_data(cx);
                     }
                     Err(error) => {
                         if let Some((text, cites)) = restore_composer {
-                            this.write_with_cites(text, cites, window, cx);
+                            // What was typed since, here or in another chat, is not
+                            // written over.
+                            if this.composer_holds(&asked_in)
+                                && this.composer.read(cx).value().is_empty()
+                            {
+                                this.write_with_cites(text, cites, window, cx);
+                            } else {
+                                let draft = ComposerDraft {
+                                    text,
+                                    references: cites,
+                                    ..Default::default()
+                                };
+                                this.recover_draft(&asked_in, draft, window, cx);
+                            }
                         }
                         if let Some(text) = restore_panel {
                             this.memory_text
