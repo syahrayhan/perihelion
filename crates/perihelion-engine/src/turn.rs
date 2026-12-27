@@ -648,6 +648,9 @@ impl Engine {
                     warnings.push(format!("could not build the context preamble: {error}"))
                 }
             }
+            if self.side_chat_parent(thread_id)?.is_some() {
+                prompt_text = format!("{}\n\n{prompt_text}", crate::SIDE_CHAT_FRAMING);
+            }
             match self.thread_repos(&thread) {
                 Ok(repos) if !repos.is_empty() => {
                     prompt_text = format!("{}\n\n{prompt_text}", crate::repos_note(&repos));

@@ -11,7 +11,8 @@ const MATCHING: &str = "FROM items_fts
      JOIN items i ON i.seq = items_fts.rowid
      LEFT JOIN runs r ON r.id = i.run_id
      WHERE items_fts MATCH ?1
-       AND (r.status IS NULL OR r.status != 'rolled_back')";
+       AND (r.status IS NULL OR r.status != 'rolled_back')
+       AND NOT EXISTS (SELECT 1 FROM kv WHERE kv.key = 'side_chat:' || i.thread_id)";
 /// How many of the newest matches are ranked: a word that is everywhere would
 /// otherwise hold the database for a second.
 // shortcut: a chat whose only match is older than these is missed, also with a

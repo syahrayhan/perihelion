@@ -220,6 +220,15 @@ impl Engine {
     /// While a turn runs, or when the chat is there already.
     pub fn move_thread(&self, thread_id: &ThreadId, target: Option<&ProjectId>) -> Result<Project> {
         let thread = self.idle_thread(thread_id)?;
+        if self.side_chat_parent(thread_id)?.is_some() {
+            return Err(Error::Invalid(
+                "This is a side chat and cannot change projects.".into(),
+            ));
+        }
+        // They move with the chat, so none may be at work.
+        for side in self.side_chats(thread_id)? {
+            self.idle_thread(&side.id)?;
+        }
         let project = match target {
             Some(id) => self.project_of(id)?,
             None => self.scratch_project()?,
