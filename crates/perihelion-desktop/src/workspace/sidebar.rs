@@ -417,7 +417,7 @@ impl Workspace {
             for thread in &entry.threads {
                 if keep(&entry.project, thread) && !self.is_unsent(thread) {
                     let section = section_of(
-                        thread.status,
+                        self.listed_status(thread),
                         self.thread_flags(thread),
                         // A chat of a group stays with its group.
                         self.settings.working_section
@@ -1041,6 +1041,36 @@ impl Workspace {
             .into_any_element()
     }
 
+    /// Whether an idle chat waits on its subagents or a watched pull request,
+    /// which T3 Code counts as still at work.
+    fn waits(&self, thread: &Thread) -> bool {
+        if matches!(
+            thread.status,
+            ThreadStatus::Running | ThreadStatus::NeedsApproval | ThreadStatus::Failed
+        ) || self.resumes.contains_key(&thread.id)
+        {
+            return false;
+        }
+        self.native_subagents.contains_key(&thread.id)
+            || self.engine.watches_any(&thread.id)
+            || self.projects.iter().any(|entry| {
+                entry.threads.iter().any(|child| {
+                    child.parent_thread_id.as_ref() == Some(&thread.id)
+                        && child.forked_from_item_id.is_none()
+                        && child.status == ThreadStatus::Running
+                })
+            })
+    }
+
+    /// The status `thread` is listed by: one that waits is listed as working.
+    pub(super) fn listed_status(&self, thread: &Thread) -> ThreadStatus {
+        if self.waits(thread) {
+            ThreadStatus::Running
+        } else {
+            thread.status
+        }
+    }
+
     /// What `thread` is up to, when that is more useful than its age.
     pub(super) fn row_status(&self, thread: &Thread, now: i64, cx: &App) -> Option<RowStatus> {
         let palette = theme::palette(cx);
@@ -1072,6 +1102,13 @@ impl Workspace {
         }
         if thread.status == ThreadStatus::Failed {
             return status("Failed".into(), IconName::CircleAlert, cx.theme().danger);
+        }
+        if self.waits(thread) {
+            return status(
+                "Waiting".into(),
+                IconName::CircleDashed,
+                palette.text_secondary,
+            );
         }
         match self
             .needs_you_reason(thread)
@@ -1835,6 +1872,32 @@ mod tests {
         assert_eq!(section_of(Idle, settled, true), Section::Settled);
         assert_eq!(section_of(Idle, snoozed, true), Section::Snoozed);
         assert_eq!(section_of(NeedsApproval, snoozed, true), Section::Active);
+    }
+
+    #[gpui_kit::test]
+    fn a_chat_that_waits_on_subagents_is_listed_as_working(cx: &mut gpui_kit::TestAppContext) {
+        use super::super::shortcuts::tests::window_with_chats;
+
+        let (owner, _window, ids, _dirs) = window_with_chats(cx, &["One", "Two"]);
+        cx.update(|app| {
+            owner.update(app, |this, cx| {
+                this.settings.working_section = true;
+                this.settings.project_folders = false;
+                this.native_subagents.insert(ids[0].clone(), 1);
+                let sections = this.sections(|_, _| true);
+                let listed = |section: Section| {
+                    let chats = sections[section as usize].iter();
+                    chats
+                        .map(|(thread, _)| thread.id.clone())
+                        .collect::<Vec<_>>()
+                };
+                assert_eq!(listed(Section::Working), [ids[0].clone()]);
+                assert_eq!(listed(Section::Active), [ids[1].clone()]);
+                let thread = this.engine.store().get_thread(&ids[0]).unwrap().unwrap();
+                let status = this.row_status(&thread, 0, cx).unwrap();
+                assert_eq!(status.label.as_ref(), "Waiting");
+            });
+        });
     }
 
     #[gpui_kit::test]
