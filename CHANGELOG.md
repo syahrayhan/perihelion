@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The address of a pull request or issue on another host can be linked, without its state.
 - The Viewed marks of a pull request's files are kept in step with GitHub.
 - Azure DevOps work items can be listed, read, filed and changed as issues.
+- Each pull request and issue opened beside a chat has a tab of its own in the right panel, up to 12 per chat.
 - Cite text selected on a page open full screen, or ask about it in the side chat.
 - Copy a reply's table as a PNG (macOS).
 - Command line: `thread start --local` and `project add --track`.
@@ -397,6 +398,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - While checks run, hosts without live updates are read every 30 seconds instead of every 2 minutes.
+- Issue links in a chat open beside the chat instead of on the Issues page.
 - Move to project is a list you can search.
 - `thread start` on the command line follows the project's default for new chats, so it can make a worktree.
 - The computer stays awake while a background agent works.

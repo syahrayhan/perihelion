@@ -1809,6 +1809,7 @@ case "$*" in
     if [ -f "$PERIHELION_FAKE_FORK/moved" ]; then echo '{"url":"https://github.com/o/r"}'
     else echo '{"url":"https://github.com/up/r"}'; fi ;;
   "pr view"*) echo 'no pull requests found' >&2; exit 1 ;;
+  "pr checkout"*) pwd -P > "$PERIHELION_FAKE_FORK/checked_out_in" ;;
   "api"*PATCH*) echo '{}' ;;
   "api"*comments*) echo '[]' ;;
   "api"*) echo '{"number":5,"title":"Slow","state":"open","html_url":"https://github.com/up/r/issues/5","user":{"login":"bob"}}' ;;
@@ -2181,4 +2182,24 @@ fn a_pages_column_offers_only_what_it_can_do(cx: &mut TestAppContext) {
         "{asked:?}"
     );
     assert!(!asked.iter().any(|event| event == "FixChecks"), "{asked:?}");
+}
+
+/// Lands pull request `number` of `repository` in `view`, then closes it.
+pub(crate) fn close_shown(view: &Entity<PrView>, repository: RepoId, number: u64, cx: &mut App) {
+    let mut read = detail(number, "a");
+    read.repository = repository;
+    view.update(cx, |view, _| view.set_paused(false));
+    deliver(view, loaded(Load::Ready(read), None), cx);
+    view.update(cx, |view, cx| view.run(PrAction::Close, cx));
+}
+
+pub(crate) fn type_issue_comment(
+    view: &Entity<PrView>,
+    text: &str,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let comment = view.read(cx).issue.as_ref().unwrap().comment.clone();
+    let text = text.to_string();
+    comment.update(cx, |state, cx| state.set_value(text, window, cx));
 }

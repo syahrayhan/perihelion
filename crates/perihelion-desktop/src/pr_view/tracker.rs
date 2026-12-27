@@ -84,14 +84,14 @@ pub(super) struct Pane {
     editing: Option<Editing>,
     /// A service desk comment goes to the customer instead of staying internal.
     reply_to_customer: bool,
-    busy: bool,
+    pub(super) busy: bool,
     /// The comment that was posted; a box still holding it is emptied when next drawn.
     posted: Option<String>,
     _task: Task<()>,
 }
 
 impl Pane {
-    fn is(&self, account: &str, key: &str) -> bool {
+    pub(super) fn is(&self, account: &str, key: &str) -> bool {
         self.account == account && self.key == key
     }
 

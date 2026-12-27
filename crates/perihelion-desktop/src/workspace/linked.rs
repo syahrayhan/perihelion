@@ -6,6 +6,7 @@ use perihelion_engine::{LinkedItem, WatchWake};
 use perihelion_git::{CommitInfo, ItemRef};
 
 use super::ci::SessionHint;
+use super::item_tabs::Item;
 use super::render::details_card::row as details_row;
 use super::*;
 use crate::menus::{self, Entry};
@@ -222,8 +223,40 @@ impl Workspace {
         }
     }
 
-    /// Opens the pull request `item` names beside the chat.
+    /// Opens the pull request `item` names beside the chat: the chat's own in the "Pull
+    /// request" tab, any other in a tab of its own.
     pub(super) fn show_pr(&mut self, item: ItemRef, window: &mut Window, cx: &mut Context<Self>) {
+        let of = Item::Pull(item.repo.clone(), item.number);
+        if self.item_slot(&of).is_none() && self.in_pull_tab(&item, cx) {
+            self.show_in_pull_tab(item, window, cx);
+        } else {
+            self.open_item(of, window, cx);
+        }
+    }
+
+    /// Whether `item` is the chat's own pull request, or what its "Pull request" tab holds.
+    fn in_pull_tab(&self, item: &ItemRef, cx: &App) -> bool {
+        let same = |repo: &perihelion_git::RepoId, number: u64| {
+            number == item.number && repo.same(&item.repo)
+        };
+        let own = self.open.as_ref().and_then(|open| open.current_pr.as_ref());
+        let own = own.is_some_and(|pr| {
+            perihelion_git::RepoId::from_pr_url(&pr.url).is_some_and(|repo| same(&repo, pr.number))
+        });
+        let shown = self
+            .pr_view
+            .as_ref()
+            .and_then(|(view, _)| view.read(cx).numbered());
+        own || shown.is_some_and(|(repo, number)| same(repo, number))
+    }
+
+    /// Puts `item` in the "Pull request" tab.
+    pub(super) fn show_in_pull_tab(
+        &mut self,
+        item: ItemRef,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.open_surface(Surface::PullRequest, window, cx);
         if let Some((view, _)) = &self.pr_view {
             view.update(cx, |view, cx| {
@@ -239,21 +272,12 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(source) = self.open_source() else {
-            return;
-        };
-        self.show_list_page(PageKind::Issues, window, cx)
-            .update(cx, |page, cx| {
-                page.show_issue_of(source, IssueKey::Tracker(account, key), window, cx)
-            });
+        self.open_item(Item::Issue(IssueKey::Tracker(account, key)), window, cx);
     }
 
     fn show_issue(&mut self, item: ItemRef, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(source) = self.open_source() else {
-            return;
-        };
-        self.show_list_page(PageKind::Issues, window, cx)
-            .update(cx, |page, cx| page.show_item(source, item, window, cx));
+        let key = IssueKey::Repository(item.repo, item.number);
+        self.open_item(Item::Issue(key), window, cx);
     }
 
     pub(super) fn toggle_watch(&mut self, thread_id: &ThreadId, url: &str, cx: &mut Context<Self>) {
@@ -567,7 +591,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn a_pasted_tracker_address_links_and_opens_on_the_issues_page(cx: &mut TestAppContext) {
+    fn a_pasted_tracker_address_links_and_opens_beside_the_chat(cx: &mut TestAppContext) {
         let (owner, window, ids, _dirs) = window_with_chats(cx, &["One"]);
         // A connected account without its key: nothing is asked of Jira.
         let url = "https://acme.atlassian.net/browse/OPS-3";
@@ -584,7 +608,8 @@ mod tests {
                 assert_eq!(super::label(&item), "OPS-3 Printer");
                 view.settings.pull_request_links_open_in_app = true;
                 assert!(view.open_forge_link(url, window, cx));
-                assert!(view.panel == super::Panel::Issues);
+                assert!(view.panel == super::Panel::Chat);
+                assert!(matches!(view.surface(), Some(super::Surface::Item(_))));
             });
         })
         .unwrap();
