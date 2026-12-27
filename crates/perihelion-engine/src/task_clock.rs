@@ -1035,6 +1035,16 @@ mod tests {
     }
 
     #[test]
+    fn removing_a_project_deletes_the_tasks_bound_to_its_chats() {
+        let f = fixture();
+        let (bound, _) = bound(&f);
+        let plain = saved(&f, task(&f.project));
+        f.engine.remove_project(&f.project).unwrap();
+        assert!(f.engine.scheduled_task(&bound.id).unwrap().is_none());
+        assert!(f.engine.scheduled_task(&plain.id).unwrap().is_some());
+    }
+
+    #[test]
     fn what_is_gone_pauses_the_task_with_a_reason() {
         let f = fixture();
         let (bound, thread) = bound(&f);
