@@ -132,17 +132,24 @@ fn text_of(bytes: Vec<u8>, extension: &str) -> Result<(String, bool), String> {
     cut_text(output)
 }
 
-/// Whether `password` opens the archive: tried on its smallest locked file.
+/// Whether `password` opens the archive: tried on its smallest locked file,
+/// of those whose compression can be read.
 fn check(zip: &Zip, archive: &Archive, password: &str) -> Result<(), Refused> {
     let Some(entry) = (archive.entries.iter())
         .filter(|entry| entry.encrypted && !entry.directory)
-        .min_by_key(|entry| entry.packed)
+        // An AES file hides its compression behind 99.
+        .min_by_key(|entry| (!matches!(entry.method, 0 | 8 | 99), entry.packed))
     else {
         return Ok(());
     };
     match read_member(zip, entry, password) {
-        // Too large to open here says nothing about the password.
-        Err(Refused::Why(why)) if why == zip_directory::EXPANDED_TOO_LARGE => Ok(()),
+        // Both are told after the password, when that file is opened.
+        Err(Refused::Why(why))
+            if why == zip_directory::EXPANDED_TOO_LARGE
+                || why == zip_directory::UNREADABLE_COMPRESSION =>
+        {
+            Ok(())
+        }
         other => other.map(|_| ()),
     }
 }
@@ -353,5 +360,41 @@ impl PreviewView {
                     )
             }))
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_compression_that_cannot_be_read_does_not_keep_the_list_hidden() {
+        let mut bytes = include_bytes!("testdata/aes.zip").to_vec();
+        // The AES field's real method, in both headers: bzip2.
+        for at in 0..bytes.len() - 11 {
+            if bytes[at..].starts_with(&[0x01, 0x99, 7, 0]) {
+                bytes[at + 9] = 12;
+            }
+        }
+        let mut file = tempfile::tempfile().unwrap();
+        file.write_all(&bytes).unwrap();
+        file.rewind().unwrap();
+        let Ok(Content::Locked {
+            lock: Lock::Zip(zip, archive),
+            ..
+        }) = super::zip(file)
+        else {
+            panic!("asks for the password");
+        };
+        assert!(matches!(
+            check(&zip, &archive, "nope"),
+            Err(Refused::Password)
+        ));
+        assert!(check(&zip, &archive, "open me").is_ok());
+        let opened = read_member(&zip, &archive.entries[0], "open me");
+        assert!(matches!(
+            opened,
+            Err(Refused::Why(zip_directory::UNREADABLE_COMPRESSION))
+        ));
     }
 }

@@ -15,6 +15,8 @@ const MAX_NAME_CHARS: usize = 240;
 type ZipResult<T> = Result<T, &'static str>;
 const INVALID: &str = "Invalid or incomplete ZIP directory.";
 pub(super) const EXPANDED_TOO_LARGE: &str = "The expanded document is too large to preview safely.";
+pub(super) const UNREADABLE_COMPRESSION: &str =
+    "This file uses a compression the preview cannot read.";
 const UNSUPPORTED: &str = "ZIP64 and split archives are not supported by this preview.";
 const TOO_LARGE: &str = "ZIP central directory exceeds the 1 MiB preview limit.";
 
@@ -227,9 +229,7 @@ pub(super) fn open(
                 .map_err(|_| wrong)?;
         }
         _ => {
-            return Err(Refused::Why(
-                "This file uses a compression the preview cannot read.",
-            ));
+            return Err(Refused::Why(UNREADABLE_COMPRESSION));
         }
     }
     if bytes.len() > cap {
