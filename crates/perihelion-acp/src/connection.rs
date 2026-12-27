@@ -185,7 +185,6 @@ enum Pending {
     },
     AccountQuota(mpsc::Sender<std::result::Result<AccountQuotaSnapshot, AccountQuotaError>>),
     ListSessions(mpsc::Sender<std::result::Result<Value, String>>),
-    Steer(async_channel::Sender<bool>),
 }
 
 impl Pending {
@@ -195,7 +194,6 @@ impl Pending {
             Pending::NewSession { .. } => "session/new",
             Pending::Restore { how, .. } => how.method(),
             Pending::Prompt { .. } => "session/prompt",
-            Pending::Steer(_) => "_session/steering",
             Pending::SetModel { .. } => "session/set_model",
             Pending::SetMode { .. } => "session/set_mode",
             Pending::SetConfigOption { .. } => "session/set_config_option",
@@ -271,8 +269,6 @@ struct Core {
     quota_read_gate: Mutex<()>,
     supports_images: AtomicBool,
     supports_audio: AtomicBool,
-    /// The agent takes a message into its running turn.
-    steering: AtomicBool,
     mcp_http: AtomicBool,
     mcp_sse: AtomicBool,
     closing: AtomicBool,
@@ -1040,9 +1036,6 @@ impl Core {
             Pending::ListSessions(done) => {
                 let _ = done.send(Ok(result));
             }
-            Pending::Steer(done) => {
-                let _ = done.try_send(result["outcome"] == "injected");
-            }
             Pending::NewSession { cwd } => match result.get("sessionId").and_then(Value::as_str) {
                 Some(session_id) => {
                     {
@@ -1260,10 +1253,6 @@ impl Core {
             Pending::ListSessions(done) => {
                 let _ = done.send(Err(message));
             }
-            Pending::Steer(done) => {
-                log::warn!("{message}");
-                let _ = done.try_send(false);
-            }
             Pending::Prompt { session_id, .. } => {
                 self.withdraw_questions(&session_id);
                 self.emit(AgentEvent::Error { message });
@@ -1324,10 +1313,6 @@ impl Core {
         );
         self.supports_audio
             .store(init.supports_audio(), Ordering::SeqCst);
-        self.steering.store(
-            result.pointer("/_meta/steering/supported") == Some(&Value::Bool(true)),
-            Ordering::SeqCst,
-        );
         let (http, sse) = init.mcp_transports();
         self.mcp_http.store(http, Ordering::SeqCst);
         self.mcp_sse.store(sse, Ordering::SeqCst);
@@ -1549,7 +1534,6 @@ impl AgentConnection {
             quota_read_gate: Mutex::new(()),
             supports_images: AtomicBool::new(false),
             supports_audio: AtomicBool::new(false),
-            steering: AtomicBool::new(false),
             mcp_http: AtomicBool::new(false),
             mcp_sse: AtomicBool::new(false),
             closing: AtomicBool::new(false),
@@ -1933,25 +1917,6 @@ impl AgentConnection {
     /// [`AgentEvent::PromptFinished`].
     pub fn prompt(&self, session_id: &str, text: &str) -> Result<()> {
         self.prompt_blocks(session_id, &[PromptBlock::Text(text.to_owned())])
-    }
-
-    /// Whether the agent takes a message into its running turn.
-    pub fn can_steer(&self) -> bool {
-        self.core.steering.load(Ordering::SeqCst)
-    }
-
-    /// Sends `text` into the running turn of a session (`_session/steering`). The answer is
-    /// `true` when the agent took it, and `false` when nothing was delivered.
-    pub fn steer(&self, session_id: &str, text: &str) -> Result<async_channel::Receiver<bool>> {
-        let (done, answer) = async_channel::bounded(1);
-        let params = json!({
-            "sessionId": session_id,
-            "prompt": [{"type": "text", "text": text}],
-            "_meta": {"steering": {"idleBehavior": "promptRequired"}},
-        });
-        self.core
-            .send_request("_session/steering", params, Pending::Steer(done))?;
-        Ok(answer)
     }
 
     /// Like [`AgentConnection::prompt`], sending several content blocks

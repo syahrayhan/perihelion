@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Add project can clone `owner/repo` from a source host you are signed in to.
+- A project without a chosen icon takes one found in its repository.
+- Settings → Tools also finds GitHub Copilot's MCP servers.
 - The built-in browser asks "Leave this page?" before it leaves a page with unsaved changes.
 - Sites ask for the camera and microphone (and the location on macOS 27 and later); the answer is kept for the site until the app quits or the profile's cookies are cleared.
 - The floating preview can be popped into a separate window that stays on top.
@@ -404,6 +407,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `/side`, "Ask in side chat" for text selected in a reply, "Add to chat" on a side chat answer, and "Fork from this response".
 
 ### Changed
+- Below Full access, an agent's pull request push asks before it runs repository hooks.
+- A reply typed while Claude asks for approval declines the request and is sent to Claude.
+- Codex offers only the permission modes its requirements allow.
+- A link from another app opens in a new browser tab when the browser is on screen.
 - Queued messages are sent when their turn ends, also in a chat that is not on screen.
 - Chats that wait on subagents or a watched pull request are listed as working.
 - While checks run, hosts without live updates are read every 30 seconds instead of every 2 minutes.

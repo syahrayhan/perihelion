@@ -319,11 +319,7 @@ impl Workspace {
             .map(|card| card.view.clone())
     }
 
-    pub(super) fn show_changes(
-        &mut self,
-        thread: &ThreadId,
-        changes: Vec<perihelion_engine::ItemChange>,
-    ) {
+    fn show_changes(&mut self, thread: &ThreadId, changes: Vec<perihelion_engine::ItemChange>) {
         for split in self.panes_of(thread) {
             for change in &changes {
                 upsert(&mut split.items, change.item.clone());

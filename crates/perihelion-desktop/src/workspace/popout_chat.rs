@@ -380,7 +380,8 @@ impl Workspace {
     ) {
         let allowed = may_steer && send_keys::lets_steer(&draft.text, self.items_shown(id));
         let fresh = self.fresh_session_due(id);
-        let steer = self.settings.queue_follow_ups == other && allowed && !fresh;
+        let wanted = self.settings.queue_follow_ups == other || self.declinable(id).is_some();
+        let steer = wanted && allowed && !fresh;
         let queued = self.queue.push_draft(id.clone(), draft);
         if fresh {
             self.queue.mark_fresh(queued);
