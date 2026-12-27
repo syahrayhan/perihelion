@@ -129,24 +129,38 @@ fn shared_store(modules: &Path, device: Device) -> Option<PathBuf> {
     let mut text = String::new();
     let file = fs::File::open(manifest).ok()?;
     file.take(MANIFEST_MAX).read_to_string(&mut text).ok()?;
-    // pnpm 11 writes JSON, older ones YAML.
+    // pnpm 11 writes JSON, older ones YAML. A key that is there but cannot be
+    // read says `Some(None)`.
     let json: Option<serde_json::Value> = serde_json::from_str(&text).ok();
     let value = |key: &str| match &json {
-        Some(json) => json.get(key)?.as_str().map(str::to_owned),
-        None => (text.lines())
-            .find_map(|line| line.strip_prefix(key)?.strip_prefix(':'))
-            .map(|value| value.trim().trim_matches(['"', '\'']).to_owned()),
+        Some(json) => Some(json.get(key)?.as_str().map(str::to_owned)),
+        None => {
+            let mut lines = text.lines();
+            let value = lines
+                .find_map(|line| line.strip_prefix(key)?.strip_prefix(':'))?
+                .trim();
+            // Only a value all on its line is read, not a folded or block one.
+            let more = lines
+                .next()
+                .is_some_and(|next| next.starts_with([' ', '\t']));
+            let whole = !more && !value.is_empty() && !value.starts_with(['>', '|']);
+            Some(whole.then(|| value.trim_matches(['"', '\'']).to_owned()))
+        }
     };
-    let store = value("storeDir").filter(|store| !store.is_empty())?;
-    let held = value("virtualStoreDir").unwrap_or_else(|| ".pnpm".to_owned());
+    let store = value("storeDir")?;
+    let held = (value("virtualStoreDir").flatten()).unwrap_or_else(|| ".pnpm".to_owned());
     // An agent can write the manifest, and looking at a network path makes
     // Windows sign in to its host with the user's credentials.
     let network = |path: &str| path.starts_with("\\\\") || path.starts_with("//");
-    if network(&store) || network(&held) {
+    if network(&held) || store.as_deref().is_some_and(network) {
         return None;
     }
     let held = modules.join(held).canonicalize().ok()?;
-    (device(&modules.join(store)).ok()? == device(&held).ok()?).then_some(held)
+    // A store that cannot be read may well be on this disk, so nothing counts.
+    let Some(store) = store else {
+        return Some(held);
+    };
+    (!store.is_empty() && device(&modules.join(store)).ok()? == device(&held).ok()?).then_some(held)
 }
 
 /// The bytes of `dir` that are its own, leaving out the folder `skip`.

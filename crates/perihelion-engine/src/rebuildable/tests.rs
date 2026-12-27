@@ -227,6 +227,12 @@ fn what_pnpm_cloned_from_a_store_on_this_disk_counts_nothing() {
     // The YAML of older versions, without the default folder.
     manifest(format!("layoutVersion: 5\nstoreDir: '{path}'\n"));
     assert!(freed(&modules) < rest());
+    // A store that is named but not on one line is taken to be shared.
+    for store in [format!(">-\n  {path}"), format!("\n  {path}")] {
+        manifest(format!("storeDir: {store}\nvirtualStoreDir: .pnpm\n"));
+        assert!(freed(&modules) < rest(), "{store}");
+    }
+    manifest(format!("storeDir: '{path}'\n"));
     // A store on another disk is copied from, so it all counts.
     let device = |path: &Path| Ok(u64::from(path.starts_with(&store)));
     assert_eq!(shared_store(&modules, &device), None);
