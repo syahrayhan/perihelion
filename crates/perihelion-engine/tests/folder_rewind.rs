@@ -21,8 +21,8 @@ fn repo(dir: &std::path::Path) {
     commit(dir, "one");
 }
 
-#[test]
-fn a_folder_worktree_never_restores_the_repository_around_the_data_folder() {
+/// A project of two repositories below a repository at `home`, the data folder in it too.
+fn shop_below_home() -> (Fixture, std::path::PathBuf) {
     let tmp = tempfile::tempdir().unwrap();
     let home = tmp.path().canonicalize().unwrap().join("home");
     repo(&home);
@@ -44,6 +44,12 @@ fn a_folder_worktree_never_restores_the_repository_around_the_data_folder() {
         a,
         b,
     };
+    (fx, home)
+}
+
+#[test]
+fn a_folder_worktree_never_restores_the_repository_around_the_data_folder() {
+    let (fx, home) = shop_below_home();
     let chat = fx.thread("Shop", Isolation::Worktree);
     let workdir = fx.engine.workdir(&chat).unwrap();
     assert!(workdir.join("api/a.txt").is_file() && !workdir.join("api").is_symlink());
@@ -186,4 +192,21 @@ fn a_tracked_package_is_still_snapshotted_and_restored() {
         std::fs::read_to_string(package.join("lib.rs")).unwrap(),
         "one\n"
     );
+}
+
+#[test]
+fn a_git_step_closes_the_folder_again_before_it_runs() {
+    let (fx, home) = shop_below_home();
+    let chat = fx.thread("Shop", Isolation::Worktree);
+    let workdir = fx.engine.workdir(&chat).unwrap();
+    std::fs::write(home.join("new.txt"), "new\n").unwrap();
+    // Something took the boundary.
+    std::fs::remove_file(workdir.join(".git")).unwrap();
+
+    assert!(fx.engine.create_branch(&chat.id, "x", None).is_err());
+    std::fs::remove_file(workdir.join(".git")).unwrap();
+    assert!(fx.engine.commit_all(&chat.id, "all").is_err());
+
+    assert_eq!(git(&home, &["branch", "--show-current"]), "main");
+    assert_eq!(git(&home, &["log", "--format=%s"]), "one");
 }

@@ -525,7 +525,10 @@ impl Engine {
 
     /// [`Self::use_folder`] for the folder `thread_id` works in.
     pub(crate) fn use_thread_folder(&self, thread_id: &ThreadId) -> Result<FolderUse> {
-        self.use_folder(&self.workdir_of(thread_id)?)
+        let dir = self.workdir_of(thread_id)?;
+        // Git runs in it next: a folder of several repositories must be closed to it first.
+        self.is_folder_worktree(&dir);
+        self.use_folder(&dir)
     }
 
     /// Applies the cleanup rules at time `now`. `in_use` are folders and files
