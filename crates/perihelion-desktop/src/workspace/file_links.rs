@@ -37,11 +37,19 @@ pub(crate) fn tidy(path: &Path) -> PathBuf {
     out
 }
 
+/// The file `url` names, seen from `root`, and the place in it.
+pub(super) fn file_in(root: &Path, url: &str) -> Option<(PathBuf, Option<(u32, u32)>)> {
+    let link = perihelion_engine::parse_file_link(url)?;
+    let path = tidy(&root.join(perihelion_engine::expand_home(&link.path)));
+    Some((path, link.line.map(|line| (line, link.column))))
+}
+
 impl Workspace {
     /// What chat Markdown calls on a click of a link.
     pub(super) fn link_click(
         cx: &mut Context<Self>,
-    ) -> impl Fn(&SharedString, &ClickEvent, &mut Window, &mut App) + Send + Sync + 'static {
+    ) -> impl Fn(&SharedString, &ClickEvent, &mut Window, &mut App) + Send + Sync + 'static + use<>
+    {
         let this = cx.weak_entity();
         crate::links::on_click(
             Self::chat_link_opener(cx),
@@ -56,9 +64,7 @@ impl Workspace {
     // folder, pass the thread's folder if those ever differ in practice.
     pub(super) fn file_of_link(&self, url: &str) -> Option<(PathBuf, Option<(u32, u32)>)> {
         let root = &self.open.as_ref()?.workdir;
-        let link = perihelion_engine::parse_file_link(url)?;
-        let path = tidy(&root.join(perihelion_engine::expand_home(&link.path)));
-        Some((path, link.line.map(|line| (line, link.column))))
+        file_in(root, url)
     }
 
     /// Opens `url` on the file surface when it names a file.
@@ -119,9 +125,15 @@ impl Workspace {
         let Some((path, _)) = self.file_of_link(url) else {
             return Vec::new();
         };
-        let mut rows = vec![act("Open", |this, url, window, cx| {
+        let mut rows = Vec::new();
+        if self.changed_file(&path).is_some() {
+            rows.push(act("Open diff", |this, url, window, cx| {
+                this.open_link_diff(url, window, cx);
+            }));
+        }
+        rows.push(act("Open", |this, url, window, cx| {
             this.open_chat_file(url, window, cx);
-        })];
+        }));
         let shown = path.clone();
         rows.push(Entry::new(REVEAL_LABEL).run(move |_, cx| cx.reveal_path(&shown)));
         let (copied, file) = (owner.clone(), path.clone());
@@ -138,6 +150,31 @@ impl Workspace {
         }
         rows.push(copy("Copy full path", path.display().to_string()));
         rows
+    }
+
+    /// `path` as the changes of the chat's folder name it, when it has any.
+    fn changed_file(&self, path: &Path) -> Option<String> {
+        let open = self.open.as_ref()?;
+        let relative = path.strip_prefix(&open.workdir).ok()?.to_str()?;
+        (open.changes.iter())
+            .any(|change| change.path == relative)
+            .then(|| relative.to_owned())
+    }
+
+    /// Shows the changes of the file `url` names, as the changed-files card does.
+    fn open_link_diff(&mut self, url: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(relative) = self
+            .file_of_link(url)
+            .and_then(|(path, _)| self.changed_file(&path))
+        else {
+            return;
+        };
+        self.open_review(window, cx);
+        if let (Some((review, _)), Some(open)) = (&self.review, &self.open) {
+            review.update(cx, |view, cx| {
+                view.show_change(&open.workdir, &relative, cx)
+            });
+        }
     }
 
     pub(super) fn show_link_menu(
@@ -252,6 +289,16 @@ mod tests {
                         "Copy full path"
                     ]
                 );
+                this.open.as_mut().unwrap().changes = vec![perihelion_git::FileChange {
+                    path: "a.txt".into(),
+                    old_path: None,
+                    kind: perihelion_git::ChangeKind::Modified,
+                    additions: 1,
+                    deletions: 0,
+                    binary: false,
+                }];
+                let rows = crate::menus::outline(&this.link_entries("a.txt:2", &owner));
+                assert_eq!(rows[..2], ["Open diff", "Open"]);
                 this.show_link_menu("a.txt:2", Point::default(), window, cx);
                 assert!(this.link_menu.is_some());
                 assert!(this.open_file_link("./a.txt:3", window, cx));

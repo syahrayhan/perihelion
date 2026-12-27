@@ -804,7 +804,7 @@ impl Workspace {
             }
         }
         self.drop_side_chats(|thread_id| doomed.contains(thread_id));
-        self.drop_right_panels(|thread_id| doomed.contains(thread_id));
+        self.drop_right_panels(|thread_id| doomed.contains(thread_id), cx);
         self.drop_split(|thread_id| doomed.contains(thread_id));
         self.drop_popouts(|thread_id| doomed.contains(thread_id), window, cx);
         self.forget_chats(|thread_id| doomed.contains(thread_id));
@@ -937,7 +937,7 @@ impl Workspace {
                         let said = sidebar::after_delete(note, &kept);
                         let said: Vec<_> = said.into_iter().chain(warned).collect();
                         if delete {
-                            this.drop_right_panels(|gone| *gone == thread_id);
+                            this.drop_right_panels(|gone| *gone == thread_id, cx);
                             this.drafts.remove(&thread_id);
                             this.spare_drafts.remove(&thread_id);
                         } else if let Some(before) = before {

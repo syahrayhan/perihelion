@@ -413,6 +413,7 @@ while IFS= read -r more; do exit 1; done"#;
                         submitted_draft: None,
                         pending_images: vec![],
                         answered: Default::default(),
+                        background: Default::default(),
                         provider: choice.provider.clone(),
                         mcp: Default::default(),
                         tool_changes: Default::default(),

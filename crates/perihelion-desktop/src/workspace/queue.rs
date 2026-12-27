@@ -23,6 +23,8 @@ pub(super) struct QueuedPrompt {
     pub agent: Option<ThreadId>,
     /// Set once the running turn was stopped to send this one.
     pub steer: Option<Steer>,
+    /// The app or an agent wrote it, not the user.
+    pub by_app: bool,
 }
 
 impl QueuedPrompt {
@@ -68,6 +70,14 @@ impl FollowUpQueue {
         )
     }
 
+    /// Adds what the app or an agent's app page wrote.
+    pub fn push_by_app(&mut self, thread_id: ThreadId, text: String) {
+        let id = self.push(thread_id, text);
+        if let Some(item) = self.items.iter_mut().find(|item| item.id == id) {
+            item.by_app = true;
+        }
+    }
+
     pub fn push_draft(&mut self, thread_id: ThreadId, draft: ComposerDraft) -> u64 {
         self.next_id += 1;
         let id = self.next_id;
@@ -78,6 +88,7 @@ impl FollowUpQueue {
             fresh: false,
             agent: None,
             steer: None,
+            by_app: false,
         });
         id
     }
@@ -664,6 +675,7 @@ mod tests {
             fresh: false,
             agent: None,
             steer: None,
+            by_app: false,
             draft: ComposerDraft {
                 comments: vec![comment],
                 ..ComposerDraft::default()
@@ -682,6 +694,7 @@ mod tests {
             fresh: false,
             agent: None,
             steer: None,
+            by_app: false,
             draft: ComposerDraft {
                 text: "\n\n  fix the test  \nmore".into(),
                 ..ComposerDraft::default()

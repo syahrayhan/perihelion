@@ -288,25 +288,33 @@ impl Workspace {
         if self.open.as_ref().is_none_or(|o| o.thread.id != *thread) {
             self.open_thread(thread, window, cx);
         }
-        let source = self
-            .open
-            .as_ref()
-            .filter(|open| open.thread.id == *thread)
-            .and_then(|open| open.items.iter().find(|item| item.id == *message))
-            .and_then(ReplyContext::from_source);
-        match source {
-            Some(source) => {
-                let target = scroll::Destination::Message {
-                    thread: thread.clone(),
-                    source,
-                };
-                self.smooth_scroll_to(target, window, cx);
-            }
+        match self.source_destination(thread, message) {
+            Some(target) => self.smooth_scroll_to(target, window, cx),
             None => {
                 self.notice = Some("The quoted message is no longer available.".into());
             }
         }
         cx.notify();
+    }
+
+    /// Where the message, or the published page, a quote came from is shown.
+    pub(super) fn source_destination(
+        &self,
+        thread: &ThreadId,
+        message: &ItemId,
+    ) -> Option<scroll::Destination> {
+        let open = self
+            .open
+            .as_ref()
+            .filter(|open| open.thread.id == *thread)?;
+        let item = open.items.iter().find(|item| item.id == *message)?;
+        let thread = thread.clone();
+        if perihelion_engine::html_render_of(item).is_some() {
+            let id = item.id.clone();
+            return Some(scroll::Destination::Found { thread, id });
+        }
+        let source = ReplyContext::from_source(item)?;
+        Some(scroll::Destination::Message { thread, source })
     }
 
     /// Opens or closes the comment box of the cite `id`.

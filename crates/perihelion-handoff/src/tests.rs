@@ -866,3 +866,80 @@ fn selecting_two_thousand_items_is_fast() {
         "fastest run took {fastest:?}, budget {budget:?}"
     );
 }
+
+// -- Captured material ------------------------------------------------------
+
+#[test]
+fn a_message_too_big_keeps_the_comments_and_shortens_what_was_captured() {
+    let diff = "+added line\n".repeat(600);
+    let commented = format!(
+        "Please fix this\n\n<review_comment sectionId=\"a\" rangeLabel=\"+1\">\nRename this\n```diff\n{diff}\n```\n</review_comment>\nThanks"
+    );
+    let output = format!("{}error: the verdict", "noise\n".repeat(1_000));
+    let pasted = format!("It fails\n\nOutput from the terminal (Shell 1):\n\n````\n{output}\n````");
+    for (message, kept) in [
+        (
+            &commented,
+            ["Please fix this", "Rename this", "+added line", "Thanks"],
+        ),
+        (
+            &pasted,
+            ["It fails", "Shell 1", "error: the verdict", "````"],
+        ),
+    ] {
+        let picked = pick(&[user("big", 1, message)], 5_000);
+        assert_eq!(ids(&picked), ["big"]);
+        for text in kept {
+            assert!(picked.rendered.contains(text), "{text}");
+        }
+        assert!(
+            picked
+                .rendered
+                .contains("[shortened to fit; read the item for the rest]")
+        );
+        assert!(picked.cost_bytes <= 5_000);
+        // With room for all of it, nothing is cut.
+        assert!(
+            pick(&[user("big", 1, message)], 40_000)
+                .rendered
+                .contains(message.as_str())
+        );
+    }
+
+    // An opening that leads to no block does not stop the rest being shortened.
+    let opening = "<review_comment sectionId=\"q\" rangeLabel=\"+1\">";
+    let quoted = format!("{opening}\n</review_comment>\n\n{commented}");
+    let words = format!("Output from the terminal (see below)\n\n{commented}");
+    let around = format!("{opening}\n\n{pasted}\n\n</review_comment>");
+    // Nor do words about one, with a comment behind what they stand before.
+    let about = format!("why does <review_comment show?\n\n{pasted}\n\n{commented}");
+    let first = format!("<review_comment is what?\n\n{pasted}\n\n{commented}");
+    for message in [quoted, words, around, about, first] {
+        let picked = pick(&[user("big", 1, &message)], 5_000);
+        assert_eq!(ids(&picked), ["big"], "{}", &message[..40]);
+        assert!(picked.cost_bytes <= 5_000);
+    }
+
+    // Code the user typed themself is never cut.
+    let typed = format!("```\n{diff}\n```");
+    assert_eq!(
+        omitted(&pick(&[user("typed", 1, &typed)], 4_000)),
+        ["typed"]
+    );
+}
+
+#[test]
+fn many_openings_that_lead_nowhere_take_no_quadratic_time() {
+    for opening in [
+        "<review_comment ",
+        "<review_comment rangeLabel=\"\">\n",
+        "Output from the terminal (\n",
+        "Output from the terminal (1):\n\n````\n",
+    ] {
+        // With a closing at the very end, so that each could look that far.
+        let message = format!("{}\n```\n</review_comment>", opening.repeat(30_000));
+        let started = std::time::Instant::now();
+        assert_eq!(omitted(&pick(&[user("big", 1, &message)], 5_000)), ["big"]);
+        assert!(started.elapsed().as_secs() < 10, "{opening}");
+    }
+}

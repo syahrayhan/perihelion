@@ -654,6 +654,7 @@ mod tests {
             provider: Some("perihelion-demo".into()),
             model: Some("demo-fast".into()),
             worktree: false,
+            local: false,
             base: None,
             options: vec![(option.into(), "high".into())],
         };

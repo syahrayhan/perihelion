@@ -164,6 +164,7 @@ pub enum PaletteEvent {
     OpenPrs,
     OpenIssues,
     OpenUsage,
+    OpenWrapped,
     OpenDevices,
     OpenPreview,
     DelegateSubagent,
