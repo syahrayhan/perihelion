@@ -38,6 +38,7 @@ impl Workspace {
         // Its agents start in chats of their own.
         let quoted = cite::written_out(task, &self.attached_references);
         self.take_cites(task);
+        self.unmark(task);
         let task = quoted;
         self.compare_input.update(cx, |state, cx| {
             state.set_value(task, window, cx);

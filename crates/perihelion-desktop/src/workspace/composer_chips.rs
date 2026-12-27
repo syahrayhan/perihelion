@@ -1,0 +1,309 @@
+//! Context at the cursor, as T3 Code's inline chips. A reference stays in the message as a
+//! short mark such as `[Thread: Fix login]`, which the input draws as one token: it is
+//! deleted, undone and copied whole, and the agent reads it where it was written. The
+//! entry follows its mark (`sync_cites`), so cut, paste and undo keep it.
+
+use super::references::ChatReference;
+use super::*;
+use gpui_kit::component::WindowExt as _;
+use gpui_kit::component::input::{InlineToken, InputContent, InputToken, Textarea};
+use gpui_kit::component::tooltip::Tooltip;
+
+/// Longest name a mark carries.
+const NAME_CHARS: usize = 60;
+pub(super) const THREAD: &str = "[Thread: ";
+pub(super) const PULL: &str = "[Pull request: ";
+pub(super) const TERMINAL: &str = "[Terminal: ";
+
+/// A name as a mark may hold it. Titles of pull requests and terminals are written by
+/// others, and the mark is part of the typed message: nothing in it may name a file
+/// (`@`), run a skill (`$`), or end the mark early.
+fn clean_name(name: &str) -> String {
+    let name: String = name
+        .chars()
+        .map(|c| match c {
+            '[' | ']' | '@' | '$' | '`' => ' ',
+            c if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') => ' ',
+            c => c,
+        })
+        .collect();
+    let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
+    let cut: String = name.chars().take(NAME_CHARS).collect();
+    match cut.len() == name.len() {
+        true => name,
+        false => format!("{}…", cut.trim_end()),
+    }
+}
+
+/// A mark for `reference` that stands for no other one: none of `taken` has it, and the
+/// words are not in `text` already.
+fn new_mark(reference: &ChatReference, taken: &[&ChatReference], text: &str) -> String {
+    let (kind, name) = reference.mark_words();
+    let name = clean_name(&name);
+    let mut n = 1;
+    loop {
+        let mark = match n {
+            1 => format!("{kind}{name}]"),
+            _ => format!("{kind}{name} {n}]"),
+        };
+        let used = text.contains(&mark)
+            || taken
+                .iter()
+                .any(|other| !other.same(reference) && other.mark().as_deref() == Some(&mark));
+        if !used {
+            return mark;
+        }
+        n += 1;
+    }
+}
+
+/// Gives what `other` adds to a draft holding `held` marks of its own: one mark never
+/// stands for two things, and one thing keeps one mark. `text` is rewritten to match.
+pub(super) fn fit_marks(held: &[ChatReference], text: &mut String, other: &mut [ChatReference]) {
+    for reference in other {
+        let Some(mark) = reference.mark.clone() else {
+            continue;
+        };
+        let same = held.iter().find(|h| h.same(reference) && h.mark.is_some());
+        let clash = || {
+            held.iter()
+                .any(|h| !h.same(reference) && h.mark().as_deref() == Some(&mark))
+        };
+        let fitted = match same {
+            Some(same) => same.mark.clone(),
+            None if clash() => {
+                let taken: Vec<_> = held.iter().collect();
+                Some(new_mark(reference, &taken, text))
+            }
+            None => None,
+        };
+        if let Some(fitted) = fitted {
+            *text = text.replace(&mark, &fitted);
+            reference.mark = Some(fitted);
+        }
+    }
+}
+
+/// `text` with the name alone where a mark stands, for a title or a preview.
+pub(super) fn named(text: &str, references: &[ChatReference]) -> String {
+    let mut text = text.to_owned();
+    for reference in references.iter().filter(|r| r.quote.is_none()) {
+        if let Some(mark) = &reference.mark {
+            text = text.replace(mark, name_in(mark));
+        }
+    }
+    text
+}
+
+/// What a mark says, without its brackets and kind.
+fn name_in(mark: &str) -> &str {
+    [THREAD, PULL, TERMINAL]
+        .iter()
+        .find_map(|kind| mark.strip_prefix(kind))
+        .and_then(|rest| rest.strip_suffix(']'))
+        .unwrap_or(mark)
+}
+
+/// The token that draws `mark`.
+fn token(mark: &str, reference: &ChatReference) -> InlineToken {
+    let name = match &reference.quote {
+        Some(quote) => clean_name(&cite::label(quote)),
+        None => name_in(mark).to_owned(),
+    };
+    let label = if name.is_empty() {
+        "Quote".into()
+    } else {
+        name
+    };
+    InlineToken::new(mark.to_owned(), mark.to_owned()).with_label(label)
+}
+
+/// `text` with a token over every place a mark of `references` is written.
+fn tokenised(text: SharedString, references: &[ChatReference]) -> InputContent {
+    let mut content = InputContent::new(text.clone());
+    for reference in references {
+        let Some(mark) = reference.mark() else {
+            continue;
+        };
+        for (at, _) in text.match_indices(&*mark) {
+            // One inside another, or inside a grapheme, stays words.
+            let range = at..at + mark.len();
+            if let Ok(next) = content.clone().with_token(range, token(&mark, reference)) {
+                content = next;
+            }
+        }
+    }
+    content
+}
+
+impl Workspace {
+    /// Attaches `reference` and writes its mark at the cursor, over what is selected.
+    pub(super) fn attach_at_cursor(
+        &mut self,
+        mut reference: ChatReference,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let text = self.composer.read(cx).value();
+        let held = (self.attached_references.iter()).find(|r| r.same(&reference));
+        let mark = match held.and_then(ChatReference::mark) {
+            Some(mark) => mark.into_owned(),
+            None => {
+                let taken: Vec<_> = (self.attached_references.iter())
+                    .chain(&self.cites_made)
+                    .collect();
+                new_mark(&reference, &taken, &text)
+            }
+        };
+        reference.mark = Some(mark.clone());
+        if !self.attach_pointer(reference.clone(), cx) {
+            return false;
+        }
+        if let Some(held) = (self.attached_references.iter_mut()).find(|r| r.same(&reference)) {
+            held.mark = Some(mark.clone());
+        }
+        self.cites_made.retain(|r| !r.same(&reference));
+        self.cites_made.push(reference);
+        self.write_mark(&mark, window, cx);
+        true
+    }
+
+    /// Writes `mark` at the cursor, apart from the words around it.
+    pub(super) fn write_mark(&mut self, mark: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.composer.update(cx, |state, cx| {
+            let text = state.value();
+            let range = state.selected_range();
+            let spaced = |c: Option<char>| c.is_none_or(char::is_whitespace);
+            let before = match spaced(text[..range.start].chars().next_back()) {
+                true => "",
+                false => " ",
+            };
+            // A space that is there already is stepped over.
+            let after = if text[range.end..].starts_with(' ') {
+                ""
+            } else {
+                " "
+            };
+            state.replace(format!("{before}{mark}{after}"), window, cx);
+            if after.is_empty() {
+                let at = state.selected_range().end + 1;
+                state.set_selected_range(at..at, cx);
+            }
+        });
+        self.schedule_composer_draft_save(cx);
+    }
+
+    /// Lays the tokens over the marks again: `set_value` drops them.
+    pub(super) fn sync_chip_tokens(&mut self, cx: &mut Context<Self>) {
+        let composer = self.composer.read(cx);
+        if composer.tokens().is_empty()
+            && self.attached_references.iter().all(|r| r.mark().is_none())
+        {
+            return;
+        }
+        let content = tokenised(composer.value(), &self.attached_references);
+        self.composer.update(cx, |state, cx| {
+            // Refused while an input method composes, or with the cursor inside a mark
+            // typed by hand; the next frame tries again.
+            let _ = state.set_tokens(content, cx);
+        });
+    }
+
+    /// Lets go of the marks in `text`, which went elsewhere without its references: they
+    /// stay with the message, in the row above.
+    pub(super) fn unmark(&mut self, text: &str) {
+        for reference in &mut self.attached_references {
+            if reference.quote.is_none() && reference.mark().is_some_and(|m| text.contains(&*m)) {
+                reference.mark = None;
+            }
+        }
+    }
+
+    /// Whether the message's text shows the whole of `reference`, so the row above
+    /// need not: cites have their comment there, picked quotes their number.
+    pub(super) fn shown_in_text(&self, reference: &ChatReference, text: &str) -> bool {
+        reference.quote.is_none()
+            && reference.is_pointer()
+            && reference.mark().is_some_and(|mark| text.contains(&*mark))
+    }
+
+    /// Shows what a chip stands for.
+    fn open_chip(&mut self, mark: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(reference) =
+            (self.attached_references.iter()).find(|r| r.mark().as_deref() == Some(mark))
+        else {
+            return;
+        };
+        let source = reference.source.clone();
+        if let Some(quote) = &reference.quote {
+            let message = quote.message.clone();
+            self.show_citation(&source, &message, window, cx);
+        } else if let Some(terminal) = &reference.terminal {
+            let (title, text) = (terminal.label(), SharedString::from(terminal.numbered()));
+            window.open_dialog(cx, move |dialog, _, _| {
+                dialog.title(title.clone()).child(
+                    div()
+                        .id("terminal-excerpt")
+                        .max_h(px(360.))
+                        .overflow_y_scroll()
+                        .text_xs()
+                        .child(text.clone()),
+                )
+            });
+        } else if reference.is_pull() {
+            if let Some(item) = perihelion_git::ItemRef::parse(source.as_str()) {
+                self.show_pr(item, window, cx);
+            }
+        } else {
+            self.open_thread(&source, window, cx);
+        }
+    }
+
+    /// Draws the marks of `input` as chips that open what they stand for.
+    pub(super) fn with_chip_tokens(&self, input: Textarea, cx: &mut Context<Self>) -> Textarea {
+        // The renderer cannot borrow the workspace while it draws.
+        let chips: Vec<(String, IconName, Option<SharedString>)> = (self
+            .attached_references
+            .iter())
+        .filter_map(|reference| {
+            let mark = reference.mark()?.into_owned();
+            let (icon, more) = match (&reference.quote, &reference.terminal) {
+                (Some(quote), _) => (
+                    IconName::MessageSquareQuote,
+                    Some(quote.text.clone().into()),
+                ),
+                (_, Some(terminal)) => (IconName::SquareTerminal, Some(terminal.preview().into())),
+                _ => (reference.icon(), None),
+            };
+            Some((mark, icon, more))
+        })
+        .collect();
+        let workspace = cx.entity().downgrade();
+        input
+            .token(move |context, _, _| {
+                let chip = InputToken::new(context);
+                let found = chips
+                    .iter()
+                    .find(|(mark, ..)| mark == context.token().id().as_ref());
+                let Some((_, icon, more)) = found else {
+                    return chip.into_any_element();
+                };
+                let chip = chip.icon(*icon);
+                match more.clone() {
+                    Some(more) => div()
+                        .id("composer-chip")
+                        .tooltip(move |window, cx| Tooltip::new(more.clone()).build(window, cx))
+                        .child(chip)
+                        .into_any_element(),
+                    None => chip.into_any_element(),
+                }
+            })
+            .on_token_click(move |event, window, cx| {
+                let mark = event.token().id().clone();
+                let _ = workspace.update(cx, |this, cx| this.open_chip(&mark, window, cx));
+            })
+    }
+}
+
+#[cfg(test)]
+mod tests;

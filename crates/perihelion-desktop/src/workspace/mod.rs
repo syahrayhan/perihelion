@@ -877,6 +877,7 @@ mod code_block;
 mod code_workspace;
 mod compare;
 mod composer_attachments;
+mod composer_chips;
 mod composer_format;
 mod composer_limits;
 mod composer_paste;

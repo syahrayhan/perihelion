@@ -42,7 +42,7 @@ pub(super) fn label(citation: &Citation) -> String {
     }
 }
 
-fn marker(citation: &Citation) -> String {
+pub(super) fn marker(citation: &Citation) -> String {
     format!("[{}]", citation.id)
 }
 
@@ -59,7 +59,8 @@ pub(super) fn without_markers(text: &str, references: &[ChatReference]) -> Strin
 /// `text` with each quote among `references` written where its marker is, for
 /// a row or a box that shows no chips.
 pub(super) fn written_out(text: &str, references: &[ChatReference]) -> String {
-    plain_citations(&with_citations(text.to_owned(), references)).into_owned()
+    let text = composer_chips::named(text, references);
+    plain_citations(&with_citations(text, references)).into_owned()
 }
 
 /// Adds the block of the cites among `references` to `prompt`.
@@ -206,29 +207,33 @@ impl Workspace {
         });
     }
 
-    /// The chips follow the markers, as T3's follow its inline links: a marker deleted
-    /// by hand takes its quote along, one pasted or undone back brings it again.
+    /// The chips follow their marks, as T3's follow its inline links: a mark deleted
+    /// by hand takes its reference along, one pasted or undone back brings it again.
     pub(super) fn sync_cites(&mut self, cx: &mut Context<Self>) {
         let text = self.composer.read(cx).value().to_string();
-        let marked = |r: &ChatReference| {
-            (r.quote.as_ref()).is_none_or(|citation| text.contains(&marker(citation)))
-        };
+        let marked = |r: &ChatReference| r.mark().is_none_or(|mark| text.contains(&*mark));
         let (kept, dropped): (Vec<_>, Vec<_>) = std::mem::take(&mut self.attached_references)
             .into_iter()
             .partition(marked);
         self.attached_references = kept;
-        // A draft brought its quotes along, so this may be the only copy.
+        // A draft brought its references along, so this may be the only copy.
         for reference in dropped {
             self.cites_made.retain(|r| !r.same(&reference));
             self.cites_made.push(reference);
         }
         let back: Vec<_> = (self.cites_made.iter())
-            .filter(|r| marked(r) && !self.attached_references.iter().any(|a| a.same(r)))
+            .filter(|r| r.mark().is_some() && marked(r))
+            .filter(|r| !self.attached_references.iter().any(|a| a.same(r)))
             .cloned()
             .collect();
+        if back.is_empty() {
+            return;
+        }
         for reference in back {
             self.attach_pointer(reference, cx);
         }
+        // A mark copied from another chat may name one this chat cannot.
+        self.drop_unusable_references(cx);
     }
 
     /// Takes the chips of the quotes marked in `text` off the composer: text that
@@ -253,25 +258,26 @@ impl Workspace {
         self.write_draft_text(text, window, cx);
     }
 
-    /// Takes the marker of a removed cite out of the composer.
-    pub(super) fn forget_cite(
+    /// Takes the mark of a removed reference out of the composer.
+    pub(super) fn forget_mark(
         &mut self,
         reference: &ChatReference,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(citation) = &reference.quote else {
-            return;
-        };
-        if self
-            .cite_comment
-            .as_ref()
-            .is_some_and(|edit| edit.id == citation.id)
+        if let Some(citation) = &reference.quote
+            && self
+                .cite_comment
+                .as_ref()
+                .is_some_and(|edit| edit.id == citation.id)
         {
             self.cite_comment = None;
         }
         let text = self.composer.read(cx).value().to_string();
-        let kept = without_markers(&text, std::slice::from_ref(reference));
+        let kept = match reference.mark() {
+            Some(mark) => text.replace(&format!("{mark} "), "").replace(&*mark, ""),
+            None => return,
+        };
         if kept != text {
             self.write_draft_text(kept, window, cx);
         }

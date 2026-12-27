@@ -31,7 +31,8 @@ impl ComposerDraft {
     }
 
     /// Adds what `other` holds after what is here.
-    pub(super) fn merge(&mut self, other: Self) {
+    pub(super) fn merge(&mut self, mut other: Self) {
+        composer_chips::fit_marks(&self.references, &mut other.text, &mut other.references);
         if !other.text.is_empty() {
             if !self.text.is_empty() {
                 self.text.push_str("\n\n");

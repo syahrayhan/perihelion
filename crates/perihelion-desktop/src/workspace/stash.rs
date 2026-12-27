@@ -67,10 +67,15 @@ fn preview(prompt: &StashedPrompt) -> String {
 /// The composer with `restored` added below what it already holds.
 fn merged(
     mut draft: ComposerDraft,
-    restored: ComposerDraft,
+    mut restored: ComposerDraft,
     files: &[PathBuf],
     workdir: &std::path::Path,
 ) -> ComposerDraft {
+    composer_chips::fit_marks(
+        &draft.references,
+        &mut restored.text,
+        &mut restored.references,
+    );
     if draft.text.trim().is_empty() {
         draft.text = restored.text;
     } else if !restored.text.is_empty() {
@@ -88,7 +93,11 @@ fn merged(
     }
     for reference in restored.references {
         match draft.references.iter_mut().find(|r| r.same(&reference)) {
-            Some(held) => held.take_quotes_of(reference),
+            // One kept beside the text takes the mark the other wrote there.
+            Some(held) => {
+                held.mark = held.mark.take().or_else(|| reference.mark.clone());
+                held.take_quotes_of(reference);
+            }
             None => draft.references.push(reference),
         }
     }

@@ -20,6 +20,7 @@ pub(super) struct RichText {
 impl Workspace {
     /// Draws the Markdown of the message in the composer.
     pub(super) fn sync_composer_styles(&mut self, cx: &mut Context<Self>) {
+        self.sync_chip_tokens(cx);
         let muted = cx.theme().muted_foreground;
         let text = self.composer.read(cx).value();
         let text = match self.settings.rich_text_composer && text.len() <= STYLED_BYTES {

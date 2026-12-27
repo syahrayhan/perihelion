@@ -2645,6 +2645,7 @@ impl Workspace {
                     // The memory outlives the chips.
                     let written = cite::written_out(note, &self.attached_references);
                     let cites = self.take_cites(note);
+                    self.unmark(note);
                     self.save_memory(
                         written,
                         Some((format!("/remember {note}"), cites)),
