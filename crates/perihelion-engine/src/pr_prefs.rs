@@ -87,12 +87,13 @@ impl Engine {
             .find(|method| allowed.contains(method)))
     }
 
-    /// The project `dir` belongs to: its own folder or a chat's worktree.
     /// The settings as the project of the folder `dir` has them.
     pub fn folder_settings(&self, dir: &Path) -> Result<crate::AppSettings> {
         self.settings_for(self.project_of_folder(dir)?.as_ref())
     }
 
+    /// The project `dir` belongs to: its own folder or a chat's worktree, else
+    /// a repository it links or a chat's worktree of that.
     fn project_of_folder(&self, dir: &Path) -> Result<Option<perihelion_core::ProjectId>> {
         let projects = self.projects()?;
         for project in &projects {

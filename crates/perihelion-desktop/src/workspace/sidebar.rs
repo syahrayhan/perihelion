@@ -124,8 +124,6 @@ pub(super) struct CommitsNote {
     pub(super) only_there: bool,
 }
 
-/// What to say about commits of the chat `id` that are only on a local branch,
-/// or only in its worktree. Blocking: it runs git.
 /// How many scheduled tasks a delete of `chats` takes with it.
 pub(super) fn tasks_note(engine: &Engine, chats: &[ThreadId], whose: &str) -> Option<String> {
     match engine.scheduled_tasks_bound_to(chats).ok()?.len() {
@@ -135,6 +133,8 @@ pub(super) fn tasks_note(engine: &Engine, chats: &[ThreadId], whose: &str) -> Op
     }
 }
 
+/// What to say about commits of the chat `id` that are only on a local branch,
+/// or only in its worktree. Blocking: it runs git.
 pub(super) fn local_only_note(engine: &Engine, id: &ThreadId) -> Option<CommitsNote> {
     if let Ok(Some(dir)) = engine.users_worktree(id) {
         return Some(CommitsNote {
