@@ -150,12 +150,19 @@ fn a_folder_its_repository_does_not_track_is_never_restored() {
     let snapshot = perihelion_git::create_checkpoint(&shop, "before").unwrap();
     std::fs::write(home.join("a.txt"), "edited\n").unwrap();
     std::fs::write(home.join("thesis.txt"), "years of work\n").unwrap();
+    let panel = || {
+        perihelion_git::restore_checkpoint(&shop, &snapshot.id).map_err(|error| error.to_string())
+    };
     for refused in [
         fx.engine
             .restore_checkpoint(&chat.id, &snapshot.id)
             .map_err(|error| error.to_string()),
         // The review panel's way in.
-        perihelion_git::restore_checkpoint(&shop, &snapshot.id).map_err(|error| error.to_string()),
+        panel(),
+        // Git walks past an empty `.git` to the repository above.
+        std::fs::create_dir(shop.join(".git"))
+            .map_err(|error| error.to_string())
+            .and_then(|()| panel()),
     ] {
         assert!(
             refused

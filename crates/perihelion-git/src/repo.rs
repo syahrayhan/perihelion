@@ -299,9 +299,7 @@ pub fn tracks_folder(root: &Path, folder: &Path) -> Result<bool> {
 
 /// The repository a folder sits in without being committed to it.
 pub fn untracking_parent(folder: &Path) -> Option<PathBuf> {
-    if folder.join(".git").symlink_metadata().is_ok() {
-        return None;
-    }
+    // Not by a `.git` in it: Git walks past one that is empty or broken.
     let repo = Repo::discover(folder).ok()?;
     let tracked = tracks_folder(repo.root(), folder).ok()?;
     (!tracked).then(|| repo.root().to_path_buf())
