@@ -98,6 +98,10 @@ impl BrowserView {
         let Some((answer, by_user)) = self.asks.take_page() else {
             return;
         };
+        // The user may have moved since it was held. The dropped answer says no.
+        if self.asks.refuses(by_user) {
+            return;
+        }
         let Some(page) = self.page.clone() else {
             return;
         };

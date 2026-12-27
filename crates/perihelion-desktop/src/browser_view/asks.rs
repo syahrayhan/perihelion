@@ -535,6 +535,9 @@ mod tests {
         assert!(asks.user_moving());
         asks.drop_all();
         assert!(!asks.user_moving());
+        // A load the page had held before the user moved does not replace that move.
+        asks.checking();
+        assert!(asks.refuses(false) && !asks.refuses(true));
     }
 
     fn view(cx: &mut TestAppContext) -> (Entity<BrowserView>, Rc<RefCell<Vec<String>>>) {
