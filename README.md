@@ -148,7 +148,7 @@ Existing platform-specific shortcuts and code do not imply feature parity. The e
 
 1. Download `Perihelion-<version>-arm64.dmg` from the [latest release](https://github.com/syahrayhan/perihelion/releases/latest). It is built for Apple silicon; on an Intel Mac, [build from source](#build--run).
 2. Open the DMG and drag Perihelion to Applications.
-3. Open Perihelion. macOS stops it the first time, because the app is not notarized by Apple. Open **System Settings → Privacy & Security**, scroll down and choose **Open Anyway**.
+3. Open Perihelion. macOS stops it the first time, because the app is not notarized by Apple. Open **System Settings → Privacy & Security**, scroll down, choose **Open Anyway** and confirm. When the button is missing, open Perihelion once more first.
 
 Each release has a `.sha256` file beside the DMG. With both in one folder, `shasum -a 256 -c Perihelion-<version>-arm64.dmg.sha256` checks the download.
 
