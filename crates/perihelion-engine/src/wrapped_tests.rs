@@ -5,7 +5,7 @@ use perihelion_store::{WrappedRows, WrappedRun, WrappedSession};
 
 use super::*;
 use crate::threads::Isolation;
-use crate::usage::Tokens;
+use crate::usage::{ModelPrice, Tokens};
 use crate::wrapped_story::{Chart, SlideId, hour_label, wrapped_slides};
 
 fn at(time: &str) -> i64 {
@@ -379,6 +379,35 @@ fn an_excluded_model_does_not_come_back_under_another_name() {
     let records = [cost("native", "2026-11-02", 30.), haiku];
     settings.model_filter.add(false, None, "claude-haiku-5-5");
     assert_eq!(here_and_elsewhere(&rows, &records, &settings), (30., 0.));
+}
+
+#[test]
+fn a_model_without_a_known_price_is_not_counted_twice() {
+    let rows = reported(530, &[]);
+    let unknown = Record {
+        model: "in-house".into(),
+        cost: None,
+        ..cost("native", "2026-11-02", 0.)
+    };
+    let records = [cost("native", "2026-11-02", 30.), unknown];
+    // Nobody knows its price: what the agent reported stands for it.
+    let mut settings = UsageSettings::default();
+    assert_eq!(here_and_elsewhere(&rows, &records, &settings), (530., 0.));
+    // Left out, it could be all of the rest.
+    settings.model_filter.add(false, None, "in-house");
+    assert_eq!(here_and_elsewhere(&rows, &records, &settings), (30., 0.));
+    // Priced by the user, once.
+    settings.model_filter = Default::default();
+    settings.prices.insert(
+        "in-house".into(),
+        ModelPrice {
+            input: 0.,
+            output: 500_000_000.,
+            cache_read: None,
+            cache_write: None,
+        },
+    );
+    assert_eq!(here_and_elsewhere(&rows, &records, &settings), (530., 0.));
 }
 
 #[test]

@@ -1022,14 +1022,31 @@ fn spent(rows: &WrappedRows, records: &[Record], settings: &UsageSettings, scann
     let by_native = by_native(&rows.sessions, &rows.past_natives);
     let table = RateTable::built_in();
     let mut spent = Spent::default();
+    let every_model = UsageSettings {
+        model_filter: Default::default(),
+        ..settings.clone()
+    };
+    // What each session's records explain of what its agent reported.
     let mut found: HashMap<&str, f64> = HashMap::new();
     let mut elsewhere = Vec::new();
     for record in records {
         let session = by_native.get(record.session.as_str());
         if let Some(session) = session {
-            // What the agent reports covers every year and model, at the agent's own prices.
+            // What the agent reports covers every year and model, at the agent's own prices;
+            // the user's stand in where those are not known.
+            let own = price(table, &BTreeMap::new(), record);
+            let usd = if own.unpriced {
+                priced_as(&every_model, table, record).map_or(0., |(_, usd)| usd)
+            } else {
+                own.cost
+            };
+            // A left-out model without any price could be all of the rest.
+            let hidden = own.unpriced
+                && usd == 0.
+                && record.tokens.total() > 0
+                && priced_as(settings, table, record).is_none();
             *found.entry(session.id.as_str()).or_default() +=
-                price(table, &BTreeMap::new(), record).cost;
+                if hidden { f64::INFINITY } else { usd };
         }
         if !(FROM..UNTIL).contains(&record.time) {
             continue;
