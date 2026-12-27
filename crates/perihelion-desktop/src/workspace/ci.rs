@@ -348,21 +348,34 @@ impl Workspace {
     /// The auto-fix switch of the PR panel: `None` hides it, for a thread
     /// that shares the project checkout.
     pub(super) fn auto_fix_state(&self) -> Option<bool> {
-        let open = self.open.as_ref()?;
-        open.thread.worktree_path.as_ref()?;
-        Some(
-            self.engine
-                .ci_autofix_enabled(&open.thread.id)
-                .unwrap_or(false),
-        )
+        self.auto_fix_of(&self.open.as_ref()?.thread)
+    }
+
+    pub(super) fn auto_fix_of(&self, thread: &Thread) -> Option<bool> {
+        thread.worktree_path.as_ref()?;
+        Some(self.engine.ci_autofix_enabled(&thread.id).unwrap_or(false))
     }
 
     /// Turns auto-fix on or off for the open thread.
     pub(super) fn set_auto_fix(&mut self, enabled: bool, cx: &mut Context<Self>) {
-        let Some(open) = &self.open else { return };
-        let result = self.engine.set_ci_autofix(&open.thread.id, enabled);
-        let shown = self.auto_fix_state();
-        if let Some((view, _)) = &self.pr_view {
+        let Some(thread) = self.open.as_ref().map(|open| open.thread.clone()) else {
+            return;
+        };
+        let view = self.pr_view.as_ref().map(|(view, _)| view.clone());
+        self.set_auto_fix_of(&thread, view, enabled, cx);
+    }
+
+    /// [`Self::set_auto_fix`] for `thread`, saying it in `view`.
+    pub(super) fn set_auto_fix_of(
+        &mut self,
+        thread: &Thread,
+        view: Option<Entity<PrView>>,
+        enabled: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let result = self.engine.set_ci_autofix(&thread.id, enabled);
+        let shown = self.auto_fix_of(thread);
+        if let Some(view) = view {
             view.update(cx, |view, cx| {
                 view.set_auto_fix(shown, cx);
                 match &result {
@@ -381,13 +394,58 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Sends a prompt Perihelion made to the chat `id`, behind a running turn:
+    /// `false` when no agent could take it.
+    pub(super) fn send_made_prompt(
+        &mut self,
+        id: &ThreadId,
+        prompt: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.thread_busy(id) || self.preparing.contains(id) {
+            self.queue.push(id.clone(), prompt);
+            return true;
+        }
+        if self.composer_holds(id) {
+            let sent = self.start_turn(prompt, Vec::new(), window, cx);
+            if sent {
+                self.panel = Panel::Chat;
+            }
+            return sent;
+        }
+        let Some((target, choice)) = self.popped_turn(id) else {
+            return false;
+        };
+        let message = TurnMessage::Text(prompt);
+        self.launch_hidden_turn(target, choice, message, Vec::new(), window, cx)
+    }
+
+    /// Whether what was asked for `id` is still on a screen.
+    pub(super) fn still_on_screen(&self, id: &ThreadId) -> bool {
+        self.shows(id) || self.popped(id)
+    }
+
     /// "Fix with agent": sends the failing checks of the open thread's PR to
     /// its agent now, or queues them behind the running turn.
     pub(super) fn fix_checks_now(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(open) = &self.open else { return };
-        let thread_id = open.thread.id.clone();
+        let Some(id) = self.open.as_ref().map(|open| open.thread.id.clone()) else {
+            return;
+        };
+        let view = self.pr_view.as_ref().map(|(view, _)| view.clone());
+        self.fix_checks_of(id, view, window, cx);
+    }
+
+    /// [`Self::fix_checks_now`] for the chat `thread_id`, saying it in `view`.
+    pub(super) fn fix_checks_of(
+        &mut self,
+        thread_id: ThreadId,
+        view: Option<Entity<PrView>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let engine = self.engine.clone();
-        if let Some((view, _)) = &self.pr_view {
+        if let Some(view) = &view {
             view.update(cx, |view, cx| {
                 view.set_status(false, "Reading the failing logs\u{2026}", cx)
             });
@@ -398,22 +456,10 @@ impl Workspace {
                 .background_spawn(async move { engine.ci_fix_now(&id) })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
-                let still_open = this
-                    .open
-                    .as_ref()
-                    .is_some_and(|open| open.thread.id == thread_id);
                 let message = match result {
-                    Ok(Some(fix)) if still_open => {
-                        let running = this.open.as_ref().is_some_and(|o| o.running.is_some());
-                        let sent = if running || this.preparing.contains(&thread_id) {
-                            this.queue.push(thread_id.clone(), fix.prompt.clone());
-                            true
-                        } else {
-                            this.start_turn(fix.prompt.clone(), Vec::new(), window, cx)
-                        };
-                        if sent {
+                    Ok(Some(fix)) if this.still_on_screen(&thread_id) => {
+                        if this.send_made_prompt(&thread_id, fix.prompt.clone(), window, cx) {
                             let _ = this.engine.record_ci_fix_sent(&thread_id, &fix.signature);
-                            this.panel = Panel::Chat;
                             None
                         } else {
                             Some((
@@ -431,7 +477,7 @@ impl Workspace {
                     )),
                     Err(error) => Some((true, format!("Couldn't read the checks: {error}"))),
                 };
-                if let (Some((is_error, text)), Some((view, _))) = (message, &this.pr_view) {
+                if let (Some((is_error, text)), Some(view)) = (message, &view) {
                     view.update(cx, |view, cx| view.set_status(is_error, text, cx));
                 }
                 cx.notify();

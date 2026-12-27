@@ -930,6 +930,7 @@ mod item_tabs;
 mod outside_calls;
 mod popout;
 mod popout_chat;
+mod popout_panel;
 #[cfg(target_os = "macos")]
 mod preview_window;
 pub(crate) use incoming::incoming_window;

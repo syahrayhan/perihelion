@@ -49,15 +49,24 @@ fn caption(line: &LinkedLine, repository: bool, watched: bool) -> String {
 
 impl Workspace {
     pub(super) fn render_linked_panel(&self, cx: &mut Context<Self>) -> AnyElement {
+        match &self.open {
+            Some(open) => self.render_linked_panel_of(&open.thread.id, cx),
+            None => div().id("linked-panel").into_any_element(),
+        }
+    }
+
+    /// The Linked items tab of the chat `id`, in either window.
+    pub(super) fn render_linked_panel_of(
+        &self,
+        id: &ThreadId,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let body = v_flex()
             .id("linked-panel")
             .test_support()
             .size_full()
             .min_h_0();
-        let Some(open) = &self.open else {
-            return body.into_any_element();
-        };
-        let id = open.thread.id.clone();
+        let id = id.clone();
         let sort = self.engine.linked_sort();
         let list = self.engine.linked_list(&id, sort).unwrap_or_default();
         let link = (!self.read_only(&id)).then(|| {
@@ -271,8 +280,13 @@ impl Workspace {
                 )
             })
             .on_click({
-                let url = url.clone();
-                cx.listener(move |this, _, window, cx| this.open_link(&url, false, window, cx))
+                let (url, id) = (url.clone(), thread_id.clone());
+                cx.listener(move |this, _, window, cx| {
+                    if this.popped(&id) {
+                        return this.popped_link(&id, &url, cx);
+                    }
+                    this.open_link(&url, false, window, cx)
+                })
             });
         let unwatchable = line.item.issue || line.item.plain;
         let watch = (!unwatchable && line.seen.is_open() || watched).then(|| {

@@ -58,20 +58,7 @@ impl Workspace {
                 match event {
                     ReviewEvent::OpenFile(path) => this.open_file(path, window, cx),
                     // Only what was picked: the rest may have been changed elsewhere since.
-                    &ReviewEvent::ViewChanged(change) => this.edit_settings(
-                        |settings| match change {
-                            ViewChange::Scope(scope) => settings.diff_view.scope = scope,
-                            ViewChange::FileTree(shown) => settings.diff_view.file_tree = shown,
-                            ViewChange::HideTests(hidden) => settings.diff_view.hide_tests = hidden,
-                            ViewChange::Layout(mode) => {
-                                settings.default_diff_layout = match mode {
-                                    DiffMode::Split => DiffLayout::Split,
-                                    _ => DiffLayout::Unified,
-                                }
-                            }
-                        },
-                        cx,
-                    ),
+                    &ReviewEvent::ViewChanged(change) => this.keep_diff_view(change, cx),
                     ReviewEvent::ChangesReverted => this.refresh_side_data(cx),
                     ReviewEvent::BranchCreated(branch) => this.note_new_branch(branch, cx),
                     ReviewEvent::ShowCandidate(thread_id) => {
@@ -93,6 +80,25 @@ impl Workspace {
         );
         self.review = Some((review, subscription));
         self.refresh_compare_strip(cx);
+    }
+
+    /// Remembers what was picked in a diff's view. Only that: the rest may
+    /// have been changed elsewhere since.
+    pub(super) fn keep_diff_view(&mut self, change: ViewChange, cx: &mut Context<Self>) {
+        self.edit_settings(
+            |settings| match change {
+                ViewChange::Scope(scope) => settings.diff_view.scope = scope,
+                ViewChange::FileTree(shown) => settings.diff_view.file_tree = shown,
+                ViewChange::HideTests(hidden) => settings.diff_view.hide_tests = hidden,
+                ViewChange::Layout(mode) => {
+                    settings.default_diff_layout = match mode {
+                        DiffMode::Split => DiffLayout::Split,
+                        _ => DiffLayout::Unified,
+                    }
+                }
+            },
+            cx,
+        );
     }
 
     /// Appends `text` to what is typed in the chat's composer and focuses it. Nothing is sent.

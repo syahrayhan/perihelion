@@ -1803,6 +1803,7 @@ impl Workspace {
                 self.reload_split();
             }
             self.reload_popouts();
+            self.refresh_popped_panel(&thread_id, cx);
             self.reload_projects();
             self.refresh_side_data(cx);
             if let Some((review, _)) = &self.review {

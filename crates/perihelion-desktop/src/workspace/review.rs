@@ -12,21 +12,38 @@ impl Workspace {
     /// The auto-send switch of the pull request panel: `None` hides it, for
     /// a chat that shares the project checkout.
     pub(super) fn auto_send_state(&self) -> Option<bool> {
-        let open = self.open.as_ref()?;
-        open.thread.worktree_path.as_ref()?;
+        self.auto_send_of(&self.open.as_ref()?.thread)
+    }
+
+    pub(super) fn auto_send_of(&self, thread: &Thread) -> Option<bool> {
+        thread.worktree_path.as_ref()?;
         Some(
             self.engine
-                .review_autosend_enabled(&open.thread.id)
+                .review_autosend_enabled(&thread.id)
                 .unwrap_or(false),
         )
     }
 
     /// Turns auto-send of review comments on or off for the open chat.
     pub(super) fn set_auto_send(&mut self, enabled: bool, cx: &mut Context<Self>) {
-        let Some(open) = &self.open else { return };
-        let result = self.engine.set_review_autosend(&open.thread.id, enabled);
-        let shown = self.auto_send_state();
-        if let Some((view, _)) = &self.pr_view {
+        let Some(thread) = self.open.as_ref().map(|open| open.thread.clone()) else {
+            return;
+        };
+        let view = self.pr_view.as_ref().map(|(view, _)| view.clone());
+        self.set_auto_send_of(&thread, view, enabled, cx);
+    }
+
+    /// [`Self::set_auto_send`] for `thread`, saying it in `view`.
+    pub(super) fn set_auto_send_of(
+        &mut self,
+        thread: &Thread,
+        view: Option<Entity<PrView>>,
+        enabled: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let result = self.engine.set_review_autosend(&thread.id, enabled);
+        let shown = self.auto_send_of(thread);
+        if let Some(view) = view {
             view.update(cx, |view, cx| {
                 view.set_auto_send(shown, cx);
                 match &result {
@@ -49,10 +66,23 @@ impl Workspace {
     /// "Send to agent": sends the review comments of the open chat's pull
     /// request that weren't sent yet, now or behind the running turn.
     pub(super) fn send_review_now(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(open) = &self.open else { return };
-        let thread_id = open.thread.id.clone();
+        let Some(id) = self.open.as_ref().map(|open| open.thread.id.clone()) else {
+            return;
+        };
+        let view = self.pr_view.as_ref().map(|(view, _)| view.clone());
+        self.send_review_of(id, view, window, cx);
+    }
+
+    /// [`Self::send_review_now`] for the chat `thread_id`, saying it in `view`.
+    pub(super) fn send_review_of(
+        &mut self,
+        thread_id: ThreadId,
+        view: Option<Entity<PrView>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let engine = self.engine.clone();
-        if let Some((view, _)) = &self.pr_view {
+        if let Some(view) = &view {
             view.update(cx, |view, cx| {
                 view.set_status(false, "Reading the review comments\u{2026}", cx)
             });
@@ -63,26 +93,14 @@ impl Workspace {
                 .background_spawn(async move { engine.review_feedback_now(&id) })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
-                let still_open = this
-                    .open
-                    .as_ref()
-                    .is_some_and(|open| open.thread.id == thread_id);
                 let message = match result {
-                    Ok(Some(batch)) if still_open => {
-                        let running = this.open.as_ref().is_some_and(|o| o.running.is_some());
-                        let sent = if running || this.preparing.contains(&thread_id) {
-                            this.queue.push(thread_id.clone(), batch.prompt.clone());
-                            true
-                        } else {
-                            this.start_turn(batch.prompt.clone(), Vec::new(), window, cx)
-                        };
-                        if sent {
+                    Ok(Some(batch)) if this.still_on_screen(&thread_id) => {
+                        if this.send_made_prompt(&thread_id, batch.prompt.clone(), window, cx) {
                             if let Err(error) =
                                 this.engine.record_feedback_sent(&thread_id, &batch.ids)
                             {
                                 log::warn!("couldn't record the review comments sent: {error}");
                             }
-                            this.panel = Panel::Chat;
                             None
                         } else {
                             Some((
@@ -99,7 +117,7 @@ impl Workspace {
                     )),
                     Err(error) => Some((true, format!("Couldn't read the comments: {error}"))),
                 };
-                if let (Some((is_error, text)), Some((view, _))) = (message, &this.pr_view) {
+                if let (Some((is_error, text)), Some(view)) = (message, &view) {
                     view.update(cx, |view, cx| view.set_status(is_error, text, cx));
                 }
                 cx.notify();

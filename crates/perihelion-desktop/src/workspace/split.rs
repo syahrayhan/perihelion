@@ -135,7 +135,8 @@ impl Workspace {
             let hidden = perihelion_engine::hidden_items(items, self.settings.tool_calls, running);
             let shown = items.iter().zip(hidden).filter(|(_, hidden)| !hidden);
             let rows = shown.filter_map(|(item, _)| {
-                split_row(item, running, self.settings.streaming_mode, popped, cx)
+                let chat = popped.then_some(&split.thread.id);
+                split_row(item, running, self.settings.streaming_mode, chat, cx)
             });
             div()
                 .id("split-scroll")
@@ -242,12 +243,11 @@ impl Workspace {
 
 /// The follow window has no panels of its own, so a web link leaves it and any
 /// other link does nothing there.
-fn linked(text: TextView, popped: bool, cx: &mut Context<Workspace>) -> TextView {
-    if popped {
-        text.on_link_click(|url, _, _, cx| {
-            if incoming::is_web_page(url) {
-                cx.open_url(url);
-            }
+fn linked(text: TextView, popped: Option<&ThreadId>, cx: &mut Context<Workspace>) -> TextView {
+    if let Some(chat) = popped {
+        let (owner, chat) = (cx.entity().downgrade(), chat.clone());
+        text.on_link_click(move |url, _, _, cx| {
+            let _ = owner.update(cx, |this, cx| this.popped_link(&chat, url, cx));
         })
     } else {
         text.on_link_click(Workspace::link_click(cx))
@@ -259,7 +259,7 @@ fn split_row(
     item: &Item,
     running: bool,
     streaming: StreamingMode,
-    popped: bool,
+    popped: Option<&ThreadId>,
     cx: &mut Context<Workspace>,
 ) -> Option<AnyElement> {
     let palette = theme::palette(cx);

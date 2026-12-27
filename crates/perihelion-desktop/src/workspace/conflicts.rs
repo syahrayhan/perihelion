@@ -9,11 +9,24 @@ use super::*;
 impl Workspace {
     /// Merges the base branch into the open chat's branch off the UI thread.
     pub(super) fn update_from_base(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(open) = &self.open else {
+        let Some(id) = self.open.as_ref().map(|open| open.thread.id.clone()) else {
             self.notice = Some("Open a chat to update its branch.".into());
             return;
         };
-        if open.thread.worktree_path.is_none() {
+        self.update_from_base_of(&id, window, cx);
+    }
+
+    /// [`Self::update_from_base`] for the chat `thread_id`.
+    pub(super) fn update_from_base_of(
+        &mut self,
+        thread_id: &ThreadId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Ok(Some(thread)) = self.engine.store().get_thread(thread_id) else {
+            return;
+        };
+        if thread.worktree_path.is_none() {
             self.notice = Some(
                 "Update from base needs a chat with its own worktree. Start one with New chat \
                  (Worktree)."
@@ -21,8 +34,10 @@ impl Workspace {
             );
             return;
         }
-        let thread_id = open.thread.id.clone();
-        let workdir = open.workdir.clone();
+        let thread_id = thread.id.clone();
+        let Some(workdir) = self.draft_workdir(&thread_id) else {
+            return;
+        };
         if self.thread_busy(&thread_id) {
             self.notice = Some("Wait for the agent to finish before updating the branch.".into());
             return;

@@ -287,6 +287,14 @@ impl Workspace {
         if self.open.as_ref().is_some_and(|open| open.thread.id == *id) {
             draft.merge(self.current_draft(cx));
         }
+        // Comments being typed in the window's panel.
+        if let Some(panel) = self
+            .popouts
+            .get(id)
+            .and_then(|popout| popout.panel.as_ref())
+        {
+            draft.boxes.extend(panel.typed(cx));
+        }
         draft
     }
 

@@ -4,6 +4,7 @@
 // shortcut: turns and the background loops belong to the one Workspace, which
 // this window calls by the chat's id.
 
+use super::right_panel::Surface;
 use super::*;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::input::{Textarea, TextareaState};
@@ -20,6 +21,8 @@ pub(super) struct Popout {
     pub(super) interaction: InteractionMode,
     /// Why the last message did not go.
     pub(super) error: Option<SharedString>,
+    /// The views of its side panel, made when the panel is first shown.
+    pub(super) panel: Option<popout_panel::PopoutPanel>,
 }
 
 struct PopoutView {
@@ -73,6 +76,7 @@ impl Workspace {
             if let Some(popout) = self.popouts.remove(&id) {
                 // An archive can be undone.
                 self.window_modes.insert(id.clone(), popout.interaction);
+                self.release_popped_panel(&id, popout.panel, cx);
             }
             if self.open.as_ref().is_some_and(|open| open.thread.id == id) {
                 // The composer has it all again, to be left like any chat's.
@@ -137,8 +141,10 @@ impl Workspace {
                 window: None,
                 interaction,
                 error: None,
+                panel: None,
             },
         );
+        self.rehome_items(thread_id, cx);
         cx.notify();
         let (owner, thread_id) = (cx.entity(), thread_id.clone());
         let (main, weak) = (self.window_handle, cx.weak_entity());
@@ -148,6 +154,10 @@ impl Workspace {
                 let _ = weak.update(cx, |this, cx| {
                     // What is typed moves with the chat.
                     if open {
+                        // Its window makes views of its own; those holding text
+                        // are kept and go along.
+                        this.review = None;
+                        this.pr_view = None;
                         this.stow_composer(window, cx);
                         this.focus_handle.focus(window, cx);
                     }
@@ -189,6 +199,7 @@ impl Workspace {
         cx.notify();
         self.window_modes
             .insert(thread_id.clone(), popout.interaction);
+        self.release_popped_panel(thread_id, popout.panel, cx);
         let shown = self
             .open
             .as_ref()
@@ -211,6 +222,7 @@ impl Workspace {
             let mut draft = this.drafts.remove(&thread_id).unwrap_or_default();
             draft.merge(this.current_draft(cx));
             this.apply_composer_draft(draft, true, window, cx);
+            this.ensure_surface(window, cx);
         });
     }
 
@@ -297,6 +309,8 @@ impl Workspace {
             ""
         };
         let back = thread_id.clone();
+        let panel_shown = self.right.tabs.get(thread_id).is_some_and(|tabs| tabs.open);
+        let toggle = thread_id.clone();
         let header = h_flex()
             .flex_none()
             .min_w_0()
@@ -322,6 +336,16 @@ impl Workspace {
                     .flex_none()
                     .label("Return to main window")
                     .on_click(cx.listener(move |this, _, _, cx| this.return_popout(&back, cx))),
+            )
+            .child(
+                header::icon_button("popout-panel-toggle", IconName::PanelRight)
+                    .toggled(panel_shown)
+                    .selected(panel_shown)
+                    .accessibility_label("Toggle right panel")
+                    .tooltip_with_action("Toggle right panel", &ToggleRightPanel, Some(KEY_CONTEXT))
+                    .on_click(
+                        cx.listener(move |this, _, _, cx| this.popped_toggle_panel(&toggle, cx)),
+                    ),
             );
         let body = self.pane_body(pane, items, running, true, cx);
         let cards = self.popped_cards(thread_id, items, cx);
@@ -351,6 +375,29 @@ impl Workspace {
             None => self.render_popped_composer(thread_id, composer, busy, cx),
         };
         let drop_on = thread_id.clone();
+        let chat = v_flex()
+            .size_full()
+            .min_w_0()
+            .min_h_0()
+            .on_drop(
+                cx.listener(move |this, paths: &gpui_kit::ExternalPaths, _, cx| {
+                    this.drop_on_popped(&drop_on, paths, cx)
+                }),
+            )
+            .child(body)
+            .child(
+                v_flex()
+                    .flex_none()
+                    .min_w_0()
+                    .px_3()
+                    .pb_3()
+                    .pt_2()
+                    .gap_2()
+                    .children(cards)
+                    .child(composer),
+            )
+            .into_any_element();
+        let below = self.render_popped_body(thread_id, chat, window, cx);
         Some(
             v_flex()
                 .id("popout-chat")
@@ -358,24 +405,8 @@ impl Workspace {
                 .min_w_0()
                 .bg(cx.theme().background)
                 .text_color(cx.theme().foreground)
-                .on_drop(
-                    cx.listener(move |this, paths: &gpui_kit::ExternalPaths, _, cx| {
-                        this.drop_on_popped(&drop_on, paths, cx)
-                    }),
-                )
                 .child(header)
-                .child(body)
-                .child(
-                    v_flex()
-                        .flex_none()
-                        .min_w_0()
-                        .px_3()
-                        .pb_3()
-                        .pt_2()
-                        .gap_2()
-                        .children(cards)
-                        .child(composer),
-                )
+                .child(v_flex().flex_1().min_h_0().w_full().child(below))
                 .into_any_element(),
         )
     }
@@ -921,6 +952,17 @@ impl PopoutView {
         }
     }
 
+    /// Runs `act` in the workspace for this window's chat.
+    fn on_chat(
+        &self,
+        cx: &mut Context<Self>,
+        act: impl FnOnce(&mut Workspace, &ThreadId, &mut Context<Workspace>),
+    ) {
+        let _ = self
+            .owner
+            .update(cx, |owner, cx| act(owner, &self.thread, cx));
+    }
+
     /// Quits as the main window does, which comes forward for its hint or question.
     fn quit(&self, press: Option<bool>, cx: &mut Context<Self>) {
         let _ = self.owner.update(cx, |owner, cx| {
@@ -1000,7 +1042,32 @@ impl Render for PopoutView {
                 }
             }))
             .on_action(cx.listener(|this, _: &QuitApp, _, cx| this.quit(quit::key_press(), cx)))
-            .on_action(|_: &CloseTab, window, _| window.remove_window())
+            // A tab of the panel first, then the window.
+            .on_action(cx.listener(|this, _: &CloseTab, window, cx| {
+                let chat = this.thread.clone();
+                let closed = this
+                    .owner
+                    .update(cx, |owner, cx| owner.popped_close_shown(&chat, cx));
+                if !closed.unwrap_or(false) {
+                    window.remove_window();
+                }
+            }))
+            .on_action(cx.listener(|this, _: &ToggleRightPanel, _, cx| {
+                this.on_chat(cx, |owner, chat, cx| owner.popped_toggle_panel(chat, cx))
+            }))
+            .on_action(cx.listener(|this, _: &TogglePanelSize, _, cx| {
+                this.on_chat(cx, |owner, chat, cx| owner.popped_toggle_size(chat, cx))
+            }))
+            .on_action(cx.listener(|this, _: &ToggleDiff, _, cx| {
+                this.on_chat(cx, |owner, chat, cx| {
+                    owner.popped_toggle(chat, Surface::Diff, cx)
+                })
+            }))
+            .on_action(cx.listener(|this, _: &ToggleFileExplorer, _, cx| {
+                this.on_chat(cx, |owner, chat, cx| {
+                    owner.popped_toggle(chat, Surface::Files, cx)
+                })
+            }))
             .on_action(|_: &MinimizeWindow, window, _| window.minimize_window());
         forwards!(
             root,

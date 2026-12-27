@@ -7,10 +7,18 @@ use crate::default_branch::{self, Step};
 impl Workspace {
     /// Keeps the branch the review made on the chat it belongs to.
     pub(super) fn note_new_branch(&mut self, branch: &str, cx: &mut Context<Self>) {
-        let Some(open) = &self.open else { return };
+        if let Some(id) = self.open.as_ref().map(|open| open.thread.id.clone()) {
+            self.note_branch_of(&id, branch, cx);
+        }
+    }
+
+    /// [`Self::note_new_branch`] for the chat `id`.
+    pub(super) fn note_branch_of(&mut self, id: &ThreadId, branch: &str, cx: &mut Context<Self>) {
+        let Some(workdir) = self.draft_workdir(id) else {
+            return;
+        };
         let engine = self.engine.clone();
-        let id = open.thread.id.clone();
-        let workdir = open.workdir.clone();
+        let id = id.clone();
         let branch = branch.to_owned();
         cx.spawn(async move |this, cx| {
             let kept = cx
@@ -31,6 +39,7 @@ impl Workspace {
                         if this.open.as_ref().is_some_and(|open| open.thread.id == id) {
                             this.reload_open_thread();
                         }
+                        this.reload_popouts();
                         this.reload_projects();
                     }
                     Err(error) => this.fail("Couldn't note the new branch", error),

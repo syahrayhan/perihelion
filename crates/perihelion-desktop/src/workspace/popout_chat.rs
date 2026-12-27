@@ -21,6 +21,13 @@ impl Workspace {
         self.popouts.contains_key(id)
     }
 
+    /// The chat the main window has open, when it is in its own window: what
+    /// would open beside it opens there.
+    pub(super) fn popped_open_chat(&self) -> Option<ThreadId> {
+        let id = &self.open.as_ref()?.thread.id;
+        self.popped(id).then(|| id.clone())
+    }
+
     pub(super) fn shows(&self, id: &ThreadId) -> bool {
         self.open.as_ref().is_some_and(|open| open.thread.id == *id)
     }
@@ -84,7 +91,7 @@ impl Workspace {
         cx.notify();
     }
 
-    fn refuse_popped(
+    pub(super) fn refuse_popped(
         &mut self,
         id: &ThreadId,
         why: impl Into<SharedString>,

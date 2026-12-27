@@ -74,7 +74,7 @@ impl Surface {
         Self::SideChat,
     ];
 
-    fn label(self) -> &'static str {
+    pub(super) fn label(self) -> &'static str {
         match self {
             Self::Browser(_) => "Browser",
             Self::Terminal => "Terminal",
@@ -92,7 +92,7 @@ impl Surface {
         }
     }
 
-    fn icon(self) -> IconName {
+    pub(super) fn icon(self) -> IconName {
         match self {
             Self::Browser(_) => IconName::Globe,
             Self::Terminal => IconName::SquareTerminal,
@@ -149,10 +149,10 @@ impl Surface {
 /// One chat's tabs.
 #[derive(Default)]
 pub(super) struct Tabs {
-    open: bool,
+    pub(super) open: bool,
     pub(super) all: Vec<Surface>,
     pub(super) active: Option<Surface>,
-    maximized: bool,
+    pub(super) maximized: bool,
     /// The file of each [`Surface::File`] tab.
     pub(super) files: HashMap<u32, file_tabs::FileTab>,
     pub(super) next_file: u32,
@@ -177,7 +177,7 @@ impl Tabs {
     }
 
     /// Brings `surface` forward, adding its tab, and says which tab that is.
-    fn show(&mut self, surface: Surface) -> Surface {
+    pub(super) fn show(&mut self, surface: Surface) -> Surface {
         let surface = match surface {
             Surface::Device(0) => self
                 .active
@@ -368,7 +368,10 @@ impl Render for DraggedTab {
 impl Workspace {
     /// The open chat's tabs, while the chat is on screen and shows its panel.
     pub(super) fn shown_tabs(&self) -> Option<&Tabs> {
-        let open = self.open.as_ref().filter(|_| self.page() == Panel::Chat)?;
+        let open = self
+            .open
+            .as_ref()
+            .filter(|open| self.page() == Panel::Chat && !self.popped(&open.thread.id))?;
         self.right
             .tabs
             .get(&open.thread.id)
@@ -458,6 +461,9 @@ impl Workspace {
         // Never a tab of its own: each one is a new chat's.
         if surface == Surface::SideChat {
             return self.new_side_chat(window, cx);
+        }
+        if let Some(chat) = self.popped_open_chat() {
+            return self.popped_show(&chat, surface, cx);
         }
         self.right
             .tab_focus
@@ -835,6 +841,10 @@ impl Workspace {
         if self.panel != Panel::Chat {
             return;
         }
+        if let Some(chat) = self.popped_open_chat() {
+            self.popped_toggle_panel(&chat, cx);
+            return self.raise_popout(&chat, cx);
+        }
         let Some(tabs) = self.tabs_mut() else { return };
         tabs.open = true;
         let empty = tabs.active.is_none();
@@ -1029,7 +1039,11 @@ impl Workspace {
                 .then(|| self.render_page_panel(panel, window, cx))
                 .flatten();
         }
-        let tabs = self.right.tabs.get(&self.open.as_ref()?.thread.id)?;
+        let open = self
+            .open
+            .as_ref()
+            .filter(|open| !self.popped(&open.thread.id))?;
+        let tabs = self.right.tabs.get(&open.thread.id)?;
         if tabs.open
             || matches!(
                 tabs.active,
