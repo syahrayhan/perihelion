@@ -123,7 +123,9 @@ pub(super) fn check(pins: &Pins) -> Result<(), String> {
 
 /// Whether `name` says which login or folder `provider` uses.
 fn moves_login(provider: &str, name: &str) -> bool {
-    HOME_VARS.contains(&name) || isolation_vars(provider).any(|var| var == name)
+    HOME_VARS.contains(&name)
+        || name == "CLAUDE_SECURESTORAGE_CONFIG_DIR"
+        || isolation_vars(provider).any(|var| var == name)
 }
 
 /// A policy moves the own sign-in only: on a named account such a variable

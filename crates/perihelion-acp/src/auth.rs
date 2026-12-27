@@ -46,7 +46,9 @@ const CREDENTIAL_VARS: [&str; 9] = [
 
 /// What would sign Claude in as someone else, move its traffic to another
 /// backend, or redirect it.
-const CLAUDE_DENIED: [&str; 17] = [
+const CLAUDE_DENIED: [&str; 18] = [
+    // Claude Code names its Keychain item after this folder, before its own.
+    "CLAUDE_SECURESTORAGE_CONFIG_DIR",
     "CLAUDE_CODE_OAUTH_TOKEN",
     "CLAUDE_CODE_OAUTH_REFRESH_TOKEN",
     "ANTHROPIC_BASE_URL",

@@ -1137,6 +1137,7 @@ mod tests {
                 "claudeAgent":{{"locked":{locked},"environment":[
                 {{"name":"CLAUDE_CONFIG_DIR","value":"/pinned"}},
                 {{"name":"HOME","value":"/pinned-home"}},
+                {{"name":"CLAUDE_SECURESTORAGE_CONFIG_DIR","value":"/pinned"}},
                 {{"name":"SHARED","value":"1"}}]}}}}}}}}}}"#
             );
             let (_dir, path, owner) = file(&policy, 0o644);
@@ -1160,6 +1161,7 @@ mod tests {
                     let own = dir.to_string_lossy().into_owned();
                     assert_eq!(var("CLAUDE_CONFIG_DIR"), Some(own), "{locked}");
                     assert_eq!(var("HOME"), None, "{locked}");
+                    assert_eq!(var("CLAUDE_SECURESTORAGE_CONFIG_DIR"), None, "{locked}");
                 } else {
                     assert_eq!(var("CLAUDE_CONFIG_DIR").as_deref(), Some("/pinned"));
                     assert_eq!(var("HOME").as_deref(), Some("/pinned-home"));
@@ -1226,6 +1228,11 @@ mod tests {
         );
         // A locked runner starts the adapter, whose program no variable names.
         assert_eq!(launched(&engine, "codex", "CODEX_PATH"), None);
+        let codex = engine.agents().into_iter().find(|a| a.id == "codex");
+        let codex = codex.unwrap();
+        let mut launch = codex.launch.clone();
+        engine.apply_provider_env(&codex, &mut launch).unwrap();
+        assert!(launch.env_remove.iter().any(|name| name == "CODEX_PATH"));
         for (provider, name) in programs {
             let error = engine
                 .set_provider_env(provider, vec![var(name)])

@@ -792,7 +792,14 @@ pub(super) fn pick_by_name(choices: &[(String, String)], query: &str) -> Option<
 /// [`pick_by_name`] for agents: a provider's bare name is its first instance,
 /// the account in use.
 pub(super) fn pick_agent_by_name(choices: &[(String, String)], query: &str) -> Option<String> {
-    let id = pick_by_name(choices, query)?;
+    let id = pick_by_name(choices, query).or_else(|| {
+        // Part of a provider's name fits all of its instances.
+        let providers: std::collections::BTreeSet<_> = (choices.iter())
+            .map(|(id, _)| perihelion_engine::scope_provider(id).to_owned())
+            .collect();
+        let providers: Vec<_> = providers.into_iter().map(|p| (p, String::new())).collect();
+        pick_by_name(&providers, query)
+    })?;
     let in_use = (choices.iter()).find(|(other, _)| perihelion_engine::scope_provider(other) == id);
     Some(in_use.map_or(id, |(other, _)| other.clone()))
 }
@@ -1593,11 +1600,16 @@ mod tests {
         let agents = [
             ("claude-code@work", "Claude Code (Work)"),
             ("claude-code", "Claude Code"),
+            ("claude-code@worse", "Claude Code (Worse)"),
+            ("opencode", "OpenCode"),
         ]
         .map(|(id, label)| (id.to_owned(), label.to_owned()));
-        for bare in ["claude-code", "Claude Code"] {
+        for bare in ["claude-code", "Claude Code", "claude"] {
             let picked = pick_agent_by_name(&agents, bare);
             assert_eq!(picked.as_deref(), Some("claude-code@work"), "{bare}");
+        }
+        for unsure in ["wor", "code"] {
+            assert_eq!(pick_agent_by_name(&agents, unsure), None, "{unsure}");
         }
     }
 

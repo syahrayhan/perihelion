@@ -335,6 +335,10 @@ impl Engine {
         let (owner, vars) = settings.env_of(&instance);
         let program = adapter_variable(&choice.provider);
         let fixed = settings.pinned_launch(&instance).0;
+        // Nor by one inherited from the shell.
+        if fixed && let Some(program) = program {
+            launch.env_remove.push(program.to_owned());
+        }
         for (name, value) in self.load_vars(&scope(owner), vars)? {
             // The program Command or the policy names is not replaced.
             let replaces = program.is_some_and(|program| {

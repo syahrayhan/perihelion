@@ -289,12 +289,13 @@ pub(crate) fn apply(
     if args.is_empty() {
         return;
     }
-    let skipped = |error| log::warn!("launch arguments of {provider} are not passed: {error}");
+    // Without the arguments: one may be a secret. Settings shows which.
+    let skipped = || log::warn!("not all launch arguments of {provider} are passed to it");
     match provider {
         "claude-code" => {
             let (flags, refused) = claude_flags(args);
-            if let Some(why) = refused {
-                skipped(Error::Invalid(why));
+            if refused.is_some() {
+                skipped();
             }
             let meta = options.session_meta.get_or_insert_with(|| json!({}));
             meta["claudeCode"]["options"]["extraArgs"] = Value::Object(flags);
@@ -302,7 +303,7 @@ pub(crate) fn apply(
         "codex" => {
             let (settings, refused) = codex_settings(args);
             if !refused.is_empty() {
-                log::warn!("launch arguments of codex are not passed: {refused:?}");
+                skipped();
             }
             crate::skills::edit_json(launch, "CODEX_CONFIG", |config| {
                 for (key, value) in settings {
