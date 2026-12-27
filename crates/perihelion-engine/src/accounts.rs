@@ -1161,7 +1161,10 @@ mod tests {
             );
             assert!(own_ran.exists());
             assert!(!first_dir.exists());
-            assert_eq!(engine.provider_accounts(provider).unwrap(), [other.clone()]);
+            assert_eq!(
+                engine.provider_accounts(provider).unwrap(),
+                std::slice::from_ref(&other)
+            );
             assert_eq!(
                 std::fs::read_to_string(other_dir.join("fixture-kept")).unwrap(),
                 "unchanged"
