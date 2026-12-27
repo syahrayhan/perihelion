@@ -100,6 +100,21 @@ fn only_a_side_chat_nobody_wrote_in_is_thrown_away() {
 }
 
 #[test]
+fn a_side_chat_an_older_version_left_without_its_chat_is_listed() {
+    let fx = Fixture::new();
+    let parent = fx.thread("Parent", Isolation::ProjectRoot);
+    let mut driver = fx.driver();
+    driver.turn(&parent, &fx.a, "hello");
+    let side = fx.engine.create_side_chat(&parent.id, "Side").unwrap();
+    driver.turn(&side, &fx.a, "about ropes");
+    fx.engine.store().delete_thread(&parent.id).unwrap();
+
+    assert_eq!(ids(&fx.engine.threads(&fx.project.id).unwrap()), [&side.id]);
+    assert!(fx.engine.side_chats_by_parent().unwrap().is_empty());
+    assert!(!fx.engine.search("ropes", 20).unwrap().is_empty());
+}
+
+#[test]
 fn side_chats_are_archived_restored_and_deleted_with_their_chat() {
     let fx = Fixture::new();
     let parent = fx.thread("Parent", Isolation::Worktree);

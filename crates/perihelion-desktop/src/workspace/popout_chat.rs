@@ -21,7 +21,7 @@ impl Workspace {
         self.popouts.contains_key(id)
     }
 
-    fn shows(&self, id: &ThreadId) -> bool {
+    pub(super) fn shows(&self, id: &ThreadId) -> bool {
         self.open.as_ref().is_some_and(|open| open.thread.id == *id)
     }
 

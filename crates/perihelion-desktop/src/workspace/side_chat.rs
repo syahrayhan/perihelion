@@ -333,8 +333,23 @@ impl Workspace {
                 let text = side.input.read(cx).value();
                 !text.trim().is_empty() && text.trim() != side.prefill.trim()
             });
+            // Its other places: the main view, the split view and a window.
+            let shown = self.popped(&id)
+                || self.shows(&id)
+                || self
+                    .split
+                    .as_ref()
+                    .is_some_and(|split| split.thread.id == id);
+            let drafted = self.drafts.get(&id).is_some_and(|draft| !draft.is_empty())
+                || self
+                    .spare_drafts
+                    .get(&id)
+                    .is_some_and(|spare| !spare.is_empty())
+                || self.paste.attaching.contains_key(&id);
             if self.side_chat(&id).is_none()
                 || written
+                || shown
+                || drafted
                 || self.thread_busy(&id)
                 || self.queue.has(&id)
             {

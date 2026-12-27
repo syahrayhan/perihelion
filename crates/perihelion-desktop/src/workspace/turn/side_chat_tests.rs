@@ -158,6 +158,86 @@ fn closing_a_side_chat_nobody_wrote_in_deletes_it(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_side_chat_with_a_draft_or_another_place_stays_when_its_tab_closes(cx: &mut TestAppContext) {
+    let fake = started(cx);
+    let close = |cx: &mut TestAppContext| {
+        fake.act(cx, |ws, w, cx| {
+            let tab = ws.surface().unwrap();
+            ws.close_surface(tab, w, cx);
+        })
+    };
+    // Written in the main view, then left for its parent, whose tab closes.
+    fake.act(cx, |ws, w, cx| ws.new_side_chat(w, cx));
+    let drafted = shown(&fake, cx);
+    fake.act(cx, |ws, w, cx| ws.open_thread(&drafted, w, cx));
+    fake.act(cx, |ws, w, cx| {
+        ws.composer
+            .update(cx, |state, cx| state.set_value("not sent yet", w, cx));
+        ws.open_thread(&fake.thread, w, cx);
+    });
+    assert_eq!(shown(&fake, cx), drafted);
+    close(cx);
+    // Shown in its own window.
+    fake.act(cx, |ws, w, cx| ws.new_side_chat(w, cx));
+    let popped = shown(&fake, cx);
+    fake.act(cx, |ws, _, cx| {
+        ws.settings.thread_popout_windows = true;
+        ws.pop_out(&popped, cx);
+    });
+    cx.run_until_parked();
+    close(cx);
+    let kept: Vec<_> = sides(&fake, cx).into_iter().map(|side| side.id).collect();
+    assert_eq!(kept, [drafted, popped]);
+}
+
+#[gpui_kit::test]
+fn what_goes_wrong_in_a_side_chat_is_said_beside_its_parent(cx: &mut TestAppContext) {
+    let fake = started(cx);
+    fake.act(cx, |ws, w, cx| ws.new_side_chat(w, cx));
+    let side = shown(&fake, cx);
+    fake.act(cx, |ws, _, _| ws.notice_about(&side, "The agent is gone"));
+    draw(&fake, cx);
+    draw(&fake, cx);
+    fake.workspace.read_with(cx, |ws, _| {
+        assert_eq!(ws.toasts_on_screen(), ["The agent is gone"]);
+    });
+}
+
+#[gpui_kit::test]
+fn what_a_side_chat_delegated_stops_when_its_chat_is_deleted(cx: &mut TestAppContext) {
+    let fake = started(cx);
+    fake.how("slow");
+    fake.act(cx, |ws, w, cx| ws.slash_btw("one", w, cx));
+    let side = shown(&fake, cx);
+    fake.wait(cx, |_| fake.prompts().len() == 2);
+    fake.act(cx, |ws, _, cx| {
+        let mut settings = ws.engine.settings().unwrap();
+        settings.agents_manage_chats = true;
+        ws.engine.save_settings(&settings).unwrap();
+        ws.settings.agents_manage_chats = true;
+        let catalog = ws.agent_catalog(&side, &side);
+        let task = serde_json::json!({"task": "t"});
+        ws.engine
+            .agent_tool(&side, "delegate_task", &task, &catalog)
+            .unwrap();
+        cx.notify();
+    });
+    // What agents asked for is looked at every few seconds.
+    cx.executor().advance_clock(Duration::from_secs(4));
+    fake.wait(cx, |_| fake.prompts().len() == 3);
+    // Its own turn ends; the task goes on.
+    fake.act(cx, |ws, _, cx| ws.cancel_chat_turn(&side, cx));
+    fake.wait(cx, |ws| !ws.thread_busy(&side));
+    let working = |ws: &Workspace| ws.live.values().filter(|l| l.recorder.is_some()).count();
+    fake.wait(cx, |ws| working(ws) == 1);
+    fake.act(cx, |ws, w, cx| {
+        ws.settings.confirm_delete = false;
+        ws.remove_thread(fake.thread.clone(), true, w, cx);
+    });
+    fake.wait(cx, |ws| working(ws) == 0);
+}
+
+#[gpui_kit::test]
 fn a_message_behind_a_working_side_chat_waits_and_goes_after(cx: &mut TestAppContext) {
     let fake = started(cx);
     fake.how("slow");

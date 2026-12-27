@@ -10,9 +10,10 @@ use crate::{Result, Store};
 /// Heads the `kv` key of the mark; the chat's id follows.
 pub(crate) const SIDE_CHAT_PREFIX: &str = "side_chat:";
 
-/// Leaves side chats out of a query on `threads`.
-pub(crate) const NOT_A_SIDE_CHAT: &str =
-    "NOT EXISTS (SELECT 1 FROM kv WHERE kv.key = 'side_chat:' || threads.id)";
+/// Leaves side chats out of a query on `threads`. One without its parent, which
+/// a version that does not know them may have deleted, is a chat like any other.
+pub(crate) const NOT_A_SIDE_CHAT: &str = "(threads.parent_thread_id IS NULL \
+     OR NOT EXISTS (SELECT 1 FROM kv WHERE kv.key = 'side_chat:' || threads.id))";
 
 impl Store {
     pub fn mark_side_chat(&self, id: &ThreadId, parent: &ThreadId) -> Result<()> {
@@ -30,7 +31,8 @@ impl Store {
         self.with_conn(|conn| {
             let mut statement = conn.prepare_cached(&format!(
                 "SELECT {THREAD_COLS} FROM threads
-                 WHERE EXISTS (SELECT 1 FROM kv WHERE kv.key = '{SIDE_CHAT_PREFIX}' || threads.id)
+                 WHERE parent_thread_id IS NOT NULL
+                 AND EXISTS (SELECT 1 FROM kv WHERE kv.key = '{SIDE_CHAT_PREFIX}' || threads.id)
                  ORDER BY created_at, id"
             ))?;
             let rows = statement.query_map([], thread_from_row)?;

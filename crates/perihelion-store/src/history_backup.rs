@@ -186,7 +186,8 @@ fn snapshot(path: &Path) -> Result<History> {
            AND i.status = 'completed'
            AND (i.run_id IS NULL OR r.status = 'completed')
            {chats_only}
-           AND NOT EXISTS (SELECT 1 FROM kv WHERE kv.key = 'side_chat:' || t.id)
+           AND (t.parent_thread_id IS NULL
+                OR NOT EXISTS (SELECT 1 FROM kv WHERE kv.key = 'side_chat:' || t.id))
          ORDER BY p.created_at, p.id, t.created_at, t.id, i.created_at, i.seq
          LIMIT ?3"
     ))?;

@@ -903,11 +903,9 @@ impl Workspace {
                         .then(|| sidebar::local_only_note(&engine, &target))
                         .flatten();
                     // Ahead of the delete, which would leave their turns unnamed.
-                    let stopped = if delete {
-                        engine.stop_delegated_tasks(&target)
-                    } else {
-                        Ok(Vec::new())
-                    };
+                    let stopped: Vec<_> = (chats.iter().filter(|_| delete))
+                        .map(|chat| engine.stop_delegated_tasks(chat))
+                        .collect();
                     let result = if delete {
                         engine.delete_thread(&target, takes_folder)
                     } else {
@@ -926,7 +924,9 @@ impl Workspace {
                 hold.release(cx);
             }
             this.update_in(cx, |this, window, cx| {
-                this.stop_children(&thread_id, stopped, cx);
+                for stopped in stopped {
+                    this.stop_children(&thread_id, stopped, cx);
+                }
                 let outcome = match result {
                     Ok(kept) => {
                         this.thread_removed(&thread_id, window, cx);
