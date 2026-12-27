@@ -8,6 +8,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Claude Code runs on your own sign-in first; Perihelion's accounts are additions.
+- A second Claude or Codex can use a config folder of your own, and Codex accounts can share one with its chats.
+- `$` lists the skills of installed plugins, Copilot, Pi and fx.
+- The compact threshold can be set per Claude instance.
+- `/mcp reconnect` can sign in to the agent's own MCP servers.
+- `PERIHELION_<PROVIDER>_PROBE_TIMEOUT_MS` gives a slow provider check longer, and Settings installs a missing agent.
+- A managed policy can set each agent's program, arguments and environment (`providers.instances`).
 - A chat in its own window (Labs) can be worked in: write, attach, pick model, effort and permissions, send, queue, steer and stop, and answer approvals, questions, secrets and plans.
 - Each pull request and issue opened beside a chat has a tab of its own in the right panel, up to 12 per chat.
 - Cite text selected on a page open full screen, or ask about it in the side chat.
@@ -392,6 +399,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `/side`, "Ask in side chat" for text selected in a reply, "Add to chat" on a side chat answer, and "Fork from this response".
 
 ### Changed
+- Command and Launch arguments of Claude and Codex apply to the agent itself instead of its adapter.
+- Set up all installs agents at the same time.
+- A skill in Claude's config folder wins over a project's skill of the same name.
 - The main window says when a chat is in its own window, with Bring back here and Show window.
 - Issue links in a chat open beside the chat instead of on the Issues page.
 - Move to project is a list you can search.
