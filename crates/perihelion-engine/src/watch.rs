@@ -612,8 +612,8 @@ impl Engine {
     }
 
     /// Reads the watched pull requests of an idle chat until one has news. Blocking (runs `gh`
-    /// or `glab`).
-    pub fn poll_watches(&self, thread_id: &ThreadId) -> Option<WatchWake> {
+    /// or `glab`). `between` rounds it reads only those whose checks run.
+    pub fn poll_watches(&self, thread_id: &ThreadId, between: bool) -> Option<WatchWake> {
         let gone = self
             .thread_of(thread_id)
             .map_or(true, |thread| thread.status == ThreadStatus::Archived);
@@ -625,19 +625,7 @@ impl Engine {
             .thread_of(thread_id)
             .and_then(|t| self.workdir(&t))
             .ok()?;
-        let watched: Vec<String> = {
-            let watches = self.watches();
-            if watches.paused_until > now_ms() {
-                return None;
-            }
-            watches
-                .list
-                .iter()
-                .filter(|w| !w.ended && w.thread == *thread_id)
-                .map(|w| w.url.clone())
-                .collect()
-        };
-        for url in watched {
+        for url in self.due_watches(thread_id, between) {
             let Some(item) = ItemRef::parse(&url) else {
                 continue;
             };
@@ -655,6 +643,20 @@ impl Engine {
             }
         }
         None
+    }
+
+    /// The addresses [`Engine::poll_watches`] reads now.
+    fn due_watches(&self, thread_id: &ThreadId, between: bool) -> Vec<String> {
+        let watches = self.watches();
+        if watches.paused_until > now_ms() {
+            return Vec::new();
+        }
+        watches
+            .list
+            .iter()
+            .filter(|w| !w.ended && w.thread == *thread_id && (w.running || !between))
+            .map(|w| w.url.clone())
+            .collect()
     }
 
     fn apply_read(&self, thread_id: &ThreadId, url: &str, mut now: Snapshot) -> Option<WatchWake> {
@@ -1183,6 +1185,9 @@ mod tests {
         assert!(!engine.watch_checks_running(&id));
         engine.apply_read(&id, gitlab, open());
         assert!(engine.watch_checks_running(&id));
+        // Between rounds only the one that runs is read.
+        assert_eq!(engine.due_watches(&id, true), [gitlab]);
+        assert_eq!(engine.due_watches(&id, false), [github, gitlab]);
         engine.apply_failure(&id, gitlab, "offline");
         assert!(!engine.watch_checks_running(&id));
         let mut done = open();

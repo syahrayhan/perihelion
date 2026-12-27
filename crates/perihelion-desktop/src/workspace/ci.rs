@@ -108,7 +108,7 @@ impl Workspace {
                         let mut found: Vec<(ThreadId, Found, SessionHint)> = Vec::new();
                         // Watches first: one that tells of a failed check tells it once.
                         for thread_id in watched {
-                            if let Some(wake) = engine.poll_watches(&thread_id) {
+                            if let Some(wake) = engine.poll_watches(&thread_id, between) {
                                 let hint = session_hint(&engine, &thread_id);
                                 found.push((thread_id, Found::Watch(wake), hint));
                             }
