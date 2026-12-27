@@ -3,7 +3,7 @@
 //! group is killed when it is cancelled and when the app quits.
 
 use crate::workspace::background_work;
-use gpui_kit::{App, AppContext as _, Context, Entity, Global, Task};
+use gpui_kit::{App, AppContext as _, Context, Entity, EventEmitter, Global, Task};
 use perihelion_acp::{
     Cancel,
     app_release::{AppRelease, Unreachable, is_nightly},
@@ -258,6 +258,8 @@ impl AppState {
 pub(crate) struct Updates {
     engine: Engine,
     pub(crate) tools: Tools,
+    /// Programs that are missing and were asked for in Settings.
+    pub(crate) installs: HashMap<Vendor, Installing>,
     agents: HashMap<Vendor, Agent>,
     /// Waiting updates; one started by itself names the release that waited.
     queue: VecDeque<(Vendor, Option<String>)>,
@@ -268,6 +270,31 @@ pub(crate) struct Updates {
     /// What was just updated, and to which version, for a short while.
     pub(crate) succeeded: Vec<(Vendor, Option<String>)>,
     forget_succeeded: Option<Task<()>>,
+}
+
+/// An install of a missing program, running or failed.
+#[derive(Default)]
+pub(crate) struct Installing {
+    cancel: Arc<Cancel>,
+    /// The last line the installer printed.
+    pub(crate) line: String,
+    /// The end of its output, once it failed.
+    pub(crate) failed: Option<String>,
+}
+
+/// A missing program was just installed.
+pub(crate) struct Installed;
+impl EventEmitter<Installed> for Updates {}
+
+/// What a failed installer said last, which names the cause.
+pub(crate) fn failure_text(failure: UpdateFailure) -> String {
+    let tail: Vec<&str> = failure.output.lines().rev().take(4).collect();
+    let said = tail.into_iter().rev().collect::<Vec<_>>().join("\n");
+    if said.is_empty() {
+        failure.message
+    } else {
+        said
+    }
 }
 
 struct Shared(Entity<Updates>);
@@ -288,6 +315,7 @@ pub(crate) fn shared(engine: &Engine, cx: &mut App) -> Entity<Updates> {
         Updates {
             engine,
             tools: Tools::default(),
+            installs: HashMap::new(),
             agents: HashMap::new(),
             queue: VecDeque::new(),
             at_work: Vec::new(),
@@ -569,7 +597,71 @@ impl Updates {
         cx.notify();
     }
 
+    /// Runs the vendor's installer for a program that is missing.
+    pub(crate) fn install(&mut self, vendor: Vendor, cx: &mut Context<Self>) {
+        if self
+            .installs
+            .get(&vendor)
+            .is_some_and(|install| install.failed.is_none())
+        {
+            return;
+        }
+        let cancel = Arc::new(Cancel::default());
+        self.installs.insert(
+            vendor,
+            Installing {
+                cancel: cancel.clone(),
+                ..Installing::default()
+            },
+        );
+        let run = self.tools.install.clone();
+        let (said, lines) = async_channel::unbounded();
+        let stop = cancel.clone();
+        let job = cx.background_spawn(async move {
+            run(&vendor.install_command(), true, &stop, &|line| {
+                let _ = said.try_send(line);
+            })
+        });
+        cx.spawn(async move |this, cx| {
+            while let Ok(line) = lines.recv().await {
+                let _ = this.update(cx, |this, cx| {
+                    if let Some(install) = this.installs.get_mut(&vendor) {
+                        install.line = line;
+                        cx.notify();
+                    }
+                });
+            }
+            let outcome = job.await;
+            let _ = this.update(cx, |this, cx| {
+                match outcome {
+                    Err(failure) if !cancel.cancelled() => {
+                        this.installs.entry(vendor).or_default().failed =
+                            Some(failure_text(failure));
+                    }
+                    outcome => {
+                        this.installs.remove(&vendor);
+                        if outcome.is_ok() {
+                            cx.emit(Installed);
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    pub(crate) fn cancel_install(&mut self, vendor: Vendor) {
+        if let Some(install) = self.installs.get(&vendor) {
+            install.cancel.cancel();
+        }
+    }
+
     fn cancel_all(&mut self) {
+        for install in self.installs.values() {
+            install.cancel.cancel_now();
+        }
         self.queue.clear();
         for agent in self.agents.values() {
             agent.cancel.cancel_now();

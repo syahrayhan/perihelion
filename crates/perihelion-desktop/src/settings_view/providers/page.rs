@@ -979,11 +979,18 @@ impl SettingsView {
     ) -> Option<AnyElement> {
         let missing = self.auth.get(&facts.key).is_some_and(|p| p.cli.is_none());
         let vendor = Vendor::installer(&agent.id).filter(|_| missing && !agent.offline)?;
+        let install = self.updates.read(cx).installs.get(&vendor);
+        let failed = install.and_then(|i| i.failed.clone());
+        let line = install
+            .filter(|i| i.failed.is_none())
+            .map(|i| i.line.clone());
+        let running = line.is_some();
+        let muted = |text: String| div().text_xs().text_color(look.muted).child(text);
         Some(
             v_flex()
                 .gap_1p5()
-                .child(div().text_xs().text_color(look.muted).child(
-                    "Not installed. The Welcome page installs it with the vendor's own installer:",
+                .child(muted(
+                    "Not installed. Install runs the vendor's own installer:".into(),
                 ))
                 .child(
                     div()
@@ -991,16 +998,45 @@ impl SettingsView {
                         .font_family(look.mono.clone())
                         .child(vendor.install_script()),
                 )
+                .when_some(line, |this, line| {
+                    this.child(muted("Installing…".into()))
+                        .when(!line.is_empty(), |this| this.child(muted(line).truncate()))
+                })
+                .when_some(failed.clone(), |this, said| {
+                    this.child(
+                        div()
+                            .text_xs()
+                            .text_color(look.accent)
+                            .child("Could not install."),
+                    )
+                    .child(muted(said))
+                })
                 .child(
-                    h_flex().child(
-                        Button::new("provider-install")
-                            .small()
-                            .outline()
-                            .label("Install on the Welcome page")
-                            .on_click(
-                                cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::OpenOnboarding)),
-                            ),
-                    ),
+                    h_flex()
+                        .gap_2()
+                        .child(
+                            Button::new("provider-install")
+                                .small()
+                                .outline()
+                                .label(if failed.is_some() { "Retry" } else { "Install" })
+                                .disabled(running)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.updates
+                                        .update(cx, |updates, cx| updates.install(vendor, cx))
+                                })),
+                        )
+                        .when(running, |this| {
+                            this.child(
+                                Button::new("provider-install-cancel")
+                                    .small()
+                                    .ghost()
+                                    .label("Cancel")
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.updates
+                                            .update(cx, |updates, _| updates.cancel_install(vendor))
+                                    })),
+                            )
+                        }),
                 )
                 .into_any_element(),
         )
@@ -1513,7 +1549,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn a_missing_agent_shows_its_installer_and_the_way_to_run_it(cx: &mut TestAppContext) {
+    fn a_missing_agent_is_installed_from_settings(cx: &mut TestAppContext) {
         let (_data, view, window) = page(1200., cx);
         cx.update(|app| {
             view.update(app, |this, cx| {
@@ -1529,22 +1565,41 @@ mod tests {
                 this.show_provider("claude-code", cx);
             })
         });
-        let opened = std::rc::Rc::new(std::cell::Cell::new(false));
-        let _subscription = cx.update(|app| {
-            let opened = opened.clone();
-            app.subscribe(&view, move |_, event: &SettingsEvent, _| {
-                if matches!(event, SettingsEvent::OpenOnboarding) {
-                    opened.set(true);
-                }
-            })
+        let ran = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        cx.update(|app| {
+            let ran = ran.clone();
+            let updates = view.read(app).updates.clone();
+            updates.update(app, |updates, _| {
+                updates.tools.install = std::sync::Arc::new(move |command, _, _, _| {
+                    let mut ran = ran.lock().unwrap();
+                    ran.push(command.args.join(" "));
+                    if ran.len() == 1 {
+                        return Err(perihelion_acp::provider_release::UpdateFailure {
+                            message: "failed".into(),
+                            output: "no network".into(),
+                        });
+                    }
+                    Ok(())
+                });
+            });
         });
-        cx.update_window(window, |_, window, app| {
-            window.render_frame(app);
-            window.click("provider-install", app);
-        })
-        .unwrap();
+        let failed = |cx: &mut TestAppContext| {
+            cx.update(|app| {
+                let updates = view.read(app).updates.read(app);
+                let install = updates.installs.get(&Vendor::Claude);
+                install.and_then(|install| install.failed.clone())
+            })
+        };
+        frame(window, cx, |w, app| w.click("provider-install", app));
         cx.run_until_parked();
-        assert!(opened.get());
+        assert_eq!(failed(cx).as_deref(), Some("no network"));
+        // The same button tries again.
+        frame(window, cx, |w, app| w.click("provider-install", app));
+        cx.run_until_parked();
+        assert_eq!(failed(cx), None);
+        let ran = ran.lock().unwrap();
+        assert_eq!(ran.len(), 2);
+        assert!(ran[1].contains("claude.ai/install"));
     }
 
     #[gpui_kit::test]

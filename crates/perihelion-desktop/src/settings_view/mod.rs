@@ -855,6 +855,11 @@ impl SettingsView {
             async {}
         })
         .detach();
+        cx.subscribe(
+            &updates,
+            |this: &mut Self, _, _: &crate::updates::Installed, cx| this.welcome_recheck(cx),
+        )
+        .detach();
         cx.observe(&updates, |this: &mut Self, updates, cx| {
             this.releases = updates.read(cx).checks();
             cx.notify();

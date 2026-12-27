@@ -387,7 +387,7 @@ impl OnboardingView {
         let panel = cx.new(|cx| SettingsView::test_sign_in_panel(self.engine.clone(), window, cx));
         self.attach_panel(panel.clone(), window, cx);
         self.open_row(id, cx);
-        self.queue_install(id, cx);
+        self.start_install(id, cx);
         panel
     }
 
@@ -397,7 +397,7 @@ impl OnboardingView {
         self.skip_provider_probes = true;
         self.computer.home = None;
         self.computer.install = Arc::new(|_, _, _| Ok(()));
-        self.queue_install("codex", cx);
+        self.start_install("codex", cx);
     }
 
     pub(crate) fn on_sign_in_event(&mut self, event: &SettingsEvent, cx: &mut Context<Self>) {
