@@ -357,13 +357,17 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let text = draft.text.trim_start();
-        let command = text
-            .strip_prefix('/')
-            .and_then(|rest| rest.split_whitespace().next())
-            .is_some_and(|name| !name.contains('/'));
+        // The main window's copy is the fresher one while the chat is open there.
+        let items = match &self.open {
+            Some(open) if open.thread.id == *id => Some(open.items.as_slice()),
+            _ => self
+                .popouts
+                .get(id)
+                .map(|popout| popout.pane.items.as_slice()),
+        };
+        let allowed = send_keys::lets_steer(&draft.text, items.unwrap_or_default());
         let fresh = self.fresh_session_due(id);
-        let steer = self.settings.queue_follow_ups == other && !command && !fresh;
+        let steer = self.settings.queue_follow_ups == other && allowed && !fresh;
         let queued = self.queue.push_draft(id.clone(), draft);
         if fresh {
             self.queue.mark_fresh(queued);

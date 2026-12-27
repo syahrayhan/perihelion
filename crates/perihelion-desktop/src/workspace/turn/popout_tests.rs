@@ -646,9 +646,7 @@ fn the_window_says_that_a_reply_keeps_full_access(cx: &mut TestAppContext) {
 
 fn cancels_after_escape(fake: &Fake, window: AnyWindowHandle, cx: &mut TestAppContext) -> usize {
     write(cx, window, "", "escape");
-    std::thread::sleep(std::time::Duration::from_millis(200));
-    cx.run_until_parked();
-    fake.requests("session/cancel").len()
+    cancels(fake, cx)
 }
 
 #[gpui_kit::test]
@@ -662,4 +660,23 @@ fn escape_leaves_the_turn_alone_while_the_box_has_text(cx: &mut TestAppContext) 
     write(cx, window, "", "backspace");
     write(cx, window, "", "escape");
     fake.wait(cx, |_| fake.requests("session/cancel").len() == 1);
+}
+
+#[gpui_kit::test]
+fn a_message_does_not_steer_a_compaction(cx: &mut TestAppContext) {
+    let (fake, window, _) = popped(cx, AGENT);
+    fake.act(cx, |ws, _, _| ws.settings.queue_follow_ups = false);
+    fake.how("hang");
+    write(cx, window, "/compact", "enter");
+    fake.wait(cx, |_| fake.prompts().len() == 1);
+    write(cx, window, "second", "enter");
+    fake.wait(cx, |ws| ws.queue.has(&fake.thread));
+    assert_eq!(cancels(&fake, cx), 0);
+}
+
+/// How many turns were stopped, once one that was asked for has arrived.
+fn cancels(fake: &Fake, cx: &mut TestAppContext) -> usize {
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    cx.run_until_parked();
+    fake.requests("session/cancel").len()
 }
