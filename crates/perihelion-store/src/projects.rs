@@ -108,6 +108,10 @@ impl Store {
             )?;
             tx.execute(
                 "DELETE FROM kv WHERE key IN (SELECT ?1 || id FROM threads WHERE project_id = ?2)",
+                params![crate::drafts::QUEUE_ASIDE_PREFIX, id.as_str()],
+            )?;
+            tx.execute(
+                "DELETE FROM kv WHERE key IN (SELECT ?1 || id FROM threads WHERE project_id = ?2)",
                 params![crate::drafts::RESUME_PREFIX, id.as_str()],
             )?;
             tx.execute(

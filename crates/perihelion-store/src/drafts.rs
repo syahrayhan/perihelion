@@ -13,6 +13,8 @@ const APP_SETTINGS_KEY: &str = "app_settings";
 /// The follow-ups waiting in a chat's queue. Not under [`DRAFT_PREFIX`]: they
 /// were sent, so turning draft recovery off keeps them.
 pub const QUEUE_PREFIX: &str = "queued:v1:";
+/// Key prefix of a queue that could not be read, set aside.
+pub const QUEUE_ASIDE_PREFIX: &str = "queued-aside:v1:";
 /// Key prefix of each chat's goal.
 pub const GOAL_PREFIX: &str = "goal:v1:";
 /// Key prefix of each chat stopped on a usage limit.
@@ -99,6 +101,17 @@ impl Store {
             )?;
             Ok(())
         })
+    }
+
+    /// Moves a queue that can't be read out of the way of the next one, one
+    /// per chat.
+    pub fn set_queued_messages_aside(&self, thread: &ThreadId) -> Result<()> {
+        let key = format!("{QUEUE_PREFIX}{thread}");
+        if let Some(raw) = self.get_setting(&key)? {
+            self.set_setting(&format!("{QUEUE_ASIDE_PREFIX}{thread}"), &raw)?;
+            self.delete_setting(&key)?;
+        }
+        Ok(())
     }
 
     /// The chats that have follow-ups waiting.

@@ -8,7 +8,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use perihelion_core::ThreadId;
-use perihelion_store::{QUEUE_PREFIX, SavedQueued};
+use perihelion_store::{QUEUE_ASIDE_PREFIX, QUEUE_PREFIX, SavedQueued};
 
 use crate::{Engine, Error, Result, SavedComposerDraft, SavedFile, sha256, stash};
 
@@ -271,6 +271,15 @@ impl Engine {
                 vec![serde_json::from_str(&value).ok()?]
             };
             saved.extend(drafts);
+        }
+        // What can't be read may name any of the copies: keep them all.
+        let aside = self
+            .inner
+            .store
+            .settings_with_prefix(QUEUE_ASIDE_PREFIX)
+            .ok()?;
+        if !aside.is_empty() {
+            return None;
         }
         for (_, value) in self.inner.store.settings_with_prefix(QUEUE_PREFIX).ok()? {
             let queued: Vec<SavedQueued> = serde_json::from_str(&value).ok()?;

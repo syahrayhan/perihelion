@@ -34,7 +34,8 @@ mod wrapped;
 mod tests;
 
 pub use drafts::{
-    GOAL_PREFIX, QUEUE_PREFIX, RESUME_PREFIX, SavedComposerDraft, SavedFile, SavedQueued,
+    GOAL_PREFIX, QUEUE_ASIDE_PREFIX, QUEUE_PREFIX, RESUME_PREFIX, SavedComposerDraft, SavedFile,
+    SavedQueued,
 };
 pub use error::{Result, StoreError};
 pub use html_renders::HTML_RENDER_DETAIL;

@@ -254,3 +254,25 @@ fn a_queue_that_could_not_be_saved_is_saved_again(cx: &mut TestAppContext) {
         assert_eq!(std::fs::read_dir(&copies).unwrap().count(), 1);
     });
 }
+
+#[gpui_kit::test]
+fn a_queue_that_cannot_be_read_is_not_written_over(cx: &mut TestAppContext) {
+    let fake = Fake::new(cx);
+    let mut engine = None;
+    fake.act(cx, |ws, _, _| engine = Some(ws.engine.clone()));
+    let engine = engine.unwrap();
+    let key = format!("queued:v1:{}", fake.thread);
+    engine.store().set_setting(&key, "not a queue").unwrap();
+    let again = restarted(&fake, engine.clone(), cx);
+    again.update(cx, |ws, cx| {
+        ws.queue.push(fake.thread.clone(), "new".into());
+        ws.save_queue(cx);
+    });
+    let aside = engine
+        .store()
+        .get_setting(&format!("queued-aside:v1:{}", fake.thread))
+        .unwrap();
+    assert_eq!(aside.as_deref(), Some("not a queue"));
+    let kept = engine.store().queued_messages(&fake.thread).unwrap();
+    assert_eq!(kept[0].draft.text, "new");
+}

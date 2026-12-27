@@ -41,6 +41,10 @@ impl Workspace {
                 Ok(saved) => saved,
                 Err(_) => {
                     log::warn!("couldn't read the queued messages of a chat");
+                    // The next message of this chat must not write over them.
+                    if store.set_queued_messages_aside(&id).is_err() {
+                        log::warn!("couldn't set them aside");
+                    }
                     continue;
                 }
             };
