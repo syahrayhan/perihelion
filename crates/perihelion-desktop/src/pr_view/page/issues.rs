@@ -15,7 +15,7 @@ use gpui_kit::{
 };
 use perihelion_core::ProjectId;
 use perihelion_engine::{IssueListFilter, IssueWho, PageSource, PrListState, TrackerIssue};
-use perihelion_git::{Assignee, IssueFacts, IssueInfo, IssueState, ItemRef, Mine, PrHost, RepoId};
+use perihelion_git::{Assignee, IssueFacts, IssueInfo, IssueState, Mine, PrHost, RepoId};
 
 use super::filters::{
     Choice, SEARCH_ALONE_W, bar_button, choose, filters_button, named, options, pick_one,
@@ -631,22 +631,6 @@ impl ListPage {
             self.new_issue_button(cx),
         ];
         self.bar(menus, note, cx)
-    }
-
-    /// Opens the issue a link names, of the project the link was followed in.
-    pub(crate) fn show_item(
-        &mut self,
-        source: PageSource,
-        item: ItemRef,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.show_issue_of(
-            source,
-            IssueKey::Repository(item.repo, item.number),
-            window,
-            cx,
-        );
     }
 }
 

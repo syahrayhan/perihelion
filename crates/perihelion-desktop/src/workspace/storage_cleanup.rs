@@ -264,6 +264,10 @@ impl Workspace {
             .chain(threads)
             .chain(self.reviews.iter().map(|(dir, _)| dir.clone()))
             .chain(self.pull_requests.iter().map(|(dir, _)| dir.clone()))
+            .chain(
+                self.item_views()
+                    .map(|view| view.read(cx).folder().to_path_buf()),
+            )
             .chain(self.list_pages.views().flat_map(|page| {
                 page.read(cx)
                     .folders()
