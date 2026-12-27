@@ -457,35 +457,43 @@ const SHORTENED: &str = "[shortened to fit; read the item for the rest]";
 /// all: the lines a review comment quotes keep their start, terminal output
 /// keeps its end. What the user wrote stays. `None` when nothing was cut.
 fn shorten_captured(text: &str, mut room: usize) -> Option<String> {
+    // No block of a kind closes past its last closing text. Its openings are
+    // gone through once, or many that lead nowhere would each search the rest.
+    let openings = |opening: &'static str, closing: &str| {
+        (text[..text.rfind(closing).unwrap_or(0)].match_indices(opening))
+            .map(|(at, _)| at)
+            .peekable()
+    };
+    let mut reviews = openings(REVIEW_OPENING, REVIEW_CLOSING);
+    let mut terminals = openings(TERMINAL_OPENING, "\n```");
     let mut out = String::new();
-    let mut rest = text;
+    // How far `text` is in `out`, and where an opening may next count.
+    let (mut written, mut next) = (0, 0);
     let mut cut = false;
     loop {
-        let review = rest.find(REVIEW_OPENING);
-        let terminal = rest.find(TERMINAL_OPENING);
+        while reviews.next_if(|at| *at < next).is_some() {}
+        while terminals.next_if(|at| *at < next).is_some() {}
         // Where the next captured block opens, and whether its end matters.
-        let (at, opening, keep_end) = match (review, terminal) {
-            (Some(at), terminal) if terminal.is_none_or(|other| at < other) => {
-                (at, REVIEW_OPENING, false)
-            }
-            (_, Some(at)) => (at, TERMINAL_OPENING, true),
+        let (at, keep_end) = match (reviews.peek(), terminals.peek()) {
+            (Some(&at), terminal) if terminal.is_none_or(|&other| at < other) => (at, false),
+            (_, Some(&at)) => (at, true),
             _ => break,
         };
-        let block = &rest[at..];
+        let block = &text[at..];
         let found = if keep_end {
             terminal_output(block)
         } else {
             quoted_lines(block)
         };
-        // An opening that leads to no block, typed or quoted, is plain text.
+        // An opening that leads to no block, typed or quoted, is plain text, as
+        // is any other up to where this one stopped.
         let Some((from, to)) = found.map(|(from, to)| (at + from, at + to)) else {
-            let past = at + opening.len();
-            out.push_str(&rest[..past]);
-            rest = &rest[past..];
+            let stop = if keep_end { "\n" } else { REVIEW_CLOSING };
+            next = at + block.find(stop).unwrap_or(block.len());
             continue;
         };
-        let captured = &rest[from..to];
-        out.push_str(&rest[..from]);
+        let captured = &text[from..to];
+        out.push_str(&text[written..from]);
         if captured.len() <= room {
             out.push_str(captured);
             room -= captured.len();
@@ -503,9 +511,9 @@ fn shorten_captured(text: &str, mut room: usize) -> Option<String> {
             }
             room = 0;
         }
-        rest = &rest[to..];
+        (written, next) = (to, to);
     }
-    out.push_str(rest);
+    out.push_str(&text[written..]);
     cut.then_some(out)
 }
 

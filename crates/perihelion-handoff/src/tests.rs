@@ -922,3 +922,14 @@ fn a_message_too_big_keeps_the_comments_and_shortens_what_was_captured() {
         ["typed"]
     );
 }
+
+#[test]
+fn many_openings_that_lead_nowhere_take_no_quadratic_time() {
+    for opening in ["<review_comment ", "Output from the terminal (\n"] {
+        // With a closing at the very end, so that each could look that far.
+        let message = format!("{}\n```\n</review_comment>", opening.repeat(30_000));
+        let started = std::time::Instant::now();
+        assert_eq!(omitted(&pick(&[user("big", 1, &message)], 5_000)), ["big"]);
+        assert!(started.elapsed().as_secs() < 10, "{opening}");
+    }
+}
