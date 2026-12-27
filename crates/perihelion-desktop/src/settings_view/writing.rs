@@ -220,23 +220,38 @@ fn stacked_row(
 }
 
 impl SettingsView {
-    /// The models that can write: the small one of each agent that can be run
-    /// without tools, and the listed ones of each added generator.
+    /// The models that can write: the small one of Claude Code and Codex, the
+    /// models of the other agents, and the listed ones of each added generator.
     pub(super) fn text_models(&self) -> Vec<(SharedString, TextModel)> {
         let mut models = vec![
             ("Same as the chat's agent".into(), TextModel::Chat),
             ("Off".into(), TextModel::Off),
         ];
         for agent in &self.writing.agents {
-            if matches!(agent.provider.as_str(), "claude-code" | "codex")
-                && agent.available
-                && !agent.needs_account
+            if !perihelion_engine::writes_text(&agent.provider)
+                || !agent.available
+                || agent.needs_account
+                || agent.offline
             {
+                continue;
+            }
+            let small = matches!(agent.provider.as_str(), "claude-code" | "codex");
+            let own = if small {
+                "small model"
+            } else {
+                "default model"
+            };
+            let listed = agent
+                .models
+                .iter()
+                .filter(|model| !small && model.id != "default")
+                .map(|model| (model.id.clone(), model.label.clone()));
+            for (model, label) in std::iter::once((String::new(), own.to_owned())).chain(listed) {
                 models.push((
-                    format!("{}, small model", agent.label).into(),
+                    format!("{}, {label}", agent.label).into(),
                     TextModel::Agent {
                         agent: agent.id.clone(),
-                        model: String::new(),
+                        model,
                     },
                 ));
             }

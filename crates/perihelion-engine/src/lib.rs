@@ -514,7 +514,7 @@ pub use static_svg::svg_to_png;
 pub use task_clock::{PreparedRun, RUNS_KEPT, TaskDispatch};
 pub use text_generation::{
     BranchNaming, FALLBACK_TIMEOUT, GeneratorKind, TextGenerationSettings, TextGenerator,
-    TextModel, WRITE_TIMEOUT, WritingStyle, WrittenBranch,
+    TextModel, WRITE_TIMEOUT, WritingStyle, WrittenBranch, writes_text,
 };
 pub use theme_color::{
     ThemeColors, default_theme_colors, luminance_of, mix_oklab, normalize_color, readable_color,

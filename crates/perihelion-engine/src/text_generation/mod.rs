@@ -6,9 +6,12 @@
 //! Every method blocks, and stops when [`perihelion_git::cancellable`] says so.
 //! Claude Code and Codex are run with tools, hooks, MCP servers and saved
 //! sessions off (for Codex that takes its own model list with the tools cut
-//! out, and an answer from a run that used one is dropped); the other agents
-//! cannot be, so they are never run for this.
+//! out, and an answer from a run that used one is dropped). Every other agent
+//! speaks ACP and gets a short session of its own in an empty folder, with
+//! every permission request refused ([`acp`]). Kiro and Fx write nothing, as
+//! in T3 Code.
 
+mod acp;
 pub(crate) mod guide;
 mod prompts;
 pub(crate) mod run;
@@ -181,8 +184,16 @@ pub struct TextGenerator {
     pub models: Vec<String>,
 }
 
+/// The agents T3 Code lets write no text.
+const NEVER_WRITE: [&str; 2] = ["kiro", "fx"];
+
+/// Whether `provider`'s agent can be asked for text.
+pub fn writes_text(provider: &str) -> bool {
+    !NEVER_WRITE.contains(&provider)
+}
+
 /// The small model a provider writes short text with, `None` for providers
-/// that cannot be run for this.
+/// without one, which write with a model of their own.
 fn small_model(provider: &str) -> Option<&'static str> {
     match provider {
         "claude-code" => Some("claude-haiku-5-5"),
@@ -247,6 +258,9 @@ impl Engine {
         if !self.policy_allows_provider(provider) {
             return None;
         }
+        if !writes_text(provider) {
+            return None;
+        }
         if !self.inner.agent_writers.load(Ordering::Relaxed) {
             return self
                 .inner
@@ -257,7 +271,7 @@ impl Engine {
                 .cloned();
         }
         if !matches!(provider, "claude-code" | "codex") {
-            return None;
+            return perihelion_acp::resolve_program(&choice.launch.program);
         }
         let preset = self
             .configured_preset(provider, &choice.provider_scope())
@@ -337,14 +351,20 @@ impl Engine {
                     .thread
                     .and_then(|id| self.chat_agent(id, &usable()))
                     .filter(|c| self.can_write(c) && !off.contains(&c.provider));
-                if let Some(choice) = chat
-                    && let Some(small) = small_model(&choice.provider)
-                {
-                    writers.push(Writer::Agent(Box::new(choice.clone()), small.to_owned()));
-                    // An account may not have the small model; its chat model works.
-                    if choice.model != small && choice.model != "default" {
-                        let model = choice.model.clone();
-                        writers.push(Writer::Agent(Box::new(choice), model));
+                if let Some(choice) = chat {
+                    match small_model(&choice.provider) {
+                        Some(small) => {
+                            writers.push(Writer::Agent(Box::new(choice.clone()), small.to_owned()));
+                            // An account may not have the small model; its chat model works.
+                            if choice.model != small && choice.model != "default" {
+                                let model = choice.model.clone();
+                                writers.push(Writer::Agent(Box::new(choice), model));
+                            }
+                        }
+                        None => {
+                            let model = choice.model.clone();
+                            writers.push(Writer::Agent(Box::new(choice), model));
+                        }
                     }
                 }
             }
@@ -363,11 +383,23 @@ impl Engine {
                 let cli = self
                     .writer_cli(choice)
                     .ok_or_else(|| Error::Invalid(NO_WRITER.to_owned()))?;
-                let run = match choice.provider.as_str() {
-                    "codex" => run::codex,
-                    _ => run::claude,
-                };
-                run(&cli, &launch, &root, model, prompt, timeout)
+                match choice.provider.as_str() {
+                    "codex" => run::codex(&cli, &launch, &root, model, prompt, timeout),
+                    "claude-code" => run::claude(&cli, &launch, &root, model, prompt, timeout),
+                    provider => {
+                        let antigravity = match &choice.account {
+                            Some(account) if provider == "antigravity" => {
+                                Some(self.provider_account_dir(account)?)
+                            }
+                            _ => None,
+                        };
+                        let agent = acp::Acp {
+                            launch,
+                            antigravity,
+                        };
+                        acp::run(agent, &root, model, prompt, timeout)
+                    }
+                }
             }
             Writer::Api(generator, model) => {
                 let key = self.generator_key(generator)?;
