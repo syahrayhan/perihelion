@@ -60,6 +60,8 @@ mod send_tests;
 #[cfg(test)]
 mod side_chat_tests;
 #[cfg(test)]
+mod sign_out_tests;
+#[cfg(test)]
 mod steer_tests;
 #[cfg(test)]
 mod subagent_tests;
@@ -115,6 +117,10 @@ impl Workspace {
             {
                 log::warn!("listing a workflow run: {error}");
             }
+            return;
+        }
+        if self.asks_to_sign_out(&text) {
+            self.ask_sign_out(window, cx);
             return;
         }
         if let Some((command, args)) = slash_parse(&text) {
@@ -462,6 +468,13 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> bool {
         let message: TurnMessage = text.into();
+        if super::sign_out::signs_out(&choice, &message) {
+            self.notice = Some(
+                "Only a person can sign out of a provider from chat. Sign out in Settings.".into(),
+            );
+            cx.notify();
+            return false;
+        }
         if let TurnMessage::Typed(typed) = &message
             && self.refuses_long_text(typed, cx)
         {

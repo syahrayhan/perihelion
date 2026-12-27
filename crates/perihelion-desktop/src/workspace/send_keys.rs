@@ -76,6 +76,7 @@ impl Workspace {
         let text = self.composer.read(cx).value();
         perihelion_engine::match_workflow(&self.settings.workflows, text.trim()).is_some()
             || slash_parse(&text).is_some()
+            || self.asks_to_sign_out(text.trim())
     }
 
     pub(super) fn send_chord(&mut self, window: &mut Window, cx: &mut Context<Self>) {

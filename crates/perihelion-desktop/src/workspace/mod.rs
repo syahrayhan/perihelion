@@ -1046,6 +1046,7 @@ mod side_chat;
 mod sidebar;
 mod sidebar_edge;
 mod sidebar_search;
+mod sign_out;
 mod snapshots;
 mod snooze;
 mod spec;
