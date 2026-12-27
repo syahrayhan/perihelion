@@ -122,7 +122,8 @@ impl PrView {
         let checking = check == Some(Check::Running);
         let submitting = state.sending == Some(Sending::Review);
         let interrupted = state.interrupted();
-        let enough = can_submit(verdict, &input.read(cx).value(), comments);
+        let enough = can_submit(verdict, &input.read(cx).value(), comments)
+            || crate::dictate_box::recording(input.entity_id(), cx);
         let busy = self.busy(cx);
         let muted = cx.theme().muted_foreground;
         let note = |text: String| div().text_xs().text_color(muted).child(text);
@@ -206,7 +207,13 @@ impl PrView {
             })
             .children(self.interrupted_note(number, "pr-sent-form", cx))
             .children(self.save_note(number, "review", cx))
-            .child(h_flex().justify_end().child(submit))
+            .child(
+                h_flex()
+                    .gap_2()
+                    .justify_end()
+                    .child(crate::dictate_box::mic(&input))
+                    .child(submit),
+            )
             .into_any_element()
     }
 
@@ -468,6 +475,21 @@ impl PrView {
     }
 
     fn submit_review(&mut self, number: u64, cx: &mut Context<Self>) {
+        let summary = self
+            .shared
+            .get(&number)
+            .and_then(|(shared, _)| shared.read(cx).existing(&Field::Summary));
+        match summary {
+            Some(input) => {
+                crate::dictate_box::send(input.entity_id(), self, cx, move |this, cx| {
+                    this.submit_review_now(number, cx)
+                })
+            }
+            None => self.submit_review_now(number, cx),
+        }
+    }
+
+    fn submit_review_now(&mut self, number: u64, cx: &mut Context<Self>) {
         let Load::Ready(detail) = &self.detail else {
             return;
         };
@@ -661,6 +683,21 @@ impl PrView {
     }
 
     pub(super) fn submit_reply(&mut self, number: u64, thread: String, cx: &mut Context<Self>) {
+        let input = self
+            .shared
+            .get(&number)
+            .and_then(|(shared, _)| shared.read(cx).existing(&Field::Reply(thread.clone())));
+        match input {
+            Some(input) => {
+                crate::dictate_box::send(input.entity_id(), self, cx, move |this, cx| {
+                    this.submit_reply_now(number, thread, cx)
+                })
+            }
+            None => self.submit_reply_now(number, thread, cx),
+        }
+    }
+
+    fn submit_reply_now(&mut self, number: u64, thread: String, cx: &mut Context<Self>) {
         let Load::Ready(detail) = &self.detail else {
             return;
         };
@@ -748,7 +785,8 @@ impl PrView {
         };
         let replying = state.sending == Some(Sending::Reply(id.clone()));
         let error = state.reply_errors.get(thread).cloned();
-        let empty = input.read(cx).value().trim().is_empty();
+        let empty = input.read(cx).value().trim().is_empty()
+            && !crate::dictate_box::recording(input.entity_id(), cx);
         let busy = self.busy(cx);
         let (cancel, send) = (id.clone(), id.clone());
         let unsaved = self.save_note(number, thread, cx);
@@ -768,6 +806,7 @@ impl PrView {
                     h_flex()
                         .gap_2()
                         .justify_end()
+                        .child(crate::dictate_box::mic(&input))
                         .child(
                             Button::new(SharedString::from(format!("pr-reply-cancel-{thread}")))
                                 .ghost()

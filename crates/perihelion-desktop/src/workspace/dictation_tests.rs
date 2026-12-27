@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use super::super::shortcuts::tests::window_with_chats;
 use super::*;
@@ -264,7 +264,9 @@ fn one_chats_words_never_reach_another(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn a_recording_left_behind_is_attached_to_its_own_chat(cx: &mut TestAppContext) {
     let t = setup(cx, Some(Destination::Mac));
-    t.update(cx, |view, w, cx| view.start_dictation(None, false, w, cx));
+    t.update(cx, |view, w, cx| {
+        view.start_dictation(None, false, None, w, cx)
+    });
     cx.run_until_parked();
     t.step(cx, |_, _| {});
     t.stop_then_record_elsewhere(cx, "dictation-stop");
@@ -334,7 +336,7 @@ fn a_recording_alone_is_a_message(cx: &mut TestAppContext) {
     t.update(cx, |view, w, cx| {
         view.composer
             .update(cx, |input, cx| input.set_value("", w, cx));
-        view.start_dictation(None, false, w, cx);
+        view.start_dictation(None, false, None, w, cx);
     });
     cx.run_until_parked();
     t.update(cx, |view, _, _| {
@@ -357,7 +359,9 @@ fn a_recording_alone_is_a_message(cx: &mut TestAppContext) {
 fn a_removed_recording_leaves_no_file(cx: &mut TestAppContext) {
     let t = setup(cx, Some(Destination::Mac));
     let record = |cx: &mut TestAppContext| {
-        t.update(cx, |view, w, cx| view.start_dictation(None, false, w, cx));
+        t.update(cx, |view, w, cx| {
+            view.start_dictation(None, false, None, w, cx)
+        });
         cx.run_until_parked();
         t.step(cx, |_, _| {});
         t.click(cx, "dictation-stop");
@@ -424,7 +428,7 @@ fn a_send_while_the_words_are_coming_waits_for_them(cx: &mut TestAppContext) {
         t.update(cx, |view, w, cx| {
             view.settings.voice.cleanup = cleanup;
             if raw {
-                view.start_dictation(None, false, w, cx);
+                view.start_dictation(None, false, None, w, cx);
             } else {
                 view.toggle_dictation(false, w, cx);
             }
@@ -484,7 +488,7 @@ fn a_recording_alone_can_steer(cx: &mut TestAppContext) {
     t.update(cx, |view, w, cx| {
         view.composer
             .update(cx, |input, cx| input.set_value("", w, cx));
-        view.start_dictation(None, false, w, cx);
+        view.start_dictation(None, false, None, w, cx);
     });
     cx.run_until_parked();
     t.step(cx, |_, _| {});
@@ -505,7 +509,7 @@ fn what_is_still_being_heard_follows_the_draft_to_its_new_chat(cx: &mut TestAppC
         let t = setup(cx, Some(Destination::Mac));
         t.update(cx, |view, w, cx| {
             if raw {
-                view.start_dictation(None, false, w, cx);
+                view.start_dictation(None, false, None, w, cx);
             } else {
                 view.toggle_dictation(false, w, cx);
             }
@@ -696,4 +700,66 @@ fn skip_during_cleanup_writes_the_words_as_heard(cx: &mut TestAppContext) {
     t.click(cx, "dictation-skip");
     assert_eq!(t.draft(cx), "Please raw words");
     assert_eq!(t.open_microphones(), 0);
+}
+
+/// A comment box of its own, as the diff and pull request views make them.
+fn comment_box(t: &Setup, cx: &mut TestAppContext) -> Entity<InputState> {
+    t.update(cx, |_, w, cx| {
+        let input = cx.new(|cx| InputState::new(w, cx));
+        input.update(cx, |input, cx| {
+            input.focus(w, cx);
+            input.replace("Note:".to_owned(), w, cx);
+        });
+        input
+    })
+}
+
+fn box_text(cx: &mut TestAppContext, input: &Entity<InputState>) -> String {
+    cx.update(|app| input.read(app).value().to_string())
+}
+
+#[gpui_kit::test]
+fn a_box_gets_its_words_wherever_the_focus_went_and_its_send_waits(cx: &mut TestAppContext) {
+    let t = setup(cx, Some(Destination::Mac));
+    let input = comment_box(&t, cx);
+    let into = crate::dictate_box::TextBox::from(&input);
+    let start = into.clone();
+    t.update(cx, move |view, w, cx| {
+        view.dictate_into(start, false, w, cx)
+    });
+    cx.run_until_parked();
+    assert_eq!(t.open_microphones(), 1);
+    // One recording at a time, so the composer's microphone stays shut.
+    t.update(cx, |view, w, cx| view.toggle_dictation(false, w, cx));
+    cx.run_until_parked();
+    assert_eq!(t.open_microphones(), 1);
+    // The focus moves to the composer, and the box's send is pressed.
+    let sent = Arc::new(Mutex::new(None));
+    let (seen, of, read) = (sent.clone(), input.entity_id(), input.clone());
+    t.update(cx, move |view, w, cx| {
+        view.composer.update(cx, |input, cx| input.focus(w, cx));
+        let then = move |_: &mut Window, cx: &mut App| {
+            *seen.lock().unwrap() = Some(read.read(cx).value().to_string());
+        };
+        view.box_takes_send(of, Box::new(then), cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(t.open_microphones(), 0);
+    assert_eq!(box_text(cx, &input), "Note: ship the fix");
+    assert_eq!(sent.lock().unwrap().as_deref(), Some("Note: ship the fix"));
+    assert_eq!(t.draft(cx), "Please");
+}
+
+#[gpui_kit::test]
+fn leaving_the_chat_closes_a_boxs_microphone_and_keeps_its_words(cx: &mut TestAppContext) {
+    let t = setup(cx, Some(Destination::Mac));
+    let input = comment_box(&t, cx);
+    let into = crate::dictate_box::TextBox::from(&input);
+    t.update(cx, move |view, w, cx| view.dictate_into(into, false, w, cx));
+    cx.run_until_parked();
+    let two = t.ids[1].clone();
+    t.update(cx, move |view, w, cx| view.open_thread(&two, w, cx));
+    cx.run_until_parked();
+    assert_eq!(t.open_microphones(), 0);
+    assert_eq!(box_text(cx, &input), "Note: ship the fix");
 }

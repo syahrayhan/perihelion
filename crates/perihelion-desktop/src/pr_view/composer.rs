@@ -55,6 +55,15 @@ impl PrView {
 
     /// Posts what is typed for `number`, then closes or reopens it when asked.
     pub(super) fn post(&mut self, number: u64, then: Option<PrAction>, cx: &mut Context<Self>) {
+        let Some(input) = self.composers.get(&number) else {
+            return;
+        };
+        crate::dictate_box::send(input.entity_id(), self, cx, move |this, cx| {
+            this.post_now(number, then, cx)
+        });
+    }
+
+    fn post_now(&mut self, number: u64, then: Option<PrAction>, cx: &mut Context<Self>) {
         if self.shown_number() != Some(number) {
             return;
         }
@@ -221,7 +230,8 @@ impl PrView {
         let own = !detail.viewer.is_empty() && detail.viewer == detail.author;
         let change = detail.can_write || own;
         let state = detail.state;
-        let empty = input.read(cx).value().trim().is_empty();
+        let empty = input.read(cx).value().trim().is_empty()
+            && !crate::dictate_box::recording(input.entity_id(), cx);
         let busy = self.busy(cx);
         let posting = matches!(
             self.pending,
@@ -289,6 +299,7 @@ impl PrView {
                     .gap_2()
                     .flex_wrap()
                     .justify_end()
+                    .child(crate::dictate_box::mic(&input))
                     .children(toggle)
                     .child(
                         Button::new("pr-comment")

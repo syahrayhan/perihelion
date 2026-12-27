@@ -76,6 +76,10 @@ impl CommentBox {
 
     /// Adds the comment, quoting the lines as they read when the box opened.
     pub(crate) fn submit(&mut self, cx: &mut Context<Self>) {
+        crate::dictate_box::send(self.input.entity_id(), self, cx, Self::add);
+    }
+
+    fn add(&mut self, cx: &mut Context<Self>) {
         let text = self.input.read(cx).value().to_string();
         let Some(comment) = self
             .anchor
@@ -607,6 +611,7 @@ pub(crate) fn new_box(
         .test_support()
         .items_center()
         .child(div().flex_1().min_w_0().child(Input::new(input)))
+        .child(crate::dictate_box::mic(input))
         .child(
             Button::new("review-comment-cancel")
                 .ghost()

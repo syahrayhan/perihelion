@@ -715,6 +715,7 @@ impl PrView {
                 h_flex()
                     .gap_2()
                     .justify_end()
+                    .child(crate::dictate_box::mic(&editor.state))
                     .child(
                         Button::new(SharedString::from(format!("pr-note-cancel-{id}")))
                             .ghost()
@@ -736,22 +737,26 @@ impl PrView {
                                 let Some(editor) = this.note_editors.get(&saved) else {
                                     return;
                                 };
-                                let body = editor.state.read(cx).value().trim().to_string();
-                                if body.is_empty() || this.shown_number() != Some(number) {
-                                    return;
-                                }
-                                this.run(
-                                    PrAction::EditComment {
-                                        id: saved.clone(),
-                                        line: on_line,
-                                        body,
-                                    },
-                                    cx,
-                                );
+                                let id = saved.clone();
+                                let input = editor.state.entity_id();
+                                crate::dictate_box::send(input, this, cx, move |this, cx| {
+                                    this.save_edit(number, id, on_line, cx)
+                                });
                             })),
                     ),
             )
             .into_any_element()
+    }
+
+    fn save_edit(&mut self, number: u64, id: String, line: bool, cx: &mut Context<Self>) {
+        let Some(editor) = self.note_editors.get(&id) else {
+            return;
+        };
+        let body = editor.state.read(cx).value().trim().to_string();
+        if body.is_empty() || self.shown_number() != Some(number) {
+            return;
+        }
+        self.run(PrAction::EditComment { id, line, body }, cx);
     }
 
     /// Who wrote a note and when.

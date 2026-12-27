@@ -1674,6 +1674,7 @@ impl Workspace {
         this.start_cleanup(cx);
         this.ensure_model_list(cx);
         this.watch_updates(cx);
+        this.serve_box_dictation(cx);
         Self::watch_servers(cx);
         #[cfg(target_os = "macos")]
         this.remove_left_stores(cx);

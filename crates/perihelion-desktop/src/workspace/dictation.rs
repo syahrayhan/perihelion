@@ -1,12 +1,14 @@
-//! Dictation into the composer, as in T3 Code: the microphone runs from the
-//! user's press to their stop, and the words land at the cursor. Nothing is
-//! sent unless they press Send.
+//! Dictation into the composer and the other text boxes, as in T3 Code: the
+//! microphone runs from the user's press to their stop, and the words land at
+//! the cursor of the box it was started from. Nothing is sent unless they press
+//! Send.
 
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+use gpui_kit::EntityId;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::spinner::Spinner;
 use perihelion_engine::{
@@ -15,6 +17,7 @@ use perihelion_engine::{
 };
 
 use super::*;
+use crate::dictate_box::{self, TextBox};
 use crate::voice::{self, MICROPHONE_SETTINGS};
 
 const POLL: Duration = Duration::from_millis(100);
@@ -25,8 +28,9 @@ const SPEECH_SETTINGS: &str =
 
 #[derive(Default)]
 pub(super) struct Dictation {
-    /// At most one per chat. The one of the chat on screen has the controls;
-    /// the others finish their text for the chat they belong to.
+    /// At most one per chat and one in a box, and one microphone open at all.
+    /// The one of the chat on screen has the composer's controls; the others
+    /// finish their text for where they started.
     sessions: Vec<Session>,
     /// Counts sessions. Never reset, so no answer can reach another session.
     count: u64,
@@ -37,7 +41,11 @@ pub(super) struct Dictation {
 struct Session {
     id: u64,
     thread: ThreadId,
-    project: ProjectId,
+    project: Option<ProjectId>,
+    /// The box it was started from, when that is not the composer.
+    into: Option<TextBox>,
+    /// The box's send, pressed while recording.
+    then: Option<dictate_box::Then>,
     phase: Phase,
     /// When the shortcut that started it went down, while it is still down.
     pressed: Option<Instant>,
@@ -170,12 +178,171 @@ impl Workspace {
         Some(self.dictation.sessions.remove(at))
     }
 
-    /// The session of the chat on screen.
+    /// The composer session of the chat on screen.
     fn dictating(&self) -> Option<&Session> {
         self.dictation
             .sessions
             .iter()
-            .find(|s| self.composer_holds(&s.thread))
+            .find(|s| s.into.is_none() && self.composer_holds(&s.thread))
+    }
+
+    /// The session of another box.
+    fn boxed(&self) -> Option<&Session> {
+        self.dictation.sessions.iter().find(|s| s.into.is_some())
+    }
+
+    /// Whether the session still has somewhere to show its controls.
+    fn shown(&self, id: u64) -> bool {
+        match self.dictation.sessions.iter().find(|s| s.id == id) {
+            Some(Session {
+                into: Some(into), ..
+            }) => into.live(),
+            _ => self.panel == Panel::Chat && self.dictating().is_some_and(|s| s.id == id),
+        }
+    }
+
+    /// Lets the other text boxes dictate, and keeps their controls current.
+    pub(super) fn serve_box_dictation(&mut self, cx: &mut Context<Self>) {
+        let workspace = cx.entity().downgrade();
+        let state = cx.new(|_| None);
+        let act = {
+            let workspace = workspace.clone();
+            move |into: TextBox, act: dictate_box::Act, window: &mut Window, cx: &mut App| {
+                let _ = workspace.update(cx, |this, cx| this.box_dictation(into, act, window, cx));
+            }
+        };
+        let send = {
+            let workspace = workspace.clone();
+            move |of: EntityId, then: dictate_box::Then, cx: &mut App| {
+                let workspace = workspace.clone();
+                // The caller may be in the middle of an update.
+                cx.defer(move |cx| {
+                    let _ = workspace.update(cx, |this, cx| this.box_takes_send(of, then, cx));
+                });
+            }
+        };
+        let on = move |cx: &App| {
+            workspace.upgrade().is_some_and(|this| {
+                this.read(cx).settings.voice.destination != Some(Destination::Off)
+            })
+        };
+        cx.set_global(dictate_box::Host {
+            state,
+            act: std::rc::Rc::new(act),
+            send: std::rc::Rc::new(send),
+            on: std::rc::Rc::new(on),
+            boxes: Vec::new(),
+        });
+        cx.observe_self(|this, cx| this.publish_box_dictation(cx))
+            .detach();
+    }
+
+    fn publish_box_dictation(&mut self, cx: &mut Context<Self>) {
+        let now = self.boxed().and_then(|session| {
+            let state = match &session.phase {
+                Phase::Starting => dictate_box::State::Starting,
+                Phase::Recording { samples, .. } => {
+                    dictate_box::State::Recording(samples.len() / SAMPLE_RATE as usize)
+                }
+                Phase::Transcribing => dictate_box::State::Working("Transcribing…"),
+                Phase::Cleaning(_) => dictate_box::State::Cleaning,
+            };
+            Some((session.into.as_ref()?.id(), state))
+        });
+        let Some(state) = cx
+            .try_global::<dictate_box::Host>()
+            .map(|h| h.state.clone())
+        else {
+            return;
+        };
+        state.update(cx, |state, cx| {
+            if *state != now {
+                *state = now;
+                cx.notify();
+            }
+        });
+    }
+
+    fn box_dictation(
+        &mut self,
+        into: TextBox,
+        act: dictate_box::Act,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use dictate_box::Act;
+        match act {
+            Act::Toggle => self.dictate_into(into, false, window, cx),
+            Act::Discard => {
+                if let Some(id) = self.boxed().map(|s| s.id) {
+                    self.take_session(id);
+                    cx.notify();
+                }
+            }
+            Act::Skip => {
+                if let Some(session) = self.boxed() {
+                    self.skip_session_cleanup(session.id, cx);
+                }
+            }
+        }
+    }
+
+    fn box_takes_send(&mut self, of: EntityId, then: dictate_box::Then, cx: &mut Context<Self>) {
+        let Some(id) = self
+            .boxed()
+            .filter(|s| s.into.as_ref().is_some_and(|b| b.id() == of))
+            .map(|s| s.id)
+        else {
+            return;
+        };
+        if let Some(session) = self.session(id) {
+            session.then = Some(then);
+        }
+        self.finish_dictation(id, cx);
+    }
+
+    /// The microphone of a box, and the shortcut while the box has the keyboard.
+    fn dictate_into(
+        &mut self,
+        into: TextBox,
+        by_key: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(session) = self.boxed()
+            && session.into.as_ref().is_some_and(|b| b.id() == into.id())
+        {
+            if by_key && session.pressed.is_some() {
+                return;
+            }
+            let id = session.id;
+            match session.phase {
+                Phase::Starting => {
+                    self.take_session(id);
+                    cx.notify();
+                }
+                Phase::Recording { .. } => self.finish_dictation(id, cx),
+                Phase::Transcribing | Phase::Cleaning(_) => {}
+            }
+            return;
+        }
+        if self.boxed().is_some() || self.microphone_open() {
+            self.notice = Some("Finish or discard the dictation first.".into());
+            cx.notify();
+            return;
+        }
+        match self.settings.voice.destination {
+            None => self.open_voice_settings(window, cx),
+            Some(Destination::Off) => {}
+            destination => self.start_dictation(destination, by_key, Some(into), window, cx),
+        }
+    }
+
+    fn microphone_open(&self) -> bool {
+        self.dictation
+            .sessions
+            .iter()
+            .any(|s| matches!(s.phase, Phase::Starting | Phase::Recording { .. }))
     }
 
     /// Whether Send would end a recording.
@@ -191,6 +358,14 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if by_key && let Some(into) = dictate_box::focused(window, cx) {
+            return self.dictate_into(into, true, window, cx);
+        }
+        if self.dictating().is_none() && self.boxed().is_some() && self.microphone_open() {
+            self.notice = Some("Finish or discard the dictation first.".into());
+            cx.notify();
+            return;
+        }
         if let Some(session) = self.dictating() {
             // A held key repeats; only a press after it came up counts.
             // shortcut: macOS reports no key-up while Cmd stays down, so a
@@ -207,10 +382,10 @@ impl Workspace {
             return;
         }
         match self.settings.voice.destination {
-            _ if self.records_raw() => self.start_dictation(None, by_key, window, cx),
+            _ if self.records_raw() => self.start_dictation(None, by_key, None, window, cx),
             None => self.open_voice_settings(window, cx),
             Some(Destination::Off) => {}
-            destination => self.start_dictation(destination, by_key, window, cx),
+            destination => self.start_dictation(destination, by_key, None, window, cx),
         }
     }
 
@@ -239,16 +414,22 @@ impl Workspace {
         &mut self,
         destination: Option<Destination>,
         by_key: bool,
+        into: Option<TextBox>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(open_thread) = self.open.as_ref().filter(|_| self.panel == Panel::Chat) else {
-            return;
+        let shown = self.open.as_ref();
+        let (thread, project) = match &into {
+            // Its own id, so nothing done to a chat's draft touches it.
+            Some(_) => (ThreadId::generate(), shown.map(|o| o.project.id.clone())),
+            None => {
+                let Some(open) = shown.filter(|_| self.panel == Panel::Chat) else {
+                    return;
+                };
+                (open.thread.id.clone(), Some(open.project.id.clone()))
+            }
         };
-        let (thread, project) = (
-            open_thread.thread.id.clone(),
-            open_thread.project.id.clone(),
-        );
+        let boxed = into.is_some();
         // The microphone would hear it.
         self.stop_reading(cx);
         self.dictation.denied = None;
@@ -259,9 +440,10 @@ impl Workspace {
         let escape = cx.intercept_keystrokes(move |event, window, app| {
             if window.window_handle() == own && event.keystroke.key == "escape" {
                 let _ = workspace.update(app, |this, cx| {
-                    if this.panel == Panel::Chat && this.dictating().is_some_and(|s| s.id == id) {
+                    if this.shown(id) {
                         cx.stop_propagation();
-                        this.cancel_dictation(cx);
+                        this.take_session(id);
+                        cx.notify();
                     }
                 });
             }
@@ -272,6 +454,8 @@ impl Workspace {
             id,
             thread,
             project,
+            into,
+            then: None,
             phase: Phase::Starting,
             pressed: by_key.then(Instant::now),
             send: None,
@@ -282,8 +466,10 @@ impl Workspace {
             stop,
             _escape: escape,
         });
-        self.composer
-            .update(cx, |input, cx| input.focus(window, cx));
+        if !boxed {
+            self.composer
+                .update(cx, |input, cx| input.focus(window, cx));
+        }
         let host = voice::devices(cx);
         let priority = self.settings.voice.microphones.clone();
         cx.spawn(async move |this, cx| {
@@ -312,7 +498,7 @@ impl Workspace {
     /// releases the microphone.
     fn dictation_opened(&mut self, id: u64, opened: Opened, cx: &mut Context<Self>) -> bool {
         let since = cx.background_executor().now();
-        let shown = self.panel == Panel::Chat && self.dictating().is_some_and(|s| s.id == id);
+        let shown = self.shown(id);
         let Some(session) = self.session(id) else {
             return false;
         };
@@ -338,7 +524,7 @@ impl Workspace {
     /// Takes what was heard; `false` once there is nothing left to poll.
     fn poll_dictation(&mut self, id: u64, cx: &mut Context<Self>) -> bool {
         let now = cx.background_executor().now();
-        let shown = self.panel == Panel::Chat && self.dictating().is_some_and(|s| s.id == id);
+        let shown = self.shown(id);
         let Some(session) = self.session(id) else {
             return false;
         };
@@ -368,6 +554,10 @@ impl Workspace {
     /// what was said still reaches its draft.
     pub(super) fn leave_dictation(&mut self, cx: &mut Context<Self>) {
         self.dictation.denied = None;
+        // A box's microphone closes too: its controls may be out of sight.
+        if let Some(id) = self.boxed().map(|s| s.id) {
+            self.finish_dictation(id, cx);
+        }
         let Some((id, starting)) = self
             .dictating()
             .map(|s| (s.id, matches!(s.phase, Phase::Starting)))
@@ -419,7 +609,8 @@ impl Workspace {
             let heard = cx
                 .background_spawn(async move {
                     perihelion_git::cancellable(stop, || {
-                        engine.transcribe(host.as_ref(), &samples, Some(&project.0))
+                        let project = project.as_ref().map(|p| p.0.as_str());
+                        engine.transcribe(host.as_ref(), &samples, project)
                     })
                 })
                 .await;
@@ -497,13 +688,24 @@ impl Workspace {
 
     fn place_dictation(
         &mut self,
-        session: Session,
+        mut session: Session,
         heard: Heard,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let thread = &session.thread;
         cx.notify();
+        if let Some(into) = &session.into {
+            if let Heard::Words(text) = &heard {
+                if !into.insert(text, window, cx) {
+                    let text: String = text.chars().take(80).collect();
+                    self.notice = Some(format!("“{text}…” was for a box that is closed.").into());
+                } else if let Some(then) = session.then.take().filter(|_| !session.partial) {
+                    window.defer(cx, then);
+                }
+            }
+            return;
+        }
+        let thread = &session.thread;
         let Ok(Some(chat)) = self.engine.store().get_thread(thread) else {
             let what = match &heard {
                 Heard::Words(text) => format!("“{}…”", text.chars().take(80).collect::<String>()),
@@ -583,7 +785,7 @@ impl Workspace {
         for session in &mut self.dictation.sessions {
             if session.thread == *from {
                 session.thread = to.clone();
-                session.project = chat.project_id.clone();
+                session.project = Some(chat.project_id.clone());
             }
         }
     }
@@ -659,10 +861,23 @@ impl Workspace {
         if !self.settings.voice.cleanup {
             return self.deliver_dictation(id, Heard::Words(text), cx);
         }
-        let Some(thread) = self.session(id).map(|s| s.thread.clone()) else {
+        let Some((thread, into)) = self.session(id).map(|s| (s.thread.clone(), s.into.clone()))
+        else {
             return;
         };
-        let draft = self.draft_around(&thread, cx);
+        let boxed = into.is_some();
+        let draft = match into {
+            Some(into) => {
+                let (before, selected, after) = into.around(cx).unwrap_or_default();
+                DraftAround {
+                    before,
+                    selected,
+                    after,
+                }
+            }
+            None => self.draft_around(&thread, cx),
+        };
+        let thread = (!boxed).then_some(thread);
         let Some(session) = self.session(id) else {
             return;
         };
@@ -673,7 +888,8 @@ impl Workspace {
             let (cleaned, text) = cx
                 .background_spawn(async move {
                     let cleaned = perihelion_git::cancellable(stop, || {
-                        engine.clean_up_transcript(Some(&thread), Some(&project.0), &text, &draft)
+                        let project = project.as_ref().map(|p| p.0.as_str());
+                        engine.clean_up_transcript(thread.as_ref(), project, &text, &draft)
                     });
                     (cleaned, text)
                 })
@@ -698,13 +914,18 @@ impl Workspace {
     }
 
     fn skip_cleanup(&mut self, cx: &mut Context<Self>) {
+        if let Some(id) = self.dictating().map(|s| s.id) {
+            self.skip_session_cleanup(id, cx);
+        }
+    }
+
+    fn skip_session_cleanup(&mut self, id: u64, cx: &mut Context<Self>) {
         if let Some(Session {
-            id,
             phase: Phase::Cleaning(text),
             ..
-        }) = self.dictating()
+        }) = self.session(id)
         {
-            let (id, text) = (*id, text.clone());
+            let text = text.clone();
             self.deliver_dictation(id, Heard::Words(text), cx);
         }
     }
@@ -794,7 +1015,9 @@ impl Workspace {
     /// The shortcut's keys came up.
     pub(super) fn dictation_key_released(&mut self, cx: &mut Context<Self>) {
         let mode = self.settings.voice.shortcut;
-        let Some(id) = self.dictating().map(|s| s.id) else {
+        let held = |s: &&Session| s.pressed.is_some();
+        let composer = self.dictating().filter(held).map(|s| s.id);
+        let Some(id) = composer.or_else(|| self.boxed().filter(held).map(|s| s.id)) else {
             return;
         };
         let Some(session) = self.session(id) else {
@@ -805,7 +1028,10 @@ impl Workspace {
         };
         if mode.release_stops(pressed.elapsed()) {
             match session.phase {
-                Phase::Starting => self.cancel_dictation(cx),
+                Phase::Starting => {
+                    self.take_session(id);
+                    cx.notify();
+                }
                 _ => self.finish_dictation(id, cx),
             }
         }
@@ -837,7 +1063,27 @@ impl Workspace {
                 .tooltip("Discard (Esc)")
                 .on_click(cx.listener(|this, _, _, cx| this.cancel_dictation(cx)))
         };
+        let elsewhere = self
+            .boxed()
+            .is_some_and(|s| matches!(s.phase, Phase::Recording { .. }));
         let row = match self.dictating().map(|s| &s.phase) {
+            // Another box is recording: it can be stopped from here too.
+            None if elsewhere => row
+                .child(div().size(px(8.)).rounded_full().bg(cx.theme().danger))
+                .child(note("Recording for a comment".to_owned()))
+                .child(
+                    Button::new("dictation-stop-box")
+                        .danger()
+                        .small()
+                        .icon(IconName::Square)
+                        .label("Stop")
+                        .accessibility_label("Stop recording")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if let Some(id) = this.boxed().map(|s| s.id) {
+                                this.finish_dictation(id, cx);
+                            }
+                        })),
+                ),
             None => row
                 .when_some(self.dictation.denied, |row, (address, message)| {
                     row.child(note(message.to_owned())).child(

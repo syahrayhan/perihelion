@@ -352,10 +352,17 @@ impl Workspace {
                     this.comment_cite(&cite, value, cx);
                 }
                 InputEvent::PressEnter { .. } => {
-                    this.cite_comment = None;
-                    this.composer
-                        .update(cx, |state, cx| state.focus(window, cx));
-                    cx.notify();
+                    let window = window.window_handle();
+                    crate::dictate_box::send(input.entity_id(), this, cx, move |this, cx| {
+                        this.cite_comment = None;
+                        let composer = this.composer.clone();
+                        cx.defer(move |cx| {
+                            let _ = window.update(cx, |_, window, cx| {
+                                composer.update(cx, |state, cx| state.focus(window, cx));
+                            });
+                        });
+                        cx.notify();
+                    });
                 }
                 _ => {}
             },
@@ -385,11 +392,18 @@ impl Workspace {
         let held = (self.attached_references.iter())
             .any(|r| r.quote.as_ref().is_some_and(|c| c.id == edit.id));
         held.then(|| {
-            div()
+            h_flex()
                 .id("cite-comment")
                 .test_support()
                 .w_full()
-                .child(Input::new(&edit.input).small())
+                .gap_1()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(Input::new(&edit.input).small()),
+                )
+                .child(crate::dictate_box::mic(&edit.input))
                 .into_any_element()
         })
     }

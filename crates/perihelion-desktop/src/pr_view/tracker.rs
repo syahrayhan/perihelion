@@ -528,6 +528,7 @@ impl PrView {
                         .items_center()
                         .gap_3()
                         .children(audience)
+                        .child(crate::dictate_box::mic(&comment))
                         .child(
                             Button::new("tracker-comment")
                                 .primary()
@@ -536,14 +537,22 @@ impl PrView {
                                 .accessibility_label(send)
                                 .disabled(busy)
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    let body = value.read(cx).value().to_string();
-                                    if !body.trim().is_empty() {
-                                        let comment = TrackerAction::Comment {
-                                            body,
-                                            reply_to_customer,
-                                        };
-                                        this.change_tracker_issue(Some(comment), cx);
-                                    }
+                                    let value = value.clone();
+                                    crate::dictate_box::send(
+                                        value.entity_id(),
+                                        this,
+                                        cx,
+                                        move |this, cx| {
+                                            let body = value.read(cx).value().to_string();
+                                            if !body.trim().is_empty() {
+                                                let comment = TrackerAction::Comment {
+                                                    body,
+                                                    reply_to_customer,
+                                                };
+                                                this.change_tracker_issue(Some(comment), cx);
+                                            }
+                                        },
+                                    );
                                 })),
                         ),
                 )

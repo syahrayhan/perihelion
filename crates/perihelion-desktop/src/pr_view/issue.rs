@@ -555,20 +555,35 @@ impl PrView {
             column
                 .children(writes.then(|| Textarea::new(&comment)))
                 .children(writes.then(|| {
-                    h_flex().justify_end().child(
-                        Button::new("issue-comment")
-                            .primary()
-                            .xsmall()
-                            .label("Comment")
-                            .accessibility_label("Comment")
-                            .disabled(busy)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                let body = value.read(cx).value().to_string();
-                                if !body.trim().is_empty() {
-                                    this.change_issue(Some(IssueAction::Comment(body)), cx);
-                                }
-                            })),
-                    )
+                    h_flex()
+                        .gap_2()
+                        .justify_end()
+                        .child(crate::dictate_box::mic(&comment))
+                        .child(
+                            Button::new("issue-comment")
+                                .primary()
+                                .xsmall()
+                                .label("Comment")
+                                .accessibility_label("Comment")
+                                .disabled(busy)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    let value = value.clone();
+                                    crate::dictate_box::send(
+                                        value.entity_id(),
+                                        this,
+                                        cx,
+                                        move |this, cx| {
+                                            let body = value.read(cx).value().to_string();
+                                            if !body.trim().is_empty() {
+                                                this.change_issue(
+                                                    Some(IssueAction::Comment(body)),
+                                                    cx,
+                                                );
+                                            }
+                                        },
+                                    );
+                                })),
+                        )
                 }))
                 .when(busy, |column| {
                     column.child(div().text_xs().text_color(muted).child("Working\u{2026}"))

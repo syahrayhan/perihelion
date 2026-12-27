@@ -11,6 +11,7 @@ pub mod command_palette;
 mod default_branch;
 pub mod device_view;
 mod dialogs;
+mod dictate_box;
 mod dock_badge;
 pub mod file_clipboard;
 mod file_explorer;
