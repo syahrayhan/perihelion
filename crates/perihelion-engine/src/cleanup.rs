@@ -1214,6 +1214,9 @@ impl Engine {
             return Ok(());
         };
         let project = self.project_of(&thread.project_id)?;
+        if crate::folder_worktree::is_plain_folder(Path::new(&project.root_path)) {
+            return self.restore_folder_worktree(&project, thread_id, (&path, &branch));
+        }
         let repo = perihelion_git::Repo::discover(&project.root_path)?;
         if !perihelion_git::list_branches(repo.root())?
             .iter()

@@ -313,3 +313,27 @@ fn a_failed_attempt_leaves_no_branch_of_its_own() {
         assert_eq!(shop.worktrees(repo), 0, "{repo}");
     }
 }
+
+#[test]
+fn a_folder_that_is_gone_is_made_again_on_its_branches() {
+    let shop = shop();
+    let (chat, dir) = shop.chat();
+    let branch = chat.branch.clone().unwrap();
+    std::fs::write(dir.join("api/mine.txt"), "mine\n").unwrap();
+    git(&dir.join("api"), &["add", "-A"]);
+    git(&dir.join("api"), &["commit", "-qm", "mine"]);
+    // As a cleanup leaves it: the folder and the note of it are gone.
+    std::fs::remove_dir_all(&dir).unwrap();
+    shop.engine.forget_folder_worktree(&dir);
+    assert!(shop.engine.restorable_worktree(&chat.id));
+
+    shop.engine.restore_worktree(&chat.id).unwrap();
+
+    assert!(dir.join("api/mine.txt").is_file());
+    for repo in ["api", "packages/web"] {
+        assert_eq!(git(&dir.join(repo), &["branch", "--show-current"]), branch);
+    }
+    assert!(dir.join("todo.txt").is_symlink());
+    assert!(shop.engine.folder_worktree_of(&dir).is_some());
+    shop.assert_originals();
+}

@@ -366,6 +366,41 @@ impl Engine {
         Ok(dir)
     }
 
+    /// Makes a chat's folder again after it went, on the branches its repositories still have.
+    pub(crate) fn restore_folder_worktree(
+        &self,
+        project: &Project,
+        id: &ThreadId,
+        (dir, branch): (&Path, &str),
+    ) -> Result<()> {
+        let mut repos = self.linked_repos(&project.id)?;
+        let mut there = false;
+        for repo in &repos {
+            let Ok(git) = perihelion_git::Repo::discover(&repo.root_path) else {
+                continue;
+            };
+            there |= perihelion_git::branch_exists(git.root(), branch)?;
+            for worktree in git.list_worktrees()? {
+                // Still on git's list although the folder is gone.
+                if worktree.branch.as_deref() == Some(branch) && !worktree.path.exists() {
+                    git.remove_worktree(&worktree.path, false)?;
+                }
+            }
+        }
+        if !there {
+            return Err(Error::Invalid(format!(
+                "Perihelion can't make this chat's worktree again: the branch {branch} is gone."
+            )));
+        }
+        // A repository outside the project folder has its worktree beside, maybe still there.
+        repos.retain(|repo| {
+            self.inside_project(project, repo).is_some()
+                || !linked_worktree_dir(dir, &repo.name).exists()
+        });
+        self.build_folder_worktree((project, &repos), id, (dir, branch), &RepoStart::default())?;
+        Ok(())
+    }
+
     /// Removes the chat's folder `main`: its worktrees through Git, its links, and the
     /// folders they leave empty. Nothing goes when something in it exists only there.
     pub(crate) fn remove_folder_worktree(&self, project_id: &ProjectId, main: &Path) -> Result<()> {
