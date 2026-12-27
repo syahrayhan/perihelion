@@ -1264,6 +1264,11 @@ impl Workspace {
                 tabs.files.get(&id).is_some_and(|file| file.preview),
                 self.file_tab_unsaved(id, cx),
             ),
+            Surface::Thread(slot)
+                if (self.tab_thread(slot)).is_some_and(|id| self.side_chat(id).is_some()) =>
+            {
+                (Surface::SideChat.icon(), false, false)
+            }
             _ => (mark.map_or(tab.icon(), |(icon, _)| icon), false, false),
         };
         let hover = SharedString::from(format!("panel-tab-group-{}", tab.id()));
