@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- New worktree works for a folder that holds several repositories: each gets a worktree, and other files are linked.
+- Modified submodules appear as repositories of their own in the review panel and for Git actions.
 - Each pull request and issue opened beside a chat has a tab of its own in the right panel, up to 12 per chat.
 - Cite text selected on a page open full screen, or ask about it in the side chat.
 - Copy a reply's table as a PNG (macOS).
@@ -391,6 +393,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `/side`, "Ask in side chat" for text selected in a reply, "Add to chat" on a side chat answer, and "Fork from this response".
 
 ### Changed
+- A turn's changes no longer show files that a pull, merge or rebase brought in.
+- Other repositories in a new worktree start from the chat's base branch, or else from their default branch.
+- Background fetches open no password dialog; `PERIHELION_GIT_PRESERVE_ASKPASS=1` keeps your own `GIT_ASKPASS`.
 - Issue links in a chat open beside the chat instead of on the Issues page.
 - Move to project is a list you can search.
 - `thread start` on the command line follows the project's default for new chats, so it can make a worktree.
@@ -486,6 +491,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - CI runs `cargo clippy` and `cargo test` with `--locked`.
 
 ### Fixed
+- A project folder inside a repository that does not track it is refused a worktree, with that repository named, instead of getting a copy of all of it.
 - Switching agents keeps review comments when captured diffs or terminal output are too long.
 - A device tab that was being renamed keeps its new name when you change the chat.
 - A check, layout command or gate script that prints without end no longer fills the memory, and running ones end when the app quits.
