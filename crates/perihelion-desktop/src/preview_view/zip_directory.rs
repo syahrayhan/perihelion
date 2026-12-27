@@ -198,6 +198,10 @@ pub(super) fn open(
         .map_err(|_| invalid())?;
     let mut method = entry.method;
     let mut checked = false;
+    // PKWARE's strong encryption, which no password here opens.
+    if entry.encrypted && header[6] & 0x40 != 0 {
+        return Err(decrypt::UNSUPPORTED);
+    }
     if entry.encrypted {
         // Sizes written after the data leave the time to check against.
         let check = if header[6] & 8 != 0 {

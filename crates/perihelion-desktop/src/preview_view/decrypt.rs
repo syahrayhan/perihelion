@@ -28,7 +28,8 @@ impl Refused {
     }
 }
 
-const UNSUPPORTED: Refused = Refused::Why("This file uses an encryption the preview cannot read.");
+pub(super) const UNSUPPORTED: Refused =
+    Refused::Why("This file uses an encryption the preview cannot read.");
 const DAMAGED: Refused = Refused::Why("This password-protected file is damaged.");
 const TOO_LARGE: Refused = Refused::Why(zip_directory::EXPANDED_TOO_LARGE);
 
@@ -811,6 +812,17 @@ mod tests {
                 Some("Unlocked\n")
             );
         }
+    }
+
+    #[test]
+    fn pkware_strong_encryption_is_not_taken_for_a_wrong_password() {
+        let mut zip = include_bytes!("testdata/zipcrypto.zip").to_vec();
+        // Flag bit 6 in the local header.
+        zip[6] |= 0x40;
+        assert_eq!(
+            refused(read(&zip, "note.txt", "open me")),
+            UNSUPPORTED.why()
+        );
     }
 
     #[test]
