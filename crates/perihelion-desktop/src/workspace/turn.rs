@@ -268,7 +268,8 @@ impl Workspace {
         let Some(item) = self.queue.pop_next(&thread_id) else {
             return;
         };
-        // Out of the store before it goes: a restart must not send it again.
+        // Noted as on its way before it goes, see `save_queue`.
+        self.queue.going(item.clone());
         self.save_queue(cx);
         let held = item.agent.as_ref().and_then(|agent| {
             self.engine
@@ -326,9 +327,7 @@ impl Workspace {
             }
             None => self.start_turn(message, images, window, cx),
         };
-        if started {
-            self.queue.going(item);
-        } else {
+        if !started {
             // Keep the words: the agent can't take them right now.
             self.queue.put_back(item);
         }

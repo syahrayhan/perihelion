@@ -182,8 +182,8 @@ fn a_message_leaves_the_store_before_it_goes_and_returns_when_it_cannot(cx: &mut
             .unwrap();
         ws.agents[ix].launch.program = "/no/such/agent".into();
         ws.dispatch_queued_in(&fake.thread, w, cx);
-        // Taken out already: quitting now must not send it again.
-        assert!(kept(ws).is_empty());
+        // Held in the store: quitting now neither loses nor sends it again.
+        assert!(kept(ws)[0].maybe_sent);
     });
     fake.wait(cx, |ws| ws.queue.has(&fake.thread));
     fake.act(cx, |ws, _, _| {
@@ -191,4 +191,43 @@ fn a_message_leaves_the_store_before_it_goes_and_returns_when_it_cannot(cx: &mut
         assert_eq!(kept(ws)[0].draft.text, "second");
     });
     assert_eq!(fake.prompts().len(), 1);
+}
+
+#[gpui_kit::test]
+fn a_message_on_its_way_comes_back_held_after_a_restart(cx: &mut TestAppContext) {
+    let fake = Fake::new(cx);
+    // The agent never starts a session, so the message stays on its way.
+    fake.how("mute");
+    let mut quit = None;
+    fake.act(cx, |ws, w, cx| {
+        let mine = |a: &AgentChoice| a.provider == fake.choice.provider;
+        ws.agent_ix = ws.agents.iter().position(mine).unwrap();
+        ws.queue.push(fake.thread.clone(), "second".into());
+        ws.queue.push(fake.thread.clone(), "third".into());
+        ws.dispatch_queued_in(&fake.thread, w, cx);
+        // What the store holds if the app quits now, before the turn is planned.
+        let held = ws.engine.store().queued_messages(&fake.thread).unwrap();
+        quit = Some((ws.engine.clone(), held));
+    });
+    let (engine, held) = quit.unwrap();
+    engine.save_queued_messages(&fake.thread, &held).unwrap();
+    let again = restarted(&fake, engine, cx);
+    again.update(cx, |ws, _| {
+        let waiting: Vec<_> = ws.queue.for_thread(&fake.thread).collect();
+        assert_eq!(waiting[0].draft.text, "second");
+        assert!(waiting[0].maybe_sent && !waiting[1].maybe_sent);
+        assert!(ws.queue.is_paused(&fake.thread));
+    });
+}
+
+/// The app started again on the same store.
+pub(super) fn restarted(fake: &Fake, engine: Engine, cx: &mut TestAppContext) -> Entity<Workspace> {
+    let mut owner = None;
+    cx.open_window(gpui_kit::size(px(1200.), px(780.)), |window, app| {
+        let entity = app.new(|cx| Workspace::new(engine, fake.folder.path().into(), window, cx));
+        owner = Some(entity.clone());
+        gpui_kit::base::Root::new(entity, window, app)
+    });
+    cx.run_until_parked();
+    owner.unwrap()
 }

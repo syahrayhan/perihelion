@@ -217,6 +217,7 @@ impl FollowUpQueue {
 
     /// Puts `item` back at the front of its thread's queue (it couldn't go).
     pub fn put_back(&mut self, item: QueuedPrompt) {
+        self.going.retain(|_, going| going.id != item.id);
         let ix = self
             .items
             .iter()
@@ -233,17 +234,32 @@ impl FollowUpQueue {
         Some(item)
     }
 
-    /// Keeps `item`, taken out to be sent, until the agent has it.
+    /// Keeps `item`, taken out to be sent, until the transcript has it.
     pub fn going(&mut self, item: QueuedPrompt) {
+        self.dirty.insert(item.thread_id.clone());
         self.going.insert(item.thread_id.clone(), item);
     }
 
     /// The follow-up of `thread_id` that was on its way.
     pub fn take_going(&mut self, thread_id: &ThreadId) -> Option<QueuedPrompt> {
-        self.going.remove(thread_id)
+        let item = self.going.remove(thread_id)?;
+        self.dirty.insert(thread_id.clone());
+        Some(item)
+    }
+
+    /// The follow-ups of `thread_id` that left the queue and are not yet in the
+    /// transcript.
+    pub fn on_their_way<'a>(
+        &'a self,
+        thread_id: &'a ThreadId,
+    ) -> impl Iterator<Item = &'a QueuedPrompt> + 'a {
+        let steering = self.steering.iter().map(|s| &s.item);
+        let steering = steering.filter(move |item| item.thread_id == *thread_id);
+        self.going.get(thread_id).into_iter().chain(steering)
     }
 
     pub fn start_steering(&mut self, steering: Steering) {
+        self.dirty.insert(steering.item.thread_id.clone());
         self.steering.push(steering);
     }
 
@@ -253,7 +269,9 @@ impl FollowUpQueue {
 
     pub fn end_steering(&mut self, id: u64) -> Option<Steering> {
         let ix = self.steering.iter().position(|s| s.item.id == id)?;
-        Some(self.steering.remove(ix))
+        let steering = self.steering.remove(ix);
+        self.dirty.insert(steering.item.thread_id.clone());
+        Some(steering)
     }
 
     /// The follow-ups of `thread_id` on their way into a turn.

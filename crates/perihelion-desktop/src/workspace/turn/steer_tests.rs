@@ -126,9 +126,10 @@ fn a_second_press_sends_once(cx: &mut TestAppContext) {
         let id = id_of(ws, &fake, "second");
         ws.steer_queued(id, w, cx);
         ws.steer_queued(id, w, cx);
-        // Out of the store before the answer: a restart must not send it again.
+        // Held in the store until the answer: a restart neither loses it nor
+        // sends it again.
         let kept = ws.engine.store().queued_messages(&fake.thread).unwrap();
-        assert!(kept.is_empty(), "{kept:?}");
+        assert!(kept.len() == 1 && kept[0].maybe_sent, "{kept:?}");
     });
     fake.wait(cx, |_| !fake.requests("_session/steering").is_empty());
     std::thread::sleep(std::time::Duration::from_millis(200));

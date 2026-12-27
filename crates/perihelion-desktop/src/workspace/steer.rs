@@ -184,7 +184,7 @@ impl Workspace {
             run,
             context,
         });
-        // Out of the store before it goes: a restart must not send it again.
+        // Noted as on its way before it goes, see `save_queue`.
         self.save_queue(cx);
         if files.is_empty() {
             self.send_steer(id, Vec::new(), cx);

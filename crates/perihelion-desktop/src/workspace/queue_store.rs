@@ -10,16 +10,19 @@ impl Workspace {
     /// Writes the queues that changed.
     pub(super) fn save_queue(&mut self, _: &mut Context<Self>) {
         for id in self.queue.take_dirty() {
-            let queued: Vec<SavedQueued> = self
-                .queue
-                .for_thread(&id)
-                .map(|item| SavedQueued {
+            // One on its way is kept, held, until the transcript has it: a
+            // restart neither loses it nor sends it again.
+            let on_way = self.queue.on_their_way(&id).map(|item| (item, true));
+            let waiting = self.queue.for_thread(&id);
+            let queued: Vec<SavedQueued> = on_way
+                .chain(waiting.map(|item| (item, item.maybe_sent)))
+                .map(|(item, maybe_sent)| SavedQueued {
                     draft: self.saved_with_files(&id, &item.draft),
                     fresh: item.fresh,
                     agent: item.agent.clone(),
                     steer: item.steer.and_then(|how| serde_json::to_value(how).ok()),
                     by_app: item.by_app,
-                    maybe_sent: item.maybe_sent,
+                    maybe_sent,
                 })
                 .collect();
             if self.engine.save_queued_messages(&id, &queued).is_err() {
