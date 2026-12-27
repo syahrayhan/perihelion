@@ -253,10 +253,8 @@ impl Workspace {
             return self.steered(token, SteerOutcome::PromptRequired, cx);
         };
         let mut blocks = vec![PromptBlock::Text(steering.context.joined_prompt(&text))];
-        blocks.extend(images.into_iter().filter(|block| match block {
-            PromptBlock::Audio { .. } => live.connection.supports_audio(),
-            _ => live.connection.supports_images(),
-        }));
+        let taken = taken_media(&live.connection, &live.provider, &images);
+        blocks.extend(taken.into_iter().cloned());
         if let Err(error) = live.connection.steer(&native, &blocks, token) {
             log::warn!("steering a turn: {error}");
             self.steered(token, SteerOutcome::Failed, cx);

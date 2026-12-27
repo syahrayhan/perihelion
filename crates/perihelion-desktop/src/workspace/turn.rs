@@ -1200,7 +1200,13 @@ impl Workspace {
             }
             (Some(native), false) => {
                 live.held_for_plan = false;
-                let result = send_prompt(&live.connection, native, &plan.prompt_text, &images);
+                let result = send_prompt(
+                    &live.connection,
+                    &live.provider,
+                    native,
+                    &plan.prompt_text,
+                    &images,
+                );
                 if result.is_ok()
                     && let Some(recorder) = live.recorder.as_mut()
                 {
@@ -1647,7 +1653,14 @@ impl Workspace {
                     live.held_for_plan = false;
                     let prompt = live.pending_prompt.take().unwrap_or_default();
                     let images = std::mem::take(&mut live.pending_images);
-                    match send_prompt(&live.connection, &session_id, &prompt, &images) {
+                    let sent = send_prompt(
+                        &live.connection,
+                        &live.provider,
+                        &session_id,
+                        &prompt,
+                        &images,
+                    );
+                    match sent {
                         Ok(()) => {
                             if let Some(recorder) = live.recorder.as_mut() {
                                 recorder.prompt_dispatched(&session_id);
