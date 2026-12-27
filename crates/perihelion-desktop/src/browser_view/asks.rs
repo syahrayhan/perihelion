@@ -23,7 +23,7 @@ impl Answer {
         Self(Some(Box::new(give)))
     }
 
-    fn give(mut self, yes: bool) {
+    pub(super) fn give(mut self, yes: bool) {
         if let Some(give) = self.0.take() {
             give(yes);
         }
@@ -62,7 +62,11 @@ struct Site {
 pub(super) struct Asks {
     /// When the user last asked to leave the page.
     leaving: Cell<Option<Instant>>,
+    /// When the page was last found free to leave for another site.
+    agreed: Cell<Option<Instant>>,
     leave: RefCell<Option<Answer>>,
+    /// A load for another site the page started, and whether it was the user's.
+    page: RefCell<Option<(Answer, bool)>>,
     site: RefCell<Option<Site>>,
     serial: Cell<u64>,
 }
@@ -75,20 +79,54 @@ impl Asks {
 
     /// Another document is there: what was asked to be left is left.
     pub(super) fn started(&self) {
-        self.leaving.set(None);
+        self.settled();
         // Its question is about a page that is gone.
         self.site.take();
+    }
+
+    /// Nothing more comes of the last move.
+    pub(super) fn settled(&self) {
+        self.leaving.set(None);
+        self.agreed.set(None);
+    }
+
+    /// The page may be left as it is about to be: neither this app nor WebKit asks again.
+    pub(super) fn agree(&self) {
+        self.agreed.set(Some(Instant::now()));
+    }
+
+    pub(super) fn agreed(&self) -> bool {
+        (self.agreed.get()).is_some_and(|at| at.elapsed() < LEAVING)
+    }
+
+    /// Holds the question to the user. False when one waits already.
+    pub(super) fn hold_leave(&self, answer: Answer) -> bool {
+        if self.leave.borrow().is_some() {
+            return false;
+        }
+        *self.leave.borrow_mut() = Some(answer);
+        true
+    }
+
+    pub(super) fn asking_to_leave(&self) -> bool {
+        self.leave.borrow().is_some()
+    }
+
+    /// Holds a load the page started. An older one still held is answered no.
+    pub(super) fn hold_page(&self, answer: Answer, by_user: bool) {
+        let older = self.page.borrow_mut().replace((answer, by_user));
+        drop(older);
+    }
+
+    pub(super) fn take_page(&self) -> Option<(Answer, bool)> {
+        self.page.take()
     }
 
     /// The page has unsaved changes. True when the user is to be asked; a page's own
     /// navigation stays without a question, as in T3 Code.
     pub(super) fn ask_to_leave(&self, answer: Answer) -> bool {
         let by_user = (self.leaving.take()).is_some_and(|at| at.elapsed() < LEAVING);
-        if !by_user || self.leave.borrow().is_some() {
-            return false;
-        }
-        *self.leave.borrow_mut() = Some(answer);
-        true
+        by_user && self.hold_leave(answer)
     }
 
     /// Holds a site's question. False, and no, when one waits already.
@@ -115,7 +153,8 @@ impl Asks {
 
     /// No to everything, before the page goes.
     pub(super) fn drop_all(&self) {
-        self.leaving.set(None);
+        self.settled();
+        drop(self.page.take());
         drop(self.leave.take());
         drop(self.site.take());
     }
@@ -365,6 +404,25 @@ mod tests {
         assert!(asks.want(origin, vec![Device::Camera], answer(&given)));
         drop(asks);
         assert_eq!(given.borrow().len(), 5);
+    }
+
+    #[test]
+    fn a_move_agreed_to_lasts_until_it_ends_and_a_held_load_is_cancelled_once() {
+        let given = Given::default();
+        let asks = Asks::default();
+        for end in [Asks::started, Asks::settled, Asks::drop_all] {
+            asks.agree();
+            assert!(asks.agreed());
+            end(&asks);
+            assert!(!asks.agreed());
+        }
+        // The newer load takes the older one's place, which is answered no.
+        asks.hold_page(answer(&given), false);
+        asks.hold_page(answer(&given), true);
+        assert_eq!(*given.borrow(), [false]);
+        asks.drop_all();
+        assert_eq!(*given.borrow(), [false, false]);
+        assert!(asks.take_page().is_none());
     }
 
     fn view(cx: &mut TestAppContext) -> (Entity<BrowserView>, Rc<RefCell<Vec<String>>>) {

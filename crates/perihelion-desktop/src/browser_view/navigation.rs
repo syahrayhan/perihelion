@@ -4,9 +4,11 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ptr::NonNull;
+use std::rc::Rc;
 
 use async_channel::Sender;
 use block2::Block;
+use objc2::Message as _;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol, ProtocolObject, Sel};
 use objc2::{
@@ -21,22 +23,27 @@ use objc2_web_kit::{WKNavigation, WKNavigationDelegate, WKWebView};
 use perihelion_engine::certificate_origin;
 use wry::WebViewExtMacOS as _;
 
-use super::PageMessage;
+use super::asks::{Answer, Asks, mouse};
+use super::before_leave::same_host;
 use super::trust::{self, CertificateAsk, SecTrust};
+use super::{PageMessage, is_web};
 
 /// The address of the page that is on show. WebKit's `URL`, which wry hands on, names a load
 /// that is only on its way as well, and a page can start one towards any site; the list for
 /// Back and Forward moves before the page does.
 pub(super) fn address_on_show(page: &wry::WebView) -> Option<String> {
-    let webview = page.webview();
+    committed_url(&page.webview())
+}
+
+pub(super) fn committed_url(webview: &WKWebView) -> Option<String> {
     let committed = sel!(_committedURL);
     // SAFETY: on the main thread. The method is not in WebKit's public headers, so it is asked
     // for first; it takes nothing and gives a URL or nil.
     let url: Option<Retained<NSURL>> = unsafe {
-        if !msg_send![&*webview, respondsToSelector: committed] {
+        if !msg_send![webview, respondsToSelector: committed] {
             return None;
         }
-        msg_send![&*webview, _committedURL]
+        msg_send![webview, _committedURL]
     };
     url?.absoluteString().map(|url| url.to_string())
 }
@@ -51,6 +58,7 @@ pub(super) struct Ivars {
     /// The browser profile, or none for an agent's tab, which never asks. WebKit still reuses
     /// there what the user trusted in the profile whose store the tab shares.
     profile: Option<String>,
+    asks: Rc<Asks>,
     /// The last trust object of each site, which a failed load is asked about with.
     seen: RefCell<HashMap<String, Retained<AnyObject>>>,
 }
@@ -98,15 +106,10 @@ define_class!(
                 answer.call((0,));
                 return;
             }
-            // SAFETY: the same selector and arguments WebKit gave this method.
-            unsafe {
-                let _: () = msg_send![
-                    &*self.ivars().wry,
-                    webView: webview,
-                    decidePolicyForNavigationAction: action,
-                    decisionHandler: answer
-                ];
+            if self.ivars().profile.is_some() && self.leaves_the_site(webview, action) {
+                return self.hold(webview, action, answer);
             }
+            forward(&self.ivars().wry, webview, action, answer);
         }
 
         // Both are the main frame's only.
@@ -144,7 +147,73 @@ define_class!(
     }
 );
 
+/// wry's own answer to a navigation.
+fn forward(
+    wry: &ProtocolObject<dyn WKNavigationDelegate>,
+    webview: &WKWebView,
+    action: &AnyObject,
+    answer: &Block<dyn Fn(isize)>,
+) {
+    // SAFETY: the same selector and arguments WebKit gave this delegate.
+    unsafe {
+        let _: () = msg_send![
+            wry,
+            webView: webview,
+            decidePolicyForNavigationAction: action,
+            decisionHandler: answer
+        ];
+    }
+}
+
 impl NavigationGuard {
+    /// Whether this would take the user's page to another site without WebKit asking it: not
+    /// the app's own move, which has asked, nor a redirect of one, a frame's or a download.
+    fn leaves_the_site(&self, webview: &WKWebView, action: &AnyObject) -> bool {
+        if self.ivars().asks.agreed() {
+            return false;
+        }
+        // SAFETY: on the main thread, with the action WebKit just handed over; the private
+        // and the newer property are asked for first.
+        let skip = unsafe {
+            let frame: Option<Retained<AnyObject>> = msg_send![action, targetFrame];
+            let main = frame.is_some_and(|frame| msg_send![&*frame, isMainFrame]);
+            let redirect: bool = msg_send![action, respondsToSelector: sel!(_isRedirect)];
+            let redirect: bool = redirect && msg_send![action, _isRedirect];
+            let download: bool = msg_send![action, respondsToSelector: sel!(shouldPerformDownload)];
+            let download: bool = download && msg_send![action, shouldPerformDownload];
+            !main || redirect || download
+        };
+        !skip
+            && super::windows::wish(action).is_some_and(|wish| {
+                is_web(&wish.url)
+                    && committed_url(webview)
+                        .is_some_and(|from| is_web(&from) && !same_host(&from, &wish.url))
+            })
+    }
+
+    /// Keeps WebKit waiting while the pane asks the page. Unanswered, the load is cancelled.
+    fn hold(&self, webview: &WKWebView, action: &AnyObject, answer: &Block<dyn Fn(isize)>) {
+        let ivars = self.ivars();
+        // Not while the user decides about another move.
+        if ivars.asks.asking_to_leave() {
+            // `WKNavigationActionPolicyCancel`.
+            return answer.call((0,));
+        }
+        let by_user = mouse::just_pressed();
+        let (wry, webview, answer) = (ivars.wry.clone(), webview.retain(), answer.copy());
+        // SAFETY: a live object; retained until the answer.
+        let Some(action) = (unsafe { Retained::retain(std::ptr::from_ref(action).cast_mut()) })
+        else {
+            return answer.call((0,));
+        };
+        let held = Answer::new(move |leave| match leave {
+            true => forward(&wry, &webview, &action, &answer),
+            false => answer.call((0,)),
+        });
+        ivars.asks.hold_page(held, by_user);
+        let _ = ivars.messages.try_send(PageMessage::Departing);
+    }
+
     /// The credential for a certificate the user trusted at this address, with this fault.
     fn approved_credential(
         &self,
@@ -249,6 +318,7 @@ pub(super) fn guard(
     page: &wry::WebView,
     messages: Sender<PageMessage>,
     profile: Option<String>,
+    asks: Rc<Asks>,
 ) -> Option<Retained<NavigationGuard>> {
     let mtm = MainThreadMarker::new()?;
     let webview = page.webview();
@@ -259,6 +329,7 @@ pub(super) fn guard(
             wry,
             messages,
             profile,
+            asks,
             seen: RefCell::default(),
         });
         let guard: Retained<NavigationGuard> = msg_send![super(guard), init];

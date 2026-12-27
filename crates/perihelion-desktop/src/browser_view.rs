@@ -22,7 +22,11 @@ pub(crate) use automation::Picture;
 use profile::StoresGoing;
 pub(crate) use profile::profile_cleared;
 #[cfg(target_os = "macos")]
+mod before_leave;
+#[cfg(target_os = "macos")]
 pub(crate) mod data_store;
+#[cfg(target_os = "macos")]
+mod departure;
 pub(crate) mod element_context;
 pub(crate) mod empty;
 #[cfg(target_os = "macos")]
@@ -250,6 +254,9 @@ enum PageMessage {
     /// A site wants the camera, the microphone or the location.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     SiteWanted,
+    /// A load for another site the page started is held in the view's questions.
+    #[cfg(target_os = "macos")]
+    Departing,
     /// Delivered only by the isolated native WebKit completion, never page IPC.
     #[cfg(target_os = "macos")]
     RegionPicked {
@@ -351,6 +358,8 @@ pub struct BrowserView {
     panel_guard: Option<objc2::rc::Retained<agent_native::PanelGuard>>,
     /// The page floats over the chat.
     floating: bool,
+    /// The move that waits for the page's or the user's answer.
+    _departure: Task<()>,
     /// The page is shown in a window of its own too.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     mirrored: bool,
@@ -457,6 +466,7 @@ impl BrowserView {
             #[cfg(target_os = "macos")]
             panel_guard: None,
             floating: false,
+            _departure: Task::ready(()),
             mirrored: false,
             #[cfg(target_os = "macos")]
             mirror_dressed: Rc::default(),
@@ -711,6 +721,7 @@ impl BrowserView {
                 self.sync_native(cx);
             }
             PageMessage::Failed(mut failure) => {
+                self.asks.settled();
                 self.loading = false;
                 // WebKit did not say which address: the one asked for.
                 if failure.url.is_empty() {
@@ -735,7 +746,10 @@ impl BrowserView {
                 self.failure = Some(failure);
                 self.sync_native(cx);
             }
-            PageMessage::Stopped => self.loading = false,
+            PageMessage::Stopped => {
+                self.asks.settled();
+                self.loading = false;
+            }
             #[cfg(target_os = "macos")]
             PageMessage::Certificate(ask) => {
                 if self.declined < 2 && self.waits_for(&ask) {
@@ -794,9 +808,9 @@ impl BrowserView {
                 // The address shows once its page is there: one that never answers must
                 // not stand over what the page that asked still shows.
                 #[cfg(target_os = "macos")]
-                if let Some(page) = &self.page {
-                    page.update(cx, |page, _| page.load_url(&url));
+                if self.page.is_some() {
                     self.loading = true;
+                    self.depart(departure::Move::Load(url), false, cx);
                     return cx.notify();
                 }
                 // The page asked, not the user: a "no" still stands.
@@ -825,6 +839,8 @@ impl BrowserView {
             PageMessage::LeaveAsked => cx.emit(BrowserEvent::LeaveAsked),
             PageMessage::Stayed => self.stayed_here(cx),
             PageMessage::SiteWanted => self.site_wanted(cx),
+            #[cfg(target_os = "macos")]
+            PageMessage::Departing => self.page_departs(cx),
         }
         cx.notify();
     }
@@ -984,8 +1000,12 @@ impl BrowserView {
                     self.window_guard =
                         windows::guard(page.raw(), self.messages.clone(), self.asks.clone());
                 }
-                self.navigation_guard =
-                    navigation::guard(page.raw(), self.messages.clone(), profile);
+                self.navigation_guard = navigation::guard(
+                    page.raw(),
+                    self.messages.clone(),
+                    profile,
+                    self.asks.clone(),
+                );
                 let page = cx.new(|_| page);
                 self.page = Some(page);
                 self.requested = None;
@@ -1008,9 +1028,8 @@ impl BrowserView {
         };
         if self.phase == Phase::Showing && self.requested != self.url {
             if let Some(url) = self.url.clone() {
-                self.asks.leaving();
-                page.update(cx, |page, _| page.load_url(&url));
                 self.loading = true;
+                self.depart(departure::Move::Load(url), true, cx);
             }
             self.requested = self.url.clone();
         }
@@ -1188,17 +1207,12 @@ impl BrowserView {
             return;
         }
         #[cfg(target_os = "macos")]
-        if let Some(page) = &self.page {
-            self.asks.leaving();
-            let raw = page.read(cx).raw();
-            let result = if forward {
-                raw.go_forward()
-            } else {
-                raw.go_back()
+        {
+            let to = match forward {
+                true => departure::Move::Forward,
+                false => departure::Move::Back,
             };
-            if let Err(error) = result {
-                log::debug!("browser pane history: {error}");
-            }
+            self.depart(to, true, cx);
         }
         #[cfg(not(target_os = "macos"))]
         let _ = (forward, cx);

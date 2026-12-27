@@ -157,6 +157,7 @@ impl BrowserView {
     /// Ends the web view and what hangs on it; the next render makes a new one.
     pub(super) fn drop_page(&mut self, cx: &mut Context<Self>) {
         self.asks.drop_all();
+        self._departure = gpui_kit::Task::ready(());
         #[cfg(target_os = "macos")]
         {
             self.stop_recording(cx);

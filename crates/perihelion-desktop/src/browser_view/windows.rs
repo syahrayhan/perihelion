@@ -104,6 +104,10 @@ define_class!(
             done: &Block<dyn Fn(Bool)>,
         ) {
             let done = done.copy();
+            // Already asked, before the load.
+            if self.ivars().asks.agreed() {
+                return done.call((Bool::new(true),));
+            }
             if mouse::just_pressed() {
                 self.ivars().asks.leaving();
             }
