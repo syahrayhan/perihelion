@@ -100,6 +100,22 @@ impl Store {
             )?;
             tx.execute(
                 "DELETE FROM kv WHERE key IN (SELECT ?1 || id FROM threads WHERE project_id = ?2)",
+                params![crate::drafts::QUEUE_PREFIX, id.as_str()],
+            )?;
+            tx.execute(
+                "DELETE FROM kv WHERE key IN (SELECT ?1 || id FROM threads WHERE project_id = ?2)",
+                params![crate::drafts::GOAL_PREFIX, id.as_str()],
+            )?;
+            tx.execute(
+                "DELETE FROM kv WHERE key IN (SELECT ?1 || id FROM threads WHERE project_id = ?2)",
+                params![crate::drafts::QUEUE_ASIDE_PREFIX, id.as_str()],
+            )?;
+            tx.execute(
+                "DELETE FROM kv WHERE key IN (SELECT ?1 || id FROM threads WHERE project_id = ?2)",
+                params![crate::drafts::RESUME_PREFIX, id.as_str()],
+            )?;
+            tx.execute(
+                "DELETE FROM kv WHERE key IN (SELECT ?1 || id FROM threads WHERE project_id = ?2)",
                 params!["thread_folder.", id.as_str()],
             )?;
             tx.execute(
@@ -157,6 +173,28 @@ impl Store {
     /// Stores `value` under `key`, replacing any previous value.
     pub fn set_setting(&self, key: &str, value: &str) -> Result<()> {
         self.with_conn(|conn| set_setting_row(conn, key, value))
+    }
+
+    /// Replaces the value under `key` with what `change` makes of it, in one write
+    /// transaction, so no other process writes in between. `change` must not call the store.
+    pub fn update_setting(
+        &self,
+        key: &str,
+        change: impl FnOnce(Option<String>) -> String,
+    ) -> Result<()> {
+        self.with_tx(|tx| {
+            let old: Option<String> = tx
+                .query_row("SELECT value FROM kv WHERE key = ?1", [key], |row| {
+                    row.get(0)
+                })
+                .optional()?;
+            let new = change(old.clone());
+            // An unchanged value is not written: a write wakes the other processes.
+            if old.as_ref() != Some(&new) {
+                set_setting_row(tx, key, &new)?;
+            }
+            Ok(())
+        })
     }
 }
 

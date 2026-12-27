@@ -64,8 +64,8 @@ pub use error::{AcpError, Result};
 pub use event::{
     AgentCommand, AgentEvent, AgentSessionInfo, AuthMethod, ConfigOption, ConfigSelectOption,
     McpServerSpec, ModeOption, ModelOption, PermissionDecision, PermissionKind, PermissionOption,
-    PlanEntry, PlanStatus, PromptBlock, SessionConfig, SubagentState, TerminalAuth, ToolDiff,
-    ToolKind, ToolStatus, UsageCost,
+    PlanEntry, PlanStatus, PromptBlock, SessionConfig, SteerOutcome, SubagentState, TerminalAuth,
+    ToolDiff, ToolKind, ToolStatus, UsageCost,
 };
 pub use fsops::{is_protected_path, path_in_folders};
 pub use launch::{

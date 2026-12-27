@@ -463,6 +463,14 @@ impl Workspace {
                                 item.preview()
                             )),
                     )
+                    .when(item.maybe_sent, |this| {
+                        this.child(
+                            div()
+                                .flex_none()
+                                .text_color(palette.warning)
+                                .child("May have been sent"),
+                        )
+                    })
                     .child(
                         Button::new(("popout-send-queued", id))
                             .ghost()

@@ -1,0 +1,374 @@
+//! Steer: a follow-up sent into the turn that is running, where the agent
+//! takes it (`_session/steering`). Where it can't, the turn is stopped and the
+//! follow-up goes first, as T3 Code's `interrupt_restart`.
+
+use perihelion_acp::SteerOutcome;
+use perihelion_core::{RunId, ThreadId};
+use perihelion_engine::{Steer, UserMessageContext};
+
+use super::composer_attachments::AttachmentSelection;
+use super::queue::QueuedPrompt;
+use super::turn::live_key;
+use super::*;
+
+/// How long after its turn ended a steer may still be answered.
+const ANSWER_WAIT: Duration = Duration::from_secs(5);
+const UNANSWERED: &str = "The agent didn't answer the steer. It may already have the message, \
+    which waits in the queue, paused.";
+const REFUSED: &str = "Couldn't steer the running turn. The message waits in the queue.";
+
+/// A follow-up on its way into a running turn. Its id is the request's token.
+#[derive(Clone, Debug)]
+pub(super) struct Steering {
+    pub item: QueuedPrompt,
+    key: String,
+    generation: u64,
+    run: RunId,
+    /// What is recorded with the message once the turn has it.
+    context: UserMessageContext,
+}
+
+/// How a follow-up gets to an agent that is working.
+enum Way {
+    Join,
+    /// It goes once the turn has ended.
+    Wait,
+    Interrupt,
+}
+
+impl Workspace {
+    /// Whether Steer puts a message into the running turn instead of stopping it.
+    pub(super) fn joins_turn(&self) -> bool {
+        let Some(open) = &self.open else { return false };
+        let live = open.running.as_ref().and_then(|key| self.live.get(key));
+        !send_keys::compacts(&open.items) && live.is_some_and(|live| live.connection.can_steer())
+    }
+
+    pub(super) fn steer_tooltip(&self) -> &'static str {
+        if self.joins_turn() {
+            "Send into the running turn"
+        } else {
+            "Stop the agent and send this now"
+        }
+    }
+
+    fn steer_way(&self, key: &str, item: &QueuedPrompt) -> Way {
+        let chat = &item.thread_id;
+        // A command, `/compact` and a fresh session are turns of their own.
+        if item.fresh || !send_keys::lets_steer(&item.draft.text, self.items_shown(chat)) {
+            return Way::Wait;
+        }
+        let Some(live) = self.live.get(key) else {
+            return Way::Interrupt;
+        };
+        // Stopping would answer what the agent is asking.
+        let asking = live.permission().is_some()
+            || (live.recorder.as_ref()).is_some_and(|r| r.questions().next().is_some());
+        let interrupt = if asking { Way::Wait } else { Way::Interrupt };
+        if !live.connection.can_steer() {
+            return interrupt;
+        }
+        // Another agent, model or mode was picked: the running turn has the old.
+        let picked = if self
+            .open
+            .as_ref()
+            .is_some_and(|open| open.thread.id == *chat)
+        {
+            (self.agents.get(self.agent_ix))
+                .map(|choice| (choice.clone(), self.selected_model.clone()))
+        } else {
+            (self.chat_turn(chat)).map(|(target, choice)| (choice, target.model))
+        };
+        if picked
+            .is_none_or(|(choice, model)| live_key(chat, &choice) != key || model != live.model)
+            || self.interaction_for(chat) != live.mode.interaction
+        {
+            return interrupt;
+        }
+        let ready = live.native.is_some()
+            && live.recorder.is_some()
+            && live.pending_prompt.is_none()
+            && live.picking.is_none()
+            && !live.stop_requested;
+        if ready { Way::Join } else { Way::Wait }
+    }
+
+    /// Sends a waiting follow-up of the open chat ahead of the others.
+    pub(super) fn send_now(
+        &mut self,
+        id: u64,
+        how: Steer,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(chat) = self.open.as_ref().map(|open| open.thread.id.clone()) {
+            self.send_now_in(&chat, id, how, window, cx);
+        }
+    }
+
+    /// [`Self::send_now`] for the follow-up `id` of `chat`, on screen or not.
+    pub(super) fn send_now_in(
+        &mut self,
+        chat: &ThreadId,
+        id: u64,
+        how: Steer,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let thread_id = chat.clone();
+        let running = self.running_key(chat);
+        // Already on its way: a second press does nothing.
+        let Some(item) = self.queue.for_thread(&thread_id).find(|item| item.id == id) else {
+            return;
+        };
+        let way = running.as_ref().map(|key| self.steer_way(key, item));
+        self.queue.move_to_front(id);
+        self.queue.resume(&thread_id);
+        self.queue.set_maybe_sent(id, false);
+        match (running, way) {
+            (Some(key), Some(Way::Join)) => self.join_turn(&key, id, how, cx),
+            (Some(key), Some(Way::Interrupt)) => {
+                self.cancel_chat_turn(chat, cx);
+                // A turn the agent refused to stop was not steered.
+                if (self.live.get(&key)).is_none_or(|live| live.stop_requested) {
+                    self.queue.mark_steer(id, how);
+                }
+            }
+            (Some(_), _) => {}
+            (None, _) => self.dispatch_queued_in(chat, window, cx),
+        }
+        cx.notify();
+    }
+
+    fn join_turn(&mut self, key: &str, id: u64, how: Steer, cx: &mut Context<Self>) {
+        let Some(live) = self.live.get(key) else {
+            return;
+        };
+        let thread_id = live.thread_id.clone();
+        let stored = self.engine.store().get_thread(&thread_id).ok().flatten();
+        let Some(workdir) = stored.and_then(|thread| self.engine.workdir(&thread).ok()) else {
+            return;
+        };
+        let generation = live.generation;
+        let Some(run) = live.recorder.as_ref().map(|r| r.run_id().clone()) else {
+            return;
+        };
+        let provider = live.provider.clone();
+        let Some(item) = (self.queue.for_thread(&thread_id))
+            .find(|item| item.id == id)
+            .cloned()
+        else {
+            return;
+        };
+        let held = item.agent.as_ref().and_then(|agent| {
+            self.engine
+                .agent_write_refusal(agent, &thread_id)
+                .or_else(|| {
+                    self.engine
+                        .agent_turn_refusal(Some(agent), &thread_id, &provider)
+                })
+        });
+        if let Some(reason) = held {
+            self.notice_about(&thread_id, reason);
+            self.queue.pause(thread_id);
+            return;
+        }
+        if !self.check_reply_in(&thread_id, &item.draft, cx) {
+            self.queue.pause(thread_id);
+            return;
+        }
+        let mut context = UserMessageContext::default().steering(how);
+        if let Some(reply) = &item.draft.reply {
+            context = context.with_reply_to(reply.source.clone());
+        }
+        if item.by_app || item.agent.is_some() {
+            context = context.by_app();
+        }
+        self.queue.remove(id);
+        let files = item.draft.files.clone();
+        let selected = AttachmentSelection::from_draft(&item.draft);
+        self.queue.start_steering(Steering {
+            item,
+            key: key.to_owned(),
+            generation,
+            run,
+            context,
+        });
+        // Noted as on its way before it goes, see `save_queue`.
+        self.save_queue(cx);
+        if files.is_empty() {
+            self.send_steer(id, Vec::new(), cx);
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            let (captures, sent, images) = cx
+                .background_spawn(async move {
+                    let captures = selected.captures.clone();
+                    let sent = selected.record(&workdir);
+                    let images = encode_images(&split_images(&files, &workdir).0);
+                    (captures, sent, images)
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if let Some(steering) = this.queue.steering_mut(id) {
+                    let context = std::mem::take(&mut steering.context);
+                    steering.context = context
+                        .with_captures(captures)
+                        .with_sent_attachments(sent.0, sent.1);
+                }
+                this.send_steer(id, images, cx);
+            });
+        })
+        .detach();
+    }
+
+    /// The words of a steered follow-up as they are recorded and sent.
+    fn steered_text(&self, item: &QueuedPrompt) -> String {
+        let text = item.draft.prompt();
+        if self.settings.share_chats_with_agents {
+            text
+        } else {
+            references::without_chat_reading(text)
+        }
+    }
+
+    fn send_steer(&mut self, token: u64, images: Vec<PromptBlock>, cx: &mut Context<Self>) {
+        // Gone with its chat.
+        let Some(steering) = self.queue.steering_mut(token).cloned() else {
+            return;
+        };
+        let text = self.steered_text(&steering.item);
+        let live = self.live.get(&steering.key).filter(|live| {
+            live.generation == steering.generation
+                && !live.stop_requested
+                && (live.recorder.as_ref()).is_some_and(|r| *r.run_id() == steering.run)
+        });
+        // The turn ended or was stopped while the files were read.
+        let Some((live, native)) = live.and_then(|live| Some((live, live.native.clone()?))) else {
+            return self.steered(token, SteerOutcome::PromptRequired, cx);
+        };
+        let mut blocks = vec![PromptBlock::Text(steering.context.joined_prompt(&text))];
+        blocks.extend(images.into_iter().filter(|block| match block {
+            PromptBlock::Audio { .. } => live.connection.supports_audio(),
+            _ => live.connection.supports_images(),
+        }));
+        if let Err(error) = live.connection.steer(&native, &blocks, token) {
+            log::warn!("steering a turn: {error}");
+            self.steered(token, SteerOutcome::Failed, cx);
+        }
+    }
+
+    /// The agent's answer to a steered follow-up.
+    pub(super) fn steered(&mut self, token: u64, outcome: SteerOutcome, cx: &mut Context<Self>) {
+        let Some(steering) = self.queue.end_steering(token) else {
+            return;
+        };
+        let thread_id = steering.item.thread_id.clone();
+        match outcome {
+            SteerOutcome::Injected => self.record_joined(steering),
+            SteerOutcome::PromptRequired => self.queue.put_returned(steering.item),
+            SteerOutcome::Failed => {
+                self.queue.put_returned(steering.item);
+                self.notice_about(&thread_id, REFUSED);
+            }
+            SteerOutcome::Unanswered => self.hold_unanswered(steering.item),
+        }
+        // The turn may have ended while this was on its way.
+        if !self.thread_busy(&thread_id) && !self.queue.is_steering(&thread_id) {
+            if self.queue.has(&thread_id) {
+                self.dispatch_queued_soon(&thread_id, cx);
+            } else if !self.queue.is_paused(&thread_id) {
+                self.after_turn(&thread_id, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    /// The agent may have `item` already, so it waits for the user's word.
+    fn hold_unanswered(&mut self, item: QueuedPrompt) {
+        let (id, thread_id) = (item.id, item.thread_id.clone());
+        self.queue.put_returned(item);
+        self.queue.set_maybe_sent(id, true);
+        self.queue.pause(thread_id.clone());
+        self.notice_about(&thread_id, UNANSWERED);
+    }
+
+    /// The turn of `thread_id` ended with a steer still open: an agent that
+    /// never answers must not hold the queue for ever.
+    pub(super) fn expire_steers(&mut self, thread_id: &ThreadId, cx: &mut Context<Self>) {
+        let open = self.queue.steering_of(thread_id);
+        if open.is_empty() {
+            return;
+        }
+        let thread_id = thread_id.clone();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(ANSWER_WAIT).await;
+            let _ = this.update(cx, |this, cx| {
+                // An answer that comes after this finds nothing and is ignored.
+                let unanswered: Vec<_> = open
+                    .into_iter()
+                    .filter_map(|token| this.queue.end_steering(token))
+                    .collect();
+                if unanswered.is_empty() {
+                    return;
+                }
+                // Stop leaves out what follows a turn.
+                let stopped = this.queue.is_paused(&thread_id);
+                for steering in unanswered {
+                    this.hold_unanswered(steering.item);
+                }
+                // What the end of the turn left to the answer.
+                if !stopped && !this.thread_busy(&thread_id) && !this.queue.is_steering(&thread_id)
+                {
+                    this.after_turn(&thread_id, cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Puts an injected message in its turn's transcript.
+    fn record_joined(&mut self, steering: Steering) {
+        let thread_id = steering.item.thread_id.clone();
+        let text = self.steered_text(&steering.item);
+        let recorder = (self.live.get_mut(&steering.key))
+            .filter(|live| live.generation == steering.generation)
+            .and_then(|live| live.recorder.as_mut())
+            .filter(|recorder| *recorder.run_id() == steering.run);
+        let mut items: Vec<Item> = recorder
+            .map(|recorder| recorder.join(&text, steering.context.clone()))
+            .unwrap_or_default()
+            .into_iter()
+            .map(|change| change.item)
+            .collect();
+        if items.is_empty() {
+            match self
+                .engine
+                .add_joined_message(&thread_id, &steering.run, &text, steering.context)
+            {
+                Ok(item) => items.push(item),
+                Err(error) => return self.fail("Couldn't save the steered message", error),
+            }
+        }
+        for split in self.panes_of(&thread_id) {
+            for item in &items {
+                upsert(&mut split.items, item.clone());
+            }
+            split.scroll_to_bottom();
+        }
+        if let Some(open) = &mut self.open
+            && open.thread.id == thread_id
+        {
+            for item in items {
+                let ix = upsert(&mut open.items, item);
+                open.transcript.changed(ix);
+            }
+        }
+    }
+}
+
+/// Whether a follow-up of `thread_id` is on its way into a turn.
+pub(super) fn any_of(steering: &[Steering], thread_id: &ThreadId) -> bool {
+    steering.iter().any(|s| s.item.thread_id == *thread_id)
+}

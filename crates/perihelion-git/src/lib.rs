@@ -44,11 +44,13 @@ mod pr_actions;
 mod pr_activity;
 mod pr_artifacts;
 mod pr_checkout;
+mod pr_created;
 mod pr_detail;
 mod pr_diff;
 mod pr_list;
 mod pr_review;
 mod pr_stack;
+mod pr_viewed;
 mod pr_workflows;
 mod publish;
 mod push_hooks;
@@ -79,7 +81,7 @@ pub use checkpoint::{
 };
 pub use ci::{
     CiStatus, CiVerdict, actions_ids, check_failed, check_pending, ci_status, ci_verdict,
-    failed_check_logs, parse_github_pr_with_head, parse_merge_facts, tail_log,
+    failed_check_logs, parse_github_pr_with_head, parse_merge_facts, rerun_checks, tail_log,
 };
 pub use clone::redact_urls;
 pub use clone::{
@@ -135,6 +137,7 @@ pub use pr_actions::{PrAction, run_pr_change, run_pr_change_with};
 pub use pr_activity::{PrActivity, PrNote, PrReview, PrThread, pr_activity};
 pub use pr_artifacts::{ArtifactContent, PrArtifact, PrArtifacts, pr_artifacts};
 pub use pr_checkout::export_pr_head;
+pub use pr_created::created_pull_requests;
 pub use pr_detail::{
     CheckStatus, ChecksState, DetailCheck, MergeMethod, Mergeability, PrCommit, PrDetail, PrLabel,
     PrState, PrimaryControl, RepoId, ReviewDecision, ReviewOutcome, Reviewer, check_summary,
@@ -151,6 +154,7 @@ pub use pr_stack::{
     LayerState, PrStack, StackLayer, StackMerge, StackPlace, merge_stack, pr_stack,
     pr_stack_places, rebase_stack,
 };
+pub use pr_viewed::{FileViewed, set_file_viewed, viewed_files};
 pub use publish::{
     Publication, PublishHost, PublishProtocol, Published, init_repository, publish,
     publish_repository, publish_server, scaffold_repository,
