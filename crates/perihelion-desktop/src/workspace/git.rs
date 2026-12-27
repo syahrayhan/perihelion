@@ -2,6 +2,8 @@
 
 use super::*;
 use perihelion_engine::Background;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 impl Workspace {
     /// The auto-fetch interval in effect.
@@ -237,7 +239,7 @@ impl Workspace {
     /// its folder, and one step runs at a time.
     pub(super) fn git_step_blocked(&self, open: &OpenThread, cx: &App) -> bool {
         self.preparing_open()
-            || self.publishing.contains(&open.thread.id)
+            || self.publishing.contains_key(&open.thread.id)
             || self.git_busy.read(cx).contains(&open.workdir)
             || self.projects.iter().any(|entry| {
                 entry.project.id == open.project.id
@@ -282,7 +284,8 @@ impl Workspace {
         let open_workdir = open.workdir.clone();
         let revision = self.revision;
         let repository = self.main_repository_prefix();
-        self.publishing.insert(thread_id.clone());
+        let cancel: Arc<AtomicBool> = Arc::default();
+        self.publishing.insert(thread_id.clone(), cancel.clone());
         self.git_busy.update(cx, |busy, cx| {
             cx.notify();
             busy.insert(open_workdir.clone())
@@ -300,13 +303,16 @@ impl Workspace {
             let result = match saved {
                 Err(error) => Err(perihelion_engine::Error::Invalid(error)),
                 Ok(()) => {
+                    let cancel = cancel.clone();
                     cx.background_spawn(async move {
                         let named = |wanted: bool| wanted.then_some(title.as_str());
-                        if new_branch {
-                            engine.publish_on_new_branch(&id, &branch, &title, open_pr)
-                        } else {
-                            engine.publish(&id, &branch, named(commit), named(open_pr))
-                        }
+                        perihelion_git::cancellable(cancel, || {
+                            if new_branch {
+                                engine.publish_on_new_branch(&id, &branch, &title, open_pr)
+                            } else {
+                                engine.publish(&id, &branch, named(commit), named(open_pr))
+                            }
+                        })
                     })
                     .await
                 }
@@ -323,6 +329,10 @@ impl Workspace {
                         }
                     }
                     Ok(None) => this.succeed(format!("{repository}Pushed.")),
+                    // The user's own stop is not a failure.
+                    Err(error) if cancel.load(Ordering::Relaxed) => {
+                        this.warn_line(format!("{repository}{error}"))
+                    }
                     Err(error) => this
                         .fail_and_keep(&format!("{repository}Couldn't finish the git step"), error),
                 }
@@ -334,6 +344,22 @@ impl Workspace {
             });
         })
         .detach();
+    }
+}
+
+impl Workspace {
+    /// Stops the publish of `thread`, while there is one.
+    pub(super) fn stop_publish_button(&self, thread: &ThreadId) -> Option<Button> {
+        let cancel = self.publishing.get(thread)?.clone();
+        Some(
+            Button::new("git-cancel")
+                .ghost()
+                .small()
+                .label("Cancel")
+                .accessibility_label("Cancel the git step")
+                .tooltip("Stop the running action; finished commits are kept")
+                .on_click(move |_, _, _| cancel.store(true, Ordering::Relaxed)),
+        )
     }
 }
 

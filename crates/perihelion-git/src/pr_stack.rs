@@ -108,7 +108,7 @@ impl PrStack {
 }
 
 /// Host text on one line, without control or direction-changing characters.
-fn shown(text: &str) -> String {
+pub(crate) fn shown(text: &str) -> String {
     text.chars()
         .filter(|c| {
             !c.is_control() && !matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
@@ -176,6 +176,9 @@ fn stack_api(dir: &Path, repo: &RepoId, path: &str) -> Result<Option<Value>> {
 /// # Errors
 /// When `gh` is missing or fails, or answers something else than a stack.
 pub fn pr_stack(dir: &Path, repo: &RepoId, number: u64) -> Result<Option<PrStack>> {
+    if repo.host == PrHost::GitCafe {
+        return Ok(crate::gitcafe::stack(repo, number)?.map(|(stack, _)| stack));
+    }
     if repo.host != PrHost::GitHub {
         return Ok(None);
     }
@@ -307,6 +310,42 @@ fn still_there(
 pub enum StackMerge {
     Merged,
     Queued,
+    /// The host took the request and is still merging.
+    Started,
+}
+
+/// GitCafe's stack `stack` around `number`, read again, with the revision to act on.
+fn gitcafe_stack(
+    repo: &RepoId,
+    number: u64,
+    stack: u64,
+    nothing: &str,
+) -> Result<(PrStack, Value)> {
+    crate::gitcafe::stack(repo, number)?
+        .filter(|(now, _)| now.number == stack && now.position(number).is_some())
+        .ok_or_else(|| Error::InvalidInput(format!("{CHANGED} {nothing}")))
+}
+
+/// Refuses unless every layer below and including `number` may be merged at the `shown` heads.
+fn mergeable<'a>(
+    stack: &'a PrStack,
+    number: u64,
+    shown: &[(u64, String)],
+    nothing: &str,
+) -> Result<&'a StackLayer> {
+    let layers = stack.merge_layers(number);
+    same_heads(&layers, shown, nothing)?;
+    let Some(top) = layers.last().filter(|top| top.number == number) else {
+        return Err(Error::InvalidInput(format!("{UNSUPPORTED} {nothing}")));
+    };
+    if let Some(layer) = layers.iter().find(|layer| layer.draft) {
+        return Err(Error::InvalidInput(format!(
+            "PR #{} is a draft. Every layer being merged must be open and ready for review. \
+             {nothing}",
+            layer.number
+        )));
+    }
+    Ok(top)
 }
 
 /// Merges `number` and every open layer below it in one request, only while they are still the
@@ -335,20 +374,18 @@ pub fn merge_stack(
             ));
         }
     };
+    if repo.host == PrHost::GitCafe {
+        let (now, revision) = gitcafe_stack(repo, number, stack, NOTHING)?;
+        mergeable(&now, number, shown, NOTHING)?;
+        let done = crate::gitcafe::stack_action(repo, stack, &revision, Some((number, method)))?;
+        return Ok(match done {
+            true => StackMerge::Merged,
+            false => StackMerge::Started,
+        });
+    }
     let dir = absolute(dir)?;
     let now = still_there(&dir, repo, number, stack, NOTHING)?;
-    let layers = now.merge_layers(number);
-    same_heads(&layers, shown, NOTHING)?;
-    let Some(top) = layers.last().filter(|top| top.number == number) else {
-        return Err(Error::InvalidInput(format!("{UNSUPPORTED} {NOTHING}")));
-    };
-    if let Some(layer) = layers.iter().find(|layer| layer.draft) {
-        return Err(Error::InvalidInput(format!(
-            "PR #{} is a draft. Every layer being merged must be open and ready for review. \
-             {NOTHING}",
-            layer.number
-        )));
-    }
+    let top = mergeable(&now, number, shown, NOTHING)?;
     let path = format!("repos/{}/pulls/{number}/merge-async", repo.path);
     let body = json!({ "merge_method": method, "merge_action": "default", "sha": top.head });
     let sent =
@@ -452,14 +489,28 @@ fn may_rewrite(dir: &Path, repo: &RepoId, base: &str, layers: &[&StackLayer]) ->
 /// rebased below it, and pushes once all of them rebased. It works in a repository of its own,
 /// so the checkout is not touched.
 ///
-/// Blocking.
+/// Blocking. `false` when the host has only started to.
 ///
 /// # Errors
 /// [`Error::InvalidInput`], naming how many layers were already rewritten: those stay.
-pub fn rebase_stack(dir: &Path, repo: &RepoId, stack: u64, shown: &[(u64, String)]) -> Result<()> {
+pub fn rebase_stack(
+    dir: &Path,
+    repo: &RepoId,
+    stack: u64,
+    shown: &[(u64, String)],
+) -> Result<bool> {
     const NOTHING: &str = "Nothing was rebased.";
-    let dir = absolute(dir)?;
     let top = shown.last().map_or(0, |(number, _)| *number);
+    // GitCafe moves the branches itself.
+    if repo.host == PrHost::GitCafe {
+        let (now, revision) = gitcafe_stack(repo, top, stack, NOTHING)?;
+        same_heads(&now.unmerged(), shown, NOTHING)?;
+        if now.layers.last().is_none_or(|last| last.number != top) {
+            return Err(Error::InvalidInput(format!("{CHANGED} {NOTHING}")));
+        }
+        return crate::gitcafe::stack_action(repo, stack, &revision, None);
+    }
+    let dir = absolute(dir)?;
     let now = still_there(&dir, repo, top, stack, NOTHING)?;
     let layers = now.unmerged();
     same_heads(&layers, shown, NOTHING)?;
@@ -476,7 +527,7 @@ pub fn rebase_stack(dir: &Path, repo: &RepoId, stack: u64, shown: &[(u64, String
         .map(|layer| layer.head.clone())
         .filter(|head| !head.is_empty());
     let remote = format!("https://{}/{}.git", repo.domain, repo.path);
-    cascade(&remote, &now.base, &layers, merged.as_deref())
+    cascade(&remote, &now.base, &layers, merged.as_deref()).map(|()| true)
 }
 
 /// A commit that only one of two branches has.

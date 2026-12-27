@@ -449,6 +449,27 @@ fn enabled_strategies(api: &Api, repo: &RepoId) -> Result<Vec<String>> {
         .collect())
 }
 
+/// Whether the repository merges on its own once its checks pass. A server without auto-merge
+/// has no such setting, and one that does not say is offered none.
+fn auto_merge_allowed(api: &Api, repo: &RepoId) -> bool {
+    repo_path("api", repo)
+        .and_then(|path| api.find(&format!("{path}/settings/auto-merge")))
+        .is_ok_and(|settings| settings.is_some_and(|settings| settings["enabled"] == true))
+}
+
+/// The way an armed merge goes, when one is armed.
+fn armed_merge(api: &Api, path: &str) -> Option<MergeMethod> {
+    let armed = api.find(&format!("{path}/auto-merge")).ok()??;
+    // Without a strategy of its own it takes the repository's usual one.
+    armed.as_object().filter(|armed| !armed.is_empty())?;
+    Some(match opt_str(&armed, "strategyId").as_str() {
+        "squash" | "squash-ff-only" => MergeMethod::Squash,
+        "rebase-ff-only" | "rebase-no-ff" => MergeMethod::Rebase,
+        "ff-only" => MergeMethod::FastForward,
+        _ => MergeMethod::Merge,
+    })
+}
+
 fn can_write(api: &Api, repo: &RepoId) -> bool {
     let (project, slug) = repo.path.split_once('/').unwrap_or_default();
     let path = format!(
@@ -721,6 +742,9 @@ impl Forge for DataCenter {
         .filter(|method| strategy(*method, &enabled).is_some())
         .collect();
         let reviewers = reviewers(&held);
+        let can_write = can_write(&api, repo);
+        let can_auto_merge = open_now && can_write && auto_merge_allowed(&api, repo);
+        let auto_merge = can_auto_merge.then(|| armed_merge(&api, &path)).flatten();
         Ok(PrDetail {
             state,
             repository: repo.clone(),
@@ -744,13 +768,13 @@ impl Forge for DataCenter {
             checks_truncated,
             merge_queue: None,
             maintainer_edits: None,
-            can_auto_merge: false,
+            can_auto_merge,
             checks,
             commits,
             commits_truncated,
-            auto_merge: None,
+            auto_merge,
             merge_methods,
-            can_write: can_write(&api, repo),
+            can_write,
             workflows_waiting: 0,
             required_checks: Vec::new(),
             queue_removed: None,
@@ -824,14 +848,19 @@ impl Forge for DataCenter {
             api.write("POST", &url, Some(body))
         };
         match action {
-            PrAction::Merge { method, head } => {
+            PrAction::Merge { method, head } | PrAction::EnableAutoMerge { method, head } => {
                 let held = pull(&api, repo, number)?;
                 same_head(&held, head, number)?;
                 let id = strategy(*method, &enabled_strategies(&api, repo)?)
                     .ok_or_else(|| unsupported("This repository does not merge that way."))?;
                 let url = format!("{path}/merge?version={}", held["version"]);
-                api.write("POST", &url, Some(json!({ "strategyId": id })))
+                let mut body = json!({ "strategyId": id });
+                if matches!(action, PrAction::EnableAutoMerge { .. }) {
+                    body["autoMerge"] = json!(true);
+                }
+                api.write("POST", &url, Some(body))
             }
+            PrAction::DisableAutoMerge => api.write("DELETE", &format!("{path}/auto-merge"), None),
             PrAction::Close => versioned("decline", json!({})),
             PrAction::Reopen => versioned("reopen", json!({})),
             PrAction::Ready => update(&api, repo, number, |body| body["draft"] = json!(false)),

@@ -17,6 +17,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A theme file saved in the themes folder shows up by itself, with a background image of its own.
 - Command line: `usage limits|tokens|cost`, `theme set`, `browser open` and `thread start --generate-title`.
 - Sign in with OpenRouter for dictation and pick its model from a list.
+- GitHub works without the `gh` program, with a saved token or one from the environment.
+- Agents can read the logs of failed Bitbucket pipeline steps and GitLab jobs.
+- Auto-merge can be turned on and off on Bitbucket Data Center.
+- GitCafe pull request stacks can be read, merged and restacked.
+- Bitbucket Cloud tokens can come from `PERIHELION_BITBUCKET_*` in the environment; agents never see them.
+- The API token field of Bitbucket links to the page that creates one, with the scopes listed.
+- Agents can merge a whole stack of pull requests with `pull_request_merge`.
+- A push or publish started from the details card can be cancelled.
+- On macOS, visuals and MCP apps run inside the chat when you point at, click or tab to them.
+- Threads, pull requests, terminal lines and quotes sit in your message where you put them, as chips.
 - Add project can clone `owner/repo` from a source host you are signed in to.
 - A project without a chosen icon takes one found in its repository.
 - Settings → Tools also finds GitHub Copilot's MCP servers.
@@ -426,6 +436,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `/side`, "Ask in side chat" for text selected in a reply, "Add to chat" on a side chat answer, and "Fork from this response".
 
 ### Changed
+- Clicking a visual on macOS runs it in place. Full screen stays on its button, and the buttons sit beside the visual.
+- Markdown markers and link addresses in the message box are dimmed while the cursor is elsewhere.
+- Long messages keep their styling up to 120,000 bytes.
 - Below Full access, an agent's pull request push asks before it runs repository hooks.
 - A reply typed while Claude asks for approval declines the request and is sent to Claude.
 - Codex offers only the permission modes its requirements allow.

@@ -1,32 +1,42 @@
 //! The rich text composer: lists, quotes and code blocks carry on and nest as
 //! they do in T3 Code, and Markdown is styled where it is written. The marks
 //! stay, so the agent gets exactly what is typed.
+//! T3 Code hides a piece's marks while the cursor is elsewhere; this input cannot
+//! draw text with no width, so they are dimmed there.
 
 use super::*;
 use gpui_kit::component::input::{Enter, IndentInline, OutdentInline, TextDecoration};
 use gpui_kit::{FontStyle, FontWeight, HighlightStyle, StrikethroughStyle};
 use perihelion_engine::{ComposerEdit, ComposerStyle};
 
-/// shortcut: a longer message is left unstyled, as each change reads all of it;
-/// style the edited lines alone if that ever matters.
-const STYLED_BYTES: usize = 20_000;
+/// shortcut: a longer message is left unstyled, as each change and cursor move reads
+/// all of it; style the lines on screen alone if that ever matters. This is the length
+/// a message may have in ASCII: a key then took 14 ms here, 5 ms without styles.
+const STYLED_BYTES: usize = 120_000;
 
-/// The text last styled, and the colour its marks were given.
+/// The text the chips were laid over, their marks and labels, and how many there were.
+type Laid = (SharedString, Vec<(String, String)>, usize);
+
+/// What was last drawn over the message, to draw it again only when that changes.
 #[derive(Default)]
 pub(super) struct RichText {
-    styled: Option<(SharedString, gpui_kit::Hsla)>,
+    /// The text and selection styled, and the colour its marks were given.
+    styled: Option<(SharedString, std::ops::Range<usize>, gpui_kit::Hsla)>,
+    pub(super) chips: Option<Laid>,
 }
 
 impl Workspace {
     /// Draws the Markdown of the message in the composer.
     pub(super) fn sync_composer_styles(&mut self, cx: &mut Context<Self>) {
+        self.sync_chip_tokens(cx);
         let muted = cx.theme().muted_foreground;
-        let text = self.composer.read(cx).value();
+        let composer = self.composer.read(cx);
+        let (text, cursor) = (composer.value(), composer.selected_range());
         let text = match self.settings.rich_text_composer && text.len() <= STYLED_BYTES {
             true => text,
             false => SharedString::default(),
         };
-        let key = Some((text.clone(), muted));
+        let key = Some((text.clone(), cursor.clone(), muted));
         if self.rich_text.styled == key {
             return;
         }
@@ -37,7 +47,11 @@ impl Workspace {
             .map(|(range, style)| {
                 let mut look = HighlightStyle::default();
                 match style {
-                    ComposerStyle::Mark => look.color = Some(muted),
+                    ComposerStyle::Mark(from, to) => {
+                        // A list or quote mark has no piece to be inside: always quiet.
+                        let inside = to != usize::MAX && cursor.start <= to && cursor.end >= from;
+                        look.color = (!inside).then_some(muted);
+                    }
                     ComposerStyle::Heading | ComposerStyle::Strong => {
                         look.font_weight = Some(FontWeight::BOLD)
                     }
@@ -177,6 +191,36 @@ mod tests {
             owner.update(app, |view, _| view.settings.rich_text_composer = false);
             write("- one", w, app);
             assert_eq!(press("shift-enter", w, app), "- one\n");
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn marks_dim_away_from_the_cursor_up_to_the_longest_message(cx: &mut TestAppContext) {
+        let (owner, window, ids, _dirs) = window_with_chats(cx, &["One"]);
+        cx.update_window(window, |_, w, app| {
+            owner.update(app, |view, cx| view.open_thread(&ids[0], w, cx));
+            let styles = |text: String, cursor: usize, w: &mut Window, app: &mut App| {
+                owner.update(app, |view, cx| {
+                    view.composer.update(cx, |input, cx| {
+                        input.set_value(text, w, cx);
+                        input.set_selected_range(cursor..cursor, cx);
+                    });
+                    view.sync_composer_styles(cx);
+                    let input = view.composer.read(cx);
+                    (input.decorations().iter())
+                        .map(|d| (d.range.clone(), d.style.color))
+                        .collect::<Vec<_>>()
+                })
+            };
+            let near = styles("**a** **b**".into(), 8, w, app);
+            assert_eq!(near[3].1, near[5].1, "the marks around the cursor");
+            assert_ne!(near[0].1, near[3].1, "and those away from it");
+            let muted = Some(app.theme().muted_foreground);
+            assert_eq!(near[0].1, muted, "quiet, and still legible");
+            let long = |len: usize| "**a** ".repeat(len / 6 + 1)[..len].to_owned();
+            assert!(!styles(long(STYLED_BYTES), 0, w, app).is_empty());
+            assert!(styles(long(STYLED_BYTES + 1), 0, w, app).is_empty());
         })
         .unwrap();
     }

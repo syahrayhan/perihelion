@@ -226,6 +226,8 @@ fn builtin_mcp_spec(data_dir: &std::path::Path) -> Option<perihelion_acp::McpSer
 }
 
 fn main() {
+    // SAFETY: first in `main`, so no other thread is running.
+    unsafe { perihelion_git::take_bitbucket_env() };
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     // An agent on these pipes: nothing else of the app is opened for it.
     if let Some(rest) = perihelion_acp::muse::adapter_args(&args) {

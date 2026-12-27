@@ -348,7 +348,7 @@ mod tests {
             w.input("Keep this reply", app);
             view.update(app, |ws, ctx| {
                 ws.attached_files.push("selected.txt".into());
-                assert!(ws.paste_chat_reference(b.id.as_str(), ctx));
+                assert!(ws.paste_chat_reference(b.id.as_str(), w, ctx));
             });
             w.render_frame(app);
             w.click("select-chat-quote-0", app);
@@ -398,7 +398,7 @@ mod tests {
             w.press("space", app);
             assert!(view.read(app).composer.focus_handle(app).is_focused(w));
             let draft = view.read(app).current_draft(app);
-            assert_eq!(draft.text, "Keep this reply");
+            assert_eq!(draft.text, "Keep this reply [Thread: B] ");
             assert_eq!(draft.files, ["selected.txt"]);
             assert_eq!(draft.references.len(), 1);
             assert!(draft.reply.is_none());

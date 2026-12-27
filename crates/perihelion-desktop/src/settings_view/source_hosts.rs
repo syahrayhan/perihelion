@@ -2,7 +2,7 @@
 //! in, a switch, "Rescan", and the tokens that can be saved for them.
 
 use gpui_kit::component::{
-    Disableable as _, Sizable as _, WindowExt as _,
+    ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _,
     button::ButtonVariants as _,
     h_flex,
     input::{Input, InputEvent, InputState},
@@ -11,7 +11,8 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     AnyElement, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render,
-    SharedString, Styled as _, Subscription, Task, WeakEntity, Window, div, px,
+    SharedString, Styled as _, Subscription, Task, WeakEntity, Window, div,
+    prelude::FluentBuilder as _, px,
 };
 use perihelion_engine::{Engine, SignInField};
 use perihelion_git::{HostSignIn, PrHost, SOURCE_HOSTS, host_sign_in};
@@ -43,6 +44,30 @@ struct Group {
     note: &'static str,
     /// Field, label, placeholder and whether it is a secret.
     fields: &'static [(SignInField, &'static str, &'static str, bool)],
+}
+
+/// What an Atlassian API token needs; each ends in `:bitbucket`.
+const TOKEN_SCOPES: [&str; 9] = [
+    "read:user",
+    "read:workspace",
+    "read:repository",
+    "write:repository",
+    "admin:repository",
+    "read:pullrequest",
+    "write:pullrequest",
+    "read:pipeline",
+    "write:pipeline",
+];
+
+/// Atlassian's token page with Bitbucket, those scopes and 30 days already chosen.
+fn token_page() -> String {
+    let scopes = TOKEN_SCOPES
+        .map(|scope| format!("%22{}%3Abitbucket%22", scope.replace(':', "%3A")))
+        .join("%2C");
+    format!(
+        "https://id.atlassian.com/manage-profile/security/api-tokens\
+         ?autofillToken=&appId=bitbucket&selectedScopes=%5B{scopes}%5D&expiryDays=30"
+    )
 }
 
 const SIGN_INS: [Group; 5] = [
@@ -110,7 +135,7 @@ pub(crate) fn host_state(host: PrHost, sign_in: Option<&HostSignIn>) -> String {
         PrHost::Bitbucket => ("curl", "Add a token below"),
         PrHost::GitCafe => ("curl", "Add a token below, or run cafe auth login"),
         PrHost::TanStackSource => ("curl", "Add a token below, or run src auth login --web"),
-        PrHost::GitHub => ("gh", "gh auth login"),
+        PrHost::GitHub => ("gh or add a GitHub token", "gh auth login"),
         PrHost::GitLab => ("glab", "glab auth login"),
         PrHost::CursorOrigin => ("origin", "origin auth login"),
         PrHost::AzureDevOps => (
@@ -458,10 +483,11 @@ impl SignInForm {
 
 impl Render for SignInForm {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let muted = cx.theme().muted_foreground;
         v_flex()
             .gap_3()
             .children(self.group.fields.iter().zip(&self.inputs).map(
-                |(&(_, label, _, secret), input)| {
+                |(&(field, label, _, secret), input)| {
                     let control = Input::new(input).aria_label(label);
                     let control = match secret {
                         true => crate::secret_source::with(input, control, true, cx),
@@ -471,6 +497,27 @@ impl Render for SignInForm {
                         .gap_1()
                         .child(div().text_xs().child(label))
                         .child(control)
+                        .when(field == SignInField::ApiToken, |this| {
+                            this.child(
+                                h_flex().child(
+                                    Button::new("bitbucket-create-token")
+                                        .link()
+                                        .xsmall()
+                                        .label("Create an API token")
+                                        .accessibility_label(
+                                            "Create an API token on Atlassian's site",
+                                        )
+                                        .on_click(|_, _, cx| cx.open_url(&token_page())),
+                                ),
+                            )
+                            .child(
+                                div().text_xs().text_color(muted).child(format!(
+                                    "Atlassian opens with these scopes (each ends in :bitbucket) \
+                                     and 30 days chosen: {}.",
+                                    TOKEN_SCOPES.join(", ")
+                                )),
+                            )
+                        })
                 },
             ))
     }
@@ -479,6 +526,20 @@ impl Render for SignInForm {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_token_page_is_t3_codes() {
+        assert_eq!(
+            token_page(),
+            "https://id.atlassian.com/manage-profile/security/api-tokens?autofillToken=\
+             &appId=bitbucket&selectedScopes=%5B%22read%3Auser%3Abitbucket%22%2C\
+             %22read%3Aworkspace%3Abitbucket%22%2C%22read%3Arepository%3Abitbucket%22%2C\
+             %22write%3Arepository%3Abitbucket%22%2C%22admin%3Arepository%3Abitbucket%22%2C\
+             %22read%3Apullrequest%3Abitbucket%22%2C%22write%3Apullrequest%3Abitbucket%22%2C\
+             %22read%3Apipeline%3Abitbucket%22%2C%22write%3Apipeline%3Abitbucket%22%5D\
+             &expiryDays=30"
+        );
+    }
 
     #[test]
     fn each_state_says_what_to_do() {
@@ -493,7 +554,7 @@ mod tests {
         );
         assert_eq!(
             host_state(PrHost::GitHub, Some(&HostSignIn::Missing)),
-            "Not available: install gh."
+            "Not available: install gh or add a GitHub token."
         );
         assert_eq!(
             host_state(PrHost::GitCafe, Some(&HostSignIn::SignedOut)),

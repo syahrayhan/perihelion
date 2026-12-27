@@ -105,7 +105,7 @@ impl Workspace {
         let title = format!("{} (build)", open.thread.title);
         let parent = open.thread.id.clone();
         let notes = self.take_plan_notes(window, cx);
-        let cites = self.take_cites(&notes);
+        let cites = self.take_marked(&notes);
         match self.engine.fork_thread(&parent, None, &title) {
             Ok(child) => {
                 self.set_interaction_mode(InteractionMode::Default, cx);

@@ -476,13 +476,20 @@ impl Engine {
         }
         let ahead = perihelion_git::commits_ahead_of_upstream(&dir)?;
         if ahead != Some(0) {
-            if let Err(error) = perihelion_git::push_branch(&dir) {
-                return Ok(ShipStep::Stopped(format!(
-                    "Couldn't push {branch}: {error}"
-                )));
+            let summary = match perihelion_git::push_branch(&dir) {
+                Ok(summary) => summary,
+                Err(error) => {
+                    return Ok(ShipStep::Stopped(format!(
+                        "Couldn't push {branch}: {error}"
+                    )));
+                }
+            };
+            // An upstream that is an address, as for a fork's branch, has no count of
+            // commits ahead: only git knows whether anything was sent.
+            if sent_commits(&summary) {
+                record.pushed_at = now_ms();
+                done.push(format!("pushed {branch}"));
             }
-            record.pushed_at = now_ms();
-            done.push(format!("pushed {branch}"));
         }
 
         let Some(status) = perihelion_git::ci_status(&dir)? else {
@@ -669,6 +676,11 @@ fn capitalize(text: &str) -> String {
         Some(first) => first.to_uppercase().chain(chars).collect(),
         None => String::new(),
     }
+}
+
+/// Whether `git push --porcelain` updated a ref: `=` is one that was up to date.
+fn sent_commits(summary: &str) -> bool {
+    !summary.lines().any(|line| line.starts_with("=\t"))
 }
 
 #[cfg(test)]
@@ -868,5 +880,11 @@ mod tests {
         assert_eq!(commit_message("Add x", false), "Add x");
         assert_eq!(commit_message("Add x", true), "Address feedback: Add x");
         assert_eq!(capitalize("pushed x"), "Pushed x");
+        assert!(sent_commits(
+            "To u\n \trefs/heads/a:refs/heads/b\t1..2\nDone"
+        ));
+        assert!(!sent_commits(
+            "To u\n=\trefs/heads/a:refs/heads/b\t[up to date]\nDone"
+        ));
     }
 }
