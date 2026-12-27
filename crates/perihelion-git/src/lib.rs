@@ -169,9 +169,9 @@ pub use repo::{
     tracks_folder, untracking_parent,
 };
 pub use safety::{
-    WorktreeSafety, branch_holding_head, branch_is_safe, branch_tip, git_dir, holds_only_checkout,
-    holds_repository, ignored_folders, is_removable, keep_branch, no_local_work,
-    unlock_initializing, unreferenced_commits, worktree_safety,
+    WorktreeSafety, branch_holding_head, branch_is_safe, branch_tip, delete_untracked, git_dir,
+    holds_only_checkout, holds_repository, ignored_folders, is_removable, keep_branch,
+    no_local_work, unlock_initializing, unreferenced_commits, worktree_safety,
 };
 pub use search::{
     ContentMatches, ContentQuery, LineMatch, MAX_FILES, MAX_MATCHES, PatternError, list_files,

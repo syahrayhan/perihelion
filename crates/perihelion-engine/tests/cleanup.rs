@@ -8,7 +8,7 @@ use common::{Fixture, git};
 use perihelion_core::now_ms;
 use perihelion_engine::{
     CleanupOutcome, CleanupRules, CleanupScope, Isolation, KeepWhen, ProjectCleanup,
-    ProjectDefaults,
+    ProjectDefaults, Schedule, ScheduledTask, TaskDestination,
 };
 
 const LATER: i64 = 2 * 60 * 60 * 1000;
@@ -541,4 +541,104 @@ fn a_worktree_made_by_hand_where_perihelions_was_is_never_removed() {
     std::os::unix::fs::symlink(&own, &linked).unwrap();
     fx.engine.storage_cleanup(&[], now_ms() + LATER).unwrap();
     assert!(own.exists(), "the worktree behind a link was removed");
+}
+
+#[test]
+fn keeping_edited_tracked_files_deletes_only_what_is_untracked() {
+    let fx = Fixture::new();
+    std::fs::write(fx.project_dir.join("tracked.txt"), "one").unwrap();
+    git(&fx.project_dir, &["add", "tracked.txt"]);
+    git(&fx.project_dir, &["commit", "-qm", "tracked"]);
+    let untracked = archived(&fx, "Untracked");
+    std::fs::write(untracked.join("notes.txt"), "scratch").unwrap();
+    let edited = archived(&fx, "Edited");
+    std::fs::write(edited.join("tracked.txt"), "two").unwrap();
+    std::fs::write(edited.join("notes.txt"), "stays with it").unwrap();
+    let ahead = archived(&fx, "Ahead");
+    std::fs::write(ahead.join("work.txt"), "committed only here").unwrap();
+    git(&ahead, &["add", "work.txt"]);
+    git(&ahead, &["commit", "-qm", "work"]);
+
+    rules(&fx, inactive(KeepWhen::UncommittedChanges));
+    sweep(&fx);
+    assert!(untracked.exists());
+
+    rules(&fx, inactive(KeepWhen::EditedTrackedFiles));
+    sweep(&fx);
+    assert!(!untracked.exists());
+    assert!(
+        edited.join("notes.txt").exists(),
+        "nothing of a kept one goes"
+    );
+    assert!(ahead.exists(), "a commit nowhere else is never lost");
+}
+
+#[test]
+fn folders_of_chats_without_a_project_go_by_the_inactive_rule() {
+    let fx = Fixture::new();
+    let scratch = fx.engine.scratch_project().unwrap();
+    let chat = |title: &str| {
+        let chat = fx
+            .engine
+            .create_thread(&scratch.id, title, Isolation::ProjectRoot)
+            .unwrap();
+        let dir = fx.engine.workdir(&chat).unwrap();
+        (chat, dir)
+    };
+    let (_, empty) = chat("Empty");
+    let (with_files, files) = chat("Files");
+    std::fs::write(files.join("note.txt"), "mine").unwrap();
+    let (_, repo) = chat("Repo");
+    git(&repo, &["init", "-q"]);
+    let (scheduled, bound) = chat("Scheduled");
+    let now = jiff::ZonedDateTime::now();
+    fx.engine
+        .save_scheduled_task(
+            ScheduledTask {
+                name: "Check".into(),
+                prompt: "Check it.".into(),
+                schedule: Schedule::Every { minutes: 30 },
+                destination: TaskDestination::Continue,
+                thread_id: Some(scheduled.id.clone()),
+                ..ScheduledTask::default()
+            },
+            &now,
+        )
+        .unwrap();
+
+    rules(&fx, inactive(KeepWhen::UncommittedChanges));
+    let report = fx.engine.storage_cleanup(&[], now_ms() + LATER).unwrap();
+    assert!(!empty.exists());
+    assert!(files.exists() && repo.exists() && bound.exists());
+    let reasons: Vec<&str> = report.entries.iter().map(|e| e.reason.as_str()).collect();
+    assert!(reasons.contains(&"It has local files (note.txt)."));
+    assert!(reasons.contains(&"It holds a Git repository."));
+    assert!(reasons.contains(&"Its chat has a scheduled task."));
+
+    rules(&fx, inactive(KeepWhen::EditedTrackedFiles));
+    sweep(&fx);
+    assert!(!files.exists());
+    assert!(repo.exists() && bound.exists(), "those two stay whatever");
+
+    // The chat's next message needs the folder again.
+    assert!(fx.engine.restorable_worktree(&with_files.id));
+    fx.engine.restore_worktree(&with_files.id).unwrap();
+    assert!(files.is_dir());
+}
+
+#[test]
+fn folders_no_chat_knows_are_listed_and_never_deleted() {
+    let fx = Fixture::new();
+    let orphan = fx.engine.data_dir().join("worktrees/gone/branch");
+    std::fs::create_dir_all(&orphan).unwrap();
+    rules(&fx, inactive(KeepWhen::EditedTrackedFiles));
+    let report = fx.engine.storage_cleanup(&[], now_ms() + LATER).unwrap();
+    assert!(orphan.is_dir());
+    let entry = report
+        .entries
+        .iter()
+        .find(|entry| entry.path.ends_with("gone/branch"))
+        .unwrap();
+    assert_eq!(entry.outcome, CleanupOutcome::Kept);
+    assert_eq!(entry.reason, "No chat and no repository knows this folder.");
 }

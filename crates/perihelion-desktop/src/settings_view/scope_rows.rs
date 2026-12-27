@@ -160,6 +160,7 @@ const FIELDS: [Field; 34] = [
         match s.cleanup.keep_when {
             KeepWhen::AnyLocalFiles => "Any local files",
             KeepWhen::UncommittedChanges => "Uncommitted changes",
+            KeepWhen::EditedTrackedFiles => "Edited tracked files",
         }
         .to_owned()
     }),

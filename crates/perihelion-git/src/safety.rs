@@ -79,6 +79,8 @@ const INITIALIZING: &str = "initializing";
 pub struct WorktreeSafety {
     /// Changed and untracked files that are not committed.
     pub uncommitted: usize,
+    /// The untracked ones of [`Self::uncommitted`].
+    pub untracked: usize,
     /// Files `assume-unchanged` or `skip-worktree` keep out of `status`.
     pub hidden: bool,
     /// A rebase, merge, cherry-pick, revert or bisect is not finished.
@@ -332,11 +334,22 @@ pub fn holds_repository(dir: &Path) -> Result<bool> {
         || !gitfiles.is_empty())
 }
 
+/// Deletes the untracked files of the worktree at `dir`. Ignored files and
+/// other repositories stay.
+pub fn delete_untracked(dir: &Path) -> Result<()> {
+    Git::new(dir, ["clean", "-fdq"])
+        .config("core.fsmonitor=false")
+        .run()?;
+    Ok(())
+}
+
 /// Reads the safety of the worktree at `dir`, whose repository's default
 /// branch is `default_branch`.
 pub fn worktree_safety(dir: &Path, default_branch: &str) -> Result<WorktreeSafety> {
     let text = |args: &[&str]| -> Result<String> { Ok(Git::new(dir, args).run()?.text()) };
-    let uncommitted = status(dir, &["--untracked-files=all"])?.lines().count();
+    let changes = status(dir, &["--untracked-files=all"])?;
+    let uncommitted = changes.lines().count();
+    let untracked = changes.lines().filter(|l| l.starts_with("?? ")).count();
     // Submodules too: their ignored files go with the worktree.
     let mut ignored = false;
     for folder in std::iter::once(dir.to_path_buf()).chain(submodule_checkouts(dir)?) {
@@ -352,6 +365,7 @@ pub fn worktree_safety(dir: &Path, default_branch: &str) -> Result<WorktreeSafet
     let (pushed, in_default) = elsewhere(dir, "HEAD", &bases)?;
     Ok(WorktreeSafety {
         uncommitted,
+        untracked,
         hidden: hidden(dir)?,
         unfinished: unfinished(dir)?,
         ignored,
