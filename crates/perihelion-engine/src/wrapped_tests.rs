@@ -396,17 +396,29 @@ fn a_model_without_a_known_price_is_not_counted_twice() {
     // Left out, it could be all of the rest.
     settings.model_filter.add(false, None, "in-house");
     assert_eq!(here_and_elsewhere(&rows, &records, &settings), (30., 0.));
-    // Priced by the user, once.
+    // The user's own price, lower than the agent's, leaves nothing of it to show either.
+    let priced = |output| ModelPrice {
+        input: 0.,
+        output,
+        cache_read: None,
+        cache_write: None,
+    };
+    settings
+        .prices
+        .insert("in-house".into(), priced(100_000_000.));
+    assert_eq!(here_and_elsewhere(&rows, &records, &settings), (30., 0.));
+    // Nor when it is counted as a model that is known, and cheaper.
+    settings.prices.clear();
+    settings
+        .aliases
+        .insert("in-house".into(), "claude-haiku-5-5".into());
+    assert_eq!(here_and_elsewhere(&rows, &records, &settings), (30., 0.));
+    settings.aliases.clear();
+    // Priced by the user and shown, it counts once.
     settings.model_filter = Default::default();
-    settings.prices.insert(
-        "in-house".into(),
-        ModelPrice {
-            input: 0.,
-            output: 500_000_000.,
-            cache_read: None,
-            cache_write: None,
-        },
-    );
+    settings
+        .prices
+        .insert("in-house".into(), priced(500_000_000.));
     assert_eq!(here_and_elsewhere(&rows, &records, &settings), (530., 0.));
 }
 
