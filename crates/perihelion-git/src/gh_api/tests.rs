@@ -532,3 +532,48 @@ fn without_gh_a_failed_job_past_the_first_page_of_a_run_is_read() {
     .unwrap();
     assert_eq!(out.stdout, "it broke");
 }
+
+#[test]
+fn without_gh_a_write_follows_a_moved_repository_on_the_same_server_only() {
+    let name =
+        "gh_api::tests::without_gh_a_write_follows_a_moved_repository_on_the_same_server_only";
+    let Some(home) = in_child(name, &[]) else {
+        return;
+    };
+    let (other, reached) = serve(|_| ok(json!({})));
+    let elsewhere = format!("Location: http://{other}/repos/o/r/pulls/4\r\n");
+    let (api, got) = serve(move |line| {
+        let moved = |status, to: &str| (status, format!("Location: {to}\r\n"), String::new());
+        match line {
+            "GET /repos/o/r" => ok(json!({"default_branch": "main"})),
+            "POST /repos/o/r/pulls" => moved(307, "/repositories/1/pulls"),
+            "POST /repositories/1/pulls" => {
+                ok(json!({"html_url": "https://github.com/o/new/pull/9"}))
+            }
+            "PATCH /repos/o/r/pulls/2" => moved(308, "/repositories/1/pulls/2"),
+            "PATCH /repositories/1/pulls/2" => ok(json!({})),
+            "PATCH /repos/o/r/pulls/3" => moved(301, "/repositories/1/pulls/3"),
+            "PATCH /repos/o/r/pulls/4" => (307, elsewhere.clone(), String::new()),
+            _ => (404, String::new(), r#"{"message":"Not Found"}"#.to_owned()),
+        }
+    });
+    let work = signed_in(&home, &api);
+    let gh = |words: &[&str]| run(&work, &args(words), None, None).unwrap().unwrap();
+
+    let made = gh(&["pr", "create", "--title", "T", "--body", "B"]);
+    assert_eq!(made.stdout, "https://github.com/o/new/pull/9");
+    assert_eq!(gh(&["pr", "close", "2"]).code, Some(0));
+    assert_eq!(gh(&["pr", "close", "3"]).code, Some(1));
+    assert_eq!(gh(&["pr", "close", "4"]).code, Some(1));
+
+    assert!(reached.lock().unwrap().is_empty());
+    let got = got.lock().unwrap();
+    let posts: Vec<&str> = got
+        .iter()
+        .filter(|got| got.line.starts_with("POST "))
+        .map(|got| got.body.as_str())
+        .collect();
+    assert_eq!(posts.len(), 2);
+    assert_eq!(posts[0], posts[1]);
+    assert!(!lines(&got).contains(&"PATCH /repositories/1/pulls/3"));
+}

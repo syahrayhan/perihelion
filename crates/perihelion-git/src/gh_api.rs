@@ -132,8 +132,9 @@ impl Client {
         text.replace(&self.token, "***")
     }
 
-    /// One request to `url`, which is on the host's own API. A read the host sends elsewhere on
-    /// the same server is followed; a redirect to another server is handed back.
+    /// One request to `url`, which is on the host's own API. A redirect on the same server is
+    /// followed: by a read, and by a write when it asks for the same request again (307, 308:
+    /// the server did nothing yet, as after a repository was renamed). Others are handed back.
     fn send(&self, method: &str, url: &str, accept: &str, body: Option<&str>) -> Step<Reply> {
         let read = method == "GET";
         let mut url = url.to_owned();
@@ -151,7 +152,12 @@ impl Client {
                 Err(none) => return Err(failed(format!("gh: {}", none.message))),
             };
             let location = &reply.location;
-            if read && matches!(reply.status, 301 | 302 | 303 | 307) && !location.is_empty() {
+            let follow = match reply.status {
+                307 | 308 => true,
+                301..=303 => read,
+                _ => false,
+            };
+            if follow && !location.is_empty() {
                 let next = match location.starts_with('/') && !location.starts_with("//") {
                     true => format!("{}{location}", origin(&url)),
                     false => location.clone(),
@@ -1120,7 +1126,7 @@ impl Call<'_> {
             .client
             .rest_url(&format!("{base}/actions/jobs/{job}/logs"));
         let reply = self.client.send("GET", &url, JSON, None)?;
-        if !matches!(reply.status, 301 | 302 | 303 | 307) {
+        if !matches!(reply.status, 301 | 302 | 303 | 307 | 308) {
             return Ok(self.client.ok(reply)?.body);
         }
         // The log is kept elsewhere, behind an address that signs itself: no token goes there.
