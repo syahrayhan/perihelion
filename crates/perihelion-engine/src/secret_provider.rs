@@ -157,16 +157,34 @@ impl Engine {
         Ok(read)
     }
 
+    /// What a value typed in a secret card stands for. A reference is read
+    /// anew, so that a try after unlocking 1Password works.
+    pub(crate) fn card_value(&self, typed: &str) -> Result<String> {
+        if !is_secret_reference(typed) {
+            return Ok(typed.to_owned());
+        }
+        check_reference(typed)?;
+        let provider = self.provider_for_references()?;
+        self.read_secret_reference(typed).map_err(|error| {
+            log::warn!("a card's 1Password reference was not read: {error}");
+            Error::Invalid(format!(
+                "Could not read the secret from the secret provider \"{}\". Unlock it and try \
+                 again, or enter the value.",
+                provider.name
+            ))
+        })
+    }
+
     fn account_for_references(&self) -> Result<String> {
-        self.settings()?
-            .secret_provider
-            .map(|provider| provider.account)
-            .ok_or_else(|| {
-                Error::Invalid(
-                    "This value is a 1Password reference. Add 1Password in Settings → Secrets."
-                        .into(),
-                )
-            })
+        Ok(self.provider_for_references()?.account)
+    }
+
+    fn provider_for_references(&self) -> Result<SecretProvider> {
+        self.settings()?.secret_provider.ok_or_else(|| {
+            Error::Invalid(
+                "This value is a 1Password reference. Add 1Password in Settings → Secrets.".into(),
+            )
+        })
     }
 
     fn read_secret_reference(&self, reference: &str) -> Result<String> {

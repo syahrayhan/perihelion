@@ -290,14 +290,18 @@ impl Engine {
     }
 
     /// The tool's answer for a saved card: one file per filled field. Values
-    /// pair with `ask.fields`; an empty one is left out. Nothing stays when a
-    /// file can't be written.
+    /// pair with `ask.fields`; an empty one is left out. A 1Password reference
+    /// is read and its value delivered. Nothing stays when a reference can't be
+    /// read or a file can't be written. Blocks while 1Password is asked.
     pub fn save_secret_answer(&self, ask: &SecretAsk, values: &[String]) -> Result<Value> {
+        let values = values
+            .iter()
+            .map(|value| self.card_value(value.trim()))
+            .collect::<Result<Vec<_>>>()?;
         let mut written: Vec<PathBuf> = Vec::new();
         let mut files = Map::new();
         let mut single = None;
-        for (field, value) in ask.fields.iter().zip(values) {
-            let value = value.trim();
+        for (field, value) in ask.fields.iter().zip(&values) {
             if value.is_empty() {
                 continue;
             }
@@ -492,5 +496,58 @@ mod tests {
         }
         sweep(folder, SystemTime::now() + FILE_LIFE);
         assert!(!file.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_1password_reference_is_read_before_delivery_or_nothing_is_delivered() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(dir.path()).unwrap();
+        let op = dir.path().join("op");
+        std::fs::write(
+            &op,
+            format!(
+                "#!/bin/sh\ncase \"$*\" in *locked*) exit 1;; esac\nprintf '%s\\n' '{SECRET}'\n"
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&op, std::fs::Permissions::from_mode(0o700)).unwrap();
+        engine.set_onepassword_program(op);
+        let ask = ask(json!({"label": "L", "reason": "r", "fields": [
+            {"name": "a", "label": "A"}, {"name": "b", "label": "B"}]}))
+        .unwrap();
+        let typed = |a: &str, b: &str| [a.to_owned(), b.to_owned()];
+        let written =
+            || std::fs::read_dir(engine.secret_files_dir()).map_or(0, |entries| entries.count());
+
+        let no_provider = engine.save_secret_answer(&ask, &typed("plain", "op://v/i/f"));
+        assert!(
+            no_provider
+                .unwrap_err()
+                .to_string()
+                .contains("Settings → Secrets")
+        );
+        engine
+            .set_secret_provider(Some(crate::SecretProvider {
+                name: "Work".into(),
+                account: "my".into(),
+            }))
+            .unwrap();
+        let locked = engine.save_secret_answer(&ask, &typed("plain", "op://v/locked/f"));
+        let error = locked.unwrap_err().to_string();
+        assert!(error.contains("secret provider \"Work\""), "{error}");
+        assert_eq!(written(), 0, "one unread reference delivers nothing");
+
+        let answer = engine
+            .save_secret_answer(&ask, &typed("plain", " op://v/i/f "))
+            .unwrap();
+        // As 1Password gave it, a closing line break included.
+        let file = answer["files"]["b"].as_str().unwrap();
+        assert_eq!(
+            std::fs::read_to_string(file).unwrap(),
+            format!("{SECRET}\n")
+        );
+        assert!(!answer.to_string().contains(SECRET));
     }
 }
