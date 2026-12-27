@@ -98,8 +98,6 @@ pub(super) struct Asks {
     serial: Cell<u64>,
     /// The profile's resets when this document was given the camera or microphone.
     granted: Cell<Option<u64>>,
-    /// This page load was told that macOS refuses it.
-    told_blocked: Cell<bool>,
 }
 
 impl Asks {
@@ -111,7 +109,6 @@ impl Asks {
     /// Another document is there: what was asked to be left is left.
     pub(super) fn started(&self) {
         self.settled();
-        self.told_blocked.set(false);
         self.granted.set(None);
         // Its question is about a page that is gone.
         self.site.take();
@@ -360,9 +357,10 @@ impl BrowserView {
         (self.asks.granted.get()).is_some_and(|at| at != resets)
     }
 
-    /// A page was refused `devices`. Says so when it is macOS that refuses, once a page load.
+    /// A page was refused `devices`. Says so when it is macOS that refuses, once until the
+    /// user moves: a page that loads itself again is not heard again.
     pub(super) fn media_refused(&mut self, devices: Vec<Device>, cx: &mut Context<Self>) {
-        if self.agent.is_some() || self.asks.told_blocked.get() {
+        if self.agent.is_some() || self.told_blocked {
             return;
         }
         let consent = cx.default_global::<Consent>();
@@ -370,7 +368,7 @@ impl BrowserView {
             .filter(|device| (consent.blocked)(*device))
             .collect();
         if !blocked.is_empty() {
-            self.asks.told_blocked.set(true);
+            self.told_blocked = true;
             cx.emit(BrowserEvent::SystemBlocked(blocked_message(&blocked)));
         }
     }
@@ -461,6 +459,7 @@ pub(super) mod mouse {
 
 #[cfg(test)]
 mod tests {
+    use super::super::PageMessage;
     use super::*;
     use gpui_kit::{AppContext as _, Entity, TestAppContext, base::Root, px, size};
     use std::rc::Rc;
@@ -623,8 +622,17 @@ mod tests {
         cx.run_until_parked();
         let said = "macOS blocked Perihelion from using your camera";
         assert_eq!(*asked.borrow(), [said]);
+        // Nothing the page does by itself is heard again: not another document of its own.
         view.update(cx, |view, cx| {
             view.asks.started();
+            view.on_message(PageMessage::OpenHere("https://c.invalid/".into()), cx);
+            view.media_refused(vec![Camera], cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(*asked.borrow(), [said]);
+        // The user moving on is.
+        view.update(cx, |view, cx| {
+            view.navigate("https://b.invalid/".into(), cx);
             view.media_refused(vec![Camera], cx);
         });
         cx.run_until_parked();

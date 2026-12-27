@@ -322,6 +322,8 @@ pub struct BrowserView {
     /// How often a page's question (another app, a certificate) was answered no since the
     /// user last moved.
     declined: u8,
+    /// It was told that macOS refuses a page the camera or microphone.
+    told_blocked: bool,
     /// "Details" of the failure are open.
     failure_details: bool,
     /// Holds the delegate the page reports failures to, which it holds weakly.
@@ -437,6 +439,7 @@ impl BrowserView {
             page_error: None,
             failure: None,
             declined: 0,
+            told_blocked: false,
             failure_details: false,
             #[cfg(target_os = "macos")]
             navigation_guard: None,
@@ -506,6 +509,12 @@ impl BrowserView {
         self.shown
     }
 
+    /// The user takes the page elsewhere: what a page was told no to, or told, may come again.
+    fn user_moved(&mut self) {
+        self.declined = 0;
+        self.told_blocked = false;
+    }
+
     /// Shows `url`. An address on this machine is loaded once a server
     /// listens there; until then the pane says it is waiting.
     pub fn navigate(&mut self, url: String, cx: &mut Context<Self>) {
@@ -517,7 +526,7 @@ impl BrowserView {
         }
         self.failure = None;
         self.title = None;
-        self.declined = 0;
+        self.user_moved();
         self.reset_element_pick(cx);
         self.pause_visual_review();
         self.pending_address = Some(url.clone());
@@ -530,7 +539,7 @@ impl BrowserView {
     /// Loads the current address again, waiting for its server if needed.
     pub fn reload(&mut self, cx: &mut Context<Self>) {
         let Some(url) = self.url.clone() else { return };
-        self.declined = 0;
+        self.user_moved();
         self.reset_element_pick(cx);
         self.pause_visual_review();
         self.errors.clear();
@@ -820,10 +829,10 @@ impl BrowserView {
                     self.depart(departure::Move::Load(url), false, cx);
                     return cx.notify();
                 }
-                // The page asked, not the user: a "no" still stands.
-                let declined = self.declined;
+                // The page asked, not the user: a "no" still stands, and what was said.
+                let said = (self.declined, self.told_blocked);
                 self.navigate(url.clone(), cx);
-                self.declined = declined;
+                (self.declined, self.told_blocked) = said;
                 cx.emit(BrowserEvent::Navigated(url));
             }
             // Only a click or key of the user's own makes a tab, and never from an agent's page.
@@ -1210,7 +1219,7 @@ impl BrowserView {
     }
 
     fn history(&mut self, forward: bool, cx: &mut Context<Self>) {
-        self.declined = 0;
+        self.user_moved();
         self.reset_element_pick(cx);
         self.pause_visual_review();
         // A failed load is not in the page's history: "back" is the page still behind it.
