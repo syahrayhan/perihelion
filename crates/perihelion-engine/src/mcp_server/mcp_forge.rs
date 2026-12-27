@@ -226,7 +226,7 @@ pub(super) fn tools() -> Vec<Value> {
                 "stack": {"type": "boolean",
                     "description": "Merge this PR and every open stack layer below it at once."},
                 "stackLayers": {"type": "array", "items": {"type": "integer"},
-                    "description": "With stack: the number of every PR that merges, this one and each open layer below it, so the approval names them. Left out or wrong, nothing merges and the refusal lists them."},
+                    "description": "With stack: the number of every PR that merges, this one and each open layer below it. Left out or wrong, nothing merges and the refusal lists them."},
             })),
             &["expectedHeadSha"],
         ),

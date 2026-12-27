@@ -472,6 +472,26 @@ fn without_gh_a_failed_run_of_another_event_is_not_hidden() {
 }
 
 #[test]
+fn without_gh_a_rerun_that_has_not_started_counts_before_the_run_that_passed() {
+    let name =
+        "gh_api::tests::without_gh_a_rerun_that_has_not_started_counts_before_the_run_that_passed";
+    let Some(home) = in_child(name, &[]) else {
+        return;
+    };
+    let mut again = build("push", "", "");
+    again["status"] = json!("QUEUED");
+    again["startedAt"] = Value::Null;
+    let runs = json!([build("push", "SUCCESS", "2026-01-01T00:00:00Z"), again]);
+    let work = signed_in(&home, &serve_pages(checked("a1", false, runs), Value::Null));
+
+    let status = crate::ci_status(&work).unwrap().unwrap();
+    assert!(matches!(
+        crate::ci_verdict(&status.checks),
+        crate::CiVerdict::Pending
+    ));
+}
+
+#[test]
 fn without_gh_a_failed_check_on_the_second_page_is_read() {
     let name = "gh_api::tests::without_gh_a_failed_check_on_the_second_page_is_read";
     let Some(home) = in_child(name, &[]) else {
@@ -646,6 +666,12 @@ fn without_gh_checkout_sets_a_fork_that_allows_edits_up_to_push_to_it() {
     let fork = "git@github.com:ana/r.git";
     assert_eq!(set("pulls/5", "remote"), fork);
     assert_eq!(set("pulls/5", "pushRemote"), fork);
+    assert_eq!(set("pulls/5", "merge"), "refs/heads/topic");
+    // As a try that failed after the switch leaves it: the next one sets it up.
+    git(&["config", "branch.pulls/5.remote", "origin"]);
+    git(&["config", "branch.pulls/5.merge", "refs/pull/5/head"]);
+    checkout("5");
+    assert_eq!(set("pulls/5", "remote"), fork);
     assert_eq!(set("pulls/5", "merge"), "refs/heads/topic");
 
     // Its pull request is still found, by the fork's owner in the address.

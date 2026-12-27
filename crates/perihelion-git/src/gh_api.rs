@@ -855,7 +855,9 @@ impl Call<'_> {
                 opt_str(check, "workflowName"),
                 opt_str(&check["checkSuite"]["workflowRun"], "event"),
             );
-            let started = opt_str(check, "startedAt");
+            // One that has no start yet is the newest: it counts, not the run before it.
+            let started = Some(opt_str(check, "startedAt")).filter(|at| !at.is_empty());
+            let started = started.unwrap_or_else(|| "~".to_owned());
             let row = json!({ "name": name, "state": state, "link": link });
             match latest.iter_mut().find(|(of, _, _)| *of == key) {
                 Some(kept) if kept.1 < started => *kept = (key, started, row),
@@ -926,7 +928,9 @@ impl Call<'_> {
             path: format!("{owner}/{name}"),
         };
         let local = format!("pulls/{number}");
-        let unset = !own && self.config(&local, "merge").is_empty();
+        // Also when an earlier try switched to the branch and then failed.
+        let merge = self.config(&local, "merge");
+        let unset = !own && (merge.is_empty() || merge == format!("refs/pull/{number}/head"));
         let done = crate::pr_checkout::switch_to(self.dir, &repo, number, &branch, !own, || {
             Ok((None, format!("refs/pull/{number}/head")))
         })?;
