@@ -103,6 +103,8 @@ struct Snapshot {
     broke: Vec<String>,
     checks: usize,
     pending: bool,
+    /// The names of the pending ones.
+    awaited: Vec<String>,
     /// How many checks the base branch requires, and whether all of them succeeded.
     required: usize,
     required_ok: bool,
@@ -348,6 +350,7 @@ fn snapshot(detail: &PrDetail, activity: &PrActivity) -> Snapshot {
         broke,
         checks: detail.checks.len(),
         pending: !has(CheckStatus::Pending).is_empty(),
+        awaited: has(CheckStatus::Pending),
         conflicting: match detail.mergeable {
             Mergeability::Mergeable => Some(false),
             Mergeability::Conflicting => Some(true),
@@ -654,6 +657,10 @@ impl Engine {
             .map(|r| r.id.clone())
             .collect();
         now.remarks.retain(|r| !sent.contains(&r.id));
+        // A failed check that runs again may fail again, and that is news once more.
+        if self.runs_again(thread_id, url, &now.awaited) {
+            self.forget_failures(&now.head);
+        }
         // The key auto-fix looks for; a run that was only cancelled has none of its own.
         let broke = if now.broke.is_empty() {
             &now.failed
@@ -741,6 +748,34 @@ impl Engine {
             before,
             watch,
         })
+    }
+
+    /// Whether one of the checks in `awaited` had failed when the watch last read.
+    fn runs_again(&self, thread_id: &ThreadId, url: &str, awaited: &[String]) -> bool {
+        self.watches().list.iter().any(|w| {
+            !w.ended
+                && w.thread == *thread_id
+                && w.url == url
+                && w.state.failed.iter().any(|name| awaited.contains(name))
+        })
+    }
+
+    /// Takes back that the failures of `head` were sent.
+    fn forget_failures(&self, head: &str) {
+        let prefix = format!("checks:{head}:");
+        self.watches()
+            .claimed
+            .retain(|key| !key.starts_with(&prefix));
+        match self.inner.store.settings_with_prefix(&told_key(&prefix)) {
+            Ok(told) => {
+                for (key, _) in told {
+                    if let Err(error) = self.inner.store.delete_setting(&key) {
+                        log::warn!("could not forget {key}: {error}");
+                    }
+                }
+            }
+            Err(error) => log::warn!("could not read what was sent: {error}"),
+        }
     }
 
     fn apply_failure(&self, thread_id: &ThreadId, url: &str, error: &str) -> Option<WatchWake> {
@@ -879,6 +914,7 @@ mod tests {
             broke: Vec::new(),
             checks: 2,
             pending: true,
+            awaited: Vec::new(),
             required: 0,
             required_ok: false,
             removed: None,
@@ -901,6 +937,27 @@ mod tests {
         (now.required, now.required_ok) = (0, false);
         let (changes, _) = evaluate(&seeded, &now);
         assert!(!changes.iter().any(|c| matches!(c, Change::Passed(..))));
+    }
+
+    #[test]
+    fn a_check_that_runs_again_and_fails_again_is_news() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(dir.path()).unwrap();
+        let (url, id) = (
+            "https://github.com/o/r/pull/1",
+            ThreadId::from("one".to_owned()),
+        );
+        engine.auto_link(&id, url, "");
+        engine.watch_item(&id, url).unwrap();
+        engine.apply_read(&id, url, open());
+        let mut failed = open();
+        failed.failed = vec!["test".into()];
+        let wake = engine.apply_read(&id, url, failed.clone()).unwrap();
+        engine.wake_delivered(&wake).unwrap();
+        let mut again = open();
+        again.awaited = vec!["test".into()];
+        assert!(engine.apply_read(&id, url, again).is_none());
+        assert!(engine.apply_read(&id, url, failed).is_some());
     }
 
     #[test]

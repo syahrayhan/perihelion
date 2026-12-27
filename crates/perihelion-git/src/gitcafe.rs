@@ -1421,6 +1421,23 @@ impl Forge for GitCafe {
         })
     }
 
+    fn rerun_path(&self, repo: &RepoId, link: &str) -> Option<String> {
+        let (_, rest) = link.split_once("/actions/runs/")?;
+        let run = rest.split(['/', '?', '#']).next()?;
+        let id = run.strip_prefix("actwfrun_")?;
+        let plain = !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric());
+        plain.then(|| {
+            Some(format!(
+                "{}/actions/runs/{run}/rerun",
+                repo_path(repo).ok()?
+            ))
+        })?
+    }
+
+    fn rerun(&self, repo: &RepoId, path: &str) -> Result<()> {
+        api(&repo.domain)?.write("POST", path, None)
+    }
+
     fn check_log(&self, _dir: &Path, repo: &RepoId, link: &str) -> Result<Option<String>> {
         let Some(job) = job_id(link) else {
             return Ok(None);
