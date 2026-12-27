@@ -53,6 +53,44 @@ pub fn held_below(dir: &Path) -> Result<Option<&'static str>> {
     Ok(None)
 }
 
+/// The filled submodules below the checkout at `dir`, nested ones too, that differ from what
+/// their repository pins: they hold changes of their own, or are on another commit.
+pub fn modified_submodules(dir: &Path) -> Result<Vec<PathBuf>> {
+    let slots: Vec<PathBuf> = gitlinks(dir)?
+        .into_iter()
+        .filter(|slot| slot.join(".git").symlink_metadata().is_ok())
+        .collect();
+    if slots.is_empty() {
+        return Ok(Vec::new());
+    }
+    // `status` of the crate compares trees, which a submodule with changes of its own matches.
+    let changed = Git::new(
+        dir,
+        [
+            "diff",
+            "--name-only",
+            "-z",
+            "--no-renames",
+            "--no-ext-diff",
+            "--ignore-submodules=none",
+            "--no-relative",
+            "HEAD",
+        ],
+    )
+    .run()?
+    .raw_text();
+    let mut found = Vec::new();
+    for slot in slots {
+        let listed = slot.strip_prefix(dir).ok().and_then(Path::to_str);
+        if listed.is_some_and(|path| changed.split('\0').any(|changed| changed == path)) {
+            let below = modified_submodules(&slot)?;
+            found.push(slot);
+            found.extend(below);
+        }
+    }
+    Ok(found)
+}
+
 /// The filled submodules of the checkout at `dir`, nested ones too.
 pub(crate) fn submodule_checkouts(dir: &Path) -> Result<Vec<PathBuf>> {
     let mut found = Vec::new();

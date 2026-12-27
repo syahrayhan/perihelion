@@ -188,6 +188,33 @@ impl Engine {
             .collect())
     }
 
+    /// The submodules with changes of their own in the chat's repositories, each to be
+    /// reviewed and committed as a repository of its own. Runs `git`, so call it off the UI
+    /// thread.
+    pub fn modified_submodules(&self, thread: &Thread) -> Result<Vec<ThreadRepo>> {
+        let own = self.workdir(thread)?;
+        let linked = self.thread_repos(thread)?;
+        let dirs = std::iter::once((None, own))
+            .chain(linked.into_iter().map(|repo| (Some(repo.name), repo.path)));
+        let mut found = Vec::new();
+        for (of, dir) in dirs {
+            // Git names the paths from the repository's root.
+            let Ok(repo) = perihelion_git::Repo::discover(&dir) else {
+                continue;
+            };
+            for path in perihelion_git::modified_submodules(repo.root())? {
+                let below = path.strip_prefix(repo.root()).unwrap_or(&path);
+                let below = below.to_string_lossy();
+                let name = match &of {
+                    Some(of) => format!("{of}/{below}"),
+                    None => below.into_owned(),
+                };
+                found.push(ThreadRepo { name, path });
+            }
+        }
+        Ok(found)
+    }
+
     /// The repositories the chat was told to do without, by their root path.
     pub fn repos_left_out(&self, thread_id: &ThreadId) -> Result<BTreeSet<String>> {
         Ok(self

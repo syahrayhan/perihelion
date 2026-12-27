@@ -175,7 +175,7 @@ pub use search::{
 };
 pub use setup::{Checkout, committed_file, init_submodules};
 pub use spotlight::{SpotlightRecord, spotlight_off, spotlight_on};
-pub use submodules::held_below;
+pub use submodules::{held_below, modified_submodules};
 pub use sync::{
     BaseMerge, Pulled, conflicted_files, files_with_conflict_markers, finish_merge, merge_base_in,
     merge_in_progress, pull,
