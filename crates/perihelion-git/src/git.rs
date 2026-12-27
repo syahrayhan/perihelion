@@ -114,26 +114,36 @@ pub(crate) fn hooks_off(dir: &Path) -> bool {
 }
 
 const COUNT: &str = "GIT_CONFIG_COUNT";
+/// What `-c` passes on. It wins over the [`COUNT`] variables.
+const PARAMETERS: &str = "GIT_CONFIG_PARAMETERS";
 
-/// The variables that switch every hook off, after the `kept` entries the environment
-/// already names. As variables, not `-c`: a hook's name may hold `=`.
+/// The variables that switch every hook off, after the entries the environment already
+/// names in `kept` and `parameters`. Key and value apart, not `-c`: a hook's name may hold `=`.
 fn hooks_off_env(
     kept: Option<OsString>,
+    parameters: Option<OsString>,
     configured: Vec<crate::push_hooks::ConfiguredHook>,
-) -> Vec<(String, String)> {
+) -> Vec<(String, OsString)> {
     let mut count: usize = kept
         .and_then(|count| count.to_str()?.parse().ok())
         .unwrap_or(0);
     let off = configured
         .into_iter()
         .map(|hook| (format!("hook.{}.enabled", hook.name), "false"));
+    let mut parameters = parameters.filter(|held| !held.is_empty());
+    // Quoted as Git quotes what `-c` was given.
+    let quoted = |word: &str| format!("'{}'", word.replace('\'', r"'\''").replace('!', r"'\!'"));
     let mut vars = Vec::new();
     for (key, value) in std::iter::once(("core.hooksPath".to_owned(), "/dev/null")).chain(off) {
-        vars.push((format!("GIT_CONFIG_KEY_{count}"), key));
-        vars.push((format!("GIT_CONFIG_VALUE_{count}"), value.to_owned()));
+        if let Some(held) = &mut parameters {
+            held.push(format!(" {}={}", quoted(&key), quoted(value)));
+        }
+        vars.push((format!("GIT_CONFIG_KEY_{count}"), key.into()));
+        vars.push((format!("GIT_CONFIG_VALUE_{count}"), value.into()));
         count += 1;
     }
-    vars.push((COUNT.to_owned(), count.to_string()));
+    vars.push((COUNT.to_owned(), count.to_string().into()));
+    vars.extend(parameters.map(|held| (PARAMETERS.to_owned(), held)));
     vars
 }
 
@@ -145,9 +155,10 @@ fn hooks_to_switch_off(dir: &Path) -> Result<Vec<crate::push_hooks::ConfiguredHo
 }
 
 /// What a `gh` or `glab` call in `dir` needs, so that its git runs no hook.
-pub(crate) fn hooks_off_vars(dir: &Path) -> Result<Vec<(String, String)>> {
+pub(crate) fn hooks_off_vars(dir: &Path) -> Result<Vec<(String, OsString)>> {
     let configured = hooks_to_switch_off(dir)?;
-    Ok(hooks_off_env(std::env::var_os(COUNT), configured))
+    let [count, parameters] = [COUNT, PARAMETERS].map(std::env::var_os);
+    Ok(hooks_off_env(count, parameters, configured))
 }
 
 /// Runs `run`, stopping any git command it starts on this thread once `cancel` is set. A
@@ -258,9 +269,12 @@ impl<'a> Git<'a> {
 
     /// Starts no hook: neither a file of the hooks folder nor a `configured` one.
     pub fn without_hooks(mut self, configured: Vec<crate::push_hooks::ConfiguredHook>) -> Self {
-        let own = self.envs.iter().rev().find(|(key, _)| key == COUNT);
-        let kept = own.map(|(_, value)| value.clone());
-        for (key, value) in hooks_off_env(kept.or_else(|| std::env::var_os(COUNT)), configured) {
+        let [count, parameters] = [COUNT, PARAMETERS].map(|name| {
+            let own = self.envs.iter().rev().find(|(key, _)| key == name);
+            own.map(|(_, value)| value.clone())
+                .or_else(|| std::env::var_os(name))
+        });
+        for (key, value) in hooks_off_env(count, parameters, configured) {
             self = self.env(key, value);
         }
         self
@@ -861,6 +875,32 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn inherited_parameters_do_not_turn_hooks_on_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let run = |args: &[&str]| Git::new(dir.path(), args.iter().copied()).run().unwrap();
+        run(&["init", "-q"]);
+        // A name that needs the quoting.
+        for (key, value) in [("event", "post-checkout"), ("command", "true")] {
+            run(&["config", &format!("hook.it's!.{key}"), value]);
+        }
+        // As a `git -c` around the app leaves them.
+        let inherited = "'core.hooksPath'='.githooks' 'user.name'='Kept' \
+                         'hook.it'\\''s'\\!'.enabled'='true'";
+        let read = |key: &str| {
+            let configured = crate::push_hooks::configured_hooks(dir.path()).unwrap();
+            Git::new(dir.path(), ["config", "--get", key])
+                .env(PARAMETERS, inherited)
+                .without_hooks(configured)
+                .run()
+                .unwrap()
+                .text()
+        };
+        assert_eq!(read("core.hooksPath"), "/dev/null");
+        assert_eq!(read("hook.it's!.enabled"), "false");
+        assert_eq!(read("user.name"), "Kept");
+    }
 
     #[test]
     fn timeout_kills_long_running_child() {
