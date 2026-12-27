@@ -65,7 +65,7 @@ fn last_thread(task: &ScheduledTask) -> Option<ThreadId> {
 }
 
 /// "Weekdays at 09:00 · Next run in 3h".
-fn status_line(task: &ScheduledTask, now: TimestampMs) -> String {
+pub(crate) fn status_line(task: &ScheduledTask, now: TimestampMs) -> String {
     let next = match task.next_run_at {
         _ if !task.enabled => "Paused".to_owned(),
         Some(at) => format!("Next run {}", relative_due(at, now)),

@@ -79,6 +79,10 @@ impl Workspace {
                 .into_iter()
                 .collect();
         }
+        // The way back to the main chat stays.
+        if !self.details_item("side-chats") {
+            return Vec::new();
+        }
         let mut rows: Vec<AnyElement> = (self.side_chats.get(chat).into_iter().flatten())
             .map(|side| {
                 let state = match self.thread_activity(&side.id) {

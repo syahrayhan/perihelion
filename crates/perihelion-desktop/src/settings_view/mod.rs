@@ -49,6 +49,7 @@ mod providers;
 mod registry;
 mod row_layout;
 mod scheduled_tasks;
+pub(crate) use scheduled_tasks::status_line;
 mod scope;
 mod scope_agents;
 mod scope_rows;

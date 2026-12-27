@@ -893,6 +893,7 @@ mod conflicts;
 mod cross_review;
 mod delivery_marker;
 pub(crate) mod details_rows;
+mod details_tasks;
 mod device_names;
 mod devices;
 mod snapshot_card;
