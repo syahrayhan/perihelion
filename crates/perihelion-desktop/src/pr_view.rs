@@ -295,8 +295,8 @@ pub struct PrView {
     tracked: tracker::Tracked,
     new_issue: Option<new_issue::Form>,
 
-    /// In a tab of its own beside a chat, not about the chat's branch.
-    detached: bool,
+    /// Set in a tab of its own, off the chat's branch: the project's own folder.
+    detached: Option<PathBuf>,
     /// Its tab is not on show, so nothing is read.
     paused: bool,
 
@@ -519,7 +519,7 @@ impl PrView {
             parked_issues: Vec::new(),
             tracked: tracker::Tracked::default(),
             new_issue: None,
-            detached: false,
+            detached: None,
             paused: false,
             checking_out: None,
             form_open: false,
@@ -772,7 +772,7 @@ impl PrView {
     /// Whether what is on screen belongs to the checked-out branch: its pull request, or the
     /// lack of one. Ship it, Auto-fix, Auto-send and Update branch act on that branch.
     fn is_branch_pr(&self) -> bool {
-        if self.detached {
+        if self.detached.is_some() {
             return false;
         }
         match self.shown_number() {
@@ -1362,7 +1362,9 @@ impl PrView {
             return;
         }
         let busy = git_busy(cx);
-        let worktree = self.worktree.clone();
+        // A worktree of its own is made from the project's folder, wherever the chat works.
+        let root = own.as_ref().and(self.detached.as_ref());
+        let worktree = root.unwrap_or(&self.worktree).clone();
         let claimed = worktree.clone();
         if !busy.update(cx, |busy, cx| {
             cx.notify();

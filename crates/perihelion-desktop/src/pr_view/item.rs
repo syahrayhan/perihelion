@@ -1,6 +1,6 @@
 //! What a view tells the tab beside a chat that holds one pull request or issue.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use gpui_kit::{App, Context, SharedString};
 use perihelion_git::{PrState, RepoId};
@@ -24,9 +24,10 @@ pub(crate) struct ItemHead {
 
 impl PrView {
     /// Keeps a view in a tab of its own off the chat's branch: Ship it, Auto-fix, Auto-send
-    /// and Update branch belong to the chat's "Pull request" tab.
-    pub(crate) fn detach_from_chat(&mut self) {
-        self.detached = true;
+    /// and Update branch belong to the chat's "Pull request" tab. `project_root` is the
+    /// project's own folder.
+    pub(crate) fn detach_from_chat(&mut self, project_root: PathBuf) {
+        self.detached = Some(project_root);
     }
 
     /// Where what is done in this view is done.

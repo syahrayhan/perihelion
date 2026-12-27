@@ -148,6 +148,7 @@ impl Workspace {
         let Some(open) = &self.open else { return };
         let (chat, folder) = (open.thread.id.clone(), open.workdir.clone());
         let project = open.project.id.clone();
+        let root = PathBuf::from(&open.project.root_path);
         let Some(tab) = self.item_tab(slot) else {
             return;
         };
@@ -172,7 +173,7 @@ impl Workspace {
         });
         let writer = Writer::new(&self.engine, &chat);
         view.update(cx, |view, cx| {
-            view.detach_from_chat();
+            view.detach_from_chat(root);
             view.set_paused(false);
             view.set_writer(writer, cx);
             view.set_project(project);
@@ -651,6 +652,56 @@ mod tests {
         assert_eq!(
             std::path::Path::new(ran_in.trim()),
             moved.path().canonicalize().unwrap()
+        );
+    }
+
+    #[cfg(unix)]
+    #[gpui_kit::test]
+    fn a_chat_in_its_own_folder_can_still_make_a_worktree_for_a_pull_request(
+        cx: &mut TestAppContext,
+    ) {
+        let name = "workspace::item_tabs::tests::\
+                    a_chat_in_its_own_folder_can_still_make_a_worktree_for_a_pull_request";
+        let Some(fake) = crate::pr_view::tests::fork_clone(name) else {
+            return;
+        };
+        let (owner, window, ids, dirs) = window_with_chats(cx, &["One"]);
+        git(dirs[1].path(), &["init", "-q"]);
+        git(
+            dirs[1].path(),
+            &["remote", "add", "origin", "https://github.com/o/r.git"],
+        );
+        git(
+            dirs[1].path(),
+            &[
+                "-c",
+                "user.name=T",
+                "-c",
+                "user.email=t@example.com",
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                "one",
+            ],
+        );
+        let own = tempfile::tempdir().unwrap();
+        update(&owner, window, cx, |view, window, cx| {
+            view.open_thread(&ids[0], window, cx);
+            view.open.as_mut().unwrap().workdir = own.path().to_path_buf();
+            view.open_item(pull(7), window, cx);
+        });
+        update(&owner, window, cx, |view, _, cx| {
+            let made = Some((
+                "Fix".to_string(),
+                "https://github.com/o/r/pull/7".to_string(),
+            ));
+            view_of(view, &pull(7), cx).update(cx, |tab, cx| tab.checkout(repo(), 7, made, cx));
+        });
+        let ran_in = std::fs::read_to_string(fake.join("checked_out_in")).unwrap();
+        assert_ne!(
+            std::path::Path::new(ran_in.trim()),
+            dirs[1].path().canonicalize().unwrap()
         );
     }
 }
