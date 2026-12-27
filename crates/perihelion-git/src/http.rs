@@ -22,12 +22,15 @@ pub(crate) enum Auth<'a> {
     Bearer(&'a str),
     /// A name and a secret; curl encodes them.
     Basic(&'a str, &'a str),
+    /// Nothing: for an address that signs itself.
+    None,
 }
 
 impl Auth<'_> {
     pub(crate) fn secret(&self) -> &str {
         match self {
             Self::Token(token) | Self::Bearer(token) | Self::Basic(_, token) => token,
+            Self::None => "",
         }
     }
 }
@@ -143,6 +146,7 @@ pub(crate) fn request(
         Auth::Token(token) => line("header", &format!("Authorization: token {token}")),
         Auth::Bearer(token) => line("header", &format!("Authorization: Bearer {token}")),
         Auth::Basic(user, secret) => line("user", &format!("{user}:{secret}")),
+        Auth::None => {}
     }
     if let Some(body) = body {
         line("header", "Content-Type: application/json");

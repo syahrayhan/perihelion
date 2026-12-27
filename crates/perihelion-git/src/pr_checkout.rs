@@ -164,9 +164,28 @@ pub(crate) fn checkout_head(
     number: u64,
 ) -> Result<String> {
     let pull = forge.detail(dir, repo, number)?;
+    switch_to(
+        dir,
+        repo,
+        number,
+        &pull.info.head_branch,
+        pull.is_fork,
+        || forge.fork_head(repo, number),
+    )
+}
+
+/// Switches `dir` to pull request `number` of `repo`, whose branch is `branch`; `fork_head`
+/// says where a fork's is fetched from.
+pub(crate) fn switch_to(
+    dir: &Path,
+    repo: &RepoId,
+    number: u64,
+    branch: &str,
+    is_fork: bool,
+    fork_head: impl FnOnce() -> Result<(Option<String>, String)>,
+) -> Result<String> {
     let remote = remote_of(dir, repo)?;
-    let branch = &pull.info.head_branch;
-    let own = !pull.is_fork
+    let own = !is_fork
         && Git::new(dir, ["check-ref-format", "--branch"])
             .arg(branch)
             .allow_exit(1)
@@ -175,15 +194,11 @@ pub(crate) fn checkout_head(
             .code
             == 0;
     let (local, head) = if own {
-        (branch.clone(), format!("refs/heads/{branch}"))
+        (branch.to_owned(), format!("refs/heads/{branch}"))
     } else {
         (format!("pulls/{number}"), String::new())
     };
-    let (fork, head) = if own {
-        (None, head)
-    } else {
-        forge.fork_head(repo, number)?
-    };
+    let (fork, head) = if own { (None, head) } else { fork_head()? };
     match fork {
         None => fetch_from(dir, &remote, &head, None)?,
         Some(fork) => {
@@ -206,7 +221,9 @@ pub(crate) fn checkout_head(
             .arg(&local)
             .arg("FETCH_HEAD")
             .run()?;
-        if own {
+        // A fork's pull request on GitHub keeps tracking its own ref, as `gh pr checkout`
+        // leaves it, so the branch is known as that pull request's.
+        if own || (repo.host == PrHost::GitHub && head == format!("refs/pull/{number}/head")) {
             Git::new(dir, ["config"])
                 .arg(format!("branch.{local}.remote"))
                 .arg(&remote)

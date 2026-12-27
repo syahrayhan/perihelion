@@ -31,6 +31,7 @@ mod fake_server;
 mod feedback;
 mod forge;
 mod forgejo;
+mod gh_api;
 mod gh_auth;
 mod git;
 mod gitcafe;

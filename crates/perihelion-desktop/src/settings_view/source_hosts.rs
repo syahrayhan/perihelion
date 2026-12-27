@@ -110,7 +110,7 @@ pub(crate) fn host_state(host: PrHost, sign_in: Option<&HostSignIn>) -> String {
         PrHost::Bitbucket => ("curl", "Add a token below"),
         PrHost::GitCafe => ("curl", "Add a token below, or run cafe auth login"),
         PrHost::TanStackSource => ("curl", "Add a token below, or run src auth login --web"),
-        PrHost::GitHub => ("gh", "gh auth login"),
+        PrHost::GitHub => ("gh or add a GitHub token", "gh auth login"),
         PrHost::GitLab => ("glab", "glab auth login"),
         PrHost::CursorOrigin => ("origin", "origin auth login"),
         PrHost::AzureDevOps => (
@@ -492,7 +492,7 @@ mod tests {
         );
         assert_eq!(
             host_state(PrHost::GitHub, Some(&HostSignIn::Missing)),
-            "Not available: install gh."
+            "Not available: install gh or add a GitHub token."
         );
         assert_eq!(
             host_state(PrHost::GitCafe, Some(&HostSignIn::SignedOut)),

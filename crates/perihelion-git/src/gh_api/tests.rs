@@ -1,0 +1,424 @@
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
+use super::*;
+use crate::fake_server::{Got, in_child, serve};
+
+const TOKEN: &str = "ghp_saved_secret";
+
+/// A checkout of `github.com/o/r` on the branch `feat`, with a token saved for the host and
+/// GitHub's API at `api`.
+fn signed_in(home: &Path, api: &str) -> std::path::PathBuf {
+    let work = home.join("work");
+    std::fs::create_dir(&work).unwrap();
+    for args in [
+        &["init", "-q", "-b", "feat"][..],
+        &["commit", "-q", "--allow-empty", "-m", "first"],
+        &["remote", "add", "origin", "https://github.com/o/r.git"],
+    ] {
+        Git::new(&work, args.iter().copied())
+            .config("user.name=t")
+            .config("user.email=t@example.com")
+            .run()
+            .unwrap();
+    }
+    crate::set_source_hosts(Some(crate::SourceHosts {
+        tokens: crate::HostTokens {
+            read: None,
+            apis: vec![(PrHost::GitHub, format!("http://{api}"))],
+        },
+        ..Default::default()
+    }));
+    crate::set_gh_accounts(Some(crate::GhAccounts {
+        hosts: Default::default(),
+        saved: BTreeSet::from(["github.com".to_owned()]),
+        read_token: Arc::new(|_| Ok(Some(TOKEN.to_owned()))),
+    }));
+    work
+}
+
+fn ok(body: Value) -> (u16, String, String) {
+    (200, String::new(), body.to_string())
+}
+
+fn args(words: &[&str]) -> Vec<String> {
+    words.iter().map(|word| word.to_string()).collect()
+}
+
+fn lines(got: &[Got]) -> Vec<&str> {
+    got.iter().map(|got| got.line.as_str()).collect()
+}
+
+fn pull_node() -> Value {
+    json!({
+        "number": 7, "title": "T", "url": "https://github.com/o/r/pull/7", "state": "OPEN",
+        "isDraft": false, "headRefName": "feat", "baseRefName": "main", "headRefOid": "abc1234",
+        "mergedAt": null, "closedAt": null, "isCrossRepository": false,
+        "mergeable": "MERGEABLE", "reviewDecision": "APPROVED",
+        "author": {"login": "ana"}, "labels": {"nodes": [{"name": "bug", "color": "f00"}]},
+        "reviewRequests": {"nodes": [{"requestedReviewer":
+            {"__typename": "Team", "slug": "core", "organization": {"login": "o"}}}]},
+        "statusCheckRollup": {"nodes": [{"commit": {"statusCheckRollup": {"contexts": {"nodes": [
+            {"__typename": "CheckRun", "name": "ci", "status": "COMPLETED", "conclusion": "FAILURE",
+             "startedAt": "2026-01-01T00:00:00Z",
+             "detailsUrl": "https://github.com/o/r/actions/runs/1/job/5",
+             "checkSuite": {"workflowRun": {"workflow": {"name": "Tests"}}}},
+            {"__typename": "StatusContext", "context": "lint", "state": "SUCCESS",
+             "targetUrl": "https://ci.example/1", "createdAt": "2026-01-01T00:00:00Z"}
+        ]}}}}]},
+        "additions": 3, "deletions": 1, "createdAt": "c", "updatedAt": "u"
+    })
+}
+
+#[test]
+fn without_gh_the_pull_requests_of_a_branch_are_read_with_the_saved_token() {
+    let name =
+        "gh_api::tests::without_gh_the_pull_requests_of_a_branch_are_read_with_the_saved_token";
+    let Some(home) = in_child(name, &[]) else {
+        return;
+    };
+    let (api, got) = serve(|line| match line {
+        "POST /graphql" => ok(json!({"data": {"repository": {
+            "pullRequests": {"nodes": [pull_node()]},
+            "found": {"pageInfo": {"hasNextPage": false}, "nodes": [pull_node()]},
+        }}})),
+        _ => (404, String::new(), r#"{"message":"Not Found"}"#.to_owned()),
+    });
+    let work = signed_in(&home, &api);
+
+    let pr = crate::current_pr(&work).unwrap().unwrap();
+    assert_eq!((pr.number, pr.head_sha.as_str()), (7, "abc1234"));
+    let checks = crate::pr_checks(&work).unwrap();
+    let named: Vec<(&str, &str)> = checks
+        .iter()
+        .map(|check| (check.name.as_str(), check.state.as_str()))
+        .collect();
+    assert_eq!(named, [("ci", "FAILURE"), ("lint", "SUCCESS")]);
+
+    let repo = crate::repo_of_remote("https://github.com/o/r.git").unwrap();
+    let rows = crate::list_pr_rows(&work, &repo, "closed", "", 50, false).unwrap();
+    assert_eq!(rows[0].author, "ana");
+    assert_eq!(rows[0].labels, [("bug".to_owned(), "f00".to_owned())]);
+    assert_eq!(rows[0].review_requests, ["o/core"]);
+
+    let got = got.lock().unwrap();
+    assert!(got.iter().all(|got| got.auth == format!("Bearer {TOKEN}")));
+    let sent: Value = serde_json::from_str(&got.last().unwrap().body).unwrap();
+    assert_eq!(sent["variables"]["states"], json!(["CLOSED", "MERGED"]));
+    assert_eq!(sent["variables"]["count"], 50);
+}
+
+#[test]
+fn without_gh_a_pull_request_is_opened_merged_and_refused_in_ghs_words() {
+    let name = "gh_api::tests::without_gh_a_pull_request_is_opened_merged_and_refused_in_ghs_words";
+    let Some(home) = in_child(name, &[]) else {
+        return;
+    };
+    let (api, got) = serve(|line| match line {
+        "GET /repos/o/r" => ok(json!({"default_branch": "main"})),
+        "POST /repos/o/r/pulls" => ok(json!({"html_url": "https://github.com/o/r/pull/9"})),
+        "PUT /repos/o/r/pulls/9/merge" => (
+            405,
+            String::new(),
+            r#"{"message":"Changes must be made through the merge queue"}"#.to_owned(),
+        ),
+        "GET /repos/o/r/pulls/9" => ok(json!({"node_id": "PR_9"})),
+        "POST /graphql" => ok(json!({"data": {}})),
+        "PATCH /repos/o/r/pulls/9" => (
+            422,
+            String::new(),
+            format!(r#"{{"message":"Validation Failed {TOKEN}","errors":[{{"code":"custom"}}]}}"#),
+        ),
+        "GET /repos/o/r/pulls/404" => (404, String::new(), r#"{"message":"Not Found"}"#.to_owned()),
+        "PATCH /repos/o/r/issues/1" => (502, String::new(), String::new()),
+        _ => (0, String::new(), String::new()),
+    });
+    let work = signed_in(&home, &api);
+
+    let url = crate::create_pr_into(&work, None, "Title", "Body", true).unwrap();
+    assert_eq!(url, "https://github.com/o/r/pull/9");
+    {
+        let got = got.lock().unwrap();
+        let sent: Value = serde_json::from_str(&got[1].body).unwrap();
+        assert_eq!(
+            sent,
+            json!({"title": "Title", "body": "Body", "head": "feat", "base": "main", "draft": true})
+        );
+    }
+
+    let run = |words: &[&str]| {
+        super::run(&work, &args(words), None, None)
+            .unwrap()
+            .unwrap()
+    };
+    let slug = "github.com/o/r";
+    let merged = run(&[
+        "pr",
+        "merge",
+        "9",
+        "-R",
+        slug,
+        "--squash",
+        "--match-head-commit",
+        "abc1234",
+    ]);
+    assert_eq!(merged.code, Some(0), "{}", merged.stderr);
+    let queued: Value = serde_json::from_str(&got.lock().unwrap().last().unwrap().body).unwrap();
+    assert!(
+        queued["query"]
+            .as_str()
+            .unwrap()
+            .contains("enqueuePullRequest")
+    );
+    assert_eq!(
+        queued["variables"],
+        json!({"id": "PR_9", "head": "abc1234"})
+    );
+
+    // What the host turns down is said without the token.
+    let closed = run(&["pr", "close", "9", "-R", slug]);
+    assert_eq!(closed.code, Some(1));
+    assert_eq!(
+        closed.stderr,
+        "gh: Validation Failed ***: custom (HTTP 422)"
+    );
+    let missing = run(&["api", "--hostname", "github.com", "repos/o/r/pulls/404"]);
+    assert_eq!(missing.stderr, "gh: 404 Not Found: Not Found (HTTP 404)");
+
+    // A write whose answer is lost is not known to have failed.
+    let write = |number: &str| {
+        let call = crate::pr_actions::CliCall::api(
+            &crate::repo_of_remote("https://github.com/o/r.git").unwrap(),
+            "PATCH",
+            &format!("repos/o/r/issues/{number}"),
+            Some(json!({"state": "closed"})),
+        );
+        crate::pr_actions::run_call(&work, &call)
+            .map(drop)
+            .unwrap_err()
+    };
+    assert!(write("1").unsure());
+    assert!(write("2").unsure());
+
+    // Nothing is made up for a command there is no call for.
+    let Err(error) = super::run(&work, &args(&["pr", "lock", "9"]), None, None) else {
+        panic!("`gh pr lock` has no call");
+    };
+    assert!(
+        error
+            .to_string()
+            .contains("(gh) is needed for `gh pr lock`"),
+        "{error}"
+    );
+}
+
+#[test]
+fn without_gh_the_token_goes_along_no_redirect_to_another_server() {
+    let name = "gh_api::tests::without_gh_the_token_goes_along_no_redirect_to_another_server";
+    let Some(home) = in_child(name, &[]) else {
+        return;
+    };
+    let (elsewhere, there) = serve(|line| match line {
+        "GET /blob" => (
+            200,
+            String::new(),
+            "2026-01-01T00:00:00.0000000Z boom\n".to_owned(),
+        ),
+        _ => ok(json!({})),
+    });
+    let (api, got) = serve(move |line| match line {
+        "GET /repos/o/r/actions/jobs/5/logs" => (
+            302,
+            format!("Location: http://{elsewhere}/blob\r\n"),
+            String::new(),
+        ),
+        "GET /repos/o/r" => (
+            301,
+            format!("Location: http://{elsewhere}/repos/o/r\r\n"),
+            String::new(),
+        ),
+        "GET /repos/o/r/pulls/1/files?per_page=100" => (
+            200,
+            "Link: </never>; rel=\"prev\"\r\n".to_owned(),
+            "[1]".to_owned(),
+        ),
+        _ => (404, String::new(), "{}".to_owned()),
+    });
+    let work = signed_in(&home, &api);
+
+    let check = crate::PrCheck {
+        name: "ci".to_owned(),
+        state: "FAILURE".to_owned(),
+        link: Some("https://github.com/o/r/actions/runs/1/job/5".to_owned()),
+    };
+    let logs = crate::failed_check_logs(&work, None, &[check], 4000);
+    assert_eq!(logs, "=== ci (FAILURE) ===\nboom");
+
+    let moved = super::run(
+        &work,
+        &args(&["api", "--hostname", "github.com", "repos/o/r"]),
+        None,
+        None,
+    )
+    .unwrap()
+    .unwrap();
+    assert!(moved.stderr.contains("HTTP 301"), "{}", moved.stderr);
+
+    let listed = super::run(
+        &work,
+        &args(&[
+            "api",
+            "--hostname",
+            "github.com",
+            "--paginate",
+            "repos/o/r/pulls/1/files?per_page=100",
+        ]),
+        None,
+        None,
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(listed.stdout, "[1]");
+
+    let there = there.lock().unwrap();
+    assert_eq!(lines(&there), ["GET /blob"]);
+    assert_eq!(there[0].auth, "");
+    assert!(got.lock().unwrap().iter().all(|got| !got.auth.is_empty()));
+}
+
+#[test]
+fn without_gh_or_a_token_gh_is_still_not_installed_and_a_token_signs_in() {
+    let name =
+        "gh_api::tests::without_gh_or_a_token_gh_is_still_not_installed_and_a_token_signs_in";
+    let Some(home) = in_child(name, &[]) else {
+        return;
+    };
+    let (api, _) = serve(|line| match line {
+        "GET /user" => ok(json!({"login": "ana"})),
+        _ => (404, String::new(), "{}".to_owned()),
+    });
+    let work = signed_in(&home, &api);
+
+    // A token saved in Settings signs in, and is offered as no `gh` login.
+    let logins = crate::gh_logins().unwrap().unwrap();
+    let found: Vec<_> = logins
+        .iter()
+        .map(|l| (l.host.as_str(), l.login.as_str(), l.variable.is_some()))
+        .collect();
+    assert_eq!(found, [("github.com", "ana", true)]);
+    assert_eq!(
+        crate::host_sign_in(PrHost::GitHub),
+        crate::HostSignIn::SignedIn(vec!["ana on github.com".to_owned()])
+    );
+    assert_eq!(
+        crate::check_github_token("github.com", TOKEN).unwrap(),
+        "ana"
+    );
+
+    crate::set_gh_accounts(None);
+    assert!(crate::gh_logins().unwrap().is_none());
+    assert_eq!(
+        crate::host_sign_in(PrHost::GitHub),
+        crate::HostSignIn::Missing
+    );
+    assert!(
+        super::run(&work, &args(&["pr", "view"]), None, None)
+            .unwrap()
+            .is_none()
+    );
+    assert!(crate::pr_checks(&work).unwrap().is_empty());
+}
+
+#[test]
+fn without_gh_issues_a_diff_a_comment_and_a_new_repository_are_asked_of_the_api() {
+    let name = "gh_api::tests::without_gh_issues_a_diff_a_comment_and_a_new_repository_are_asked_of_the_api";
+    let Some(home) = in_child(name, &[]) else {
+        return;
+    };
+    let (api, got) = serve(|line| match line {
+        "POST /graphql" => ok(json!({"data": {"found": {
+            "pageInfo": {"hasNextPage": false},
+            "nodes": [{"number": 3, "title": "Broken", "url": "https://github.com/o/r/issues/3",
+                       "body": "b", "state": "OPEN", "labels": {"nodes": []},
+                       "author": {"login": "ana"}, "assignees": {"nodes": [{"login": "bo"}]},
+                       "createdAt": "c", "updatedAt": "u"}]}}})),
+        "GET /repos/o/r/pulls/7" => (200, String::new(), "diff --git a/x b/x\n".to_owned()),
+        "POST /repos/o/r/issues/7/comments" => {
+            ok(json!({"html_url": "https://github.com/o/r/pull/7#c1"}))
+        }
+        "GET /user" => ok(json!({"login": "ana"})),
+        "POST /orgs/acme/repos" => ok(json!({
+            "html_url": "https://github.com/acme/new",
+            "clone_url": "https://github.com/acme/new.git"
+        })),
+        _ => (404, String::new(), "{}".to_owned()),
+    });
+    let work = signed_in(&home, &api);
+
+    let repo = crate::repo_of_remote("https://github.com/o/r.git").unwrap();
+    let filter = crate::IssueFilter::default();
+    let issues =
+        crate::list_issues_in(&work, &repo, crate::IssueState::Open, "crash", &filter, 20).unwrap();
+    assert_eq!((issues.len(), issues[0].number), (1, 3));
+    {
+        let got = got.lock().unwrap();
+        let sent: Value = serde_json::from_str(&got[0].body).unwrap();
+        let found = sent["variables"]["found"].as_str().unwrap();
+        assert!(
+            found.starts_with("repo:o/r is:issue state:open crash"),
+            "{found}"
+        );
+    }
+
+    let run = |words: &[&str], input: Option<&str>| {
+        let out = super::run(&work, &args(words), input, None)
+            .unwrap()
+            .unwrap();
+        assert_eq!(out.code, Some(0), "{}", out.stderr);
+        out.stdout
+    };
+    let slug = "github.com/o/r";
+    assert_eq!(
+        run(&["pr", "diff", "7", "-R", slug, "--color", "never"], None),
+        "diff --git a/x b/x\n"
+    );
+    run(
+        &["pr", "comment", "7", "-R", slug, "--body-file", "-"],
+        Some("hi"),
+    );
+    assert_eq!(got.lock().unwrap().last().unwrap().body, r#"{"body":"hi"}"#);
+
+    let url = run(
+        &[
+            "repo",
+            "create",
+            "acme/new",
+            "--private",
+            "--source=.",
+            "--remote=upstream",
+        ],
+        None,
+    );
+    assert_eq!(url, "https://github.com/acme/new");
+    let added = Git::new(&work, ["remote", "get-url", "upstream"])
+        .run()
+        .unwrap()
+        .text();
+    assert_eq!(added, "https://github.com/acme/new.git");
+}
+
+#[test]
+fn each_host_has_its_own_api() {
+    assert_eq!(api_urls("github.com").0, "https://api.github.com");
+    assert_eq!(
+        api_urls("acme.ghe.com").1,
+        "https://api.acme.ghe.com/graphql"
+    );
+    assert_eq!(
+        api_urls("git.acme.test"),
+        (
+            "https://git.acme.test/api/v3".to_owned(),
+            "https://git.acme.test/api/graphql".to_owned()
+        )
+    );
+}
