@@ -262,10 +262,8 @@ impl Workspace {
         } else if let Err(error) = self.engine.watch_item(thread_id, url) {
             self.fail("Couldn't watch the pull request", error);
         } else {
-            self.notice = Some(
-                "Watching. Perihelion checks every 2 minutes and wakes the agent while the app is open."
-                    .into(),
-            );
+            self.notice =
+                Some("Watching. Perihelion wakes the agent while the app is open.".into());
         }
         cx.notify();
     }
