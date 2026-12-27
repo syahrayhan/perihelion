@@ -1,0 +1,254 @@
+//! What an agent says after its prompt has ended, as Claude's adapter does,
+//! with a fake agent.
+
+use super::prompt_tests::Fake;
+use super::*;
+use gpui_kit::TestAppContext;
+use perihelion_core::{Item, RunStatus};
+use perihelion_engine::SubagentStatus;
+
+/// Ends the prompt at once, then, once the test says so, goes on by itself:
+/// what it does is named by the message.
+const AGENT: &str = r#"log=$0
+while IFS= read -r line; do
+printf '%s\n' "$line" >> "$log"
+id=${line#*\"id\":}; id=${id%%[!0-9]*}
+reply() { printf '{"jsonrpc":"2.0","id":%s,%s}\n' "$1" "$2"; }
+upd() { printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"%s","update":%s}}\n' "$1" "$2"; }
+say() { upd "$1" "{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"$2\"}}"; }
+sub() { upd s1 "{\"sessionUpdate\":\"subagent_update\",\"sessionId\":\"a\",\"title\":\"Agent a\",\"state\":{\"state\":\"$1\"}}"; }
+ended() { printf '{"jsonrpc":"2.0","method":"_claude/sdkMessage","params":{"sessionId":"s1","message":{"type":"result","subtype":"success","is_error":false,"num_turns":%s}}}\n' "$1"; }
+ask() { printf '{"jsonrpc":"2.0","id":99,"method":"session/request_permission","params":{"sessionId":"%s","toolCall":{"toolCallId":"p1","title":"%s","kind":"execute"},"options":[{"optionId":"allow","name":"Allow","kind":"allow_once"},{"optionId":"reject","name":"Reject","kind":"reject_once"}]}}\n' "$1" "$2"; }
+go() { while [ ! -e "$log.$1" ]; do sleep 0.02; done; }
+case "$line" in
+*'"method":"initialize"'*) reply "$id" '"result":{"protocolVersion":1,"agentCapabilities":{}}' ;;
+*'"method":"session/new"'*) reply "$id" '"result":{"sessionId":"s1"}' ;;
+*'"id":99,'*) say s1 "Answered."; ended 1 ;;
+*'"method":"session/cancel"'*) say s1 "Too late." ;;
+*'"method":"session/prompt"'*)
+  case "$line" in
+  *helpers*) sub running; say a "Looking."; reply "$id" '"result":{"stopReason":"end_turn"}'
+    ( go go; say a "Still looking."; go end; sub idle ) & ;;
+  *wakes*) reply "$id" '"result":{"stopReason":"end_turn"}'
+    ( go go; ended 0; say s1 "The build passed."
+      upd s1 '{"sessionUpdate":"tool_call","toolCallId":"t2","title":"cargo test","kind":"execute","status":"completed"}'
+      go end; ended 1 ) & ;;
+  *permission*) sub running; reply "$id" '"result":{"stopReason":"end_turn"}'
+    ( go go; ask a "rm target" ) & ;;
+  *dies*) sub running; reply "$id" '"result":{"stopReason":"end_turn"}'
+    ( go go; say s1 "Half"; go end; kill $$ ) & ;;
+  *) say s1 "Plain answer."; reply "$id" '"result":{"stopReason":"end_turn"}' ;;
+  esac ;;
+esac
+done"#;
+
+struct Run(Fake);
+
+impl Run {
+    fn new(cx: &mut TestAppContext, message: &str) -> Self {
+        let fake = Fake::with_agent(cx, AGENT);
+        fake.workspace.read_with(cx, |ws, _| {
+            assert!(ws.agents.iter().any(|a| a.provider == fake.choice.provider));
+        });
+        fake.send(cx, TurnMessage::Typed(message.into()));
+        fake.wait(cx, |ws| fake.idle(ws));
+        Self(fake)
+    }
+
+    fn engine(&self, cx: &mut TestAppContext) -> Engine {
+        self.0.workspace.read_with(cx, |ws, _| ws.engine.clone())
+    }
+
+    fn items(&self, cx: &mut TestAppContext) -> Vec<Item> {
+        let engine = self.engine(cx);
+        engine.thread_view(&self.0.thread).unwrap().items
+    }
+
+    fn texts(&self, cx: &mut TestAppContext) -> Vec<String> {
+        self.items(cx).into_iter().map(|item| item.text).collect()
+    }
+
+    fn running(&self, ws: &Workspace) -> bool {
+        ws.open.as_ref().unwrap().running.is_some()
+    }
+
+    fn shows(&self, ws: &Workspace, text: &str) -> bool {
+        let open = ws.open.as_ref().unwrap();
+        open.items.iter().any(|item| item.text == text)
+    }
+
+    /// The one subagent: what its chat says, and how it stands.
+    fn child(&self, cx: &mut TestAppContext) -> (Vec<String>, SubagentStatus) {
+        let engine = self.engine(cx);
+        let child = engine.subagents_of(&self.0.thread).unwrap().pop().unwrap();
+        let items = engine.thread_view(&child.thread_id).unwrap().items;
+        (items.into_iter().map(|i| i.text).collect(), child.status)
+    }
+
+    fn statuses(&self, cx: &mut TestAppContext) -> Vec<RunStatus> {
+        let engine = self.engine(cx);
+        let runs = engine.thread_view(&self.0.thread).unwrap().runs;
+        runs.into_iter().map(|run| run.status).collect()
+    }
+}
+
+#[gpui_kit::test]
+fn a_subagent_that_outlives_its_turn_keeps_writing_its_chat(cx: &mut TestAppContext) {
+    let run = Run::new(cx, "helpers");
+    let (said, status) = run.child(cx);
+    assert_eq!(
+        (said, status),
+        (vec!["Looking.".into()], SubagentStatus::Running)
+    );
+    run.0.file("go");
+    let engine = run.engine(cx);
+    let child = engine.subagents_of(&run.0.thread).unwrap().pop().unwrap();
+    run.0.wait(cx, |ws| {
+        let items = ws.engine.thread_view(&child.thread_id).unwrap().items;
+        items
+            .iter()
+            .any(|item| item.text.ends_with("Still looking."))
+    });
+    run.0.file("end");
+    run.0.wait(cx, |ws| ws.native_subagents.is_empty());
+    let (said, status) = run.child(cx);
+    assert_eq!(said, ["Looking.Still looking."]);
+    assert_eq!(status, SubagentStatus::Completed);
+    // It was no turn of the chat's own agent.
+    assert_eq!(run.statuses(cx), [RunStatus::Completed]);
+    assert!(
+        !run.texts(cx)
+            .iter()
+            .any(|t| t == "Background activity updated")
+    );
+}
+
+#[gpui_kit::test]
+fn what_the_agent_does_by_itself_is_a_turn_of_its_own(cx: &mut TestAppContext) {
+    let run = Run::new(cx, "wakes");
+    run.0.file("go");
+    run.0.wait(cx, |ws| run.shows(ws, "The build passed."));
+    run.0.workspace.read_with(cx, |ws, _| {
+        assert!(run.running(ws));
+        assert!(ws.thread_busy(&run.0.thread));
+        assert!(ws.agents_at_work());
+    });
+    // A message sent meanwhile waits for it, as for any running turn.
+    run.0.act(cx, |ws, window, cx| {
+        let fake = &run.0.choice.provider;
+        ws.agent_ix = ws.agents.iter().position(|a| &a.provider == fake).unwrap();
+        assert_eq!(&ws.agents[ws.agent_ix].provider, fake);
+        ws.composer
+            .update(cx, |state, cx| state.set_value("and then", window, cx));
+        ws.send(window, cx);
+    });
+    assert_eq!(run.0.prompts().len(), 1);
+    run.0.file("end");
+    run.0
+        .wait(cx, |ws| run.0.idle(ws) && run.shows(ws, "Plain answer."));
+    assert_eq!(run.statuses(cx), [RunStatus::Completed; 3]);
+    let said: Vec<_> = run.texts(cx);
+    assert_eq!(
+        said,
+        [
+            "wakes",
+            "Background activity updated",
+            "The build passed.",
+            "cargo test",
+            "and then",
+            "Plain answer.",
+        ]
+    );
+    let items = run.items(cx);
+    assert!(perihelion_engine::is_background_turn(&items[1]));
+    cx.update_window(run.0.frame, |_, window, app| {
+        use gpui_kit::test::TestWindowExt as _;
+        window.render_frame(app);
+        let marker = format!("background-turn-{}", items[1].id);
+        assert!(window.find(SharedString::from(marker)).visible());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn a_background_subagents_request_is_asked_and_answered(cx: &mut TestAppContext) {
+    let run = Run::new(cx, "permission");
+    run.0.file("go");
+    let card = |ws: &Workspace| {
+        let open = ws.open.as_ref()?;
+        Some(open.permission.as_ref()?.title.to_string())
+    };
+    run.0.wait(cx, |ws| {
+        card(ws).as_deref() == Some("Agent a (subagent): rm target")
+    });
+    run.0.act(cx, |ws, _, cx| {
+        ws.answer_permission(Some("allow".into()), cx)
+    });
+    run.0.wait(cx, |ws| {
+        run.0.idle(ws) && run.shows(ws, "Answered.") && !run.running(ws)
+    });
+    assert!(run.0.answers()[0].contains("\"allow\""));
+    // The subagent goes on after the turn it asked in.
+    assert!(run.child(cx).1.is_live());
+    assert_eq!(run.statuses(cx), [RunStatus::Completed; 2]);
+}
+
+#[gpui_kit::test]
+fn stop_ends_a_turn_of_the_agents_own(cx: &mut TestAppContext) {
+    let run = Run::new(cx, "wakes");
+    run.0.file("go");
+    run.0.wait(cx, |ws| run.shows(ws, "The build passed."));
+    run.0.act(cx, |ws, _, cx| ws.stop(cx));
+    run.0.wait(cx, |ws| run.0.idle(ws) && !run.running(ws));
+    assert_eq!(
+        run.statuses(cx),
+        [RunStatus::Completed, RunStatus::Interrupted]
+    );
+    // What trails in after it starts nothing.
+    run.0
+        .wait(cx, |_| !run.0.requests("session/cancel").is_empty());
+    std::thread::sleep(Duration::from_millis(100));
+    cx.run_until_parked();
+    assert_eq!(run.statuses(cx).len(), 2);
+    assert!(!run.texts(cx).iter().any(|t| t.contains("Too late.")));
+}
+
+#[gpui_kit::test]
+fn a_turn_of_the_agents_own_ends_after_a_long_silence(cx: &mut TestAppContext) {
+    let run = Run::new(cx, "wakes");
+    run.0.file("go");
+    run.0.wait(cx, |ws| run.shows(ws, "cargo test"));
+    let tick = |cx: &mut TestAppContext, seconds: u32| {
+        for _ in 0..seconds {
+            cx.executor().advance_clock(Duration::from_secs(1));
+            cx.run_until_parked();
+        }
+    };
+    tick(cx, 60);
+    run.0
+        .workspace
+        .read_with(cx, |ws, _| assert!(run.running(ws)));
+    tick(cx, 70);
+    run.0.wait(cx, |ws| !run.running(ws));
+    assert_eq!(run.statuses(cx), [RunStatus::Completed; 2]);
+}
+
+#[gpui_kit::test]
+fn the_agent_dying_fails_its_own_turn_and_its_subagents(cx: &mut TestAppContext) {
+    let run = Run::new(cx, "dies");
+    run.0.file("go");
+    run.0.wait(cx, |ws| run.shows(ws, "Half"));
+    run.0.file("end");
+    run.0.wait(cx, |ws| !ws.live.contains_key(&run.0.key));
+    assert_eq!(run.statuses(cx), [RunStatus::Completed, RunStatus::Failed]);
+    assert_eq!(run.child(cx).1, SubagentStatus::Failed);
+}
+
+/// Closing the chat's agent leaves no subagent working.
+#[gpui_kit::test]
+fn a_shut_agent_takes_its_subagents_with_it(cx: &mut TestAppContext) {
+    let run = Run::new(cx, "helpers");
+    run.0
+        .act(cx, |ws, _, _| ws.end_thread_agents(&run.0.thread));
+    assert_eq!(run.child(cx).1, SubagentStatus::Stopped);
+}

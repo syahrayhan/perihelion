@@ -145,6 +145,8 @@ pub struct TurnRecorder {
     /// subagents ask beside each other.
     pending: VecDeque<PendingPermission>,
     subagents: Subagents,
+    /// The finished turn of this chat whose subagents still work, see [`Self::follow`].
+    earlier: Option<Box<TurnRecorder>>,
     /// Open questions, the oldest first, each with its item.
     questions: Vec<(PendingQuestion, usize)>,
     diagnostic_turn: Option<Stopwatch>,
@@ -158,6 +160,10 @@ pub struct TurnRecorder {
 
 impl Drop for TurnRecorder {
     fn drop(&mut self) {
+        // Nothing hears of its subagents any more, so they are not left working.
+        if self.finished && self.lingers() {
+            self.stop_subagents();
+        }
         let mut turns = self
             .engine
             .inner
@@ -228,6 +234,7 @@ impl TurnRecorder {
             renders: HashSet::new(),
             pending: VecDeque::new(),
             subagents: Subagents::default(),
+            earlier: None,
             questions: Vec::new(),
             diagnostic_turn: None,
             diagnostic_response: None,
@@ -448,6 +455,9 @@ impl TurnRecorder {
             return changes;
         }
         self.close_answered(event);
+        if let Some(changes) = self.earlier_event(event) {
+            return changes;
+        }
         if let Some(changes) = self.subagent_event(event) {
             return changes;
         }
@@ -635,7 +645,9 @@ impl TurnRecorder {
             | AgentEvent::Steered { .. }
             // Taken by `subagent_event`.
             | AgentEvent::Subagent { .. }
-            | AgentEvent::SessionMessage { .. } => {}
+            | AgentEvent::SessionMessage { .. }
+            // The window ends a turn of the agent's own with a `PromptFinished`.
+            | AgentEvent::TurnEnded { .. } => {}
         }
         if matches!(
             event,
@@ -644,6 +656,37 @@ impl TurnRecorder {
             self.adopt_renders(&mut changes);
         }
         changes
+    }
+
+    /// Takes over the finished turn whose subagents still work, so that their
+    /// events go on into their chats while this turn records.
+    pub fn follow(&mut self, earlier: Option<TurnRecorder>) {
+        self.earlier = earlier.map(Box::new);
+    }
+
+    /// This turn, while the agent can still add to it: kept for
+    /// [`Self::apply_background`].
+    pub fn into_lingering(self) -> Option<Self> {
+        self.lingers().then_some(self)
+    }
+
+    /// Records an event of the work that outlived this turn, see
+    /// [`Self::claims`]. An exit ends all of it.
+    pub fn apply_background(&mut self, event: &AgentEvent) -> Vec<ItemChange> {
+        if let AgentEvent::Exited { .. } = event {
+            let mut changes = Vec::new();
+            self.end_subagents(RunStatus::Failed, &mut changes);
+            return changes;
+        }
+        self.close_answered(event);
+        self.subagent_event(event).unwrap_or_default()
+    }
+
+    /// Whether a tool call of this turn has not ended.
+    pub fn has_open_tool(&self) -> bool {
+        self.tools
+            .values()
+            .any(|&idx| self.tracked[idx].item.status == ItemStatus::InProgress)
     }
 
     /// Ends the turn as failed when it has not ended yet, for example when the
@@ -1190,9 +1233,10 @@ impl TurnRecorder {
     /// Ends every item still in progress and writes everything that is
     /// pending.
     fn settle_items(&mut self, run_status: RunStatus, changes: &mut Vec<ItemChange>) {
+        let working = self.working_rows();
         for idx in 0..self.tracked.len() {
             let tracked = &mut self.tracked[idx];
-            let was_open = tracked.item.status == ItemStatus::InProgress;
+            let was_open = tracked.item.status == ItemStatus::InProgress && !working.contains(&idx);
             if was_open {
                 tracked.item.status = match tracked.item.kind {
                     ItemKind::ProposedPlan | ItemKind::AssistantMessage | ItemKind::Reasoning => {
@@ -1293,7 +1337,11 @@ impl TurnRecorder {
             text,
             detail,
             status,
-            run_status: Some(RunStatus::Running),
+            run_status: Some(if self.finished {
+                self.run.status
+            } else {
+                RunStatus::Running
+            }),
             created_at: self.stamp(),
         }
     }

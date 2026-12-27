@@ -598,6 +598,15 @@ pub enum AgentEvent {
         /// Whether the turn took it.
         outcome: SteerOutcome,
     },
+    /// A model turn ended, however it was started: Claude's adapter says so
+    /// for turns no prompt began, which no [`AgentEvent::PromptFinished`]
+    /// ends.
+    TurnEnded {
+        /// Session the turn belongs to.
+        session_id: String,
+        /// It ended with an error.
+        failed: bool,
+    },
     /// A prompt turn ended.
     PromptFinished {
         /// Session the turn belongs to.

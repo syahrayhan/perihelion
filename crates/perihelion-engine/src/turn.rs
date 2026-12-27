@@ -31,6 +31,20 @@ pub(crate) const DELIVERY_DETAIL_KEY: &str = "delivery";
 
 /// Key of a user message's detail that says the app or an agent sent it, not the user.
 pub(crate) const BY_APP_DETAIL_KEY: &str = "by_app";
+/// Key of a user message's detail that says it only marks a turn the agent started.
+const BACKGROUND_DETAIL_KEY: &str = "background";
+/// What such a mark says, as in T3 Code.
+pub const BACKGROUND_TURN_TEXT: &str = "Background activity updated";
+
+/// Whether `item` marks a turn the agent started on its own: nobody wrote it.
+pub fn is_background_turn(item: &Item) -> bool {
+    item.kind == ItemKind::UserMessage
+        && item
+            .detail
+            .as_ref()
+            .is_some_and(|detail| detail[BACKGROUND_DETAIL_KEY] == true)
+}
+
 /// Key of a user message's detail that names the scheduled task that sent it.
 const AUTOMATION_DETAIL_KEY: &str = "automation";
 
@@ -467,6 +481,84 @@ impl Engine {
         Ok(plan)
     }
 
+    /// Starts a turn the agent began on its own, in the session `session_id`:
+    /// a background command or subagent ended, or one of them asks for
+    /// something. A mark stands where the user's message would.
+    ///
+    /// Takes no snapshot of the files: run [`Engine::checkpoint_agent_turn`]
+    /// off the UI thread.
+    pub fn begin_agent_turn(
+        &self,
+        thread_id: &ThreadId,
+        session_id: &ProviderSessionId,
+    ) -> Result<TurnPlan> {
+        self.refuse_subagent(thread_id)?;
+        let store = &self.inner.store;
+        let session = store
+            .get_session(session_id)?
+            .filter(|session| session.thread_id == *thread_id)
+            .ok_or_else(|| crate::error::Error::not_found("session", session_id))?;
+        let ordinal = self.next_ordinal(thread_id)?;
+        let started = now_ms();
+        let run = Run {
+            id: RunId::generate(),
+            thread_id: thread_id.clone(),
+            ordinal,
+            session_id: session.id.clone(),
+            status: RunStatus::Running,
+            started_at: started,
+            finished_at: None,
+        };
+        store.insert_run(&run)?;
+        store.modify_thread(thread_id, |thread| {
+            thread.status = ThreadStatus::Running;
+            thread.active_session_id = Some(session.id.clone());
+            thread.updated_at = started;
+        })?;
+        let item = Item {
+            id: ItemId::generate(),
+            thread_id: thread_id.clone(),
+            run_id: Some(run.id.clone()),
+            run_ordinal: ordinal,
+            session_id: Some(session.id.clone()),
+            kind: ItemKind::UserMessage,
+            text: BACKGROUND_TURN_TEXT.to_owned(),
+            detail: Some(json!({ (BACKGROUND_DETAIL_KEY): true, (BY_APP_DETAIL_KEY): true })),
+            status: ItemStatus::Completed,
+            run_status: Some(RunStatus::Running),
+            created_at: started,
+        };
+        store.insert_item(&item)?;
+        Ok(TurnPlan {
+            thread_id: thread_id.clone(),
+            run,
+            session,
+            user_item: item.clone(),
+            handoff: None,
+            marker_item: None,
+            prompt_text: String::new(),
+            memories_used: Vec::new(),
+            needs_new_native_session: false,
+            warnings: Vec::new(),
+            new_items: vec![item],
+        })
+    }
+
+    /// Takes the snapshot of the files that a turn of the agent's own is
+    /// compared with. Runs `git`.
+    pub fn checkpoint_agent_turn(&self, thread_id: &ThreadId, ordinal: u32) {
+        let thread = match self.thread_of(thread_id) {
+            Ok(thread) => thread,
+            Err(error) => return log::warn!("could not snapshot a turn: {error}"),
+        };
+        let Ok(workdir) = self.workdir(&thread) else {
+            return;
+        };
+        for warning in self.checkpoint_turn(&thread, &workdir, ordinal) {
+            log::warn!("turn planning: {warning}");
+        }
+    }
+
     /// Stores a message the agent took into the turn `run_id` after its
     /// recording had ended.
     pub fn add_joined_message(
@@ -856,7 +948,9 @@ impl Engine {
         ) else {
             return Ok(Ok(None));
         };
-        let items = store.handoff_items(&session.thread_id, from, to)?;
+        let mut items = store.handoff_items(&session.thread_id, from, to)?;
+        // The user said none of these.
+        items.retain(|item| !is_background_turn(item));
         let covered: HashSet<ItemId> = match &session.native_session_id {
             Some(native) => store.covered_item_ids(&session.id, native)?,
             None => HashSet::new(),

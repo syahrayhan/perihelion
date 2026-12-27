@@ -16,7 +16,10 @@ fn step(
     back: bool,
 ) -> Option<Option<(Recalled, Vec<ChatReference>)>> {
     let mut sent: Vec<(&ItemId, String, Vec<ChatReference>)> = Vec::new();
-    for item in items.iter().filter(|i| i.kind == ItemKind::UserMessage) {
+    for item in items
+        .iter()
+        .filter(|i| i.kind == ItemKind::UserMessage && !perihelion_engine::is_background_turn(i))
+    {
         let text = item.text.strip_prefix(PLAN_PREFIX).unwrap_or(&item.text);
         // Comments quote lines that may have changed; they do not come back.
         let text = crate::review_comment::split_comments(text).0;

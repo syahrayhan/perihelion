@@ -609,6 +609,12 @@ impl Core {
             }
             return;
         }
+        if method == "_claude/sdkMessage" {
+            if let Some(event) = params.and_then(wire::sdk_message_event) {
+                self.emit(event);
+            }
+            return;
+        }
         if method == "session/update" {
             let named = params.map(|params| self.name_subagent_calls(params, "update"));
             let params = named.as_ref().map(|(params, _)| params.as_ref()).or(params);

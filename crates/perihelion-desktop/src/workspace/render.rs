@@ -112,6 +112,7 @@ impl Workspace {
 
         match item.kind {
             ItemKind::UserMessage => idle_compaction::marker(item, cx)
+                .or_else(|| beside::marker(item, cx))
                 .unwrap_or_else(|| self.render_prompt(open, item, roomy, toggle, window, cx)),
             ItemKind::AssistantMessage => match perihelion_engine::html_render_of(item) {
                 Some(visual) => self.render_visual(open, item, visual, cx),

@@ -1,0 +1,357 @@
+//! Work that goes on beside the user's turns: subagents that outlive one, and
+//! turns the agent starts on its own, as T3 Code shows them.
+
+use super::*;
+use gpui_kit::base::TestSupportExt as _;
+use perihelion_core::ProviderSessionId;
+use perihelion_engine::ItemChange;
+
+/// How often a turn of the agent's own is looked at.
+const LOOK_EVERY: Duration = Duration::from_secs(1);
+/// Looks without a word after which such a turn ends, when the agent does not
+/// say that it did.
+const QUIET: u32 = 120;
+/// The same once there is nothing left to wait for.
+const SETTLED: u32 = 3;
+
+/// A turn of the agent's own, which no prompt ends.
+#[derive(Default)]
+pub(super) struct OwnTurn {
+    /// Looks since the agent last said something.
+    quiet: u32,
+    /// The agent itself wrote or did something, not only asked for a subagent.
+    spoke: bool,
+    /// A usage report closed its reply.
+    closed: bool,
+}
+
+/// What [`Live`] keeps for work beside the user's turns.
+#[derive(Default)]
+pub(super) struct Beside {
+    /// The record of the session the last prompt went to.
+    pub(super) session: Option<ProviderSessionId>,
+    /// The finished turn whose subagents still work.
+    pub(super) earlier: Option<TurnRecorder>,
+    pub(super) own: Option<OwnTurn>,
+    /// The user stopped the work: what trails in starts no turn.
+    pub(super) stopped: bool,
+    /// The agent says when its model turns end.
+    pub(super) reports_ends: bool,
+    /// What came while a turn was being prepared, to be recorded in it.
+    pub(super) held: Vec<AgentEvent>,
+}
+
+impl Beside {
+    /// Notes an event of the running turn.
+    pub(super) fn note(&mut self, event: &AgentEvent, native: Option<&str>) {
+        let Some(own) = &mut self.own else { return };
+        match event {
+            AgentEvent::MessageChunk { session_id, .. }
+            | AgentEvent::ThoughtChunk { session_id, .. }
+            | AgentEvent::ToolCall { session_id, .. }
+            | AgentEvent::ToolCallUpdate { session_id, .. }
+            | AgentEvent::Plan { session_id, .. } => {
+                own.quiet = 0;
+                if native == Some(session_id) {
+                    own.spoke = true;
+                    own.closed = false;
+                }
+            }
+            AgentEvent::PermissionRequest { .. } | AgentEvent::Question { .. } => own.quiet = 0,
+            AgentEvent::Usage { .. } => own.closed = true,
+            _ => {}
+        }
+    }
+
+    /// The turn that just ended, kept for what still works under it.
+    pub(super) fn keep(&mut self, done: Option<TurnRecorder>) {
+        self.earlier = done.and_then(TurnRecorder::into_lingering);
+        self.own = None;
+    }
+}
+
+/// The line that stands where a turn of the agent's own began.
+pub(super) fn marker(item: &Item, cx: &App) -> Option<AnyElement> {
+    if !perihelion_engine::is_background_turn(item) {
+        return None;
+    }
+    let line = || div().flex_1().h(px(1.)).bg(cx.theme().border);
+    Some(
+        h_flex()
+            .id(SharedString::from(format!("background-turn-{}", item.id)))
+            .test_support()
+            .w_full()
+            .py_1()
+            .gap_2()
+            .text_xs()
+            .text_color(theme::palette(cx).text_secondary)
+            .child(line())
+            .child(Icon::new(IconName::Bot).xsmall())
+            .child(item.text.clone())
+            .child(line())
+            .into_any_element(),
+    )
+}
+
+/// Whether `event` is the agent doing something of its own accord.
+fn starts_a_turn(live: &Live, event: &AgentEvent) -> bool {
+    let own = |session: &String| live.native.as_ref() == Some(session) && !live.beside.stopped;
+    match event {
+        AgentEvent::MessageChunk { session_id, text }
+        | AgentEvent::ThoughtChunk { session_id, text } => own(session_id) && !text.is_empty(),
+        AgentEvent::ToolCall { session_id, .. } => own(session_id),
+        AgentEvent::Plan {
+            session_id,
+            entries,
+        } => own(session_id) && !entries.is_empty(),
+        _ => false,
+    }
+}
+
+/// Whether `event` waits for an answer from the user.
+fn asks(live: &Live, event: &AgentEvent) -> bool {
+    match event {
+        AgentEvent::PermissionRequest { request_id, .. } => !live.answered.contains(request_id),
+        // A link is asked on its own card, which no turn holds.
+        AgentEvent::Question { elicitation, .. } => {
+            !matches!(**elicitation, perihelion_acp::Elicitation::Link(_))
+        }
+        _ => false,
+    }
+}
+
+impl Workspace {
+    /// The `PromptFinished` that ends a turn of the agent's own when `event`
+    /// says its model turn is over. `None` when there is nothing to do.
+    pub(super) fn model_turn_ended(&mut self, key: &str, event: AgentEvent) -> Option<AgentEvent> {
+        let AgentEvent::TurnEnded { session_id, failed } = event else {
+            return Some(event);
+        };
+        let live = self.live.get_mut(key)?;
+        if live.native.as_ref() != Some(&session_id) {
+            return None;
+        }
+        live.beside.stopped = false;
+        live.beside.reports_ends = true;
+        if live.beside.own.is_none() || live.recorder.is_none() {
+            return None;
+        }
+        let stop_reason = if live.stop_requested {
+            "cancelled"
+        } else if failed {
+            "error"
+        } else {
+            "end_turn"
+        };
+        Some(AgentEvent::PromptFinished {
+            session_id,
+            stop_reason: stop_reason.to_owned(),
+        })
+    }
+
+    /// An event that came with no turn running. `true` when it needs no more.
+    pub(super) fn beside_turn(
+        &mut self,
+        key: &str,
+        event: &AgentEvent,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(live) = self.live.get_mut(key) else {
+            return false;
+        };
+        if live.recorder.is_some() {
+            return false;
+        }
+        let asks = asks(live, event);
+        if let Some(earlier) = &mut live.beside.earlier
+            && !asks
+        {
+            let exited = matches!(event, AgentEvent::Exited { .. });
+            if exited || earlier.claims(event) {
+                let changes = earlier.apply_background(event);
+                let subagents = earlier.take_subagent_changes();
+                let done = !earlier.lingers();
+                let thread = live.thread_id.clone();
+                if done {
+                    live.beside.earlier = None;
+                }
+                self.show_background_changes(&thread, changes);
+                self.show_subagents(event, subagents);
+                self.reload_projects();
+                cx.notify();
+                return !exited;
+            }
+        }
+        let Some(live) = self.live.get(key) else {
+            return false;
+        };
+        if !asks && !starts_a_turn(live, event) {
+            return false;
+        }
+        if self.preparing.contains(&live.thread_id) {
+            if let Some(live) = self.live.get_mut(key) {
+                live.beside.held.push(event.clone());
+            }
+            return true;
+        }
+        // With no turn to show it, the caller refuses what is asked.
+        self.start_own_turn(key, cx);
+        false
+    }
+
+    /// Records what was held while the turn under `key` was prepared.
+    pub(super) fn replay_held(&mut self, key: &str, cx: &mut Context<Self>) {
+        let Some(live) = self.live.get_mut(key) else {
+            return;
+        };
+        let (generation, held) = (live.generation, std::mem::take(&mut live.beside.held));
+        // A new session has nothing to do with what the old one said.
+        if live.native.is_none() {
+            return;
+        }
+        for event in held {
+            self.on_agent_event(key, generation, event, cx);
+        }
+    }
+
+    fn show_background_changes(&mut self, thread: &ThreadId, changes: Vec<ItemChange>) {
+        for split in self.panes_of(thread) {
+            for change in &changes {
+                upsert(&mut split.items, change.item.clone());
+            }
+        }
+        if let Some(open) = &mut self.open
+            && open.thread.id == *thread
+        {
+            for change in changes {
+                let ix = upsert(&mut open.items, change.item);
+                open.transcript.changed(ix);
+            }
+        }
+    }
+
+    /// Starts recording a turn the agent began by itself.
+    fn start_own_turn(&mut self, key: &str, cx: &mut Context<Self>) {
+        let Some(live) = self.live.get(key) else {
+            return;
+        };
+        let (thread, Some(session)) = (live.thread_id.clone(), live.beside.session.clone()) else {
+            return;
+        };
+        let plan = match self.engine.begin_agent_turn(&thread, &session) {
+            Ok(plan) => plan,
+            Err(error) => {
+                log::warn!("could not record a turn of the agent's own: {error}");
+                return;
+            }
+        };
+        let mut recorder = self.engine.recorder(&plan);
+        let run = recorder.run_ordinal();
+        let Some(live) = self.live.get_mut(key) else {
+            return;
+        };
+        if let Some(native) = &live.native {
+            recorder.prompt_dispatched(native);
+        }
+        recorder.follow(live.beside.earlier.take());
+        live.recorder = Some(recorder);
+        live.stop_requested = false;
+        live.beside.own = Some(OwnTurn::default());
+        let generation = live.generation;
+        let engine = self.engine.clone();
+        let chat = thread.clone();
+        cx.background_spawn(async move { engine.checkpoint_agent_turn(&chat, run) })
+            .detach();
+        self.next_prompt.forget(&thread);
+        for split in self.panes_of(&thread) {
+            upsert(&mut split.items, plan.user_item.clone());
+            split.scroll_to_bottom();
+        }
+        if let Some(open) = &mut self.open
+            && open.thread.id == thread
+        {
+            let ix = upsert(&mut open.items, plan.user_item.clone());
+            open.transcript.changed(ix);
+            open.running = Some(key.to_owned());
+            open.thread.status = ThreadStatus::Running;
+        }
+        self.right.note(&thread);
+        self.reload_projects();
+        let key = key.to_owned();
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(LOOK_EVERY).await;
+                let more = this.update(cx, |this, cx| {
+                    this.look_at_own_turn(&key, generation, run, cx)
+                });
+                if !matches!(more, Ok(true)) {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// Ends the turn of the agent's own once it has gone quiet. `false` when
+    /// there is no more to look at.
+    fn look_at_own_turn(
+        &mut self,
+        key: &str,
+        generation: u64,
+        run: u32,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(live) = self
+            .live
+            .get_mut(key)
+            .filter(|live| live.generation == generation)
+        else {
+            return false;
+        };
+        let asking = live.permission().is_some();
+        let (Some(recorder), Some(session), Some(own)) =
+            (&live.recorder, &live.native, &mut live.beside.own)
+        else {
+            return false;
+        };
+        if recorder.run_ordinal() != run {
+            return false;
+        }
+        if asking || recorder.questions().next().is_some() || recorder.has_open_tool() {
+            own.quiet = 0;
+            return true;
+        }
+        own.quiet += 1;
+        let done = !own.spoke || own.closed && live.provider == "antigravity";
+        if own.quiet < if done { SETTLED } else { QUIET } {
+            return true;
+        }
+        let finished = AgentEvent::PromptFinished {
+            session_id: session.clone(),
+            stop_reason: "end_turn".to_owned(),
+        };
+        self.on_agent_event(key, generation, finished, cx);
+        false
+    }
+
+    /// Ends the turn of the agent's own under `key` on Stop: no answer to a
+    /// prompt will.
+    pub(super) fn stop_own_turn(&mut self, key: &str, cx: &mut Context<Self>) {
+        let Some(live) = self.live.get_mut(key) else {
+            return;
+        };
+        if live.beside.own.is_none() || !live.stop_requested {
+            return;
+        }
+        live.beside.stopped = true;
+        let Some(session_id) = live.native.clone() else {
+            return;
+        };
+        let generation = live.generation;
+        let finished = AgentEvent::PromptFinished {
+            session_id,
+            stop_reason: "cancelled".to_owned(),
+        };
+        self.on_agent_event(key, generation, finished, cx);
+    }
+}
