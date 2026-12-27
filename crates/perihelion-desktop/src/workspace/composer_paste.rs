@@ -20,12 +20,12 @@ fn length(text: &str) -> usize {
     text.encode_utf16().count()
 }
 
-/// How long the message `draft` would send is, its quote included.
 /// Why `draft` is too long to send.
 pub(super) fn too_long(draft: &ComposerDraft) -> Option<String> {
     too_long_message(message_length(draft))
 }
 
+/// How long the message `draft` would send is, its quote included.
 fn message_length(draft: &ComposerDraft) -> usize {
     let quote = draft
         .reply
