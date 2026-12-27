@@ -7,7 +7,9 @@ use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{WindowExt as _, menu::PopupMenu};
 use gpui_kit::{Context, Hsla, WeakEntity, Window};
 use perihelion_core::{Thread, now_ms};
-use perihelion_engine::{SidebarList, ThreadGroup, thread_group_name};
+use perihelion_engine::{
+    ProjectIcon, SidebarList, ThreadGroup, thread_group_icon, thread_group_name,
+};
 
 use super::header::icon_button;
 use super::sidebar::{Entry as Line, Listed, rows};
@@ -45,6 +47,7 @@ pub(super) struct GroupHead {
     pub(super) list: GroupList,
     pub(super) id: String,
     name: SharedString,
+    icon: Option<ProjectIcon>,
     /// Its chats in this list, those a folded heading keeps out of sight too.
     members: Vec<ThreadId>,
     /// "4", or "4+" when more are behind "Show more".
@@ -321,6 +324,7 @@ impl Workspace {
             list,
             id: group.id.clone(),
             name: group.name.clone().into(),
+            icon: thread_group_icon(group),
             members: members
                 .iter()
                 .map(|(thread, _)| thread.id.clone())
@@ -429,6 +433,7 @@ impl Workspace {
             list,
             id,
             name,
+            icon,
             members,
             count,
             open,
@@ -489,6 +494,7 @@ impl Workspace {
                 .size_3()
                 .text_color(muted),
             )
+            .children(icon.map(|icon| identity::project_tile(&name, Some(&icon), 16., cx)))
             .child(
                 div()
                     .flex_1()
@@ -966,9 +972,24 @@ impl Workspace {
         crate::dialogs::form(window, cx, move |form, _, _| {
             let (owner, id, value) = (owner.clone(), id.clone(), input.clone());
             form.title("Edit group")
-                .description("Change the group's name.")
+                .description("Change the group's name and icon.")
                 .width(px(440.))
                 .child(Input::new(&input).id("group-name-input"))
+                .child(h_flex().child({
+                    let (owner, id, value) = (owner.clone(), id.clone(), value.clone());
+                    Button::new("group-icon")
+                        .outline()
+                        .small()
+                        .label("Choose icon…")
+                        .on_click(move |_, window, cx| {
+                            let typed = value.read(cx).value().to_string();
+                            let _ = owner.update(cx, |this, cx| {
+                                // The name typed so far is kept.
+                                this.rename_group(&id, &typed, window, cx);
+                                this.open_group_icon(&id, window, cx);
+                            });
+                        })
+                }))
                 .footer(
                     h_flex()
                         .gap_2()
@@ -1148,6 +1169,40 @@ mod tests {
         })
         .unwrap();
         cx.run_until_parked();
+    }
+
+    #[gpui_kit::test]
+    fn a_group_takes_an_icon_from_the_picker(cx: &mut TestAppContext) {
+        let (owner, window, ids, _dirs) = window_with_chats(cx, &["One"]);
+        turn_on(cx, window, &owner);
+        change(cx, window, &owner, |view, _, _| {
+            view.engine.create_thread_group("Ship", &ids).unwrap();
+            view.load_thread_groups();
+        });
+        change(cx, window, &owner, |view, window, cx| {
+            let id = view.thread_groups[0].id.clone();
+            view.open_group_icon(&id, window, cx);
+        });
+        cx.update_window(window, |_, window, app| {
+            window.render_frame(app);
+            assert!(window.try_find("icon-tab-image").is_none());
+            window.click("icon-tab-monogram", app);
+            window.render_frame(app);
+            window.click("icon-letters", app);
+            window.press("q", app);
+            window.render_frame(app);
+            window.click("icon-save", app);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let icon = owner.read_with(cx, |view, _| thread_group_icon(&view.thread_groups[0]));
+        assert_eq!(
+            icon,
+            Some(ProjectIcon::Monogram {
+                letters: "q".into(),
+                color: None
+            })
+        );
     }
 
     #[gpui_kit::test]

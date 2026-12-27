@@ -521,7 +521,7 @@ pub use theme_palettes::{
     OCEAN_LIGHT, ORCHID_DARK, ORCHID_LIGHT, STANDARD_DARK, STANDARD_LIGHT, THEME_COLOR_ROLES,
 };
 pub use theme_tools::theme_guide;
-pub use thread_groups::{ThreadGroup, thread_group_name};
+pub use thread_groups::{ThreadGroup, thread_group_icon, thread_group_name};
 pub use threads::{Isolation, ThreadReadChunk, ThreadView};
 pub use tool_approvals::{ApprovedTracker, McpRequest, ToolApproval};
 pub use tool_calls::{ToolCallVisibility, hidden_items};
