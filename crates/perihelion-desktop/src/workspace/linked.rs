@@ -225,7 +225,7 @@ impl Workspace {
     /// request" tab, any other in a tab of its own.
     pub(super) fn show_pr(&mut self, item: ItemRef, window: &mut Window, cx: &mut Context<Self>) {
         let of = Item::Pull(item.repo.clone(), item.number);
-        if self.item_slot(&of, cx).is_none() && self.in_pull_tab(&item, cx) {
+        if self.item_slot(&of).is_none() && self.in_pull_tab(&item, cx) {
             self.show_in_pull_tab(item, window, cx);
         } else {
             self.open_item(of, window, cx);

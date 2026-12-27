@@ -89,6 +89,8 @@ pub enum PrViewEvent {
     CheckedOut(u64),
     /// A pull request was checked out in a worktree of this new chat.
     OpenThread(ThreadId),
+    /// A tab beside a chat asked for another pull request, which gets a tab of its own.
+    OpenPull(RepoId, u64),
     /// The user turned auto-fix for the thread's PR on or off.
     SetAutoFix(bool),
     /// The user asked to send the failing checks to the thread's agent now.

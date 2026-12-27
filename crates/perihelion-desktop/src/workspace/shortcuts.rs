@@ -383,7 +383,7 @@ impl Workspace {
             return page.read(cx).shown_pull_request();
         }
         if let Some(Surface::Item(slot)) = self.surface().filter(|_| self.panel == Panel::Chat) {
-            return self.item_pull_link(slot, cx);
+            return self.item_pull_link(slot);
         }
         if !self.chat_panel_shows(Surface::PullRequest) {
             return None;

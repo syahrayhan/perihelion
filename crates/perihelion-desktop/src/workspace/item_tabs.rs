@@ -65,19 +65,6 @@ pub(super) struct ItemTab {
     view: Option<ItemView>,
 }
 
-impl ItemTab {
-    fn current(&self, cx: &App) -> Item {
-        let shown = self
-            .view
-            .as_ref()
-            .and_then(|of| of.view.read(cx).numbered());
-        shown.map_or_else(
-            || self.item.clone(),
-            |(repo, number)| Item::Pull(repo.clone(), number),
-        )
-    }
-}
-
 /// The view of a closed tab whose change is still on its way to the host. Dropping it would
 /// cancel the change.
 pub(super) struct KeptItem {
@@ -94,16 +81,16 @@ impl Workspace {
     }
 
     /// The open chat's tab that holds `item`.
-    pub(super) fn item_slot(&self, item: &Item, cx: &App) -> Option<u32> {
+    pub(super) fn item_slot(&self, item: &Item) -> Option<u32> {
         let chat = &self.open.as_ref()?.thread.id;
         let tabs = self.right.tabs.get(chat)?;
-        let found = tabs.items.iter().find(|(_, tab)| tab.current(cx).is(item));
+        let found = tabs.items.iter().find(|(_, tab)| tab.item.is(item));
         found.map(|(slot, _)| *slot)
     }
 
     /// Shows `item` beside the open chat, in the tab it has or in a new one.
     pub(super) fn open_item(&mut self, item: Item, window: &mut Window, cx: &mut Context<Self>) {
-        let held = self.item_slot(&item, cx);
+        let held = self.item_slot(&item);
         let Some(tabs) = self.tabs_mut() else { return };
         let slot = match held {
             Some(slot) => slot,
@@ -169,7 +156,7 @@ impl Workspace {
                 view.reread(cx);
             });
         }
-        let item = tab.current(cx);
+        let item = tab.item.clone();
         let kept = self
             .right
             .kept
@@ -244,7 +231,7 @@ impl Workspace {
     /// `#12 Title`, once the title is read.
     pub(super) fn item_title(&self, slot: u32, cx: &App) -> Option<SharedString> {
         let tab = self.item_tab(slot)?;
-        let reference = tab.current(cx).reference();
+        let reference = tab.item.reference();
         let head = tab
             .view
             .as_ref()
@@ -286,9 +273,9 @@ impl Workspace {
     }
 
     /// The number and address of the pull request in the tab, for the keys about it.
-    pub(super) fn item_pull_link(&self, slot: u32, cx: &App) -> Option<(u64, String)> {
-        match self.item_tab(slot)?.current(cx) {
-            Item::Pull(repo, number) => Some((number, ItemRef::url(&repo, number, false))),
+    pub(super) fn item_pull_link(&self, slot: u32) -> Option<(u64, String)> {
+        match &self.item_tab(slot)?.item {
+            Item::Pull(repo, number) => Some((*number, ItemRef::url(repo, *number, false))),
             Item::Issue(_) => None,
         }
     }
@@ -298,7 +285,7 @@ impl Workspace {
         let Some(tab) = self.item_tab(slot) else {
             return Vec::new();
         };
-        let item = tab.current(cx);
+        let item = tab.item.clone();
         let read = tab
             .view
             .as_ref()
@@ -390,7 +377,7 @@ impl Workspace {
         tab: ItemTab,
         cx: &App,
     ) -> Item {
-        let item = tab.current(cx);
+        let item = tab.item;
         kept.retain(|kept| kept.of.view.read(cx).is_writing(cx));
         if let Some(of) = tab.view
             && of.view.read(cx).is_writing(cx)
@@ -439,8 +426,8 @@ mod tests {
         view.tabs_mut().unwrap().all.clone()
     }
 
-    fn view_of(view: &Workspace, item: &Item, cx: &App) -> Entity<PrView> {
-        let slot = view.item_slot(item, cx).unwrap();
+    fn view_of(view: &Workspace, item: &Item) -> Entity<PrView> {
+        let slot = view.item_slot(item).unwrap();
         view.item_tab(slot)
             .unwrap()
             .view
@@ -490,7 +477,7 @@ mod tests {
         // A tab that is not on show asks the host for nothing.
         std::fs::write(fake.join("calls"), "").unwrap();
         update(&owner, window, cx, |view, _, cx| {
-            view_of(view, &pull(8), cx).update(cx, |view, cx| view.refresh(cx));
+            view_of(view, &pull(8)).update(cx, |view, cx| view.refresh(cx));
         });
         assert_eq!(calls(), "");
         update(&owner, window, cx, |view, window, cx| {
@@ -505,13 +492,13 @@ mod tests {
             view.open_item(pull(7), window, cx);
         });
         update(&owner, window, cx, |view, _, cx| {
-            crate::pr_view::tests::close_shown(&view_of(view, &pull(7), cx), repo(), 7, cx);
+            crate::pr_view::tests::close_shown(&view_of(view, &pull(7)), repo(), 7, cx);
         });
         update(&owner, window, cx, |view, window, cx| {
             view.open_item(issue(5), window, cx);
         });
         update(&owner, window, cx, |view, _, cx| {
-            view_of(view, &issue(5), cx).update(cx, |view, cx| {
+            view_of(view, &issue(5)).update(cx, |view, cx| {
                 view.change_issue(Some(perihelion_git::IssueAction::Close), cx)
             });
         });
@@ -551,7 +538,7 @@ mod tests {
                 view.open_item(pull(number), window, cx);
             }
             assert_eq!(view.tabs_mut().unwrap().items.len(), MAX_ITEM_TABS);
-            assert!(view.item_slot(&pull(30), cx).is_none());
+            assert!(view.item_slot(&pull(30)).is_none());
         });
     }
 
@@ -565,7 +552,7 @@ mod tests {
         });
         update(&owner, window, cx, |view, window, cx| {
             let tab = view.surface().unwrap();
-            let pr = view_of(view, &key(), cx);
+            let pr = view_of(view, &key());
             crate::pr_view::tests::type_issue_comment(&pr, "half", window, cx);
             view.close_surface(tab, window, cx);
             assert_eq!(tabs(view), [tab]);
@@ -577,12 +564,12 @@ mod tests {
         .unwrap();
         update(&owner, window, cx, |view, window, cx| {
             let tab = view.surface().unwrap();
-            let pr = view_of(view, &key(), cx);
+            let pr = view_of(view, &key());
             crate::pr_view::tests::type_issue_comment(&pr, "", window, cx);
             view.close_surface(tab, window, cx);
             assert!(tabs(view).is_empty());
             view.reopen_closed_panel(window, cx);
-            assert!(view.item_slot(&key(), cx).is_some());
+            assert!(view.item_slot(&key()).is_some());
         });
     }
 
@@ -639,14 +626,14 @@ mod tests {
             view.open_item(pull(7), window, cx);
         });
         update(&owner, window, cx, |view, window, cx| {
-            let tab = view_of(view, &pull(7), cx);
+            let tab = view_of(view, &pull(7));
             tab.update(cx, |tab, cx| tab.type_title("half", window, cx));
             // The chat moves, as when it gets a worktree.
             view.open.as_mut().unwrap().workdir = moved.path().to_path_buf();
             cx.notify();
         });
         update(&owner, window, cx, |view, _, cx| {
-            view_of(view, &pull(7), cx).update(cx, |tab, cx| tab.checkout(repo(), 7, None, cx));
+            view_of(view, &pull(7)).update(cx, |tab, cx| tab.checkout(repo(), 7, None, cx));
         });
         let ran_in = std::fs::read_to_string(fake.join("checked_out_in")).unwrap();
         assert_eq!(
@@ -678,7 +665,7 @@ mod tests {
                 "Fix".to_string(),
                 "https://github.com/o/r/pull/7".to_string(),
             ));
-            view_of(view, &pull(7), cx).update(cx, |tab, cx| tab.checkout(repo(), 7, made, cx));
+            view_of(view, &pull(7)).update(cx, |tab, cx| tab.checkout(repo(), 7, made, cx));
         });
         let ran_in = std::fs::read_to_string(fake.join("checked_out_in")).unwrap();
         assert_ne!(
@@ -704,7 +691,7 @@ mod tests {
         update(&owner, window, cx, |view, _, cx| view.toggle_board(cx));
         std::fs::write(fake.join("calls"), "").unwrap();
         update(&owner, window, cx, |view, _, cx| {
-            view_of(view, &pull(7), cx).update(cx, |view, cx| view.refresh(cx));
+            view_of(view, &pull(7)).update(cx, |view, cx| view.refresh(cx));
         });
         assert_eq!(calls(), "", "a tab off screen asks the host for nothing");
 
@@ -765,7 +752,7 @@ mod tests {
                 "Fix".to_string(),
                 "https://github.com/o/r/pull/7".to_string(),
             ));
-            view_of(view, &pull(7), cx).update(cx, |tab, cx| tab.checkout(repo(), 7, made, cx));
+            view_of(view, &pull(7)).update(cx, |tab, cx| tab.checkout(repo(), 7, made, cx));
             // Closed and left before the worktree is made.
             view.close_surfaces_now(|_| false, window, cx);
             view.open_thread(&ids[1], window, cx);
@@ -794,9 +781,53 @@ mod tests {
         std::fs::write(fake.join("calls"), "").unwrap();
         update(&owner, window, cx, |view, _, cx| {
             let close = Some(perihelion_git::IssueAction::Close);
-            view_of(view, &issue, cx).update(cx, |tab, cx| tab.change_issue(close, cx));
+            view_of(view, &issue).update(cx, |tab, cx| tab.change_issue(close, cx));
             view.drop_right_panels(|chat| *chat == ids[0], cx);
         });
         assert!(calls().contains("PATCH"), "{}", calls());
+    }
+
+    #[cfg(unix)]
+    #[gpui_kit::test]
+    fn a_stack_row_leads_to_the_other_layers_tab_and_keeps_this_one(cx: &mut TestAppContext) {
+        let name = "workspace::item_tabs::tests::\
+                    a_stack_row_leads_to_the_other_layers_tab_and_keeps_this_one";
+        if crate::pr_view::tests::fork_clone(name).is_none() {
+            return;
+        }
+        let (owner, window, ids, _dirs) = window_with_chats(cx, &["One"]);
+        update(&owner, window, cx, |view, window, cx| {
+            view.open_thread(&ids[0], window, cx);
+            view.open_item(pull(7), window, cx);
+            view.open_item(pull(8), window, cx);
+        });
+        update(&owner, window, cx, |view, window, cx| {
+            view.open_item(pull(7), window, cx);
+        });
+        let row = |number, cx: &mut TestAppContext| {
+            update(&owner, window, cx, |view, _, cx| {
+                let from = view.surface().unwrap();
+                let Surface::Item(slot) = from else {
+                    panic!("an item tab is on show");
+                };
+                let tab = view.item_tab(slot).unwrap();
+                let tab = tab.view.as_ref().unwrap().view.clone();
+                tab.update(cx, |tab, cx| tab.open_layer(repo(), number, cx));
+            });
+        };
+        row(8, cx);
+        update(&owner, window, cx, |view, _, cx| {
+            assert_eq!(tabs(view).len(), 2);
+            assert_eq!(view.surface(), Some(tabs(view)[1]));
+            let seven = view_of(view, &pull(7));
+            assert_eq!(seven.read(cx).numbered().unwrap().1, 7);
+        });
+        row(9, cx);
+        update(&owner, window, cx, |view, _, cx| {
+            assert_eq!(tabs(view).len(), 3);
+            assert_eq!(view.surface(), Some(tabs(view)[2]));
+            let eight = view_of(view, &pull(8));
+            assert_eq!(eight.read(cx).numbered().unwrap().1, 8);
+        });
     }
 }

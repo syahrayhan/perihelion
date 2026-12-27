@@ -1,5 +1,6 @@
 //! Side panels: review, PRs, devices, preview, terminal, explorer, settings, memory.
 
+use super::item_tabs::Item;
 use super::*;
 use crate::writer::Writer;
 use perihelion_engine::{ChatWidth, HtmlPreviewWidth};
@@ -179,6 +180,9 @@ impl Workspace {
             PrViewEvent::CheckedOut(_) => {
                 self.reload_open_thread();
                 self.refresh_side_data(cx);
+            }
+            PrViewEvent::OpenPull(repo, number) => {
+                self.open_item(Item::Pull(repo.clone(), *number), window, cx)
             }
             PrViewEvent::OpenThread(thread) => {
                 self.reload_projects();
