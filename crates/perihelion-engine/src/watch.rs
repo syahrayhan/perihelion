@@ -69,8 +69,9 @@ struct Saved {
 
 #[derive(Default)]
 pub(crate) struct Watches {
-    /// The saved ones have been read.
-    loaded: bool,
+    /// The store version the saved ones were last read at; `None` before the first read.
+    /// The agent's tools run in another process and save watches of their own.
+    read_at: Option<i64>,
     list: Vec<Watch>,
     last_id: u64,
     /// Events that have woken a chat.
@@ -333,37 +334,62 @@ impl Engine {
             .watches
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if !watches.loaded {
-            watches.loaded = true;
-            for saved in self.saved_watches() {
-                watches.last_id += 1;
-                let id = watches.last_id;
-                watches.list.push(Watch {
-                    id,
-                    ended: false,
-                    done: false,
-                    thread: ThreadId::from(saved.thread),
-                    url: saved.url,
-                    saved: saved.state.clone(),
-                    state: saved.state,
-                });
-            }
+        let version = self.inner.store.changes_elsewhere().unwrap_or_default();
+        if watches.read_at != Some(version) {
+            watches.read_at = Some(version);
+            self.merge_saved_watches(&mut watches);
         }
         watches
     }
 
-    fn saved_watches(&self) -> Vec<Saved> {
+    /// Brings the list in step with the saved one: another process may have added or removed
+    /// watches. One held here keeps what it has read.
+    // shortcut: two processes saving at the same moment lose one change; lock a row if it shows.
+    fn merge_saved_watches(&self, watches: &mut Watches) {
+        let Some(saved) = self.saved_watches() else {
+            return;
+        };
+        watches.list.retain(|w| {
+            w.done
+                || saved
+                    .iter()
+                    .any(|s| s.url == w.url && s.thread == w.thread.as_str())
+        });
+        for saved in saved {
+            let held = watches
+                .list
+                .iter()
+                .any(|w| !w.done && w.url == saved.url && saved.thread == w.thread.as_str());
+            if held {
+                continue;
+            }
+            watches.last_id += 1;
+            let id = watches.last_id;
+            watches.list.push(Watch {
+                id,
+                ended: false,
+                done: false,
+                thread: ThreadId::from(saved.thread),
+                url: saved.url,
+                saved: saved.state.clone(),
+                state: saved.state,
+            });
+        }
+    }
+
+    /// `None` when they could not be read, which changes nothing.
+    fn saved_watches(&self) -> Option<Vec<Saved>> {
         let read = self.inner.store.get_setting(WATCHES_KEY);
         match read.map(|text| text.map(|text| serde_json::from_str(&text))) {
-            Ok(Some(Ok(saved))) => saved,
-            Ok(None) => Vec::new(),
+            Ok(Some(Ok(saved))) => Some(saved),
+            Ok(None) => Some(Vec::new()),
             Ok(Some(Err(error))) => {
                 log::warn!("could not read the saved watches: {error}");
-                Vec::new()
+                None
             }
             Err(error) => {
                 log::warn!("could not read the saved watches: {error}");
-                Vec::new()
+                None
             }
         }
     }
@@ -879,6 +905,24 @@ mod tests {
         engine.watch_item(&id, url).unwrap();
         engine.unwatch_all(&id);
         assert!(!start().watching(&id, url));
+    }
+
+    #[test]
+    fn a_watch_another_process_saves_or_removes_is_seen() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = Engine::open(dir.path()).unwrap();
+        let tools = Engine::open(dir.path()).unwrap();
+        let (url, id) = (
+            "https://github.com/o/r/pull/1",
+            ThreadId::from("one".to_owned()),
+        );
+        assert!(app.watched_threads().is_empty());
+        tools.auto_link(&id, url, "");
+        tools.watch_item(&id, url).unwrap();
+        assert!(app.watching(&id, url));
+        assert!(app.apply_read(&id, url, open()).is_none());
+        tools.unwatch(&id, url);
+        assert!(!app.watching(&id, url));
     }
 
     #[test]

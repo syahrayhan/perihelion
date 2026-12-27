@@ -342,7 +342,7 @@ impl Engine {
 
     /// The chat that keeps the links made from `thread_id`: a subagent's go to
     /// the chat it works for.
-    fn linking_chat(&self, thread_id: &ThreadId) -> ThreadId {
+    pub(crate) fn linking_chat(&self, thread_id: &ThreadId) -> ThreadId {
         let owner = |thread| Ok(self.folder_owner(&thread)?.id.clone());
         let owner: Result<_> = self.thread_of(thread_id).and_then(owner);
         owner.unwrap_or_else(|_| thread_id.clone())

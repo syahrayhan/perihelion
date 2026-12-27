@@ -16,21 +16,24 @@ use crate::engine::{Engine, is_git_repo};
 use crate::text_generation::guide::{GUIDES_OFF, GuideRun};
 
 mod issues;
+mod links;
 
 /// Characters of one answer.
 const ANSWER_CHARS: usize = 60_000;
 /// Pull requests one call may ask guides for.
 const GUIDE_BATCH: usize = 20;
 
-const READS: [&str; 6] = [
+const READS: [&str; 8] = [
     "pull_request_list",
     "pull_request_read",
     "ci_logs",
     "list_issues",
     "read_issue",
     "read_pull_request_guide",
+    "list_thread_pull_requests",
+    "list_thread_issues",
 ];
-const WRITES: [&str; 9] = [
+const WRITES: [&str; 17] = [
     "pull_request_create",
     "pull_request_update",
     "pull_request_respond",
@@ -40,6 +43,14 @@ const WRITES: [&str; 9] = [
     "comment_on_issue",
     "set_issue_state",
     "write_pull_request_guides",
+    "watch_pull_request",
+    "unwatch_pull_request",
+    "link_pull_request",
+    "link_pull_requests",
+    "unlink_pull_request",
+    "unlink_pull_requests",
+    "link_issue",
+    "unlink_issue",
 ];
 
 pub(crate) fn is_forge_tool(name: &str) -> bool {
@@ -101,16 +112,12 @@ pub(super) fn origin(
 /// The tools for a chat whose project reads a tracker but whose folder has no forge remote.
 pub(super) fn issue_tools() -> Vec<Value> {
     let mut tools = tools();
-    tools.retain(|tool| {
-        tool["name"]
-            .as_str()
-            .is_some_and(|name| issues::TOOLS.contains(&name))
-    });
+    tools.retain(|tool| tool["name"].as_str().is_some_and(is_issue_tool));
     tools
 }
 
 pub(crate) fn is_issue_tool(name: &str) -> bool {
-    issues::TOOLS.contains(&name)
+    issues::TOOLS.contains(&name) || links::ISSUE_TOOLS.contains(&name)
 }
 
 /// Whether the calling chat's project reads a Linear team or Jira project.
@@ -151,7 +158,7 @@ pub(super) fn tools() -> Vec<Value> {
         }
         properties
     };
-    vec![
+    let mut tools = vec![
         tool(
             "pull_request_list",
             "List pull requests in this chat's repository, recently updated first.",
@@ -289,7 +296,9 @@ pub(super) fn tools() -> Vec<Value> {
             }),
             &[],
         ),
-    ]
+    ];
+    tools.extend(links::tools());
+    tools
 }
 
 struct Args<'a>(&'a Value);
@@ -384,6 +393,9 @@ pub(super) fn call(
         return Err(refusal);
     }
     let args = Args(args);
+    if links::is_tool(name) {
+        return links::call(engine, cwd, caller, name, &args);
+    }
     if issues::TOOLS.contains(&name) {
         return issues::call(engine, cwd, caller, name, &args);
     }
@@ -1090,6 +1102,91 @@ esac
                 assert_eq!(forge.calls().matches("-X POST repos/o/r/issues").count(), 1);
             },
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_agent_watches_and_unwatches_its_own_repositorys_pull_request() {
+        with_forge(
+            "an_agent_watches_and_unwatches_its_own_repositorys_pull_request",
+            |forge| {
+                let url = "https://github.com/o/r/pull/3";
+                let watched: Value = serde_json::from_str(
+                    &forge
+                        .call("watch_pull_request", json!({"number": 3}))
+                        .unwrap(),
+                )
+                .unwrap();
+                assert_eq!(watched["watching"], true);
+                assert_eq!(watched["wasWatching"], false);
+                assert!(forge.engine.watching(&forge.chat, url));
+                assert_eq!(forge.engine.linked_items(&forge.chat).unwrap()[0].url, url);
+                let other = forge
+                    .call(
+                        "watch_pull_request",
+                        json!({"url": "https://github.com/a/b/pull/1"}),
+                    )
+                    .unwrap_err();
+                assert!(other.contains("own repositories"), "{other}");
+                let stopped = forge
+                    .call("unwatch_pull_request", json!({"url": url}))
+                    .unwrap();
+                assert!(stopped.contains("\"wasWatching\": true"), "{stopped}");
+                assert!(!forge.engine.watching(&forge.chat, url));
+                // Unwatching leaves the link.
+                assert_eq!(forge.engine.linked_items(&forge.chat).unwrap().len(), 1);
+            },
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_agent_links_lists_and_unlinks() {
+        with_forge("an_agent_links_lists_and_unlinks", |forge| {
+            let call = |name: &str, args: Value| -> Value {
+                serde_json::from_str(&forge.call(name, args).unwrap()).unwrap()
+            };
+            assert_eq!(
+                call("link_pull_request", json!({"number": 3}))["alreadyLinked"],
+                false
+            );
+            let many = call(
+                "link_pull_requests",
+                json!({"urls": ["https://github.com/o/r/pull/3", "https://github.com/a/b/pull/4",
+                                "https://github.com/o/r/issues/5", "nonsense"]}),
+            );
+            assert_eq!(many["linked"], json!(["https://github.com/a/b/pull/4"]));
+            assert_eq!(
+                many["alreadyLinked"],
+                json!(["https://github.com/o/r/pull/3"])
+            );
+            assert_eq!(many["invalidUrls"].as_array().unwrap().len(), 2);
+            call("link_issue", json!({"key": "#5"}));
+            let listed = call("list_thread_pull_requests", json!({}));
+            assert_eq!(listed["pullRequests"].as_array().unwrap().len(), 2);
+            assert_eq!(listed["pullRequests"][1]["repository"], "a/b");
+            assert_eq!(
+                call("list_thread_issues", json!({}))["issues"][0]["key"],
+                "5"
+            );
+
+            forge
+                .engine
+                .change_pull_link(&forge.chat, "https://github.com/o/r/pull/3", |link| {
+                    link.state = "MERGED".into();
+                });
+            let merged = call("unlink_pull_requests", json!({"states": ["merged"]}));
+            assert_eq!(merged["unlinkedCount"], 1);
+            assert_eq!(merged["remaining"], 1);
+            let gone = call(
+                "unlink_pull_request",
+                json!({"url": "https://github.com/a/b/pull/4"}),
+            );
+            assert_eq!(gone["wasLinked"], true);
+            assert_eq!(call("unlink_issue", json!({"key": "5"}))["wasLinked"], true);
+            assert!(forge.engine.linked_items(&forge.chat).unwrap().is_empty());
+            assert!(forge.call("link_pull_request", json!({})).is_err());
+        });
     }
 
     #[cfg(unix)]
