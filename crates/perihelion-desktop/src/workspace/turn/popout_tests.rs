@@ -808,8 +808,9 @@ fn a_queued_message_that_cannot_start_waits_in_the_queue_the_window_shows(cx: &m
         ws.open_thread(&fake.thread, w, cx);
         let mine = |a: &AgentChoice| a.provider == fake.choice.provider;
         ws.agent_ix = ws.agents.iter().position(mine).unwrap();
+        let ix = ws.agent_ix;
+        ws.agents[ix].launch.program = "/no/such/program".into();
     });
-    fake.how("nosession");
     write(cx, window, "typing", "");
     fake.act(cx, |ws, w, cx| {
         ws.queue.push(fake.thread.clone(), "queued".into());
