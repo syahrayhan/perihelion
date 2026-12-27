@@ -156,6 +156,8 @@ fn detail(head: &str) -> PrDetail {
         mergeable: perihelion_git::Mergeability::Mergeable,
         behind_base: false,
         workflows_waiting: 0,
+        required_checks: Vec::new(),
+        queue_removed: None,
         checks: Vec::new(),
         checks_truncated: false,
         commits: Vec::new(),

@@ -146,6 +146,8 @@ mod tests {
             mergeable: Mergeability::Mergeable,
             behind_base: false,
             workflows_waiting: 0,
+            required_checks: Vec::new(),
+            queue_removed: None,
             checks: Vec::new(),
             checks_truncated: false,
             commits: Vec::new(),

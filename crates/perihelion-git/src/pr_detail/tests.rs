@@ -124,6 +124,31 @@ fn a_queued_pull_request_says_where_it_stands() {
 }
 
 #[test]
+fn required_checks_and_a_queue_removal_are_read() {
+    let mut repo = parse_json(&fixture("gh_repo.json")).unwrap();
+    repo["data"]["repository"]["pullRequest"]["head"] = serde_json::json!({ "nodes": [
+        { "commit": { "statusCheckRollup": { "contexts": { "nodes": [
+            { "name": "build", "isRequired": true },
+            { "context": "legal", "isRequired": true },
+            { "name": "lint", "isRequired": false }
+        ] } } } }
+    ] });
+    let mut pr = github_detail(&fixture("gh_view.json"), &repo.to_string()).unwrap();
+    assert_eq!(pr.required_checks, ["build", "legal"]);
+    github_extra(
+        &mut pr,
+        r#"{"data":{"repository":{"pullRequest":{"timelineItems":{"nodes":[
+            {"id":"E1","reason":"checks_failed"}]}}}}}"#,
+    )
+    .unwrap();
+    let removed = pr.queue_removed.unwrap();
+    assert_eq!(
+        (removed.id.as_str(), removed.reason.as_str()),
+        ("E1", "checks_failed")
+    );
+}
+
+#[test]
 fn maintainer_edits_show_only_to_the_author_of_an_own_fork() {
     let pr = |owner: &str, mine: bool, state: &str| {
         maintainer_edits(&serde_json::json!({

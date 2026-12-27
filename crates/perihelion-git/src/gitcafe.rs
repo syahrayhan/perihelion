@@ -955,6 +955,8 @@ impl Forge for GitCafe {
             merge_methods,
             can_write: pull["capabilities"]["merge"] != false,
             workflows_waiting: 0,
+            required_checks: Vec::new(),
+            queue_removed: None,
             info,
         })
     }

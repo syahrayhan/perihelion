@@ -59,6 +59,8 @@ fn detail(number: u64, head: &str) -> PrDetail {
         mergeable: Mergeability::Mergeable,
         behind_base: false,
         workflows_waiting: 0,
+        required_checks: Vec::new(),
+        queue_removed: None,
         checks: vec![DetailCheck {
             name: "build".into(),
             status: CheckStatus::Success,

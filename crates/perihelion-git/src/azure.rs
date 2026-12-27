@@ -969,6 +969,8 @@ impl Forge for Azure {
             // Azure says nothing of permission here; it refuses what is not allowed.
             can_write: true,
             workflows_waiting: 0,
+            required_checks: Vec::new(),
+            queue_removed: None,
             info,
         })
     }

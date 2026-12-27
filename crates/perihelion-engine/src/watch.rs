@@ -39,6 +39,8 @@ struct WatchState {
     failed: Vec<String>,
     passed: bool,
     conflicting: bool,
+    /// The last removal from the merge queue that is known.
+    removal: Option<String>,
     seen: HashSet<String>,
     wakes: u32,
     failures: u32,
@@ -99,6 +101,11 @@ struct Snapshot {
     broke: Vec<String>,
     checks: usize,
     pending: bool,
+    /// How many checks the base branch requires, and whether all of them succeeded.
+    required: usize,
+    required_ok: bool,
+    /// The merge queue's last removal that was not the merge itself: id and reason.
+    removed: Option<(String, String)>,
     /// `None` while the host is still working it out.
     conflicting: Option<bool>,
     viewer: String,
@@ -108,7 +115,9 @@ struct Snapshot {
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Change {
     Failed(Vec<String>),
-    Passed(usize),
+    /// How many, and whether they are only the required ones.
+    Passed(usize, bool),
+    LeftQueue(String),
     Remarks(Vec<Remark>),
     Conflict,
     Merged,
@@ -161,10 +170,19 @@ fn evaluate(before: &WatchState, now: &Snapshot) -> (Vec<Change>, WatchState) {
             changes.push(Change::Failed(newly));
         }
         next.failed = now.failed.clone();
-        let passed = now.failed.is_empty() && !now.pending;
+        // Where some checks are required, the others may still run or be red.
+        let passed = if now.required > 0 {
+            now.required_ok
+        } else {
+            now.failed.is_empty() && !now.pending
+        };
         // What passed before the watch began is not news.
         if passed && !next.passed && before.seeded {
-            changes.push(Change::Passed(now.checks));
+            let (count, required) = match now.required {
+                0 => (now.checks, false),
+                required => (required, true),
+            };
+            changes.push(Change::Passed(count, required));
         }
         next.passed = passed;
     }
@@ -183,6 +201,13 @@ fn evaluate(before: &WatchState, now: &Snapshot) -> (Vec<Change>, WatchState) {
             changes.push(Change::Conflict);
         }
         next.conflicting = conflicting;
+    }
+    if let Some((id, reason)) = &now.removed {
+        // The first read only notes the removals there were before the watch.
+        if before.seeded && next.removal.as_ref() != Some(id) {
+            changes.push(Change::LeftQueue(reason.clone()));
+        }
+        next.removal = Some(id.clone());
     }
     match now.state {
         PrState::Merged => changes.push(Change::Merged),
@@ -221,7 +246,17 @@ fn wake_prompt(url: &str, head: &str, changes: &[Change], ended: Option<&str>) -
             Change::Failed(names) => {
                 lines.push(format!("Checks failed: {}.", one_line(&names.join(", "))));
             }
-            Change::Passed(count) => lines.push(format!("All {count} checks passed.")),
+            Change::Passed(count, false) => lines.push(format!("All {count} checks passed.")),
+            Change::Passed(count, true) => {
+                lines.push(format!("All {count} required checks passed."));
+            }
+            Change::LeftQueue(reason) if reason.is_empty() => {
+                lines.push("It was removed from the merge queue without merging.".to_owned());
+            }
+            Change::LeftQueue(reason) => lines.push(format!(
+                "It was removed from the merge queue without merging: {}.",
+                one_line(reason)
+            )),
             Change::Conflict => lines.push("It now conflicts with its base branch.".to_owned()),
             Change::Merged => lines.push("It was merged.".to_owned()),
             Change::Closed => lines.push("It was closed without merging.".to_owned()),
@@ -283,7 +318,28 @@ fn snapshot(detail: &PrDetail, activity: &PrActivity) -> Snapshot {
             .collect::<Vec<_>>()
     };
     let (failed, broke) = failed_checks(&detail.checks);
+    let required: Vec<&DetailCheck> = detail
+        .checks
+        .iter()
+        .filter(|check| detail.required_checks.contains(&check.name))
+        .collect();
     Snapshot {
+        required: required.len(),
+        required_ok: required.iter().all(|check| {
+            !matches!(
+                check.status,
+                CheckStatus::Pending
+                    | CheckStatus::Failure
+                    | CheckStatus::Cancelled
+                    | CheckStatus::ActionRequired
+            )
+        }),
+        removed: detail
+            .queue_removed
+            .as_ref()
+            .filter(|removal| !removal.reason.eq_ignore_ascii_case("merged"))
+            .filter(|_| detail.state != PrState::Merged)
+            .map(|removal| (removal.id.clone(), removal.reason.clone())),
         state: detail.state,
         head: detail.info.head_sha.clone(),
         failed,
@@ -607,7 +663,11 @@ impl Engine {
         };
         changes.retain_mut(|change| match change {
             Change::Failed(_) => !told && claim(failure.clone()),
-            Change::Passed(_) => claim(format!("{url}|passed:{}", now.head)),
+            Change::Passed(..) => claim(format!("{url}|passed:{}", now.head)),
+            Change::LeftQueue(_) => {
+                let removed = now.removed.as_ref().map(|(id, _)| id.as_str());
+                claim(format!("{url}|queue:{}", removed.unwrap_or_default()))
+            }
             Change::Conflict => claim(conflict_event(url, &now.head)),
             Change::Merged => claim(format!("{url}|merged")),
             Change::Closed => claim(format!("{url}|closed")),
@@ -788,10 +848,42 @@ mod tests {
             broke: Vec::new(),
             checks: 2,
             pending: true,
+            required: 0,
+            required_ok: false,
+            removed: None,
             conflicting: Some(false),
             viewer: "me".into(),
             remarks: vec![remark("old", "ann")],
         }
+    }
+
+    #[test]
+    fn required_checks_that_passed_are_news_while_others_still_run() {
+        let (_, seeded) = evaluate(&WatchState::default(), &open());
+        let mut now = open();
+        (now.required, now.required_ok) = (1, true);
+        now.failed = vec!["lint".into()];
+        let (changes, next) = evaluate(&seeded, &now);
+        assert!(changes.contains(&Change::Passed(1, true)));
+        assert!(evaluate(&next, &now).0.is_empty());
+        // Without required checks, the running one holds the pass back.
+        (now.required, now.required_ok) = (0, false);
+        let (changes, _) = evaluate(&seeded, &now);
+        assert!(!changes.iter().any(|c| matches!(c, Change::Passed(..))));
+    }
+
+    #[test]
+    fn leaving_the_merge_queue_wakes_once() {
+        let mut now = open();
+        now.removed = Some(("r1".into(), "checks_failed".into()));
+        // Removed before the watch began.
+        let (changes, seeded) = evaluate(&WatchState::default(), &now);
+        assert!(changes.is_empty());
+        assert!(evaluate(&seeded, &now).0.is_empty());
+        now.removed = Some(("r2".into(), "checks_failed".into()));
+        let (changes, next) = evaluate(&seeded, &now);
+        assert_eq!(changes, [Change::LeftQueue("checks_failed".into())]);
+        assert!(evaluate(&next, &now).0.is_empty());
     }
 
     fn remark(id: &str, author: &str) -> Remark {
@@ -833,7 +925,7 @@ mod tests {
         now.state = PrState::Merged;
         assert_eq!(
             evaluate(&state, &now).0,
-            [Change::Passed(2), Change::Merged]
+            [Change::Passed(2, false), Change::Merged]
         );
     }
 

@@ -1437,6 +1437,8 @@ impl Forge for Forgejo {
             merge_methods: methods,
             can_write,
             workflows_waiting: 0,
+            required_checks: Vec::new(),
+            queue_removed: None,
             info,
         })
     }

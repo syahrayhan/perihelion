@@ -751,6 +751,8 @@ impl Forge for TanStack {
             },
             can_write: true,
             workflows_waiting: 0,
+            required_checks: Vec::new(),
+            queue_removed: None,
             info,
         })
     }
