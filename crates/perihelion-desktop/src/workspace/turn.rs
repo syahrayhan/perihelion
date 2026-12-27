@@ -1754,33 +1754,39 @@ impl Workspace {
         if let Some(open) = &self.open {
             self.engine.stop_browser_requests(&open.thread.id);
         }
-        // Nothing was sent yet, so there is nothing to cancel.
-        let unpicked = self.live.get(&key).is_some_and(|l| l.picking.is_some());
-        self.drop_held_command(&key, plan_hold::STOPPED, cx);
-        if unpicked {
-            self.abandon_unpicked(&key, None, cx);
-        } else {
-            self.withdraw_prompt(&key, None, cx);
-        }
-        let running = self.open.as_ref().is_some_and(|o| o.running.is_some());
-        if running && let Some(live) = self.live.get_mut(&key) {
-            match &live.native {
-                Some(native) => match live.connection.cancel(native) {
-                    Ok(()) => live.stop_requested = true,
-                    Err(error) => {
-                        live.stop_requested = false;
-                        self.notice = Some(format!("Couldn't stop the agent: {error}").into());
-                    }
-                },
-                // No session to cancel yet: end the process, which fails the turn.
-                None => {
-                    live.connection.shutdown();
-                    live.stop_requested = true;
-                }
-            }
-        }
+        self.stop_run(&key, cx);
         self.note_stops(cx);
         cx.notify();
+    }
+
+    /// Ends the run under `key`: a prompt that has not left is taken back,
+    /// else the agent is told to stop.
+    pub(super) fn stop_run(&mut self, key: &str, cx: &mut Context<Self>) {
+        // Nothing was sent yet, so there is nothing to cancel.
+        let unpicked = self.live.get(key).is_some_and(|l| l.picking.is_some());
+        self.drop_held_command(key, plan_hold::STOPPED, cx);
+        if unpicked {
+            self.abandon_unpicked(key, None, cx);
+        } else {
+            self.withdraw_prompt(key, None, cx);
+        }
+        let Some(live) = self.live.get_mut(key).filter(|l| l.recorder.is_some()) else {
+            return;
+        };
+        match &live.native {
+            Some(native) => match live.connection.cancel(native) {
+                Ok(()) => live.stop_requested = true,
+                Err(error) => {
+                    live.stop_requested = false;
+                    self.notice = Some(format!("Couldn't stop the agent: {error}").into());
+                }
+            },
+            // No session to cancel yet: end the process, which fails the turn.
+            None => {
+                live.connection.shutdown();
+                live.stop_requested = true;
+            }
+        }
     }
 
     pub(super) fn answer_permission(&mut self, option_id: Option<String>, cx: &mut Context<Self>) {

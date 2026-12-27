@@ -1,5 +1,6 @@
 //! Working in a chat's own window while the main window shows another chat.
 
+use super::option_tests;
 use super::prompt_tests::{AGENT, Fake};
 use super::question_tests;
 use super::*;
@@ -679,4 +680,42 @@ fn cancels(fake: &Fake, cx: &mut TestAppContext) -> usize {
     std::thread::sleep(std::time::Duration::from_millis(200));
     cx.run_until_parked();
     fake.requests("session/cancel").len()
+}
+
+/// Stop before the agent has a session: the message must not leave after it.
+#[gpui_kit::test]
+fn stop_from_the_window_takes_back_a_prompt_that_has_not_left(cx: &mut TestAppContext) {
+    let (fake, window, _) = popped(cx, AGENT);
+    keep_drafts(&fake, cx);
+    fake.how("mute");
+    write(cx, window, "never to leave", "enter");
+    fake.wait(cx, |_| !fake.requests("session/new").is_empty());
+    click(cx, window, "popout-stop");
+    fake.wait(cx, |ws| fake.idle(ws));
+    assert!(fake.prompts().is_empty());
+    fake.wait(cx, |ws| {
+        (ws.drafts.get(&fake.thread)).is_some_and(|draft| draft.text == "never to leave")
+    });
+}
+
+/// The session is there, and a pick made before the send is still unanswered.
+#[gpui_kit::test]
+fn stop_from_the_window_takes_back_a_prompt_that_waits_for_a_pick(cx: &mut TestAppContext) {
+    let (fake, window, _) = popped(cx, option_tests::AGENT);
+    fake.how("m1");
+    let hold = fake.hold();
+    fake.act(cx, |ws, _, cx| {
+        ws.popped_model(&fake.thread, "b1".into(), cx);
+        ws.popped_option(&fake.thread, "provider".into(), "b".into(), cx);
+    });
+    write(cx, window, "never to leave", "enter");
+    fake.wait(cx, |_| {
+        !fake.requests("session/set_config_option").is_empty()
+    });
+    click(cx, window, "popout-stop");
+    std::fs::remove_file(hold).unwrap();
+    fake.wait(cx, |ws| fake.idle(ws));
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    cx.run_until_parked();
+    assert!(fake.prompts().is_empty(), "{:?}", fake.prompts());
 }
