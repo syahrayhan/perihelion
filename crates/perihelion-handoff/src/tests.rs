@@ -906,6 +906,15 @@ fn a_message_too_big_keeps_the_comments_and_shortens_what_was_captured() {
         );
     }
 
+    // An opening that leads to no block does not stop the rest being shortened.
+    let quoted = format!("<review_comment sectionId=\"q\">\n</review_comment>\n\n{commented}");
+    let words = format!("Output from the terminal (see below)\n\n{commented}");
+    for message in [quoted, words] {
+        let picked = pick(&[user("big", 1, &message)], 5_000);
+        assert_eq!(ids(&picked), ["big"], "{}", &message[..40]);
+        assert!(picked.cost_bytes <= 5_000);
+    }
+
     // Code the user typed themself is never cut.
     let typed = format!("```\n{diff}\n```");
     assert_eq!(

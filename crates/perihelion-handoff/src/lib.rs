@@ -463,18 +463,26 @@ fn shorten_captured(text: &str, mut room: usize) -> Option<String> {
     loop {
         let review = rest.find(REVIEW_OPENING);
         let terminal = rest.find(TERMINAL_OPENING);
-        // The byte range of the next captured block, and which end matters.
-        let found = match (review, terminal) {
+        // Where the next captured block opens, and whether its end matters.
+        let (at, opening, keep_end) = match (review, terminal) {
             (Some(at), terminal) if terminal.is_none_or(|other| at < other) => {
-                quoted_lines(&rest[at..]).map(|(from, to)| (at + from, at + to, false))
+                (at, REVIEW_OPENING, false)
             }
-            (_, Some(at)) => {
-                terminal_output(&rest[at..]).map(|(from, to)| (at + from, at + to, true))
-            }
-            _ => None,
+            (_, Some(at)) => (at, TERMINAL_OPENING, true),
+            _ => break,
         };
-        let Some((from, to, keep_end)) = found else {
-            break;
+        let block = &rest[at..];
+        let found = if keep_end {
+            terminal_output(block)
+        } else {
+            quoted_lines(block)
+        };
+        // An opening that leads to no block, typed or quoted, is plain text.
+        let Some((from, to)) = found.map(|(from, to)| (at + from, at + to)) else {
+            let past = at + opening.len();
+            out.push_str(&rest[..past]);
+            rest = &rest[past..];
+            continue;
         };
         let captured = &rest[from..to];
         out.push_str(&rest[..from]);
@@ -517,8 +525,12 @@ fn quoted_lines(block: &str) -> Option<(usize, usize)> {
 
 /// The output inside the terminal excerpt that `block` starts with.
 fn terminal_output(block: &str) -> Option<(usize, usize)> {
-    let header = block.find("):\n\n```")?;
-    let fence_at = header + "):\n\n".len();
+    // The header is one line, so that typed words take no later fence for theirs.
+    let header = block.find('\n')?;
+    if !block[..header].ends_with("):") || !block[header..].starts_with("\n\n```") {
+        return None;
+    }
+    let fence_at = header + "\n\n".len();
     let start = fence_at + block[fence_at..].find('\n')? + 1;
     let fence = &block[fence_at..start - 1];
     let end = start + block[start..].find(&format!("\n{fence}"))?;
