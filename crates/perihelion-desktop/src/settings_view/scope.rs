@@ -138,7 +138,10 @@ impl SettingsView {
                 let meta = self.engine.project_meta(&project.id).unwrap_or_default();
                 (project, meta)
             })
-            .filter(|(_, meta)| !meta.archived)
+            // The picked one stays, so it can be unarchived where it was.
+            .filter(|(project, meta)| {
+                !meta.archived || Some(&project.id) == self.scope.project.as_ref()
+            })
             .collect();
         projects.sort_by_key(|(_, meta)| !meta.pinned);
         std::iter::once(Pick {
@@ -316,6 +319,7 @@ fn rows_per_project(group: Group) -> bool {
             | Group::OwnTools
             | Group::ScheduledTasks
             | Group::Archived
+            | Group::Organize
     )
 }
 

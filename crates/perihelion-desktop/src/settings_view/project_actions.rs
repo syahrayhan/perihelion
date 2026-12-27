@@ -224,10 +224,14 @@ impl SettingsView {
         } else {
             "Default actions"
         };
-        vec![(
+        let actions = (
             Group::Actions,
             section_with_action(&look, title, import, card(&look, rows)),
-        )]
+        );
+        self.organize_section(cx)
+            .into_iter()
+            .chain([actions])
+            .collect()
     }
 
     fn action_row(

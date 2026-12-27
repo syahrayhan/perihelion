@@ -34,6 +34,7 @@ mod portable;
 mod portable_interface;
 mod processes;
 mod project_actions;
+mod project_organize;
 mod provider_instance;
 mod provider_models;
 mod provider_updates;
@@ -137,6 +138,8 @@ pub enum SettingsEvent {
     PortableAppearanceChanged(Box<AppSettings>),
     /// A shortcut edit should not reset the active chat’s permission or send mode.
     ProvidersChanged,
+    /// A project was pinned or archived.
+    ProjectsChanged,
     /// A sign-in moved or was probed: the profiles the composer can offer and
     /// the limits shown may be out of date.
     AccountStatusChanged(AccountStatus),
