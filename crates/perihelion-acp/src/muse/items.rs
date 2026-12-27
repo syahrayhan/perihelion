@@ -465,6 +465,53 @@ pub(super) fn catalog(result: &Value) -> Vec<Model> {
         .collect()
 }
 
+// ---- limits ------------------------------------------------------------------
+
+/// `2026-01-02T03:04:05Z` for milliseconds since 1970; [`iso_ms`] backwards.
+fn iso(ms: f64) -> Option<String> {
+    if !(0.0..=8.64e15).contains(&ms) {
+        return None;
+    }
+    let seconds = (ms / 1000.0) as i64;
+    let days = seconds / 86_400 + 719_468;
+    let era = days / 146_097;
+    let of_era = days - era * 146_097;
+    let year_of_era = (of_era - of_era / 1460 + of_era / 36_524 - of_era / 146_096) / 365;
+    let of_year = of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month = (5 * of_year + 2) / 153;
+    let day = of_year - (153 * month + 2) / 5 + 1;
+    let month = if month < 10 { month + 3 } else { month - 9 };
+    let year = year_of_era + era * 400 + i64::from(month <= 2);
+    let time = seconds % 86_400;
+    Some(format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
+        time / 3600,
+        time / 60 % 60,
+        time % 60
+    ))
+}
+
+/// The last `usage/changed` as the account quota Perihelion reads.
+pub(super) fn quota(usage: Option<&Value>) -> Value {
+    let meters: Vec<Value> = [("window", "Session"), ("weekly", "Weekly")]
+        .into_iter()
+        .filter_map(|(name, label)| {
+            let window = &usage?[name];
+            let used = window["usedPercent"].as_f64()?;
+            let mut meter = json!({"meterId": name, "label": label,
+                "usedPercent": used.clamp(0.0, 100.0)});
+            if let Some(resets) = window["resetsAtMs"].as_f64().and_then(iso) {
+                meter["resetsAt"] = resets.into();
+            }
+            Some(meter)
+        })
+        .collect();
+    match meters.is_empty() {
+        true => json!({"pools": []}),
+        false => json!({"pools": [{"poolId": "muse", "label": "Muse Code", "meters": meters}]}),
+    }
+}
+
 // ---- failures ----------------------------------------------------------------
 
 /// Milliseconds of `2026-01-02T03:04:05[.6]Z` or `…+01:00`.

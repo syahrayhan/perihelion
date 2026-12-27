@@ -268,6 +268,8 @@ struct Core {
     can_list_sessions: AtomicBool,
     can_delete_sessions: AtomicBool,
     advertises_quota: AtomicBool,
+    /// Its quota updates are kept without a read first.
+    quota_unprompted: AtomicBool,
     supports_steering: AtomicBool,
     quota_read_gate: Mutex<()>,
     supports_images: AtomicBool,
@@ -606,7 +608,8 @@ impl Core {
         }
         if method == "quota/status_update" {
             let mut state = lock(&self.state);
-            if state.quota_enabled && self.advertises_quota.load(Ordering::SeqCst) {
+            let wanted = state.quota_enabled || self.quota_unprompted.load(Ordering::SeqCst);
+            if wanted && self.advertises_quota.load(Ordering::SeqCst) {
                 state.quota_updates = state.quota_updates.wrapping_add(1);
                 state.quota = params.and_then(|p| AccountQuotaSnapshot::parse(p).ok());
             }
@@ -1299,6 +1302,13 @@ impl Core {
                 .is_some_and(Value::is_object),
             Ordering::SeqCst,
         );
+        self.quota_unprompted.store(
+            result
+                .pointer("/agentCapabilities/quota/unprompted")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            Ordering::SeqCst,
+        );
         self.can_load_session
             .store(init.can_load_session(), Ordering::SeqCst);
         self.can_resume_session
@@ -1536,6 +1546,7 @@ impl AgentConnection {
             can_list_sessions: AtomicBool::new(false),
             can_delete_sessions: AtomicBool::new(false),
             advertises_quota: AtomicBool::new(false),
+            quota_unprompted: AtomicBool::new(false),
             supports_steering: AtomicBool::new(false),
             quota_read_gate: Mutex::new(()),
             supports_images: AtomicBool::new(false),
