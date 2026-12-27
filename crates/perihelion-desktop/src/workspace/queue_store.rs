@@ -28,6 +28,7 @@ impl Workspace {
             if self.engine.save_queued_messages(&id, &queued).is_err() {
                 // Do not put the words or other user data in logs.
                 log::warn!("couldn't save the queued messages of a chat");
+                self.queue.mark_dirty(id);
             }
         }
     }

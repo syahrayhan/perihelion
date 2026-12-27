@@ -296,6 +296,11 @@ impl FollowUpQueue {
         self.items.insert(ix, item);
     }
 
+    /// Has `thread_id`'s queue written again, after a write that failed.
+    pub fn mark_dirty(&mut self, thread_id: ThreadId) {
+        self.dirty.insert(thread_id);
+    }
+
     /// The threads whose follow-ups changed since this was last asked.
     pub fn take_dirty(&mut self) -> HashSet<ThreadId> {
         std::mem::take(&mut self.dirty)

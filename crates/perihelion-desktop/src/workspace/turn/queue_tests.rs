@@ -231,3 +231,26 @@ pub(super) fn restarted(fake: &Fake, engine: Engine, cx: &mut TestAppContext) ->
     cx.run_until_parked();
     owner.unwrap()
 }
+
+#[gpui_kit::test]
+fn a_queue_that_could_not_be_saved_is_saved_again(cx: &mut TestAppContext) {
+    let fake = Fake::new(cx);
+    let elsewhere = tempfile::tempdir().unwrap();
+    let file = elsewhere.path().join("shot.png");
+    std::fs::write(&file, "pixels").unwrap();
+    fake.act(cx, |ws, _, cx| {
+        // Where the copy of the file goes is in the way.
+        let copies = ws.data_dir.join("draft-files");
+        std::fs::write(&copies, "in the way").unwrap();
+        let draft = ComposerDraft {
+            text: "look".into(),
+            files: vec![file.display().to_string()],
+            ..ComposerDraft::default()
+        };
+        ws.queue.push_draft(fake.thread.clone(), draft);
+        ws.save_queue(cx);
+        std::fs::remove_file(&copies).unwrap();
+        ws.save_queue(cx);
+        assert_eq!(std::fs::read_dir(&copies).unwrap().count(), 1);
+    });
+}
