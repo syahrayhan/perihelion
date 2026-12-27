@@ -212,8 +212,16 @@ impl Workspace {
             self.keep_made(replaced);
         }
         join(&mut self.attached_references, &mut text, references);
+        self.name_unusable(text, cx)
+    }
+
+    /// Drops the references that can't be used, and returns `text` with the name alone
+    /// where their mark stood: a raw mark is one another chat could take.
+    pub(super) fn name_unusable(&mut self, text: String, cx: &mut Context<Self>) -> String {
+        let mut lost = self.attached_references.clone();
         self.drop_unusable_references(cx);
-        text
+        lost.retain(|r| !self.attached_references.iter().any(|a| a.same(r)));
+        named(&text, &lost)
     }
 
     /// Writes `mark` at the cursor, apart from the words around it.

@@ -89,13 +89,8 @@ impl Workspace {
         };
         let (next, references) = next.unzip();
         let text = next.as_ref().map_or("", |(_, text)| text).to_owned();
-        let references = references.unwrap_or_default();
-        self.attached_references = references.clone();
-        self.drop_unusable_references(cx);
-        // A mark that lost its reference is only a name.
-        let mut lost = references;
-        lost.retain(|r| !self.attached_references.iter().any(|a| a.same(r)));
-        let text = super::composer_chips::named(&text, &lost);
+        self.attached_references = references.unwrap_or_default();
+        let text = self.name_unusable(text, cx);
         let next = next.map(|(id, _)| (id, text.clone()));
         // A message that ends in a command does not open the list.
         self.suggestion_menu.dismissed =

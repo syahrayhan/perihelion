@@ -453,3 +453,21 @@ fn messages_put_back_together_keep_their_marks_apart() {
         .collect();
     assert_eq!(held, [(x, "[Thread: Fix]"), (y, "[Thread: Fix 2]")]);
 }
+
+#[gpui_kit::test]
+fn a_text_that_comes_back_names_a_chat_that_is_gone(cx: &mut TestAppContext) {
+    let (view, window, ids, _dirs) = open(cx, &["One", "Fix"]);
+    act(cx, window, &view, |view, w, cx| {
+        assert!(view.reference_chat(&ids[1], w, cx));
+        let draft = view.current_draft(cx);
+        let sent = draft.prompt();
+        view.clear_composer(w, cx);
+        view.engine.delete_thread(&ids[1], true).unwrap();
+        view.apply_composer_draft(draft, false, w, cx);
+        assert_eq!(view.composer.read(cx).value(), "Fix ");
+        assert!(view.attached_references.is_empty());
+        view.put_back_in_composer(&sent, w, cx);
+        assert_eq!(view.composer.read(cx).value(), "Fix");
+        assert!(view.attached_references.is_empty());
+    });
+}

@@ -704,7 +704,7 @@ impl Workspace {
         self.attached_files = draft.files;
         self.attachment_origins = draft.attachment_origins;
         self.attached_references = draft.references;
-        self.drop_unusable_references(cx);
+        let text = self.name_unusable(draft.text, cx);
         self.reply_draft = draft.reply.filter(|reply| {
             self.open
                 .as_ref()
@@ -724,7 +724,7 @@ impl Workspace {
         self.reference_picker = None;
         self.suggestion_menu.reset();
         self.composer.update(cx, |editor, cx| {
-            editor.set_value(draft.text, window, cx);
+            editor.set_value(text, window, cx);
             if focus {
                 editor.focus(window, cx);
             }
