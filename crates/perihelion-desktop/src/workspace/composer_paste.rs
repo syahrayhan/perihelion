@@ -153,22 +153,35 @@ impl Workspace {
     /// Attaches a large paste as a text file. False leaves it to be typed in.
     pub(super) fn paste_large_text(&mut self, text: &str, cx: &mut Context<Self>) -> bool {
         let Some(open) = &self.open else { return false };
+        let chat = (open.thread.id.clone(), open.workdir.clone());
         let composer = self.composer.read(cx);
-        let typed = length(&composer.value());
-        let selected = length(&composer.selected_value());
+        let (value, selected) = (composer.value(), composer.selected_value());
+        let files = self.attached_files.clone();
+        self.paste_large_text_into(chat, (&value, &selected), &files, text, cx)
+    }
+
+    /// [`Self::paste_large_text`] for the draft of a chat, on screen or not,
+    /// whose box holds `typed` with `selected` marked, beside `files`.
+    pub(super) fn paste_large_text_into(
+        &mut self,
+        (thread, workdir): (ThreadId, PathBuf),
+        (typed, selected): (&str, &str),
+        files: &[String],
+        text: &str,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let (typed, selected) = (length(typed), length(selected));
         if !attaches(text, typed, selected) {
             return false;
         }
-        let waiting = self.paste.attaching.get(&open.thread.id);
-        if self.attached_files.len() + waiting.copied().unwrap_or(0) >= composer_limits::MAX_FILES {
+        let waiting = self.paste.attaching.get(&thread);
+        if files.len() + waiting.copied().unwrap_or(0) >= composer_limits::MAX_FILES {
             let inline = typed.saturating_sub(selected) + length(text) <= MESSAGE_LIMIT;
             self.notice = Some(full_notice(inline).into());
             cx.notify();
             return true;
         }
-        let thread = open.thread.id.clone();
-        let workdir = open.workdir.clone();
-        let name = pasted_text_name(&self.attached_files);
+        let name = pasted_text_name(files);
         let text = text.to_owned();
         *self.paste.attaching.entry(thread.clone()).or_default() += 1;
         let window = self.window_handle;
@@ -187,7 +200,7 @@ impl Workspace {
                         // The words are not lost: they go where they were aimed.
                         Err(error) => {
                             this.fail("Couldn't attach the paste", error);
-                            if this.open.as_ref().is_some_and(|o| o.thread.id == thread) {
+                            if this.composer_holds(&thread) {
                                 this.composer
                                     .update(cx, |state, cx| state.replace(text, window, cx));
                             } else {

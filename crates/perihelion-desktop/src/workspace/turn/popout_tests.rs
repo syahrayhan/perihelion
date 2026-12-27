@@ -379,11 +379,11 @@ fn a_paste_goes_to_the_chat_of_its_window_and_keys_are_refused(cx: &mut TestAppC
     let key = format!("ghp_{}", "aZQ7".repeat(9));
     fake.act(cx, |ws, _, cx| {
         let key = gpui_kit::ClipboardItem::new_string(key);
-        assert!(ws.paste_popped(&fake.thread, &key, cx));
+        assert!(ws.paste_popped(&fake.thread, &key, "", cx));
         assert!(ws.popouts[&fake.thread].error.is_some());
         let image = gpui_kit::Image::from_bytes(gpui_kit::ImageFormat::Png, b"not really".to_vec());
         let image = gpui_kit::ClipboardItem::new_image(&image);
-        assert!(ws.paste_popped(&fake.thread, &image, cx));
+        assert!(ws.paste_popped(&fake.thread, &image, "", cx));
     });
     fake.wait(cx, |ws| {
         (ws.drafts.get(&fake.thread)).is_some_and(|draft| draft.files.len() == 1)
@@ -850,4 +850,17 @@ fn a_model_picked_in_the_window_reaches_its_session(cx: &mut TestAppContext) {
     fake.workspace.read_with(cx, |ws, _| {
         assert_eq!(ws.settings.default_model_id.as_deref(), Some("m2"));
     });
+}
+
+#[gpui_kit::test]
+fn a_large_paste_in_the_window_is_attached_as_a_file(cx: &mut TestAppContext) {
+    let (fake, _, _) = popped(cx, AGENT);
+    fake.act(cx, |ws, _, cx| {
+        let text = gpui_kit::ClipboardItem::new_string("x".repeat(40 * 1024));
+        assert!(ws.paste_popped(&fake.thread, &text, "", cx));
+    });
+    fake.wait(cx, |ws| {
+        (ws.drafts.get(&fake.thread)).is_some_and(|draft| draft.files.len() == 1)
+    });
+    assert_eq!(draft(&fake, cx), "");
 }

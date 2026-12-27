@@ -529,6 +529,7 @@ impl Workspace {
         &mut self,
         id: &ThreadId,
         item: &gpui_kit::ClipboardItem,
+        selected: &str,
         cx: &mut Context<Self>,
     ) -> bool {
         let (mut images, mut paths) = (Vec::new(), Vec::new());
@@ -544,11 +545,21 @@ impl Workspace {
             }
         }
         if images.is_empty() && paths.is_empty() {
-            let keys: Option<(Vec<PastedKey>, String)> = item.text().and_then(|t| pasted_keys(&t));
+            let Some(text) = item.text() else {
+                return false;
+            };
+            let keys: Option<(Vec<PastedKey>, String)> = pasted_keys(&text);
             if keys.is_some() {
                 self.refuse_popped(id, KEYS_PASTE, cx);
+                return true;
             }
-            return keys.is_some();
+            let Some(workdir) = self.draft_workdir(id) else {
+                return false;
+            };
+            let (typed, files) = (self.drafts.get(id))
+                .map_or_else(Default::default, |d| (d.text.clone(), d.files.clone()));
+            let chat = (id.clone(), workdir);
+            return self.paste_large_text_into(chat, (&typed, selected), &files, &text, cx);
         }
         match self.draft_workdir(id) {
             Some(workdir) => self.paste_attachments_to(id, &workdir, images, paths, cx),

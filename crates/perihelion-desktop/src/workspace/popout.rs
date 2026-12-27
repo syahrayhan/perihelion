@@ -541,9 +541,11 @@ impl Workspace {
                 });
         let paste = {
             let (owner, chat) = (cx.entity().downgrade(), thread_id.clone());
+            let composer = composer.clone();
             move |item: &gpui_kit::ClipboardItem, _: &mut Window, cx: &mut App| {
+                let selected = composer.read(cx).selected_value();
                 owner
-                    .update(cx, |this, cx| this.paste_popped(&chat, item, cx))
+                    .update(cx, |this, cx| this.paste_popped(&chat, item, &selected, cx))
                     .unwrap_or(false)
             }
         };
