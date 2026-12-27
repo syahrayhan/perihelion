@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Side chats are now real, saved chats. A chat can have several, listed under Side chats in its details, each in its own tab.
 - Queued messages, goals and a planned resume at reset survive a restart; the queue comes back paused.
 - Steer joins the running turn with Claude Code and Codex instead of stopping it.
 - `/goal` uses the agent's own goals where it has them, shown on a card above the composer.
@@ -401,6 +402,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `/side`, "Ask in side chat" for text selected in a reply, "Add to chat" on a side chat answer, and "Fork from this response".
 
 ### Changed
+- A side chat may now change files when its parent may. It is no longer read-only.
+- `/side`, `/btw`, the shortcut and the + menu each start a new side chat. Closing one nobody wrote in deletes it.
+- Files can't be reverted to a message once a side chat has worked in the folder since.
 - Queued messages are sent when their turn ends, also in a chat that is not on screen.
 - Chats that wait on subagents or a watched pull request are listed as working.
 - While checks run, hosts without live updates are read every 30 seconds instead of every 2 minutes.
