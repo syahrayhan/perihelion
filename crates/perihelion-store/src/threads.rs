@@ -98,6 +98,13 @@ fn insert_thread_row(conn: &Connection, thread: &Thread) -> Result<()> {
 }
 
 fn upsert_session_row(conn: &Connection, session: &ProviderSession) -> Result<()> {
+    // An id the session gives up still names its history, and so what that history cost.
+    conn.execute(
+        "INSERT OR REPLACE INTO kv (key, value)
+         SELECT 'past_native:' || native_session_id, id FROM provider_sessions
+         WHERE id = ?1 AND native_session_id IS NOT NULL AND native_session_id IS NOT ?2",
+        params![session.id.as_str(), session.native_session_id],
+    )?;
     conn.execute(
         &format!(
             "INSERT INTO provider_sessions ({SESSION_COLS})
@@ -531,6 +538,11 @@ fn delete_rows(tx: &rusqlite::Transaction<'_>, id: &ThreadId) -> Result<bool> {
             format!("context_from:{id}"),
             format!("fresh_armed:{id}"),
         ],
+    )?;
+    tx.execute(
+        "DELETE FROM kv WHERE key >= 'past_native:' AND key < 'past_native;'
+         AND value IN (SELECT id FROM provider_sessions WHERE thread_id = ?1)",
+        [id.as_str()],
     )?;
     let changed = tx.execute("DELETE FROM threads WHERE id = ?1", [id.as_str()])?;
     Ok(changed > 0)

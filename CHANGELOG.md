@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Cite text selected on a page open full screen, or ask about it in the side chat.
 - Copy a reply's table as a PNG (macOS).
 - Command line: `thread start --local` and `project add --track`.
+- Perihelion Wrapped 2026: a short story about your year with your agents, counted on this computer.
+- Open it from the gift in the sidebar, the command palette or `/wrapped`, and copy or save the last card as a picture.
 - GitHub alerts and Claude's Insight blocks in a reply show as callouts.
 - A Markdown block in a reply can be shown rendered or as source.
 - A changed file's link menu has Open diff.
