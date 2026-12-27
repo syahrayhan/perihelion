@@ -975,7 +975,7 @@ impl Workspace {
                 .description("Change the group's name and icon.")
                 .width(px(440.))
                 .child(Input::new(&input).id("group-name-input"))
-                .child(h_flex().child({
+                .child(h_flex().mt_3().child({
                     let (owner, id, value) = (owner.clone(), id.clone(), value.clone());
                     Button::new("group-icon")
                         .outline()
