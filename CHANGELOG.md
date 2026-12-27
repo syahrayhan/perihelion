@@ -413,6 +413,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `/side`, "Ask in side chat" for text selected in a reply, "Add to chat" on a side chat answer, and "Fork from this response".
 
 ### Changed
+- A managed policy's config folder no longer moves your Perihelion accounts, and a locked program can't be replaced by a variable.
 - Command and Launch arguments of Claude and Codex apply to the agent itself instead of its adapter.
 - Set up all installs agents at the same time.
 - A skill in Claude's config folder wins over a project's skill of the same name.
