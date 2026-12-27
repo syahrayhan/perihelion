@@ -443,6 +443,18 @@ impl Workspace {
                     .into_any_element(),
             );
         }
+        out.extend(self.queued_rows(thread_id, cx));
+        out
+    }
+
+    /// What waits to be sent to `thread_id`, for a window or tab of its own.
+    pub(super) fn queued_rows(
+        &self,
+        thread_id: &ThreadId,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let palette = theme::palette(cx);
+        let mut out = Vec::new();
         let paused = self.queue.is_paused(thread_id);
         for item in self.queue.for_thread(thread_id) {
             let (id, chat) = (item.id, thread_id.clone());

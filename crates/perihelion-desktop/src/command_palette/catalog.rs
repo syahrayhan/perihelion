@@ -583,7 +583,7 @@ fn actions(engine: &Engine, context: &PaletteContext, current: Option<&Project>)
         &["preview", "web"],
     );
     add(
-        "Toggle side chat",
+        "New side chat",
         IconName::MessageSquare,
         emit(PaletteEvent::ToggleSideChat),
         Some(&ToggleSideChat),

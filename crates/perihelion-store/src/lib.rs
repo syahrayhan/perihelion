@@ -24,6 +24,7 @@ mod prune;
 mod scheduled_tasks;
 mod schema;
 mod search;
+mod side_chats;
 mod subagents;
 mod thread_groups;
 mod threads;

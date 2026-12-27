@@ -88,16 +88,7 @@ impl Fixture {
     /// The words of the toasts on screen, the front one first.
     fn toasts(&self, cx: &mut TestAppContext) -> Vec<String> {
         self.draw(cx, |_, _| ());
-        cx.update(|app| {
-            let view = self.owner.read(app);
-            view.toasts
-                .shown(&view.chats_on_screen())
-                .into_iter()
-                .rev()
-                .filter(|(_, _, status)| *status != ToastTransitionStatus::Ending)
-                .map(|(_, toast, _)| toast.said.to_string())
-                .collect()
-        })
+        cx.update(|app| self.owner.read(app).toasts_on_screen())
     }
 
     fn pass(&self, cx: &mut TestAppContext, time: Duration) {

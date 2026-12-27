@@ -130,6 +130,7 @@ impl Workspace {
                 .iter()
                 .flat_map(|entry| entry.threads.iter())
                 .any(|thread| thread.id == *id)
+                || this.side_chat(id).is_some()
         };
         if requests.iter().any(|(r, _)| !known(self, &r.thread_id)) {
             self.reload_projects();
@@ -159,6 +160,7 @@ impl Workspace {
             .projects
             .iter()
             .flat_map(|entry| entry.threads.iter())
+            .chain(self.side_chats.values().flatten())
             .find(|thread| thread.id == id)
             .cloned()
         else {

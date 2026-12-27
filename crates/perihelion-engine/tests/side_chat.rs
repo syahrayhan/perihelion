@@ -1,166 +1,212 @@
-//! Side chats (`/btw`): a separate, read-only agent answers a question about
-//! a thread without touching the thread.
+//! Side chats (`/side`, `/btw`): real, saved forks listed under their chat.
 
 mod common;
 
-use std::time::{Duration, Instant};
+use common::Fixture;
+use perihelion_core::{ItemStatus, ThreadStatus};
+use perihelion_engine::{Isolation, RuntimeMode, SIDE_CHAT_FRAMING};
 
-use async_channel::{Receiver, TryRecvError};
-use common::{Fixture, TIMEOUT};
-use perihelion_acp::{AgentConnection, AgentEvent, PermissionDecision};
-use perihelion_core::Thread;
-use perihelion_engine::{Isolation, SIDE_CHAT_RULES, side_chat_permission};
-
-const ASKED: &str = "please add a streaming parser for the config";
-
-/// What the thread holds: its runs and items, compared before and after a
-/// side chat.
-fn snapshot(fx: &Fixture, thread: &Thread) -> (usize, Vec<String>) {
-    let store = fx.engine.store();
-    let runs = store.list_runs(&thread.id).unwrap().len();
-    let items = store
-        .list_items(&thread.id)
-        .unwrap()
-        .into_iter()
-        .map(|item| format!("{:?} {}", item.id, item.text))
-        .collect();
-    (runs, items)
-}
-
-/// Runs one side chat prompt to the end, answering permission requests with
-/// `answer`, and returns the agent's reply and the requests it made.
-fn ask(
-    conn: &AgentConnection,
-    rx: &Receiver<AgentEvent>,
-    workdir: &std::path::Path,
-    prompt: &str,
-    answer: impl Fn(&[perihelion_acp::PermissionOption]) -> PermissionDecision,
-) -> (String, usize) {
-    conn.new_session(workdir.to_path_buf())
-        .expect("new_session");
-    let mut reply = String::new();
-    let mut requests = 0;
-    let deadline = Instant::now() + TIMEOUT;
-    loop {
-        let event = match rx.try_recv() {
-            Ok(event) => event,
-            Err(TryRecvError::Empty) => {
-                assert!(
-                    Instant::now() < deadline,
-                    "timed out; reply so far: {reply}"
-                );
-                std::thread::sleep(Duration::from_millis(2));
-                continue;
-            }
-            Err(TryRecvError::Closed) => panic!("the side agent exited; reply: {reply}"),
-        };
-        match event {
-            AgentEvent::SessionStarted { session_id } => {
-                conn.prompt(&session_id, prompt).expect("prompt");
-            }
-            AgentEvent::MessageChunk { text, .. } => reply.push_str(&text),
-            AgentEvent::PermissionRequest {
-                request_id,
-                options,
-                ..
-            } => {
-                requests += 1;
-                conn.respond_permission(&request_id, answer(&options))
-                    .expect("respond");
-            }
-            AgentEvent::PromptFinished { .. } => return (reply, requests),
-            _ => {}
-        }
-    }
+fn ids(chats: &[perihelion_core::Thread]) -> Vec<&perihelion_core::ThreadId> {
+    chats.iter().map(|chat| &chat.id).collect()
 }
 
 #[test]
-fn the_side_chat_sees_the_thread_and_leaves_it_alone() {
+fn a_side_chat_is_a_fork_listed_under_its_chat_alone() {
     let fx = Fixture::new();
-    let thread = fx.thread("Parser", Isolation::ProjectRoot);
+    let parent = fx.thread("Parent", Isolation::Worktree);
+    assert!(
+        fx.engine.create_side_chat(&parent.id, "Side").is_err(),
+        "nothing to ask about yet"
+    );
     let mut driver = fx.driver();
-    driver.turn(&thread, &fx.a, ASKED);
-    let before = snapshot(&fx, &thread);
-
-    let prompt = fx
-        .engine
-        .side_chat_prompt(&thread.id, "  which command did you run?  ")
-        .unwrap();
-    assert!(prompt.starts_with(SIDE_CHAT_RULES));
-    assert!(
-        prompt.contains(ASKED),
-        "the thread is in the prompt: {prompt}"
-    );
-    assert!(prompt.contains("echo hello"), "tool calls too: {prompt}");
-    assert!(prompt.ends_with("Side question:\nwhich command did you run?"));
-
-    let workdir = fx.engine.workdir(&thread).unwrap();
-    let (conn, rx) = fx
-        .engine
-        .connect_side_chat(&thread.id, &fx.b, &workdir)
-        .unwrap();
-    let (reply, _) = ask(&conn, &rx, &workdir, &prompt, |_| {
-        PermissionDecision::Cancelled
-    });
-    conn.shutdown();
-    assert!(
-        reply.contains("which command did you run?"),
-        "the side agent answers the question: {reply}"
-    );
-    assert_eq!(snapshot(&fx, &thread), before, "the thread is unchanged");
-}
-
-#[test]
-fn the_side_chat_includes_the_turn_in_progress() {
-    let fx = Fixture::new();
-    let thread = fx.thread("Busy", Isolation::ProjectRoot);
-    // A turn that has started and not finished: the main agent is working.
+    driver.turn(&parent, &fx.a, "which parser do we use");
     fx.engine
-        .begin_turn(&thread.id, &fx.a, "still refactoring the lexer", false)
+        .set_chat_runtime_mode(&parent.id, RuntimeMode::FullAccess)
         .unwrap();
-    let prompt = fx
-        .engine
-        .side_chat_prompt(&thread.id, "how far along is it?")
-        .unwrap();
+
+    let side = fx.engine.create_side_chat(&parent.id, "Side").unwrap();
+    assert_eq!(side.parent_thread_id.as_ref(), Some(&parent.id));
+    assert_eq!(side.worktree_path, parent.worktree_path);
+    assert_eq!(side.branch, parent.branch);
+    assert_eq!(
+        fx.engine.chat_runtime_mode(&side.id),
+        RuntimeMode::FullAccess
+    );
+    assert_eq!(
+        fx.engine.side_chat_parent(&side.id).unwrap().as_ref(),
+        Some(&parent.id)
+    );
+    assert_eq!(ids(&fx.engine.side_chats(&parent.id).unwrap()), [&side.id]);
+    let listed = fx.engine.threads(&fx.project.id).unwrap();
+    assert_eq!(ids(&listed), [&parent.id]);
+    let hits = fx.engine.search("parser", 20).unwrap();
+    assert!(hits.iter().all(|hit| hit.item.thread_id == parent.id));
     assert!(
-        prompt.contains("still refactoring the lexer"),
-        "the running turn is shown: {prompt}"
+        fx.engine.create_side_chat(&side.id, "Deeper").is_err(),
+        "side chats do not nest"
+    );
+
+    // Its first prompt carries T3 Code's framing and the parent's history.
+    let plan = fx
+        .engine
+        .begin_turn(&side.id, &fx.a, "and why", false)
+        .unwrap();
+    assert!(plan.prompt_text.contains(SIDE_CHAT_FRAMING));
+    assert!(plan.prompt_text.contains("which parser do we use"));
+    assert!(
+        !fx.engine
+            .thread_view(&parent.id)
+            .unwrap()
+            .items
+            .iter()
+            .any(|item| item.text == "and why")
     );
 }
 
 #[test]
-fn the_side_chat_cannot_change_files() {
+fn a_side_chat_of_a_working_chat_has_nothing_left_unfinished() {
     let fx = Fixture::new();
-    let thread = fx.thread("Read only", Isolation::ProjectRoot);
-    let workdir = fx.engine.workdir(&thread).unwrap();
-    let written = workdir.join("PERIHELION_MOCK.md");
+    let parent = fx.thread("Parent", Isolation::ProjectRoot);
+    fx.engine
+        .begin_turn(&parent.id, &fx.a, "still going", false)
+        .unwrap();
+    let side = fx.engine.create_side_chat(&parent.id, "Side").unwrap();
+    let items = fx.engine.thread_view(&side.id).unwrap().items;
+    assert!(!items.is_empty());
+    assert!(
+        items
+            .iter()
+            .all(|item| item.status != ItemStatus::InProgress)
+    );
+}
 
-    // The side chat's own answer to an edit permission is a rejection.
-    let prompt = fx
-        .engine
-        .side_chat_prompt(&thread.id, "could you edit a file?")
-        .unwrap();
-    let (conn, rx) = fx
-        .engine
-        .connect_side_chat(&thread.id, &fx.a, &workdir)
-        .unwrap();
-    let (reply, requests) = ask(&conn, &rx, &workdir, &prompt, |options| {
-        side_chat_permission(Some(perihelion_acp::ToolKind::Edit), options)
-    });
-    conn.shutdown();
-    assert_eq!(requests, 1);
-    assert!(reply.contains("left your files untouched"), "{reply}");
-    assert!(!written.exists());
+#[test]
+fn only_a_side_chat_nobody_wrote_in_is_thrown_away() {
+    let fx = Fixture::new();
+    let parent = fx.thread("Parent", Isolation::ProjectRoot);
+    let mut driver = fx.driver();
+    driver.turn(&parent, &fx.a, "hello");
+    assert!(!fx.engine.delete_unused_side_chat(&parent.id).unwrap());
 
-    // The side chat's client writes nothing, allowed or not. What an agent's
-    // own tool writes after an "allow" is why that answer is never given.
-    let (conn, rx) = fx
-        .engine
-        .connect_side_chat(&thread.id, &fx.a, &workdir)
-        .unwrap();
-    let (reply, _) = ask(&conn, &rx, &workdir, &prompt, |_| {
-        PermissionDecision::Selected("allow".into())
-    });
-    conn.shutdown();
-    assert!(reply.contains("wrote the file myself"), "{reply}");
+    let unused = fx.engine.create_side_chat(&parent.id, "Side").unwrap();
+    assert!(fx.engine.delete_unused_side_chat(&unused.id).unwrap());
+    assert!(fx.engine.side_chats(&parent.id).unwrap().is_empty());
+    assert!(fx.engine.side_chat_parent(&unused.id).unwrap().is_none());
+
+    let used = fx.engine.create_side_chat(&parent.id, "Side").unwrap();
+    driver.turn(&used, &fx.a, "a question");
+    assert!(!fx.engine.delete_unused_side_chat(&used.id).unwrap());
+    assert_eq!(ids(&fx.engine.side_chats(&parent.id).unwrap()), [&used.id]);
+}
+
+#[test]
+fn a_side_chat_an_older_version_left_without_its_chat_is_listed() {
+    let fx = Fixture::new();
+    let parent = fx.thread("Parent", Isolation::ProjectRoot);
+    let mut driver = fx.driver();
+    driver.turn(&parent, &fx.a, "hello");
+    let side = fx.engine.create_side_chat(&parent.id, "Side").unwrap();
+    driver.turn(&side, &fx.a, "about ropes");
+    fx.engine.store().delete_thread(&parent.id).unwrap();
+
+    assert_eq!(ids(&fx.engine.threads(&fx.project.id).unwrap()), [&side.id]);
+    assert!(fx.engine.side_chats_by_parent().unwrap().is_empty());
+    assert!(!fx.engine.search("ropes", 20).unwrap().is_empty());
+    // And is a chat like any other for the rest of the app too.
+    assert!(fx.engine.side_chat_parent(&side.id).unwrap().is_none());
+}
+
+#[test]
+fn a_chat_is_not_archived_under_a_side_chat_at_work() {
+    let fx = Fixture::new();
+    let parent = fx.thread("Parent", Isolation::Worktree);
+    let mut driver = fx.driver();
+    driver.turn(&parent, &fx.a, "hello");
+    let side = fx.engine.create_side_chat(&parent.id, "Side").unwrap();
+    let workdir = fx.engine.workdir(&parent).unwrap();
+    let set = |status| {
+        let store = fx.engine.store();
+        store
+            .modify_thread(&side.id, |side| side.status = status)
+            .unwrap();
+    };
+    let pr = perihelion_git::PullRequestInfo {
+        host: perihelion_git::PrHost::GitHub,
+        number: 1,
+        title: String::new(),
+        url: String::new(),
+        state: "MERGED".into(),
+        is_draft: false,
+        head_branch: String::new(),
+        base_branch: String::new(),
+        head_sha: String::new(),
+        ended_at: String::new(),
+    };
+
+    set(ThreadStatus::Running);
+    let error = fx.engine.archive_thread(&parent.id, true).unwrap_err();
+    assert!(error.to_string().contains("“Side” is at work"), "{error}");
+    let verdict = fx.engine.archive_merged_thread(&parent.id, &pr).unwrap();
+    assert_eq!(verdict, perihelion_engine::MergedCleanup::Busy);
+    assert!(workdir.is_dir());
+    assert_eq!(ids(&fx.engine.side_chats(&parent.id).unwrap()), [&side.id]);
+
+    set(ThreadStatus::Idle);
+    fx.engine.archive_thread(&parent.id, true).unwrap();
+    assert!(!workdir.exists());
+}
+
+#[test]
+fn a_side_chat_archived_by_itself_is_among_the_archived() {
+    let fx = Fixture::new();
+    let parent = fx.thread("Parent", Isolation::ProjectRoot);
+    let mut driver = fx.driver();
+    driver.turn(&parent, &fx.a, "hello");
+    let side = fx.engine.create_side_chat(&parent.id, "Side").unwrap();
+
+    fx.engine.archive_thread(&side.id, false).unwrap();
+    let archived = || fx.engine.archived_threads(&fx.project.id).unwrap();
+    assert_eq!(ids(&archived()), [&side.id]);
+    fx.engine.unarchive_thread(&side.id).unwrap();
+    assert!(archived().is_empty());
+    assert_eq!(ids(&fx.engine.side_chats(&parent.id).unwrap()), [&side.id]);
+}
+
+#[test]
+fn side_chats_are_archived_restored_and_deleted_with_their_chat() {
+    let fx = Fixture::new();
+    let parent = fx.thread("Parent", Isolation::Worktree);
+    let mut driver = fx.driver();
+    driver.turn(&parent, &fx.a, "hello");
+    let side = fx.engine.create_side_chat(&parent.id, "Side").unwrap();
+    let workdir = fx.engine.workdir(&parent).unwrap();
+    let status = |id| {
+        fx.engine
+            .store()
+            .get_thread(id)
+            .unwrap()
+            .map(|thread| thread.status)
+    };
+
+    fx.engine.archive_thread(&parent.id, false).unwrap();
+    assert_eq!(status(&side.id), Some(ThreadStatus::Archived));
+    assert!(fx.engine.side_chats(&parent.id).unwrap().is_empty());
+    assert!(
+        fx.engine
+            .archived_threads(&fx.project.id)
+            .unwrap()
+            .iter()
+            .all(|thread| thread.id == parent.id)
+    );
+    fx.engine.unarchive_thread(&parent.id).unwrap();
+    assert_eq!(status(&side.id), Some(ThreadStatus::Idle));
+
+    // Deleting the side chat alone never takes the folder, asked for or not.
+    let second = fx.engine.create_side_chat(&parent.id, "Second").unwrap();
+    fx.engine.delete_thread(&second.id, true).unwrap();
+    assert!(workdir.is_dir());
+
+    fx.engine.delete_thread(&parent.id, true).unwrap();
+    assert_eq!(status(&side.id), None);
+    assert!(!workdir.exists(), "the chat's own worktree still goes");
 }
