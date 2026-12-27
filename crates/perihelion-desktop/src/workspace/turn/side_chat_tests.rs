@@ -196,6 +196,33 @@ fn a_message_behind_a_working_side_chat_waits_and_goes_after(cx: &mut TestAppCon
 }
 
 #[gpui_kit::test]
+fn what_a_held_side_chat_was_to_get_can_be_sent_from_its_tab(cx: &mut TestAppContext) {
+    let fake = started(cx);
+    fake.how("slow");
+    fake.act(cx, |ws, w, cx| ws.slash_btw("one", w, cx));
+    let side = shown(&fake, cx);
+    fake.wait(cx, |_| fake.prompts().len() == 2);
+    fake.act(cx, |ws, w, cx| {
+        ws.settings.queue_follow_ups = true;
+        ws.say_in_side_chat(&side, "two".into(), w, cx);
+    });
+    click(&fake, cx, "side-stop");
+    fake.wait(cx, |ws| !ws.thread_busy(&side));
+    fake.how("say");
+    let waiting = fake.workspace.read_with(cx, |ws, _| {
+        assert!(ws.queue.is_paused(&side));
+        ws.queue.for_thread(&side).next().unwrap().id
+    });
+    draw(&fake, cx);
+    cx.update_window(fake.frame, |_, w, app| {
+        w.click(("popout-send-queued", waiting), app)
+    })
+    .unwrap();
+    fake.wait(cx, |ws| !ws.thread_busy(&side) && !ws.queue.has(&side));
+    assert_eq!(fake.prompts().len(), 3);
+}
+
+#[gpui_kit::test]
 fn a_side_chat_asks_for_permission_in_its_own_tab(cx: &mut TestAppContext) {
     // An agent that asks before it runs something, and waits.
     let asks = AGENT

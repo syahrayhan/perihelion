@@ -30,7 +30,7 @@ mod picks;
 pub(super) use picks::{LatePicks, Picking};
 mod plan_hold;
 pub(super) use picks::Pick;
-pub(super) use plan_hold::{ModeState, PromptGate, is_mode_failure};
+pub(super) use plan_hold::{ModeState, PromptGate};
 use plan_hold::{mode_switch, request_mode};
 
 /// Why the queue of a chat off screen waits for the user.
