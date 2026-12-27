@@ -246,7 +246,7 @@ impl<'a> Git<'a> {
 
     pub fn run(mut self) -> Result<Output> {
         if hooks_off() {
-            let configured = hooks_to_switch_off(self.dir.as_ref())?;
+            let configured = hooks_to_switch_off(self.dir)?;
             self = self.without_hooks(configured);
         }
         let described = describe(&self.args);
