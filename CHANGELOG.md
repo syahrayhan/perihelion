@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- A project can override branch naming, title instructions, the models that write text, commit style, review guide instructions, settling, device access, continuing after an update and reply streaming.
+- Worktree cleanup can keep only worktrees with edited tracked files, also covers folders of chats without a project, and lists folders nothing knows.
+- Settings → Projects pins, unpins, archives and unarchives projects.
+- Saved MCP servers can be edited, and a project's own servers can start with every session.
+- Password-protected ZIP, Office and OpenDocument files open after a password, and a ZIP's text and images can be viewed.
+- `Ctrl+V` pastes in the terminal on Windows.
 - Add project can clone `owner/repo` from a source host you are signed in to.
 - A project without a chosen icon takes one found in its repository.
 - Settings → Tools also finds GitHub Copilot's MCP servers.
@@ -417,6 +423,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `/side`, "Ask in side chat" for text selected in a reply, "Add to chat" on a side chat answer, and "Fork from this response".
 
 ### Changed
+- Deleting a chat deletes the scheduled tasks bound to it, and the question before says how many.
 - Below Full access, an agent's pull request push asks before it runs repository hooks.
 - A reply typed while Claude asks for approval declines the request and is sent to Claude.
 - Codex offers only the permission modes its requirements allow.
