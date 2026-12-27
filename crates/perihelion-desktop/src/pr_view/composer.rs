@@ -235,7 +235,7 @@ impl PrView {
         let change = detail.can_write || own;
         let state = detail.state;
         let empty = input.read(cx).value().trim().is_empty()
-            && !crate::dictate_box::recording(input.entity_id(), cx);
+            && !crate::dictate_box::pending(input.entity_id(), cx);
         let busy = self.busy(cx);
         let posting = matches!(
             self.pending,

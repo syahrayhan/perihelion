@@ -1637,7 +1637,8 @@ impl Render for Workspace {
                     .children(self.render_palette_overlay(palette_frame, window, cx))
                     // Over everything but dialogs, left of a native page.
                     .children(self.render_toasts(dock_w, window, cx))
-                    .children(self.render_quit_hint(cx)),
+                    .children(self.render_quit_hint(cx))
+                    .children(self.render_recording_away(cx)),
             )
     }
 }

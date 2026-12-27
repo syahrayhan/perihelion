@@ -123,7 +123,7 @@ impl PrView {
         let submitting = state.sending == Some(Sending::Review);
         let interrupted = state.interrupted();
         let enough = can_submit(verdict, &input.read(cx).value(), comments)
-            || crate::dictate_box::recording(input.entity_id(), cx);
+            || crate::dictate_box::pending(input.entity_id(), cx);
         let busy = self.busy(cx);
         let muted = cx.theme().muted_foreground;
         let note = |text: String| div().text_xs().text_color(muted).child(text);
@@ -808,7 +808,7 @@ impl PrView {
         let replying = state.sending == Some(Sending::Reply(id.clone()));
         let error = state.reply_errors.get(thread).cloned();
         let empty = input.read(cx).value().trim().is_empty()
-            && !crate::dictate_box::recording(input.entity_id(), cx);
+            && !crate::dictate_box::pending(input.entity_id(), cx);
         let busy = self.busy(cx);
         let (cancel, send) = (id.clone(), id.clone());
         let unsaved = self.save_note(number, thread, cx);

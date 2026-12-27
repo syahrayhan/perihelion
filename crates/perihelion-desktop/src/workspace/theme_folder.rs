@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use gpui_kit::component::{ActiveTheme as _, ThemeMode};
-use gpui_kit::{AppContext as _, Context, ImgResourceLoader, Resource, Window};
+use gpui_kit::{AppContext as _, Context, ImgResourceLoader, Resource, Task, Window};
 
 use super::Workspace;
 use crate::theme;
@@ -11,12 +11,20 @@ use crate::theme;
 const LOOK_EVERY: Duration = Duration::from_secs(2);
 
 impl Workspace {
-    pub(super) fn watch_theme_folder(&self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Looks until the window is gone.
+    pub(super) fn watch_theme_folder(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Task<()> {
         let engine = self.engine.clone();
         let mut seen = engine.themes_revision();
         cx.spawn_in(window, async move |this, cx| {
             loop {
                 cx.background_executor().timer(LOOK_EVERY).await;
+                if this.update_in(cx, |_, _, _| ()).is_err() {
+                    break;
+                }
                 let engine = engine.clone();
                 let now = cx
                     .background_spawn(async move { engine.themes_revision() })
@@ -31,7 +39,6 @@ impl Workspace {
                 }
             }
         })
-        .detach();
     }
 
     /// Shows the themes as they are now.
@@ -66,6 +73,26 @@ mod tests {
 
     use super::super::shortcuts::tests::memory_window;
     use crate::theme;
+
+    #[gpui_kit::test]
+    fn the_folder_is_not_looked_at_once_the_window_is_gone(cx: &mut TestAppContext) {
+        let (owner, window, _, _dirs) = memory_window(cx, &["One"]);
+        let look = cx
+            .update_window(window, |_, window, app| {
+                owner.update(app, |owner, cx| owner.watch_theme_folder(window, cx))
+            })
+            .unwrap();
+        let tick = |cx: &mut TestAppContext| {
+            cx.executor().advance_clock(super::LOOK_EVERY);
+            cx.run_until_parked();
+        };
+        tick(cx);
+        assert!(!look.is_ready());
+        cx.update_window(window, |_, window, _| window.remove_window())
+            .unwrap();
+        tick(cx);
+        assert!(look.is_ready());
+    }
 
     #[gpui_kit::test]
     fn a_published_theme_brings_its_background_when_it_is_on_screen(cx: &mut TestAppContext) {

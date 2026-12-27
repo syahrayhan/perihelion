@@ -1129,6 +1129,70 @@ impl Workspace {
         }
     }
 
+    fn box_records(&self) -> bool {
+        self.boxed()
+            .is_some_and(|s| matches!(s.phase, Phase::Recording { .. }))
+    }
+
+    /// What says that a box is recording, with its Stop, added to `row`.
+    fn stop_box_recording<E: gpui_kit::ParentElement>(
+        &self,
+        row: E,
+        id: &'static str,
+        cx: &mut Context<Self>,
+    ) -> E {
+        row.child(div().size(px(8.)).rounded_full().bg(cx.theme().danger))
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(theme::palette(cx).text_secondary)
+                    .child("Recording for a comment"),
+            )
+            .child(
+                Button::new(id)
+                    .danger()
+                    .small()
+                    .icon(IconName::Square)
+                    .label("Stop")
+                    .accessibility_label("Stop recording")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if let Some(id) = this.boxed().map(|s| s.id) {
+                            this.finish_dictation(id, cx);
+                        }
+                    })),
+            )
+    }
+
+    /// A box's recording while the composer, which has its Stop, is off screen
+    /// or covered: a pill at the top of the window, as T3 Code shows one.
+    pub(super) fn render_recording_away(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let chat = self.open.as_ref().map(|open| &open.thread.id);
+        let composer = self.panel == Panel::Chat && !chat.is_some_and(|id| self.popped(id));
+        (!composer && self.box_records()).then(|| {
+            let pill = h_flex()
+                .id("recording-away")
+                .test_support()
+                .occlude()
+                .gap_2()
+                .items_center()
+                .px_3()
+                .py_1()
+                .rounded_full()
+                .border_1()
+                .border_color(cx.theme().border)
+                .bg(cx.theme().background)
+                .shadow_lg();
+            h_flex()
+                .absolute()
+                .top_3()
+                .left_0()
+                .right_0()
+                .justify_center()
+                .child(self.stop_box_recording(pill, "dictation-stop-away", cx))
+                .into_any_element()
+        })
+    }
+
     /// The controls beside Send.
     pub(super) fn render_dictation(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let off = self.settings.voice.destination == Some(Destination::Off);
@@ -1155,27 +1219,9 @@ impl Workspace {
                 .tooltip("Discard (Esc)")
                 .on_click(cx.listener(|this, _, _, cx| this.cancel_dictation(cx)))
         };
-        let elsewhere = self
-            .boxed()
-            .is_some_and(|s| matches!(s.phase, Phase::Recording { .. }));
         let row = match self.dictating().map(|s| &s.phase) {
             // Another box is recording: it can be stopped from here too.
-            None if elsewhere => row
-                .child(div().size(px(8.)).rounded_full().bg(cx.theme().danger))
-                .child(note("Recording for a comment".to_owned()))
-                .child(
-                    Button::new("dictation-stop-box")
-                        .danger()
-                        .small()
-                        .icon(IconName::Square)
-                        .label("Stop")
-                        .accessibility_label("Stop recording")
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            if let Some(id) = this.boxed().map(|s| s.id) {
-                                this.finish_dictation(id, cx);
-                            }
-                        })),
-                ),
+            None if self.box_records() => self.stop_box_recording(row, "dictation-stop-box", cx),
             None => row
                 .when_some(self.dictation.denied, |row, (address, message)| {
                     row.child(note(message.to_owned())).child(

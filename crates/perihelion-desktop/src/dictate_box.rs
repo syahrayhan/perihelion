@@ -141,18 +141,19 @@ pub(crate) fn focused(window: &mut Window, cx: &mut App) -> Option<TextBox> {
     boxes.iter().find(|b| b.id() == id).cloned()
 }
 
-/// Whether a microphone is running for the box.
-pub(crate) fn recording(of: EntityId, cx: &App) -> bool {
-    cx.try_global::<Host>().is_some_and(
-        |host| matches!(host.state.read(cx), Some((id, State::Recording(_))) if *id == of),
-    )
+/// Whether words are still to come for the box: it records, or they are being
+/// written. Nothing is said yet while the microphone opens.
+pub(crate) fn pending(of: EntityId, cx: &App) -> bool {
+    cx.try_global::<Host>().is_some_and(|host| {
+        matches!(host.state.read(cx), Some((id, state)) if *id == of && *state != State::Starting)
+    })
 }
 
 /// Said when words arrive for something else than their Send was pressed on.
 pub(crate) const NOT_SENT: &str = "Not posted: what you had on screen changed while your words were written. They stay in the box you spoke them into.";
 
-/// Runs a box's send: now, or while it records once the words are in, which
-/// also ends the recording. `target` is what the send acts on (the item, the
+/// Runs a box's send: now, or while words are still to come once they are in,
+/// which also ends a recording. `target` is what the send acts on (the item, the
 /// line, the audience): when it is another one by then, nothing is sent.
 pub(crate) fn send<T: 'static, K: PartialEq + 'static>(
     of: EntityId,
@@ -162,7 +163,7 @@ pub(crate) fn send<T: 'static, K: PartialEq + 'static>(
     send: impl FnOnce(&mut T, &mut Context<T>) + 'static,
 ) {
     let host = cx.try_global::<Host>().map(|host| host.send.clone());
-    let (true, Some(host)) = (recording(of, cx), host) else {
+    let (true, Some(host)) = (pending(of, cx), host) else {
         return send(view, cx);
     };
     let pressed = target(view, cx);

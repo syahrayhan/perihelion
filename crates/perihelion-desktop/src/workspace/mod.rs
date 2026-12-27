@@ -1658,7 +1658,7 @@ impl Workspace {
         crate::snapshot::sync(&this.settings.snap_shot, cx);
         this.start_provider_health(cx);
         this.watch_keybindings(cx);
-        this.watch_theme_folder(window, cx);
+        this.watch_theme_folder(window, cx).detach();
         this.start_auto_pull(cx);
         this.start_cleanup(cx);
         this.ensure_model_list(cx);

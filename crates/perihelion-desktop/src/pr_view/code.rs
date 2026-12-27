@@ -770,7 +770,7 @@ impl PrView {
         let place = open.draft.place();
         let short: String = open.head.chars().take(7).collect();
         let empty = input.read(cx).value().trim().is_empty()
-            && !crate::dictate_box::recording(input.entity_id(), cx);
+            && !crate::dictate_box::pending(input.entity_id(), cx);
         let review = self.takes_line_comments(number);
         let muted = cx.theme().muted_foreground;
         let note = if detached {

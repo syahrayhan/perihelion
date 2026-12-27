@@ -845,6 +845,54 @@ fn words_for_a_citations_comment_reach_the_chat_that_was_left(cx: &mut TestAppCo
 }
 
 #[gpui_kit::test]
+fn a_boxs_send_pressed_while_its_words_are_written_waits_for_them(cx: &mut TestAppContext) {
+    let t = setup(cx, Some(Destination::Mac));
+    let input = comment_box(&t, cx);
+    let into = crate::dictate_box::TextBox::from(&input);
+    t.update(cx, move |view, w, cx| view.dictate_into(into, false, w, cx));
+    cx.run_until_parked();
+    let id = t.update(cx, |view, _, cx| {
+        let id = view.boxed().unwrap().id;
+        view.session(id).unwrap().phase = Phase::Cleaning("raw words".into());
+        cx.notify();
+        id
+    });
+    cx.run_until_parked();
+    // The box holds text already, and Send is pressed now.
+    let sent = Arc::new(Mutex::new(None));
+    let (seen, of, pressed) = (sent.clone(), input.entity_id(), input.clone());
+    t.update(cx, move |_, _, cx| {
+        pressed.update(cx, |input, cx| {
+            let send = move |input: &mut InputState, _: &mut Context<InputState>| {
+                *seen.lock().unwrap() = Some(input.value().to_string());
+            };
+            crate::dictate_box::send(of, input, cx, |_, _| (), send);
+        });
+    });
+    cx.run_until_parked();
+    assert_eq!(*sent.lock().unwrap(), None);
+    t.update(cx, move |view, _, cx| view.skip_session_cleanup(id, cx));
+    cx.run_until_parked();
+    assert_eq!(sent.lock().unwrap().as_deref(), Some("Note: raw words"));
+}
+
+#[gpui_kit::test]
+fn a_boxs_recording_can_be_stopped_where_the_composer_is_not(cx: &mut TestAppContext) {
+    let t = setup(cx, Some(Destination::Mac));
+    let input = comment_box(&t, cx);
+    let into = crate::dictate_box::TextBox::from(&input);
+    t.update(cx, move |view, w, cx| view.dictate_into(into, false, w, cx));
+    cx.run_until_parked();
+    t.step(cx, |w, app| {
+        t.owner.update(app, |view, cx| view.open_settings(w, cx));
+    });
+    assert_eq!(t.open_microphones(), 1);
+    t.click(cx, "dictation-stop-away");
+    assert_eq!(t.open_microphones(), 0);
+    assert_eq!(box_text(cx, &input), "Note: ship the fix");
+}
+
+#[gpui_kit::test]
 fn leaving_the_chat_closes_a_boxs_microphone_and_keeps_its_words(cx: &mut TestAppContext) {
     let t = setup(cx, Some(Destination::Mac));
     let input = comment_box(&t, cx);
