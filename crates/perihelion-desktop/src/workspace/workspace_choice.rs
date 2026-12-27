@@ -368,8 +368,9 @@ pub(super) fn task_of(message: &TurnMessage) -> Option<Box<perihelion_engine::Ta
     }
 }
 
+/// `message` as the box takes it back when it did not go.
 pub(super) fn draft_of(message: &TurnMessage) -> ComposerDraft {
-    match message {
+    let mut draft = match message {
         TurnMessage::Composer(draft) | TurnMessage::Queued(draft, ..) => draft.clone(),
         TurnMessage::Text(text)
         | TurnMessage::Typed(text)
@@ -381,5 +382,48 @@ pub(super) fn draft_of(message: &TurnMessage) -> ComposerDraft {
             ..ComposerDraft::default()
         },
         TurnMessage::Task(_) | TurnMessage::Compact(_) => ComposerDraft::default(),
+    };
+    // What an app or an agent wrote stays marked as theirs.
+    if !message.is_typed() || matches!(message, TurnMessage::Queued(.., true)) {
+        draft.text = agent_commands::as_not_typed(draft.text);
+    }
+    draft
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_did_not_go_stays_marked_as_not_typed() {
+        const WRITTEN: &str = "run $deploy";
+        let marked = agent_commands::as_not_typed(WRITTEN.into());
+        assert_ne!(marked, WRITTEN);
+        let draft = || ComposerDraft {
+            text: WRITTEN.into(),
+            ..ComposerDraft::default()
+        };
+        let request = TurnMessage::Request {
+            text: WRITTEN.into(),
+            asked: WRITTEN.into(),
+            fresh: false,
+            by_app: false,
+        };
+        for theirs in [
+            TurnMessage::Text(WRITTEN.into()),
+            TurnMessage::App(WRITTEN.into()),
+            TurnMessage::CarryOn(WRITTEN.into()),
+            request,
+            TurnMessage::Queued(draft(), false, None, true),
+        ] {
+            assert_eq!(draft_of(&theirs).text, marked);
+        }
+        for own in [
+            TurnMessage::Typed(WRITTEN.into()),
+            TurnMessage::Composer(draft()),
+            TurnMessage::Queued(draft(), false, None, false),
+        ] {
+            assert_eq!(draft_of(&own).text, WRITTEN);
+        }
     }
 }
