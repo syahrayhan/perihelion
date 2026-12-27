@@ -1,5 +1,7 @@
 //! What a view tells the tab beside a chat that holds one pull request or issue.
 
+use std::path::Path;
+
 use gpui_kit::{App, Context, SharedString};
 use perihelion_git::{PrState, RepoId};
 
@@ -25,6 +27,25 @@ impl PrView {
     /// and Update branch belong to the chat's "Pull request" tab.
     pub(crate) fn detach_from_chat(&mut self) {
         self.detached = true;
+    }
+
+    /// Where what is done in this view is done.
+    pub(crate) fn folder(&self) -> &Path {
+        &self.worktree
+    }
+
+    /// The chat moved: what is done from here on is done in `folder`. Waits while a change is
+    /// on its way. Whether it moved, and so wants a read again.
+    pub(crate) fn follow(&mut self, folder: &Path, cx: &App) -> bool {
+        if self.worktree == folder || self.is_writing(cx) {
+            return false;
+        }
+        self.worktree = folder.to_path_buf();
+        // What was read of the old folder, and a press armed there.
+        self.branch = None;
+        self.form_repo = None;
+        self.confirm.disarm();
+        true
     }
 
     /// While `paused`, nothing is read from the host.

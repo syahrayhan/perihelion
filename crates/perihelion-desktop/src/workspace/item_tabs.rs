@@ -56,7 +56,6 @@ impl Item {
 
 /// The view behind a tab, made when the tab is first on show.
 struct ItemView {
-    folder: PathBuf,
     view: Entity<PrView>,
     _events: Subscription,
 }
@@ -84,7 +83,6 @@ impl ItemTab {
 pub(super) struct KeptItem {
     chat: ThreadId,
     item: Item,
-    folder: PathBuf,
     view: Entity<PrView>,
 }
 
@@ -153,18 +151,18 @@ impl Workspace {
         let Some(tab) = self.item_tab(slot) else {
             return;
         };
-        // One with something typed or running stays in the folder it was made in.
-        if let Some(of) = &tab.view
-            && (of.folder == folder || of.view.read(cx).holds_state(cx))
-        {
-            return of.view.update(cx, |view, cx| view.reread(cx));
+        if let Some(of) = &tab.view {
+            return of.view.update(cx, |view, cx| {
+                view.follow(&folder, cx);
+                view.reread(cx);
+            });
         }
         let item = tab.current(cx);
         let kept = self
             .right
             .kept
             .iter()
-            .position(|kept| kept.chat == chat && kept.folder == folder && kept.item.is(&item));
+            .position(|kept| kept.chat == chat && kept.item.is(&item));
         let kept = kept.map(|at| self.right.kept.remove(at).view);
         let fresh = kept.is_none();
         let view = kept.unwrap_or_else(|| {
@@ -178,6 +176,7 @@ impl Workspace {
             view.set_paused(false);
             view.set_writer(writer, cx);
             view.set_project(project);
+            view.follow(&folder, cx);
             if !fresh {
                 return view.reread(cx);
             }
@@ -203,9 +202,26 @@ impl Workspace {
         });
         if let Some(tab) = self.tabs_mut().and_then(|tabs| tabs.items.get_mut(&slot)) {
             tab.view = Some(ItemView {
-                folder,
                 view,
                 _events: events,
+            });
+        }
+    }
+
+    /// Keeps the open chat's item views in the folder the chat works in now.
+    pub(super) fn follow_items(&self, cx: &mut Context<Self>) {
+        let Some(open) = &self.open else { return };
+        let Some(tabs) = self.right.tabs.get(&open.thread.id) else {
+            return;
+        };
+        let shown = self.surface();
+        for (slot, tab) in &tabs.items {
+            let Some(of) = &tab.view else { continue };
+            let on_show = shown == Some(Surface::Item(*slot));
+            of.view.update(cx, |view, cx| {
+                if view.follow(&open.workdir, cx) && on_show {
+                    view.reread(cx);
+                }
             });
         }
     }
@@ -216,13 +232,12 @@ impl Workspace {
     }
 
     /// Every item view of every chat, the closed ones still writing included.
-    pub(super) fn item_views(&self) -> impl Iterator<Item = (&PathBuf, &Entity<PrView>)> {
+    pub(super) fn item_views(&self) -> impl Iterator<Item = &Entity<PrView>> {
         let tabs = self.right.tabs.values();
         let held = tabs.flat_map(|tabs| tabs.items.values());
         let held = held.filter_map(|tab| tab.view.as_ref());
         let kept = self.right.kept.iter();
-        held.map(|of| (&of.folder, &of.view))
-            .chain(kept.map(|kept| (&kept.folder, &kept.view)))
+        held.map(|of| &of.view).chain(kept.map(|kept| &kept.view))
     }
 
     /// `#12 Title`, once the title is read.
@@ -382,7 +397,6 @@ impl Workspace {
             kept.push(KeptItem {
                 chat: chat.clone(),
                 item: item.clone(),
-                folder: of.folder,
                 view: of.view,
             });
         }
@@ -593,5 +607,50 @@ mod tests {
                 assert!(owner.read(cx).panel == Panel::Issues);
             });
         });
+    }
+
+    fn git(dir: &std::path::Path, args: &[&str]) {
+        let done = std::process::Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .status()
+            .unwrap();
+        assert!(done.success());
+    }
+
+    #[cfg(unix)]
+    #[gpui_kit::test]
+    fn a_tab_that_keeps_its_text_checks_out_where_the_chat_is_now(cx: &mut TestAppContext) {
+        let name = "workspace::item_tabs::tests::\
+                    a_tab_that_keeps_its_text_checks_out_where_the_chat_is_now";
+        let Some(fake) = crate::pr_view::tests::fork_clone(name) else {
+            return;
+        };
+        let (owner, window, ids, _dirs) = window_with_chats(cx, &["One"]);
+        let moved = tempfile::tempdir().unwrap();
+        git(moved.path(), &["init", "-q"]);
+        git(
+            moved.path(),
+            &["remote", "add", "origin", "https://github.com/o/r.git"],
+        );
+        update(&owner, window, cx, |view, window, cx| {
+            view.open_thread(&ids[0], window, cx);
+            view.open_item(pull(7), window, cx);
+        });
+        update(&owner, window, cx, |view, window, cx| {
+            let tab = view_of(view, &pull(7), cx);
+            tab.update(cx, |tab, cx| tab.type_title("half", window, cx));
+            // The chat moves, as when it gets a worktree.
+            view.open.as_mut().unwrap().workdir = moved.path().to_path_buf();
+            cx.notify();
+        });
+        update(&owner, window, cx, |view, _, cx| {
+            view_of(view, &pull(7), cx).update(cx, |tab, cx| tab.checkout(repo(), 7, None, cx));
+        });
+        let ran_in = std::fs::read_to_string(fake.join("checked_out_in")).unwrap();
+        assert_eq!(
+            std::path::Path::new(ran_in.trim()),
+            moved.path().canonicalize().unwrap()
+        );
     }
 }

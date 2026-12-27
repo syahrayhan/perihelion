@@ -1766,6 +1766,7 @@ case "$*" in
     if [ -f "$PERIHELION_FAKE_FORK/moved" ]; then echo '{"url":"https://github.com/o/r"}'
     else echo '{"url":"https://github.com/up/r"}'; fi ;;
   "pr view"*) echo 'no pull requests found' >&2; exit 1 ;;
+  "pr checkout"*) pwd -P > "$PERIHELION_FAKE_FORK/checked_out_in" ;;
   "api"*PATCH*) echo '{}' ;;
   "api"*comments*) echo '[]' ;;
   "api"*) echo '{"number":5,"title":"Slow","state":"open","html_url":"https://github.com/up/r/issues/5","user":{"login":"bob"}}' ;;

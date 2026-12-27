@@ -948,6 +948,7 @@ impl Workspace {
             self.right.selection = None;
         }
         self.right.dialog = window.has_active_dialog(cx);
+        self.follow_items(cx);
         // The panel's own shell was in the drawer's area until this frame.
         let drawer = self.terminal_open.then_some(Area::Terminal);
         if self.chat_covered(window)

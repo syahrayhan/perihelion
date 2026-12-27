@@ -1351,7 +1351,7 @@ impl PrView {
     }
 
     /// `own` is the title and address of a pull request that gets a worktree and chat of its own.
-    fn checkout(
+    pub(crate) fn checkout(
         &mut self,
         repository: RepoId,
         number: u64,
