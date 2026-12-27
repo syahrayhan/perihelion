@@ -2207,7 +2207,8 @@ mod composer_scope_tests {
         assert!(initial.contains(&first_scope));
         assert!(!initial.contains(&other_scope));
         assert!(initial.contains(&legacy_scope));
-        assert!(!initial.contains("claude-code"));
+        // Claude Code's own login needs no account.
+        assert!(initial.contains("claude-code"));
         agents.reverse();
         assert_eq!(initial, composer_scopes(&engine, &agents));
 

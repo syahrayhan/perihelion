@@ -229,6 +229,9 @@ impl Engine {
             log::warn!("couldn't settle the messages that never started: {error}");
         }
         engine.write_chat_modes()?;
+        if let Err(error) = engine.keep_claude_account() {
+            log::warn!("couldn't keep the Claude account in use: {error}");
+        }
         if let Err(error) = engine.move_workflow_schedules(&crate::local_now()) {
             log::warn!("couldn't move the workflow schedules to tasks: {error}");
         }
@@ -638,10 +641,10 @@ impl Engine {
                 .first()
                 .map(|m| m.id.clone())
                 .unwrap_or_else(|| "default".to_owned());
-            // Claude Code and Antigravity run on Perihelion's own account, never on
-            // the one signed in to in the user's terminal.
+            // The account in use, else the user's own sign-in; Antigravity
+            // never runs on the latter.
             let managed = crate::is_managed_provider(&preset.id);
-            let account = managed
+            let account = crate::accounts::runs_on_account_in_use(&preset.id)
                 .then(|| self.active_provider_account(&preset.id).ok().flatten())
                 .flatten();
             let instance = perihelion_core::provider_scope(
@@ -712,7 +715,7 @@ impl Engine {
     /// Managed providers with 2+ accounts emit one choice per account (with
     /// the default account first). Other providers that support isolated
     /// accounts emit their default terminal login plus one choice per added
-    /// Perihelion account.
+    /// Perihelion account; Claude Code's account in use comes before its login.
     pub fn workspace_agents(&self) -> Vec<AgentChoice> {
         let demo = |id: &str, label: &str, model: &str| {
             let launch = perihelion_acp::mock_launch();
@@ -816,14 +819,20 @@ impl Engine {
                 }
             };
 
-            // An agent that runs on accounts offers the active one first.
-            if managed
+            // The account in use is offered first, ahead of the own sign-in.
+            let mut in_use = false;
+            if crate::accounts::runs_on_account_in_use(&preset.id)
                 && let Ok(Some(active)) = self.active_provider_account(&preset.id)
                 && let Some(pos) = accounts.iter().position(|a| a.id == active.id)
             {
                 accounts[..=pos].rotate_right(1);
+                in_use = true;
             }
-            for account in crate::instances(&preset.id, &accounts) {
+            let mut listed: Vec<_> = crate::instances(&preset.id, &accounts).collect();
+            if in_use && !managed {
+                listed.rotate_left(1);
+            }
+            for account in listed {
                 let qualified = account.is_some() && (!managed || accounts.len() > 1);
                 choices.push(build_choice(account.cloned(), qualified));
             }

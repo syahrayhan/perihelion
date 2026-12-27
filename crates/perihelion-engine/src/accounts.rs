@@ -1,15 +1,16 @@
 //! Perihelion-owned provider accounts.
 //!
-//! For the providers in [`MANAGED_PROVIDERS`] Perihelion never uses the account the
-//! user signed in to in their terminal. Each Perihelion account is a private config
+//! The first instance of an agent is the user's own install, with its sign-in,
+//! settings, skills and MCP servers; the accounts stand beside it. Only the
+//! providers in [`MANAGED_PROVIDERS`] never use it. Each Perihelion account is a private config
 //! home under `data_dir/accounts/<provider>/<account>`, and the vendor CLI is
 //! pointed at it through its own variables and flags (see
 //! [`perihelion_acp::isolate`]). The CLI signs in, stores and refreshes its own
 //! credentials there (or, for Claude Code on macOS, in a Keychain item scoped
 //! to that directory); Perihelion only starts the CLI and never reads them.
 //!
-//! A provider can have several accounts; one of them is active and every new
-//! agent connection of that provider runs on it.
+//! A provider can have several accounts. New chats of the providers in
+//! [`runs_on_account_in_use`] run on the one that is in use, when one is.
 
 use perihelion_acp::WeakAgentProcess;
 use std::path::{Path, PathBuf};
@@ -26,7 +27,10 @@ const ACCOUNTS_BACKUP_KEY: &str = "provider_accounts_corrupt_backup";
 const ACCOUNTS_DIR: &str = "accounts";
 
 /// Providers whose agents only run on Perihelion's own accounts.
-pub const MANAGED_PROVIDERS: [&str; 2] = ["claude-code", "antigravity"];
+pub const MANAGED_PROVIDERS: [&str; 1] = ["antigravity"];
+
+/// Set once [`Engine::keep_claude_account`] has run.
+const CLAUDE_OWN_KEY: &str = "claude_own_sign_in";
 
 /// Providers that support isolated Perihelion accounts (either exclusively, for
 /// [`MANAGED_PROVIDERS`], or alongside the user's terminal login).
@@ -44,6 +48,19 @@ pub const MULTI_ACCOUNT_PROVIDERS: [&str; 8] = [
 /// Whether `provider` runs on Perihelion's own accounts instead of the terminal's.
 pub fn is_managed_provider(provider: &str) -> bool {
     MANAGED_PROVIDERS.contains(&provider)
+}
+
+/// Whether new chats of `provider` run on the account in use, when one is.
+/// Claude Code had only accounts before its own sign-in came beside them, so
+/// its account in use stays ahead of it.
+pub(crate) fn runs_on_account_in_use(provider: &str) -> bool {
+    provider == "claude-code" || is_managed_provider(provider)
+}
+
+/// Whether the first account added becomes the one in use. Claude Code's own
+/// sign-in stays the default until the user picks an account.
+fn first_account_takes_over(provider: &str) -> bool {
+    provider != "claude-code"
 }
 
 /// Whether `provider` supports isolated Perihelion accounts.
@@ -648,7 +665,7 @@ impl Engine {
         if before == book.pending_supported.len() {
             return Ok(false);
         }
-        if book.active_id(provider).is_none() {
+        if first_account_takes_over(provider) && book.active_id(provider).is_none() {
             book.set_active(provider, Some(id));
         }
         self.save_account_book(&book)?;
@@ -710,6 +727,50 @@ impl Engine {
         .map_err(|e| Error::io("signing out the isolated provider account", e))?;
         self.remove_account_with_fallback(provider, id, Some(preferred))?;
         Ok(true)
+    }
+
+    /// Once, when Claude Code's own sign-in became an instance beside the
+    /// accounts: a setting that said only `claude-code` meant the account in
+    /// use and goes on meaning it, and the own sign-in, which was never read,
+    /// is not read until it is switched on.
+    pub(crate) fn keep_claude_account(&self) -> Result<()> {
+        const CLAUDE: &str = "claude-code";
+        if self.inner.store.get_setting(CLAUDE_OWN_KEY)?.is_some() {
+            return Ok(());
+        }
+        let account = self.active_provider_account(CLAUDE)?;
+        let accounts = self.provider_accounts(CLAUDE)?;
+        if !accounts.is_empty() {
+            let scope = account.map(|a| perihelion_core::provider_scope(CLAUDE, Some(&a.id)));
+            self.update_settings(|s| {
+                // Claude Code switched off on every account stays off.
+                let off = accounts
+                    .iter()
+                    .all(|a| s.is_off(&perihelion_core::provider_scope(CLAUDE, Some(&a.id))));
+                s.change_instance(CLAUDE, |own| {
+                    own.usage_off = true;
+                    own.off |= off;
+                });
+                let Some(scope) = scope else { return };
+                if s.default_provider_id.as_deref() == Some(CLAUDE) {
+                    s.default_provider_id = Some(scope.clone());
+                }
+                let writers = [
+                    Some(&mut s.text_generation.model),
+                    s.text_generation.source_control_model.as_mut(),
+                    s.voice.cleanup_model.as_mut(),
+                    s.review_guide_model.as_mut(),
+                ];
+                for writer in writers.into_iter().flatten() {
+                    if let crate::TextModel::Agent { agent, .. } = writer
+                        && agent == CLAUDE
+                    {
+                        agent.clone_from(&scope);
+                    }
+                }
+            })?;
+        }
+        Ok(self.inner.store.set_setting(CLAUDE_OWN_KEY, "1")?)
     }
 
     /// The Perihelion accounts of `provider`, in the order they were added.
@@ -782,7 +843,7 @@ impl Engine {
                 provider_id: provider.into(),
                 account_id: account.id.clone(),
             });
-        } else if book.active_id(provider).is_none() {
+        } else if first_account_takes_over(provider) && book.active_id(provider).is_none() {
             book.set_active(provider, Some(&account.id));
         }
         self.save_account_book(&book)?;
@@ -848,13 +909,16 @@ impl Engine {
         // settings, and before the account: a secret that stays keeps it.
         let _locks =
             self.forget_account_settings(&perihelion_core::provider_scope(provider, Some(id)))?;
+        let was_in_use = book.active_id(provider) == Some(id);
         book.accounts
             .retain(|a| !(a.provider_id == provider && a.id == id));
         book.pending_supported
             .retain(|entry| !(entry.provider_id == provider && entry.account_id == id));
         book.observed_supported
             .retain(|entry| !(entry.provider_id == provider && entry.account_id == id));
-        if book.active_id(provider).is_none() {
+        // Removing another account switches nobody.
+        if (was_in_use || first_account_takes_over(provider)) && book.active_id(provider).is_none()
+        {
             let next = match preferred {
                 Some(preferred) => preferred
                     .iter()
@@ -937,6 +1001,9 @@ mod tests {
         for provider in ["codex", "claude-code"] {
             let first = engine.add_provider_account(provider, "First").unwrap();
             let other = engine.add_provider_account(provider, "Other").unwrap();
+            engine
+                .set_active_provider_account(provider, &first.id)
+                .unwrap();
             let other_use = engine.use_provider_profile(provider, &other.id).unwrap();
             let first_dir = engine.provider_account_dir(&first).unwrap();
             let other_dir = engine.provider_account_dir(&other).unwrap();
@@ -1074,8 +1141,8 @@ mod tests {
     }
 
     #[test]
-    fn only_claude_code_and_antigravity_are_managed() {
-        assert!(is_managed_provider("claude-code"));
+    fn only_antigravity_runs_on_accounts_alone() {
+        assert!(!is_managed_provider("claude-code"));
         assert!(is_managed_provider("antigravity"));
         assert!(!is_managed_provider("codex"));
         assert!(supports_accounts("codex"));
@@ -1087,7 +1154,7 @@ mod tests {
     }
 
     #[test]
-    fn first_account_is_active_and_gets_a_private_home() {
+    fn accounts_get_private_homes_and_the_claude_login_stays_in_use() {
         let (d, engine) = engine();
         assert!(
             engine
@@ -1103,10 +1170,7 @@ mod tests {
             .unwrap();
         assert_ne!(a.id, b.id);
         assert_eq!(b.label, "Work");
-        assert_eq!(
-            engine.active_provider_account("claude-code").unwrap(),
-            Some(a.clone())
-        );
+        assert_eq!(engine.active_provider_account("claude-code").unwrap(), None);
         let dir = engine.provider_account_dir(&a).unwrap();
         assert_eq!(dir, d.path().join("accounts/claude-code").join(&a.id));
         assert!(dir.is_dir());
@@ -1260,12 +1324,15 @@ mod tests {
                 .find(|c| c.id == id)
                 .expect("preset exists")
         };
-        // No account yet: the terminal's login is never used as a fallback.
+        // No account yet: the user's own login, ready at once.
         let claude = choice("claude-code");
-        assert!(claude.needs_account);
+        assert!(!claude.needs_account);
         assert!(claude.account.is_none());
         assert!(env_of(&claude, "CLAUDE_CONFIG_DIR").is_none());
-        let err = engine.connect(&claude, d.path()).unwrap_err();
+        // Antigravity has no such fallback.
+        let agy = choice("antigravity");
+        assert!(agy.needs_account);
+        let err = engine.connect(&agy, d.path()).unwrap_err();
         assert!(err.to_string().contains("Perihelion account"), "{err}");
         // Other providers keep the default account.
         let codex = choice("codex");
@@ -1274,8 +1341,12 @@ mod tests {
 
         let a = engine.add_provider_account("claude-code", "").unwrap();
         let b = engine.add_provider_account("claude-code", "").unwrap();
+        // Adding an account switches nobody.
+        assert!(choice("claude-code").account.is_none());
+        engine
+            .set_active_provider_account("claude-code", &a.id)
+            .unwrap();
         let claude = choice("claude-code");
-        assert!(!claude.needs_account);
         assert_eq!(claude.account.as_ref(), Some(&a));
         let a_dir = engine.provider_account_dir(&a).unwrap();
         assert_eq!(
@@ -1314,6 +1385,94 @@ mod tests {
                 "antigravity-acp"
             ]
         );
+    }
+
+    fn claude_ids(engine: &Engine) -> Vec<String> {
+        engine
+            .workspace_agents()
+            .into_iter()
+            .filter(|c| c.provider == "claude-code")
+            .map(|c| c.provider_scope())
+            .collect()
+    }
+
+    #[test]
+    fn an_update_keeps_the_claude_account_in_use_and_switches_nobody() {
+        let (dir, engine) = engine();
+        let work = engine.add_provider_account("claude-code", "Work").unwrap();
+        // As the earlier version left it: the first account in use, and settings
+        // that name it by the provider alone.
+        engine
+            .set_active_provider_account("claude-code", &work.id)
+            .unwrap();
+        let writer = || crate::TextModel::Agent {
+            agent: "claude-code".into(),
+            model: "haiku".into(),
+        };
+        engine
+            .update_settings(|s| {
+                s.default_provider_id = Some("claude-code".into());
+                s.text_generation.model = writer();
+                s.voice.cleanup_model = Some(writer());
+            })
+            .unwrap();
+        engine.inner.store.delete_setting(CLAUDE_OWN_KEY).unwrap();
+        drop(engine);
+        let engine = Engine::open(dir.path()).unwrap();
+        let scope = perihelion_core::provider_scope("claude-code", Some(&work.id));
+        assert_eq!(claude_ids(&engine), [scope.clone(), "claude-code".into()]);
+        let settings = engine.settings().unwrap();
+        assert_eq!(
+            settings.default_provider_id.as_deref(),
+            Some(scope.as_str())
+        );
+        let named = |model: &crate::TextModel| matches!(model, crate::TextModel::Agent { agent, .. } if *agent == scope);
+        assert!(named(&settings.text_generation.model));
+        assert!(named(settings.voice.cleanup_model.as_ref().unwrap()));
+        // The own login was never read, so it is not until it is switched on.
+        assert!(!settings.reads_usage("claude-code"));
+        // Another account, and its removal, switch nobody.
+        let other = engine.add_provider_account("claude-code", "Other").unwrap();
+        engine
+            .remove_provider_account("claude-code", &other.id)
+            .unwrap();
+        assert_eq!(
+            engine.active_provider_account("claude-code").unwrap(),
+            Some(work.clone())
+        );
+        // Picking the own login afterwards stays picked.
+        engine
+            .update_settings(|s| s.default_provider_id = Some("claude-code".into()))
+            .unwrap();
+        drop(engine);
+        let engine = Engine::open(dir.path()).unwrap();
+        assert_eq!(
+            engine.settings().unwrap().default_provider_id.as_deref(),
+            Some("claude-code")
+        );
+    }
+
+    #[test]
+    fn an_update_keeps_claude_off_where_every_account_was_off() {
+        let (_d, engine) = engine();
+        let work = engine.add_provider_account("claude-code", "Work").unwrap();
+        let scope = perihelion_core::provider_scope("claude-code", Some(&work.id));
+        engine.set_instance_enabled(&scope, false).unwrap();
+        engine.inner.store.delete_setting(CLAUDE_OWN_KEY).unwrap();
+        engine.keep_claude_account().unwrap();
+        assert!(engine.settings().unwrap().is_off("claude-code"));
+    }
+
+    #[test]
+    fn removing_a_claude_account_beside_the_own_login_in_use_activates_none() {
+        let (_d, engine) = engine();
+        engine.add_provider_account("claude-code", "A").unwrap();
+        let b = engine.add_provider_account("claude-code", "B").unwrap();
+        engine
+            .remove_provider_account("claude-code", &b.id)
+            .unwrap();
+        assert_eq!(engine.active_provider_account("claude-code").unwrap(), None);
+        assert_eq!(claude_ids(&engine)[0], "claude-code");
     }
 
     #[test]
@@ -1409,7 +1568,11 @@ mod tests {
 
         let claude: Vec<&crate::AgentChoice> =
             ws.iter().filter(|c| c.provider == "claude-code").collect();
-        assert_eq!(claude.len(), 2);
+        // The own login is offered first while no account is in use.
+        assert_eq!(claude.len(), 3);
+        assert_eq!(claude[0].id, "claude-code");
+        assert!(claude[0].account.is_none());
+        let claude = &claude[1..];
         assert_eq!(claude[0].id, format!("claude-code@{}", c1.id));
         assert_eq!(claude[1].id, format!("claude-code@{}", c2.id));
         assert_ne!(

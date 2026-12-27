@@ -514,7 +514,10 @@ impl SettingsView {
                 (Tone::Ready, text)
             }
             Some(AuthStatus::SignedOut) => say(Tone::Warning, "Not authenticated"),
-            _ if facts.managed => say(Tone::Warning, "Not authenticated"),
+            // An account of Claude Code is nothing until it has signed in.
+            _ if facts.managed || (agent.id == "claude-code" && row.account.is_some()) => {
+                say(Tone::Warning, "Not authenticated")
+            }
             Some(AuthStatus::Unknown { .. }) if agent.id == "antigravity" => {
                 say(Tone::Neutral, "Installed · Sign-in not checked")
             }
@@ -1459,12 +1462,12 @@ mod tests {
         frame(window, cx, |w, app| {
             view.update(app, |this, _| {
                 // T3 Code's order, whether or not they are installed. Claude
-                // Code only runs on accounts, so its row is the account's.
+                // Code's own sign-in comes before its account.
                 let order: Vec<String> = this.listed().iter().map(|i| i.id()).collect();
-                assert_eq!(order.len(), 4);
-                assert_eq!(order[0], "codex");
-                assert!(order[1].starts_with("claude-code@"));
-                assert_eq!(order[2..], ["opencode", "mine"]);
+                assert_eq!(order.len(), 5);
+                assert_eq!(order[..2], ["codex", "claude-code"]);
+                assert!(order[2].starts_with("claude-code@"));
+                assert_eq!(order[3..], ["opencode", "mine"]);
                 let status = |id: &str| {
                     let row = this
                         .listed()
@@ -1478,7 +1481,16 @@ mod tests {
                     (Tone::Ready, "Authenticated as me@x.dev".into())
                 );
                 assert_eq!(status("opencode"), (Tone::Neutral, "Not found".into()));
-                assert_eq!(status("claude-code").1, "Not authenticated");
+                // The own login is only read once it is asked about; an
+                // account that was not is not signed in.
+                assert_eq!(status("claude-code").1, "Available");
+                let account = this.listed().into_iter().find(|i| i.account.is_some());
+                let account = account.unwrap();
+                assert_eq!(
+                    this.row_status(&account, &this.agent_facts(account.agent))
+                        .1,
+                    "Not authenticated"
+                );
             });
             assert!(w.find("provider-row-opencode").visible());
             assert!(w.find(ADD).visible());
@@ -1740,7 +1752,7 @@ mod tests {
         });
         frame(window, cx, |_, _| {});
         let first = cx.update(|app| view.read(app).shown_id());
-        assert!(first.starts_with("claude-code@"), "{first}");
+        assert_eq!(first, "claude-code");
         type_args(&view, "--typed", window, cx);
         // Codex turns up late and leads the list.
         cx.update(|app| {
@@ -1776,7 +1788,8 @@ mod tests {
         });
         frame(window, cx, |w, app| {
             assert_eq!(view.read(app).shown_id(), "mine");
-            assert!(w.find("provider-row-mine").visible());
+            // Listed, though below the fold once every agent is back.
+            assert!(w.try_find("provider-row-mine").is_some());
             view.update(app, |this, cx| {
                 this.instance.env = VarRows::default();
                 cx.notify();

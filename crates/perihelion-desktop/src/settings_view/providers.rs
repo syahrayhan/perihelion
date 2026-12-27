@@ -56,6 +56,8 @@ const QUICK_AUTH: [(&str, &str); 2] = [
     ("glab auth login", "glab auth login"),
 ];
 
+const SIGNS_OUT_TERMINAL: &str = "This also signs Claude Code out in your terminal.";
+
 const CODEX_SETUP_URL: &str = "https://developers.openai.com/codex/cli/";
 
 /// How long a status probe may run before it reports "unknown".
@@ -1396,6 +1398,16 @@ impl SettingsView {
         }
         if facts.can_logout && facts.confirming && idle {
             let target = facts.target.clone();
+            if agent.id == "claude-code" {
+                buttons.push(
+                    div()
+                        .id("signout-terminal-warning")
+                        .test_support()
+                        .text_xs()
+                        .child(SIGNS_OUT_TERMINAL)
+                        .into_any_element(),
+                );
+            }
             buttons.push(
                 Button::new(SharedString::from(format!("signout-confirm-{}", agent.id)))
                     .danger()
@@ -2204,7 +2216,7 @@ mod tests {
             .expect("preset exists")
     }
 
-    // Claude Code is managed, so only its command is looked up.
+    // Antigravity is managed, so only its command is looked up.
     #[gpui_kit::test]
     fn a_probe_says_whether_the_user_asked_for_it(cx: &mut gpui_kit::TestAppContext) {
         use std::{cell::RefCell, rc::Rc};
@@ -2231,7 +2243,7 @@ mod tests {
         for by_user in [false, true, false] {
             cx.update(|app| {
                 settings.update(app, |this, cx| {
-                    this.probe_provider("claude-code", cx);
+                    this.probe_provider("antigravity", cx);
                     if by_user {
                         this.mark_asked(|_| true);
                     }
@@ -2393,6 +2405,50 @@ mod tests {
         let result = sign_out_job(&engine, &target, &cli, &shown);
         assert!(matches!(result, SignOut::Done));
         assert_eq!(std::fs::read_to_string(&told).unwrap(), "work logout");
+    }
+
+    #[gpui_kit::test]
+    fn signing_out_claudes_own_login_says_the_terminal_is_signed_out_too(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use gpui_kit::{base::Root, size, test::TestWindowExt as _};
+
+        let data = tempfile::tempdir().unwrap();
+        let engine = perihelion_engine::Engine::in_memory(data.path()).unwrap();
+        cx.update(gpui_kit::init);
+        let mut view = None;
+        let frame = cx.open_window(size(px(1280.), px(800.)), |window, app| {
+            let entity = app.new(|cx| {
+                let mut this = SettingsView::new_unprobed(engine.clone(), None, window, cx);
+                this.tab = super::super::SettingsTab::Providers;
+                this.agents = this.engine.agents();
+                this.agents.retain(|agent| agent.id == "claude-code");
+                this.agents[0].available = true;
+                let status = AuthStatus::SignedIn { detail: None };
+                let cli = Some(data.path().join("claude"));
+                this.auth
+                    .insert("claude-code".into(), AuthProbe { cli, status });
+                this
+            });
+            view = Some(entity.clone());
+            Root::new(entity, window, app)
+        });
+        let warned = cx
+            .update_window(frame.into(), |_, window, app| {
+                window.render_frame(app);
+                let before = window.try_find("signout-terminal-warning").is_some();
+                window.click("signout-claude-code", app);
+                window.render_frame(app);
+                (
+                    before,
+                    window.try_find("signout-terminal-warning").is_some(),
+                )
+            })
+            .unwrap();
+        // It asks first, and says what else it signs out.
+        assert_eq!(warned, (false, true));
+        let view = view.unwrap();
+        cx.update(|app| assert!(view.read(app).signing_out.is_empty()));
     }
 
     #[gpui_kit::test]

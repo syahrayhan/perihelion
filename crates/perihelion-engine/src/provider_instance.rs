@@ -957,6 +957,9 @@ mod tests {
     fn a_named_accounts_chat_gets_home_from_settings_and_its_sign_in_does_not() {
         let (_dir, engine) = engine();
         let work = engine.add_provider_account("claude-code", "Work").unwrap();
+        engine
+            .set_active_provider_account("claude-code", &work.id)
+            .unwrap();
         let scope = perihelion_core::provider_scope("claude-code", Some(&work.id));
         engine
             .set_provider_env(&scope, vec![var("HOME", "/srv/home", false)])

@@ -855,7 +855,8 @@ impl OnboardingView {
             .iter()
             .filter(|a| !a.offline && a.available && !a.needs_account)
             .map(|agent| {
-                let id = agent.id.clone();
+                // The account it runs on, so the default stays on it.
+                let id = agent.provider_scope();
                 let active = selected == Some(id.as_str());
                 Button::new(SharedString::from(format!("default-agent-{id}")))
                     .small()

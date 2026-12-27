@@ -1273,9 +1273,13 @@ pub(crate) mod tests {
             .add_provider_account("claude-code", "Work")
             .expect("account");
         updates.read_with(cx, |this, _| assert!(this.eligible(Vendor::Claude)));
-        // Its terminal row is not listed once it has an account.
         let scope = perihelion_core::provider_scope("claude-code", Some(&account.id));
         engine.set_instance_enabled(&scope, false).expect("off");
+        // Its own login still runs on the CLI.
+        updates.read_with(cx, |this, _| assert!(this.eligible(Vendor::Claude)));
+        engine
+            .set_instance_enabled("claude-code", false)
+            .expect("off");
         updates.read_with(cx, |this, _| assert!(!this.eligible(Vendor::Claude)));
     }
 }

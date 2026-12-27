@@ -759,7 +759,10 @@ mod tests {
                 .unwrap()
                 .contains(&UsageProvider::Claude)
         );
-        // The account is the only row Claude Code has.
+        // Its own login, switched off here, leaves the account as the only one.
+        engine
+            .set_instance("claude-code", |own| own.usage_off = true)
+            .unwrap();
         let scope = perihelion_core::provider_scope("claude-code", Some(&account.id));
         engine.set_instance_usage_access(&scope, false).unwrap();
         assert!(
