@@ -406,7 +406,8 @@ impl Workspace {
                     Ok(Some(fix)) if still_open => {
                         let running = this.open.as_ref().is_some_and(|o| o.running.is_some());
                         let sent = if running || this.preparing.contains(&thread_id) {
-                            this.queue.push(thread_id.clone(), fix.prompt.clone());
+                            this.queue
+                                .push_by_app(thread_id.clone(), fix.prompt.clone());
                             true
                         } else {
                             this.start_turn(fix.prompt.clone(), Vec::new(), window, cx)

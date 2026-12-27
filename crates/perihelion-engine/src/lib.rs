@@ -274,7 +274,7 @@ pub use secret_requests::{REQUEST_SECRET_TOOL, SecretAsk, SecretField, Unsaved a
 pub use secrets::EnvVar;
 pub use secrets::SavedSecret;
 pub use settle::PullNow;
-pub use skills::{Skill, skill_instructions};
+pub use skills::{Skill, code_and_quotes, skill_instructions};
 pub use text_generation::guide::{
     Attention, AttentionKind, Excerpt, GUIDES_OFF, GuideFile, GuideNote, GuideRun, GuideStop,
     GuideTarget, ReviewGuide,

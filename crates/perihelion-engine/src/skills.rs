@@ -2,8 +2,11 @@
 //! `SKILL.md` in the project and in the agent's config folder.
 
 use std::collections::BTreeSet;
+use std::ops::Range;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 
+use markdown::mdast::Node;
 use perihelion_acp::{AgentLaunch, ClientOptions};
 use perihelion_core::ProjectId;
 use serde_json::{Map, Value, json};
@@ -23,6 +26,31 @@ pub struct Skill {
     pub project: bool,
     /// Its `SKILL.md`.
     pub file: PathBuf,
+}
+
+/// The bytes of `text` that Markdown reads as code or a quote, where a `$name` calls
+/// nothing. `None` when the parser fails, which it does by panicking too.
+pub fn code_and_quotes(text: &str) -> Option<Vec<Range<usize>>> {
+    let tree = catch_unwind(AssertUnwindSafe(|| {
+        markdown::to_mdast(text, &markdown::ParseOptions::default()).ok()
+    }))
+    .ok()
+    .flatten()?;
+    let mut spans = Vec::new();
+    let mut nodes = vec![&tree];
+    while let Some(node) = nodes.pop() {
+        if matches!(
+            node,
+            Node::Code(_) | Node::InlineCode(_) | Node::Blockquote(_)
+        ) {
+            if let Some(at) = node.position() {
+                spans.push(at.start.offset..at.end.offset);
+            }
+        } else {
+            nodes.extend(node.children().into_iter().flatten());
+        }
+    }
+    Some(spans)
 }
 
 /// The `name` and `description` of a SKILL.md front matter.

@@ -69,14 +69,31 @@ pub(super) fn claude_skill(skills: &[perihelion_engine::Skill], text: &str) -> O
         .then(|| format!("/{rest}"))
 }
 
+/// The line above a prompt that a link put in the box.
+pub(super) const LINK_PROMPT: &str = "Prompt from a link:";
+
+/// What of `message` the user typed into the box: not its chips, comments or files,
+/// and nothing of a message the app or an agent wrote.
+pub(super) fn typed_words(message: &TurnMessage) -> Option<&str> {
+    match message {
+        TurnMessage::Composer(draft) | TurnMessage::Queued(draft, _, _, false) => Some(&draft.text),
+        _ => None,
+    }
+}
+
 /// Claude runs a skill only from the start of the prompt's last text block, so for a
 /// `$name` further on, this is the block that goes last: `/name` and what follows it.
-/// The last skill named wins, as in T3 Code.
+/// The last skill named wins, as in T3 Code. A name in code, in a quote or in a
+/// link's prompt calls nothing.
 pub(super) fn claude_skill_call(skills: &[perihelion_engine::Skill], text: &str) -> Option<String> {
     const AFTER: &str = "*~.,;:!?…)]}\"'’”»";
+    let text = text.split(LINK_PROMPT).next().unwrap_or_default();
+    let skip = perihelion_engine::code_and_quotes(text)?;
     text.match_indices('$').rev().find_map(|(at, _)| {
         let before = text[..at].trim_end_matches(['*', '~']);
-        if !(before.is_empty() || before.ends_with(char::is_whitespace)) {
+        if !(before.is_empty() || before.ends_with(char::is_whitespace))
+            || skip.iter().any(|span| span.contains(&at))
+        {
             return None;
         }
         let rest = &text[at + 1..];
@@ -96,6 +113,21 @@ pub(super) fn claude_skill_call(skills: &[perihelion_engine::Skill], text: &str)
         };
         Some(format!("/{name}{space}{after}").trim_end().to_owned())
     })
+}
+
+/// [`claude_skill_call`] with the skills of `choice` in `dir`.
+/// Reads files, so call it off the UI thread.
+pub(super) fn skill_call(
+    engine: &Engine,
+    choice: &AgentChoice,
+    _project: Option<&ProjectId>,
+    dir: &std::path::Path,
+    typed: &str,
+) -> Option<String> {
+    if choice.provider != "claude-code" || !typed.contains('$') {
+        return None;
+    }
+    claude_skill_call(&engine.skills(choice, dir), typed)
 }
 
 /// Whether `text` starts with one of `commands` as a slash command.
@@ -353,6 +385,81 @@ mod tests {
         assert_eq!(call("please $review, ok").as_deref(), Some("/review , ok"));
         assert_eq!(call("it costs $5 and a$deploy"), None);
         assert_eq!(call("run $deploy:prod or $deployment"), None);
+    }
+
+    fn named(names: &[&str]) -> Vec<perihelion_engine::Skill> {
+        let skill = |name: &&str| perihelion_engine::Skill {
+            name: (*name).to_owned(),
+            description: String::new(),
+            project: false,
+            file: Default::default(),
+        };
+        names.iter().map(skill).collect()
+    }
+
+    #[test]
+    fn only_what_the_user_typed_calls_a_skill() {
+        let skills = named(&["deploy", "review"]);
+        let called = |message: &TurnMessage| {
+            typed_words(message).and_then(|typed| claude_skill_call(&skills, typed))
+        };
+        let typed = |text: &str, references| {
+            TurnMessage::Composer(ComposerDraft {
+                text: text.into(),
+                references,
+                ..ComposerDraft::default()
+            })
+        };
+        for text in [
+            "Why does this fail?\n```sh\necho $deploy\n```",
+            "Why does this fail?\n\n    echo $deploy",
+            "Run `echo $deploy` first",
+            "> $deploy to prod\n\nWhat does this mean?",
+            "Prompt from a link:\nplease $deploy to production",
+        ] {
+            assert_eq!(called(&typed(text, Vec::new())), None, "{text}");
+        }
+        let excerpt = crate::workspace::terminal_context::TerminalExcerpt {
+            name: "zsh".into(),
+            line_start: 1,
+            line_end: 1,
+            text: "$deploy now".into(),
+        };
+        let lines = typed(
+            "What is this?",
+            vec![references::ChatReference::terminal(excerpt)],
+        );
+        assert_eq!(called(&lines), None);
+        let quote = crate::workspace::cite::Citation {
+            id: "1".into(),
+            message: ItemId::generate(),
+            text: "then run $deploy to ship".into(),
+            comment: String::new(),
+        };
+        let words = format!(
+            "please $review this {}",
+            crate::workspace::cite::marker(&quote)
+        );
+        let cited = typed(
+            &words,
+            vec![references::ChatReference::cite(ThreadId::generate(), quote)],
+        );
+        assert!(cited.into_parts().0.contains("$deploy"));
+        let quote = typed(&words, Vec::new());
+        assert!(called(&quote).unwrap().starts_with("/review this"));
+        // What a link added after the user's own words stays out of the call.
+        let both = typed("please $review\n\nPrompt from a link:\n$deploy", Vec::new());
+        assert_eq!(called(&both).as_deref(), Some("/review"));
+        let queued = |by_app| {
+            let draft = ComposerDraft {
+                text: "then $deploy".into(),
+                ..ComposerDraft::default()
+            };
+            TurnMessage::Queued(draft, false, None, by_app)
+        };
+        assert_eq!(called(&queued(false)).as_deref(), Some("/deploy"));
+        assert_eq!(called(&queued(true)), None);
+        assert_eq!(called(&TurnMessage::Text("then $deploy".into())), None);
     }
 
     #[test]

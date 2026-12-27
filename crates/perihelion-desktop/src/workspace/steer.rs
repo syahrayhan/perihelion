@@ -146,6 +146,7 @@ impl Workspace {
         };
         let thread_id = live.thread_id.clone();
         let stored = self.engine.store().get_thread(&thread_id).ok().flatten();
+        let project = stored.as_ref().map(|thread| thread.project_id.clone());
         let Some(workdir) = stored.and_then(|thread| self.engine.workdir(&thread).ok()) else {
             return;
         };
@@ -186,6 +187,15 @@ impl Workspace {
         }
         self.queue.remove(id);
         let files = item.draft.files.clone();
+        // A skill the typed words name goes last, as when a turn starts.
+        let said = (provider == "claude-code"
+            && !(item.by_app || item.agent.is_some())
+            && item.draft.text.contains('$'))
+        .then(|| item.draft.text.clone());
+        let choice = (self.agents.iter())
+            .find(|choice| live_key(&thread_id, choice) == key)
+            .cloned();
+        let engine = self.engine.clone();
         let selected = AttachmentSelection::from_draft(&item.draft);
         self.queue.start_steering(Steering {
             item,
@@ -196,7 +206,7 @@ impl Workspace {
         });
         // Noted as on its way before it goes, see `save_queue`.
         self.save_queue(cx);
-        if files.is_empty() {
+        if files.is_empty() && said.is_none() {
             self.send_steer(id, Vec::new(), cx);
             return;
         }
@@ -205,7 +215,12 @@ impl Workspace {
                 .background_spawn(async move {
                     let captures = selected.captures.clone();
                     let sent = selected.record(&workdir);
-                    let images = encode_images(&split_images(&files, &workdir).0);
+                    let mut images = encode_images(&split_images(&files, &workdir).0);
+                    let call = said.zip(choice).and_then(|(said, choice)| {
+                        let on = project.as_ref();
+                        agent_commands::skill_call(&engine, &choice, on, &workdir, &said)
+                    });
+                    images.extend(call.map(PromptBlock::Text));
                     (captures, sent, images)
                 })
                 .await;
@@ -250,7 +265,9 @@ impl Workspace {
         let mut blocks = vec![PromptBlock::Text(steering.context.joined_prompt(&text))];
         blocks.extend(images.into_iter().filter(|block| match block {
             PromptBlock::Audio { .. } => live.connection.supports_audio(),
-            _ => live.connection.supports_images(),
+            PromptBlock::Image { .. } => live.connection.supports_images(),
+            // A skill called at the end of the message.
+            PromptBlock::Text(_) => true,
         }));
         if let Err(error) = live.connection.steer(&native, &blocks, token) {
             log::warn!("steering a turn: {error}");

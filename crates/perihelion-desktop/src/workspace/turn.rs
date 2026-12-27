@@ -607,6 +607,7 @@ impl Workspace {
         let needs_connection = existing.is_none();
         let quota_revision = self.quota_profile_revision;
         let typed = message.is_typed();
+        let said = agent_commands::typed_words(&message).map(str::to_owned);
         let queued = matches!(message, TurnMessage::Queued(..));
         let (mut text, editable, follow_on_send) = message.into_parts();
         // Sharing may have been turned off since the chips were picked.
@@ -731,10 +732,12 @@ impl Workspace {
                     } else {
                         (message, false)
                     };
-                    let claude = turn_choice.provider == "claude-code";
-                    let call = (claude && typed && !command && draft.contains('$'))
-                        .then(|| engine.skills(&turn_choice, &agent_dir))
-                        .and_then(|skills| agent_commands::claude_skill_call(&skills, &draft));
+                    let call = said.filter(|_| !command).and_then(|said| {
+                        let thread = engine.store().get_thread(&planned).ok().flatten();
+                        let project = thread.map(|thread| thread.project_id);
+                        let on = project.as_ref();
+                        agent_commands::skill_call(&engine, &turn_choice, on, &agent_dir, &said)
+                    });
                     let planning = interaction_mode == InteractionMode::Plan;
                     let guarded =
                         command && planning && agent_commands::blocked_in_plan_mode(&draft);

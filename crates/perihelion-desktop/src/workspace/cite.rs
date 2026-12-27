@@ -42,7 +42,7 @@ pub(super) fn label(citation: &Citation) -> String {
     }
 }
 
-fn marker(citation: &Citation) -> String {
+pub(super) fn marker(citation: &Citation) -> String {
     format!("[{}]", citation.id)
 }
 

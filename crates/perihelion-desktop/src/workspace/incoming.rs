@@ -9,6 +9,7 @@ use perihelion_engine::{AppCall, AppCommand, DeepLink, LinkedPrompt};
 use perihelion_git::ItemRef;
 use serde_json::Value;
 
+use super::agent_commands::LINK_PROMPT;
 use super::palette_extras::LinkAsk;
 use super::util::starts_like_command;
 use super::*;
@@ -549,8 +550,8 @@ impl Workspace {
     ) {
         let LinkedPrompt { mut text, hidden } = prompt;
         // Sent by the user it would count as typed, and run.
-        if starts_like_command(&text) {
-            text = format!("Prompt from a link:\n{text}");
+        if starts_like_command(&text) || text.contains('$') {
+            text = format!("{LINK_PROMPT}\n{text}");
         }
         let draft = ComposerDraft {
             text,
@@ -689,6 +690,17 @@ mod tests {
         follow(cx, &fixture, "perihelion://new?prompt=%2Fclear");
         let (text, sent) = composer(cx, &fixture);
         assert_eq!((text.as_str(), sent), ("Prompt from a link:\n/clear", 0));
+    }
+
+    #[gpui_kit::test]
+    fn a_link_that_names_a_skill_further_on_says_it_is_from_a_link(cx: &mut TestAppContext) {
+        let fixture = fixture(cx);
+        follow(cx, &fixture, "perihelion://new?prompt=please%20%24deploy");
+        let (text, sent) = composer(cx, &fixture);
+        assert_eq!(
+            (text.as_str(), sent),
+            ("Prompt from a link:\nplease $deploy", 0)
+        );
     }
 
     /// Makes the fixture's folder a checkout of `owner/name`.
