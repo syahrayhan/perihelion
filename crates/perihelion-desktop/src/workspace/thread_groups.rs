@@ -452,6 +452,19 @@ impl Workspace {
         menus::fill(menu, &entries, window, cx)
     }
 
+    /// Every pinned chat of the group `id`.
+    fn pinned_of(&self, id: &str) -> Vec<ThreadId> {
+        let mut groups = self.thread_groups.iter();
+        let members = groups.find(|group| group.id == id);
+        let pinned = |member: &&ThreadId| {
+            let mut pins = self.settings.pinned_threads.iter();
+            pins.any(|pin| pin == member.as_str())
+        };
+        (members.into_iter())
+            .flat_map(|group| group.members.iter().filter(pinned).cloned())
+            .collect()
+    }
+
     /// The rows of a heading's menu. They act on the chats under it.
     fn group_head_entries(
         &self,
@@ -490,9 +503,10 @@ impl Workspace {
         };
 
         let pin = match list {
+            // Also those under another heading, as the snoozed ones are.
             GroupList::Pinned => Some(Entry::new("Unpin group").run(on(
                 owner,
-                ids.clone(),
+                self.pinned_of(id),
                 |this, ids, window, cx| this.unpin_picked(ids, window, cx),
             ))),
             GroupList::Active => {
@@ -1100,6 +1114,22 @@ mod tests {
         assert_eq!(lines(cx, &owner)[3..5], ["One", "Two"]);
         // With all its chats settled it is no longer offered.
         assert_eq!(menu_of(cx, &owner, &ids[2..]), ["Add to group…"]);
+    }
+
+    #[gpui_kit::test]
+    fn unpinning_a_group_takes_its_snoozed_chats_too(cx: &mut TestAppContext) {
+        let (owner, window, ids, _dirs) = window_with_chats(cx, &["One", "Two", "Three"]);
+        turn_on(cx, window, &owner);
+        change(cx, window, &owner, |view, window, cx| {
+            view.name_group(&ids[..2], "Ship", window, cx);
+            for id in &ids {
+                view.toggle_pin(id, cx);
+            }
+            let wake = perihelion_core::now_ms() + 3_600_000;
+            view.snooze_thread(&ids[1], Some(wake), cx);
+            let group = view.thread_groups[0].id.clone();
+            assert_eq!(view.pinned_of(&group), ids[..2]);
+        });
     }
 
     #[gpui_kit::test]
