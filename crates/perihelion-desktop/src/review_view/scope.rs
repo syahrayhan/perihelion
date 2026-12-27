@@ -431,6 +431,11 @@ pub(super) fn read_facts(worktree: &Path, thread: Option<&str>) -> RepoFacts {
 }
 
 impl ReviewView {
+    /// The engine that keeps the chat's links.
+    pub(crate) fn set_engine(&mut self, engine: perihelion_engine::Engine) {
+        self.engine = Some(engine);
+    }
+
     /// The chat the review belongs to, whose turns its scope menu lists.
     pub(crate) fn set_thread(&mut self, thread: &str, cx: &mut Context<Self>) {
         if self.thread.as_deref() == Some(thread) {

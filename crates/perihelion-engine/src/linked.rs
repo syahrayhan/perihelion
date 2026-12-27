@@ -278,6 +278,18 @@ impl Engine {
         self.add_link(thread_id, &item, title, true)
     }
 
+    /// Links the pull request at `url`, made for `thread_id` in any of its repositories,
+    /// under the repository the address names. Asked for, so a removed link comes back.
+    pub fn link_created_pr(&self, thread_id: &ThreadId, url: &str, title: &str) {
+        let Some(item) = ItemRef::parse(url.trim()) else {
+            return;
+        };
+        let chat = self.linking_chat(thread_id);
+        if let Err(error) = self.add_link(&chat, &item, title, true) {
+            log::warn!("couldn't link {url} to {thread_id}: {error}");
+        }
+    }
+
     /// Records the link. Without `asked`, a link the user removed stays removed.
     pub(crate) fn add_link(
         &self,
@@ -464,6 +476,18 @@ impl Engine {
 mod tests {
     use super::*;
     use perihelion_git::repo_of_remote;
+
+    #[test]
+    fn a_created_pull_request_is_linked_under_its_own_repository() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(dir.path()).unwrap();
+        let chat = ThreadId::from("chat".to_owned());
+        // No folder to read an `origin` from: the address names the repository.
+        engine.link_created_pr(&chat, "https://github.com/o/api/pull/2\n", "Api");
+        let linked = engine.linked_items(&chat).unwrap();
+        assert_eq!(linked[0].url, "https://github.com/o/api/pull/2");
+        assert_eq!(linked[0].title, "Api");
+    }
 
     #[test]
     fn links_stay_on_the_chats_host() {
