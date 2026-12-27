@@ -30,6 +30,7 @@ pub(super) enum Group {
     ScreenReader,
     Diffs,
     PullRequests,
+    Organize,
     Actions,
     Keybindings,
     SnapShots,
@@ -227,6 +228,11 @@ impl Group {
                 SettingsTab::Diffs,
                 "Pull requests",
                 "browser PR MR merge request",
+            ),
+            Self::Organize => (
+                SettingsTab::Projects,
+                "Organize",
+                "pin unpin archive unarchive archived projects hide pickers",
             ),
             Self::Actions => (
                 SettingsTab::Projects,
@@ -608,6 +614,7 @@ impl Group {
                 "Open pull requests in Perihelion",
             ],
             Self::PullRequests => &["Open new pull requests in the browser"],
+            Self::Organize => &["Pin", "Archive"],
             Self::Actions => &["Add action"],
             Self::OwnTools => &[
                 "Share chat history with agents",
@@ -851,6 +858,7 @@ impl Group {
         Self::ScreenReader,
         Self::Diffs,
         Self::PullRequests,
+        Self::Organize,
         Self::Actions,
         Self::Keybindings,
         Self::SnapShots,

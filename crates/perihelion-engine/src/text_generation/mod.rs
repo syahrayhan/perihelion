@@ -305,7 +305,7 @@ impl Engine {
     /// Who may write, from the settings as they are now: the chosen model, or
     /// the chat's agent. Text never goes to anyone else.
     fn writers(&self, purpose: Purpose) -> Result<Vec<Writer>> {
-        let settings = self.settings()?;
+        let settings = self.chat_settings(purpose.thread)?;
         let selection = match &settings.voice.cleanup_model {
             Some(model) if purpose.cleanup => model,
             _ if purpose.source_control => settings.text_generation.source_control(),
@@ -483,7 +483,7 @@ impl Engine {
         message: &str,
         previous: Option<&str>,
     ) -> Result<Option<String>> {
-        let settings = self.settings()?;
+        let settings = self.chat_settings(Some(thread_id))?;
         let project = self.project_of(&self.thread_of(thread_id)?.project_id)?;
         let prompt = prompts::title(
             message,
@@ -517,7 +517,7 @@ impl Engine {
     /// A new title from the whole chat, with the one it replaces; `None` when
     /// the old one still fits.
     pub fn regenerate_title(&self, thread_id: &ThreadId) -> Result<Option<(String, String)>> {
-        let settings = self.settings()?;
+        let settings = self.chat_settings(Some(thread_id))?;
         if settings.text_generation.model == TextModel::Off {
             return Err(Error::Invalid(
                 "Text generation is off. Turn it on in Settings.".to_owned(),
@@ -595,7 +595,7 @@ impl Engine {
         thread_id: &ThreadId,
         message: &str,
     ) -> Result<Option<WrittenBranch>> {
-        let settings = self.settings()?;
+        let settings = self.chat_settings(Some(thread_id))?;
         let Some((thread, _)) = self.placeholder_branch(thread_id)? else {
             return Ok(None);
         };
@@ -630,7 +630,7 @@ impl Engine {
     /// A branch name for work described by `text`, `None` when nothing writes one.
     pub fn write_branch_name(&self, thread_id: &ThreadId, text: &str) -> Option<String> {
         let written = || -> Result<Option<String>> {
-            let settings = self.settings()?.text_generation;
+            let settings = self.chat_settings(Some(thread_id))?.text_generation;
             let purpose = Purpose {
                 source_control: true,
                 cleanup: false,
@@ -750,7 +750,7 @@ impl Engine {
         if writers.is_empty() {
             return Ok(None);
         }
-        let settings = self.settings()?;
+        let settings = self.chat_settings(thread)?;
         let Some(changes) = perihelion_git::commit_context(dir, staged_only)? else {
             return Ok(None);
         };
@@ -834,7 +834,7 @@ impl Engine {
         if writers.is_empty() {
             return Ok(None);
         }
-        let settings = self.settings()?;
+        let settings = self.chat_settings(thread)?;
         let Some(base) = perihelion_git::branch_base(dir)? else {
             return Ok(None);
         };

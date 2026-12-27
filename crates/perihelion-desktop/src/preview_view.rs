@@ -3,6 +3,8 @@
 //! and static notebooks. The owner handles the preview’s events.
 
 mod database;
+mod decrypt;
+mod locked;
 pub use database::run as run_database_reader;
 mod font;
 pub(crate) mod offline_html;
@@ -163,10 +165,9 @@ enum Content {
         count: usize,
         password: native::Password,
     },
-    /// A PDF that needs its password; `wrong` after one that did not open it.
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    /// A file that needs its password; `wrong` after one that did not open it.
     Locked {
-        bytes: Arc<Vec<u8>>,
+        lock: locked::Lock,
         wrong: bool,
     },
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -200,7 +201,8 @@ enum Content {
     Slides(slides::Deck),
     Database(database::Database),
     Notebook(rich_data::Notebook),
-    Archive(zip_directory::Archive),
+    /// With the file, when its files can be opened.
+    Archive(zip_directory::Archive, Option<locked::Zip>),
     Font(font::Font),
     Code(TextBody),
 }
@@ -230,7 +232,9 @@ pub struct PreviewView {
     /// Which sheet of a workbook is on show, and the cells chosen there.
     sheet: usize,
     selection: Option<(spreadsheet::At, spreadsheet::At)>,
-    /// Where a locked PDF's password is typed.
+    /// The file opened inside the archive on show, and its name.
+    member: Option<(String, locked::Member)>,
+    /// Where a locked file's password is typed.
     password: Option<(Entity<InputState>, Subscription)>,
     /// Image zoom factor; `None` fits the image to the panel.
     zoom: Option<f32>,
@@ -269,6 +273,7 @@ impl PreviewView {
             zip_folder: String::new(),
             sheet: 0,
             selection: None,
+            member: None,
             password: None,
             zoom: None,
             status: None,
@@ -303,6 +308,7 @@ impl PreviewView {
             zip_folder: String::new(),
             sheet: 0,
             selection: None,
+            member: None,
             password: None,
             zoom: None,
             status: None,
@@ -393,6 +399,7 @@ impl PreviewView {
         self.zoom = None;
         self.mermaid_source = false;
         self.zip_folder.clear();
+        self.member = None;
         self.sheet = 0;
         self.selection = None;
         self.password = None;
@@ -714,7 +721,7 @@ impl PreviewView {
             | Content::Slides(_)
             | Content::Database(_)
             | Content::Notebook(_)
-            | Content::Archive(_)
+            | Content::Archive(..)
             | Content::Font(_)
             | Content::Code(_)
             | Content::Locked { .. }
@@ -730,7 +737,7 @@ impl PreviewView {
                 | Content::Slides(_)
                 | Content::Database(_)
                 | Content::Notebook(_)
-                | Content::Archive(_)
+                | Content::Archive(..)
                 | Content::Code(_)
                 | Content::Loading
                 | Content::Failed(_)
@@ -793,7 +800,7 @@ impl PreviewView {
                 parts.push(format!("{} tables", database.tables.len()));
             }
             Content::Notebook(notebook) => parts.push(format!("{} cells", notebook.total_cells)),
-            Content::Archive(archive) => parts.push(format!("{} entries", archive.total)),
+            Content::Archive(archive, _) => parts.push(format!("{} entries", archive.total)),
             Content::Html(_)
             | Content::Document { .. }
             | Content::Font(_)
@@ -932,9 +939,10 @@ impl PreviewView {
             Content::Notebook(notebook) => rich_data::render_notebook(notebook, palette, mono, cx),
             Content::Font(font) => font::render(font, palette),
             Content::Locked { wrong, .. } => self.render_locked(*wrong, palette, cx),
-            Content::Archive(archive) => {
-                render_archive(archive, &self.zip_folder, palette, mono, cx)
-            }
+            Content::Archive(archive, zip) => match &self.member {
+                Some((name, member)) => self.render_member(name, member, palette, mono, cx),
+                None => render_archive(archive, zip.is_some(), &self.zip_folder, palette, mono, cx),
+            },
             Content::Document { body, meta, note } => v_flex()
                 .p_6()
                 .gap_3()
@@ -981,44 +989,6 @@ impl PreviewView {
                 })
                 .into_any_element(),
         }
-    }
-}
-
-impl PreviewView {
-    fn render_locked(&self, wrong: bool, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
-        use gpui_kit::base::TestSupportExt as _;
-        v_flex()
-            .id("preview-pdf-locked")
-            .test_support()
-            .items_center()
-            .p_6()
-            .gap_2()
-            .text_sm()
-            .child("This PDF needs a password.")
-            .when(wrong, |this| {
-                this.child(
-                    div()
-                        .text_color(palette.warning)
-                        .child("That password did not open it."),
-                )
-            })
-            .children(self.password.as_ref().map(|(input, _)| {
-                let typed = input.clone();
-                h_flex()
-                    .gap_2()
-                    .child(div().w(px(220.)).child(Input::new(input).small()))
-                    .child(
-                        Button::new("preview-pdf-unlock")
-                            .primary()
-                            .small()
-                            .label("Unlock")
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                let typed = typed.read(cx).value().to_string();
-                                this.unlock_pdf(&typed, cx)
-                            })),
-                    )
-            }))
-            .into_any_element()
     }
 }
 
@@ -1106,7 +1076,7 @@ impl Render for PreviewView {
             let entered = cx.subscribe(&input, |this, input, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::PressEnter { .. }) {
                     let typed = input.read(cx).value().to_string();
-                    this.unlock_pdf(&typed, cx)
+                    this.unlock(&typed, cx)
                 }
             });
             self.password = Some((input, entered));
@@ -1163,6 +1133,7 @@ impl Render for PreviewView {
 /// One folder of an archive at a time, from its names alone.
 fn render_archive(
     archive: &zip_directory::Archive,
+    opens: bool,
     folder: &str,
     palette: Palette,
     mono: SharedString,
@@ -1202,7 +1173,7 @@ fn render_archive(
         count,
         cx.processor(
             move |this: &mut PreviewView, range: std::ops::Range<usize>, _, cx| {
-                let Content::Archive(archive) = &this.content else {
+                let Content::Archive(archive, _) = &this.content else {
                     return Vec::new();
                 };
                 range
@@ -1210,6 +1181,7 @@ fn render_archive(
                     .map(|(ix, row)| {
                         let base = h_flex()
                             .id(("preview-archive-row", ix))
+                            .test_support()
                             .w_full()
                             .gap_2()
                             .px_3()
@@ -1237,16 +1209,18 @@ fn render_archive(
                             Ok(at) => {
                                 let entry = &archive.entries[*at];
                                 let shown = entry.name.strip_prefix(&inside).unwrap_or(&entry.name);
-                                base.child(name(shown.to_string()))
-                                    .when(entry.encrypted, |row| {
-                                        row.child(
-                                            div().text_color(palette.warning).child("Encrypted"),
-                                        )
-                                    })
-                                    .children(
-                                        entry.packed.map(|packed| size_cell(human_size(packed))),
+                                base.when(opens, |row| {
+                                    let at = *at;
+                                    row.cursor_pointer().on_click(
+                                        cx.listener(move |this, _, _, cx| this.open_member(at, cx)),
                                     )
-                                    .child(size_cell(human_size(entry.unpacked)))
+                                })
+                                .child(name(shown.to_string()))
+                                .when(entry.encrypted, |row| {
+                                    row.child(div().text_color(palette.warning).child("Encrypted"))
+                                })
+                                .children(entry.packed.map(|packed| size_cell(human_size(packed))))
+                                .child(size_cell(human_size(entry.unpacked)))
                             }
                         }
                     })
@@ -1400,7 +1374,9 @@ fn load(path: &Path, kind: PreviewKind) -> (u64, Content) {
     let content = match kind {
         PreviewKind::Audio | PreviewKind::Video => native::load(path, kind),
         PreviewKind::Image => load_image(path, size),
-        PreviewKind::Document => Ok(load_document(path)),
+        PreviewKind::Document => Ok((File::open(path).ok())
+            .and_then(|file| locked::package(&file, path))
+            .unwrap_or_else(|| load_document(path))),
         _ => File::open(path)
             .map_err(|error| error.to_string())
             .and_then(|file| load_bound(file, path, kind, false)),
@@ -1471,10 +1447,16 @@ fn load_bound(
                 .map(Content::Table)
         }
         PreviewKind::Spreadsheet => {
+            if let Some(locked) = locked::package(&file, name) {
+                return Ok(locked);
+            }
             let ods = extension(name) == "ods";
             on_big_stack(|| spreadsheet::load(file, ods)).map(Content::Sheets)
         }
         PreviewKind::Presentation => {
+            if let Some(locked) = locked::package(&file, name) {
+                return Ok(locked);
+            }
             let odp = extension(name) == "odp";
             on_big_stack(|| slides::load(file, odp)).map(Content::Slides)
         }
@@ -1485,10 +1467,8 @@ fn load_bound(
             format: "Static SVG",
             dims: Some(dims),
         }),
-        PreviewKind::Archive if extension(name) == "zip" => {
-            zip_directory::load(file).map(Content::Archive)
-        }
-        PreviewKind::Archive => tar::load(file).map(Content::Archive),
+        PreviewKind::Archive if extension(name) == "zip" => locked::zip(file),
+        PreviewKind::Archive => tar::load(file).map(|listing| Content::Archive(listing, None)),
         PreviewKind::Font => font::load(file).map(Content::Font),
         PreviewKind::Code => {
             read_text(file).map(|(text, cut)| Content::Code(text_body(&text, cut)))
@@ -1701,6 +1681,11 @@ fn extract_text(path: &Path) -> Result<(String, bool), String> {
         .arg(path)
         .output()
         .map_err(|e| format!("textutil unavailable ({e})"))?;
+    cut_text(output)
+}
+
+/// What `textutil` wrote, cut to [`TEXT_BYTES`].
+fn cut_text(output: std::process::Output) -> Result<(String, bool), String> {
     if !output.status.success() {
         return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
     }
@@ -2837,5 +2822,68 @@ mod tests {
             other => panic!("unexpected {other:?}"),
         }
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui_kit::test]
+    fn a_locked_zip_and_sheet_open_after_the_password(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::test::TestWindowExt as _;
+        cx.update(gpui_kit::init);
+        let folder = tempfile::tempdir().unwrap();
+        let zip = folder.path().join("locked.zip");
+        let sheet = folder.path().join("locked.ods");
+        std::fs::write(&zip, include_bytes!("preview_view/testdata/aes.zip")).unwrap();
+        std::fs::write(&sheet, include_bytes!("preview_view/testdata/locked.ods")).unwrap();
+        let (root, file) = (folder.path().to_path_buf(), zip.clone());
+        let window = cx.add_window(|window, cx| PreviewView::new(root, Some(file), window, cx));
+        let settle = |cx: &mut gpui_kit::TestAppContext| {
+            cx.run_until_parked();
+            cx.update_window(window.into(), |_, window, cx| window.render_frame(cx))
+                .unwrap();
+        };
+        let unlock = |cx: &mut gpui_kit::TestAppContext, password: &str| {
+            window
+                .update(cx, |view, _, cx| view.unlock(password, cx))
+                .unwrap();
+            settle(cx);
+        };
+        settle(cx);
+        unlock(cx, "nope");
+        window
+            .update(cx, |view, _, _| {
+                assert!(matches!(view.content, Content::Locked { wrong: true, .. }));
+            })
+            .unwrap();
+        unlock(cx, "open me");
+        cx.update_window(window.into(), |_, window, cx| {
+            window.click(("preview-archive-row", 0usize), cx);
+        })
+        .unwrap();
+        settle(cx);
+        cx.update_window(window.into(), |_, window, cx| {
+            assert!(window.find("preview-archive-member").visible());
+            window.click("preview-archive-back", cx);
+        })
+        .unwrap();
+        settle(cx);
+        window
+            .update(cx, |view, _, cx| {
+                assert!(view.member.is_none());
+                view.open_file(sheet.clone(), cx);
+            })
+            .unwrap();
+        settle(cx);
+        cx.update_window(window.into(), |_, window, _| {
+            assert!(window.find("preview-locked").visible());
+        })
+        .unwrap();
+        unlock(cx, "open me");
+        window
+            .update(cx, |view, _, _| {
+                let Content::Sheets(book) = &view.content else {
+                    panic!("the sheet opens");
+                };
+                assert_eq!(book.sheets[0].name, "Secret");
+            })
+            .unwrap();
     }
 }

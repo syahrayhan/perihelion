@@ -6,7 +6,10 @@ use std::sync::atomic::AtomicBool;
 
 use common::Fixture;
 use perihelion_core::Thread;
-use perihelion_engine::{AgentCatalog, AgentEffect, Isolation, RuntimeMode, SecretAsk};
+use perihelion_engine::{
+    AgentCatalog, AgentEffect, Isolation, RuntimeMode, Schedule, ScheduledTask, SecretAsk,
+    TaskDestination,
+};
 use serde_json::{Value, json};
 
 struct Setup {
@@ -95,14 +98,35 @@ fn a_project_with_chats_needs_force() {
     );
     let project = s.fx.engine.projects().unwrap();
     let project = project.iter().find(|p| p.id.as_str() == id).unwrap();
+    let chat =
+        s.fx.engine
+            .create_thread(&project.id, "Chat", Isolation::ProjectRoot)
+            .unwrap();
+    let task = ScheduledTask {
+        name: "Check".into(),
+        prompt: "Check it.".into(),
+        schedule: Schedule::Every { minutes: 30 },
+        destination: TaskDestination::Continue,
+        thread_id: Some(chat.id.clone()),
+        ..ScheduledTask::default()
+    };
     s.fx.engine
-        .create_thread(&project.id, "Chat", Isolation::ProjectRoot)
+        .save_scheduled_task(task, &jiff::ZonedDateTime::now())
         .unwrap();
+    // An archived chat's task goes too.
+    s.fx.engine.archive_thread(&chat.id, false).unwrap();
     let refused = s.call("project_delete", json!({"projectId": id}));
     assert!(refused.unwrap_err().contains("is not empty"));
+    let (_, effects) = s
+        .call("project_delete", json!({"projectId": id, "force": true}))
+        .unwrap();
+    let said = effects.iter().find_map(|effect| match effect {
+        AgentEffect::Notice(said) => Some(said),
+        _ => None,
+    });
     assert!(
-        s.call("project_delete", json!({"projectId": id, "force": true}))
-            .is_ok()
+        said.unwrap().contains("with 1 chat and 1 scheduled task"),
+        "{said:?}"
     );
 }
 

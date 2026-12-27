@@ -443,7 +443,9 @@ pub use project_actions::{
     ActionIcon, MAX_ACTION_ID, MAX_ACTIONS, ProjectAction, action_of_command, importable,
     put_action,
 };
-pub use project_defaults::{ProjectChatDefault, ProjectDefaults, ProjectShell};
+pub use project_defaults::{
+    ModelOverride, ProjectChatDefault, ProjectDefaults, ProjectShell, ProjectWriting,
+};
 pub use project_meta::{ProjectIcon, ProjectMeta};
 pub use projects::{NewProject, default_clone_destination, expand_home, project_folder_name};
 pub use provider_usage::{Pace, ProviderUsage, UsageAmount, UsageWindow, limits_cli, pace};

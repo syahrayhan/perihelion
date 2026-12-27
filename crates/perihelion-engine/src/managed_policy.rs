@@ -61,7 +61,7 @@ const USER_SET_KEY: &str = "managed_policy_user_set";
 /// What a project may answer for itself, with the settings that answer stands
 /// in for: a lock on one of them takes the project's away. Every field of
 /// [`ProjectDefaults`] is named here, which a test holds to.
-const PROJECT_OVERRIDES: [(&str, &[&str]); 15] = [
+const PROJECT_OVERRIDES: [(&str, &[&str]); 30] = [
     ("chat", &["default_provider_id", "default_model_id"]),
     ("shell", &["terminal_shell"]),
     ("runtime_mode", &["runtime_mode"]),
@@ -80,6 +80,37 @@ const PROJECT_OVERRIDES: [(&str, &[&str]); 15] = [
     ("disabled_skills", &["disabled_skills"]),
     // Commands the user wrote, as their MCP servers are: not managed.
     ("actions", &[]),
+    ("branch_naming", &["text_generation.branch_naming"]),
+    ("branch_prefix", &["text_generation.branch_prefix"]),
+    (
+        "branch_instructions",
+        &["text_generation.branch_instructions"],
+    ),
+    ("title_instructions", &["custom_title_instructions"]),
+    ("text_model", &["text_generation.model"]),
+    (
+        "source_control_model",
+        &["text_generation.source_control_model"],
+    ),
+    ("review_guide_model", &["review_guide_model"]),
+    (
+        "writing",
+        &[
+            "text_generation.style",
+            "text_generation.custom_instructions",
+            "text_generation.follow_pr_templates",
+        ],
+    ),
+    ("remove_agent_credits", &["remove_agent_credits_on_merge"]),
+    ("auto_settle_merged", &["auto_settle_merged"]),
+    ("auto_settle_days", &["auto_settle_days"]),
+    ("settle_keep_pr", &["settle_keep_pr"]),
+    ("agent_device_access", &["agent_device_access"]),
+    (
+        "continue_interrupted_turns",
+        &["continue_interrupted_turns"],
+    ),
+    ("streaming_mode", &["streaming_mode"]),
 ];
 /// The rules of a project's own cleanup.
 const CLEANUP_RULES: [&str; 6] = [
@@ -1091,6 +1122,25 @@ mod tests {
             "mcp_enabled": { "x": true },
             "disabled_skills": { "x": false },
             "actions": [],
+            "branch_naming": "custom",
+            "branch_prefix": "mine",
+            "branch_instructions": "mine",
+            "title_instructions": "mine",
+            "text_model": { "kind": "off" },
+            "source_control_model": { "model": null },
+            "review_guide_model": { "model": null },
+            "writing": {
+                "style": "custom",
+                "custom_instructions": "mine",
+                "follow_pr_templates": false,
+            },
+            "remove_agent_credits": true,
+            "auto_settle_merged": false,
+            "auto_settle_days": 3,
+            "settle_keep_pr": true,
+            "agent_device_access": true,
+            "continue_interrupted_turns": true,
+            "streaming_mode": "live",
         }))
         .unwrap();
         let settings = serde_json::to_value(AppSettings::default()).unwrap();
