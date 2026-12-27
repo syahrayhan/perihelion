@@ -21,7 +21,7 @@ impl Workspace {
         self.popouts.contains_key(id)
     }
 
-    fn shows(&self, id: &ThreadId) -> bool {
+    pub(super) fn shows(&self, id: &ThreadId) -> bool {
         self.open.as_ref().is_some_and(|open| open.thread.id == *id)
     }
 
@@ -251,7 +251,9 @@ impl Workspace {
     pub(super) fn items_shown(&self, id: &ThreadId) -> &[Item] {
         match &self.open {
             Some(open) if open.thread.id == *id => &open.items,
-            _ => (self.popouts.get(id)).map_or(&[], |popout| popout.pane.items.as_slice()),
+            _ => (self.popouts.get(id).map(|popout| &popout.pane))
+                .or_else(|| self.tab_panes.get(id))
+                .map_or(&[], |pane| pane.items.as_slice()),
         }
     }
 
@@ -369,7 +371,7 @@ impl Workspace {
     }
 
     /// Queues behind the running turn, or stops it for this message.
-    fn queue_popped(
+    pub(super) fn queue_popped(
         &mut self,
         id: &ThreadId,
         draft: ComposerDraft,
@@ -380,7 +382,8 @@ impl Workspace {
     ) {
         let allowed = may_steer && send_keys::lets_steer(&draft.text, self.items_shown(id));
         let fresh = self.fresh_session_due(id);
-        let steer = self.settings.queue_follow_ups == other && allowed && !fresh;
+        let wanted = self.settings.queue_follow_ups == other || self.declinable(id).is_some();
+        let steer = wanted && allowed && !fresh;
         let queued = self.queue.push_draft(id.clone(), draft);
         if fresh {
             self.queue.mark_fresh(queued);

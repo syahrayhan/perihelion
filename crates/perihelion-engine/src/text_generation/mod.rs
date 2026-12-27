@@ -570,7 +570,7 @@ impl Engine {
         let shared = self
             .inner
             .store
-            .list_threads(&thread.project_id)?
+            .list_chat_threads(&thread.project_id)?
             .iter()
             .any(|other| {
                 other.id != thread.id

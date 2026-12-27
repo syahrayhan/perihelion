@@ -126,7 +126,12 @@ impl Workspace {
         self.queue.resume(&thread_id);
         self.queue.set_maybe_sent(id, false);
         match (running, way) {
-            (Some(key), Some(Way::Join)) => self.join_turn(&key, id, how, cx),
+            (Some(key), Some(Way::Join)) => {
+                if how == Steer::Composer {
+                    self.decline_for_reply(chat, cx);
+                }
+                self.join_turn(&key, id, how, cx)
+            }
             (Some(key), Some(Way::Interrupt)) => {
                 self.cancel_chat_turn(chat, cx);
                 // A turn the agent refused to stop was not steered.

@@ -13,7 +13,7 @@ impl Workspace {
         rows
     }
 
-    fn chat_rows(&self, query: &str) -> Vec<Suggestion> {
+    pub(super) fn chat_rows(&self, query: &str) -> Vec<Suggestion> {
         let Some(open) = &self.open else {
             return Vec::new();
         };
@@ -26,6 +26,11 @@ impl Workspace {
                 self.settings.share_chats_with_agents || entry.project.id == open.project.id
             })
             .flat_map(|entry| &entry.threads)
+            // The open chat's side chats, once something was said in them.
+            .chain(
+                (self.side_chats.get(&open.thread.id).into_iter().flatten())
+                    .filter(|side| side.title != UNTITLED),
+            )
             .filter(|thread| thread.id != open.thread.id)
             .collect();
         let titles: Vec<(&str, i64)> = chats

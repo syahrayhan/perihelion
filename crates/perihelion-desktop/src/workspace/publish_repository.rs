@@ -48,7 +48,7 @@ struct PublishForm {
 }
 
 /// The accounts of `to` among what its host said: Bitbucket has two editions.
-fn accounts_of(to: PublishHost, accounts: &[String]) -> Vec<&str> {
+pub(super) fn accounts_of(to: PublishHost, accounts: &[String]) -> Vec<&str> {
     let cloud =
         |account: &str| account == "bitbucket.org" || account.ends_with(" on bitbucket.org");
     accounts

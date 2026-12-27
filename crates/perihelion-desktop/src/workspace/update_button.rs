@@ -539,17 +539,7 @@ mod tests {
         updates.update(cx, |this, cx| this.update_by_itself(day, cx));
         cx.run_until_parked();
         assert!(ran.lock().expect("ran").is_empty(), "a check runs");
-        owner.update(cx, |this, _| {
-            this.checks.clear();
-            this.side_chats.insert(
-                ids[0].clone(),
-                crate::workspace::side_chat::SideChat::asking(),
-            );
-        });
-        updates.update(cx, |this, cx| this.update_by_itself(day, cx));
-        cx.run_until_parked();
-        assert!(ran.lock().expect("ran").is_empty(), "a side chat answers");
-        owner.update(cx, |this, _| this.side_chats.clear());
+        owner.update(cx, |this, _| this.checks.clear());
         updates.update(cx, |this, cx| this.update_by_itself(day, cx));
         cx.run_until_parked();
         assert_eq!(ran.lock().expect("ran").len(), 1);

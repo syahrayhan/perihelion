@@ -224,9 +224,34 @@ impl Engine {
         }
     }
 
-    /// The mode `chat` runs in. Every chat stores one when it is made, so a
-    /// missing one (a restored backup) is Supervised.
+    /// The mode `chat` runs in: [`Self::stored_runtime_mode`], as the agent it last ran
+    /// with can run it.
     pub fn chat_runtime_mode(&self, chat: &ThreadId) -> RuntimeMode {
+        let mode = self.stored_runtime_mode(chat);
+        // Only Codex is limited: nothing to look up while no requirement is.
+        if mode == RuntimeMode::ApprovalRequired
+            || self.allowed_runtime_modes("codex").contains(&mode)
+        {
+            return mode;
+        }
+        let provider = self
+            .store()
+            .get_thread(chat)
+            .ok()
+            .flatten()
+            .and_then(|thread| {
+                let session = self
+                    .store()
+                    .get_session(thread.active_session_id.as_ref()?)
+                    .ok()??;
+                Some(session.provider)
+            });
+        provider.map_or(mode, |provider| self.provider_runtime_mode(&provider, mode))
+    }
+
+    /// The mode picked for `chat`. Every chat stores one when it is made, so a
+    /// missing one (a restored backup) is Supervised.
+    pub fn stored_runtime_mode(&self, chat: &ThreadId) -> RuntimeMode {
         match self.store().get_setting(&chat_mode_key(chat)) {
             Ok(Some(id)) => self.cap_runtime_mode(RuntimeMode::from_id(&id)),
             _ => RuntimeMode::ApprovalRequired,

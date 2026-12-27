@@ -161,7 +161,6 @@ impl Workspace {
                     .live
                     .get(key)
                     .is_some_and(|live| live.thread_id == *chat && live.generation == *generation),
-                Asker::Side(_) => false,
             })
             .map(|card| (card.asker.clone(), card.request.clone()))
             .collect()

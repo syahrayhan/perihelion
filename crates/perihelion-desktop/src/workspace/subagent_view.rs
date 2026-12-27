@@ -134,7 +134,10 @@ impl Workspace {
 
     pub(super) fn thread_tab_title(&self, slot: u32) -> Option<SharedString> {
         let pane = self.tab_panes.get(self.tab_thread(slot)?)?;
-        Some(pane.thread.title.clone().into())
+        Some(match self.side_chat(&pane.thread.id) {
+            Some(_) => side_chat::side_title(&pane.thread).into(),
+            None => pane.thread.title.clone().into(),
+        })
     }
 
     /// A subagent's or helper's chat in the panel, followed and not typed into.
@@ -145,6 +148,9 @@ impl Workspace {
     ) -> Option<AnyElement> {
         let id = self.tab_thread(slot)?.clone();
         let pane = self.tab_panes.get(&id)?;
+        if self.side_chat(&id).is_some() {
+            return Some(self.render_side_tab(&id, pane, cx));
+        }
         let palette = theme::palette(cx);
         let (running, waiting) = self.split_state(&id);
         let native = self.engine.subagent(&id).ok().flatten();

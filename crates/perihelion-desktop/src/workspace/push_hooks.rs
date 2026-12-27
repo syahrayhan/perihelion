@@ -1,9 +1,9 @@
-//! Names the repository's `pre-push` hook on the card that asks to push or to open a pull
+//! Names the repository's push hooks on the card that asks to push or to open a pull
 //! request, as T3 Code does below Full access.
 
 use super::*;
 
-/// Reads, off the UI thread, the hook the waiting `request` would run and adds it to the card
+/// Reads, off the UI thread, the hooks the waiting `request` would run and adds it to the card
 /// of `live`, the agent under `key`.
 pub(super) fn name_push_hook(
     live: &Live,
@@ -31,13 +31,19 @@ pub(super) fn name_push_hook(
     cx.spawn(async move |this, cx| {
         let rows = cx
             .background_spawn(async move {
-                let hook = perihelion_git::pre_push_hook(&workdir).ok()??;
+                let hooks = perihelion_git::push_hooks(&workdir).ok()??;
                 let mut rows = Vec::new();
                 // Only a pull request is sure to push the branch checked out.
                 if opens_pr && let Ok(Some(branch)) = perihelion_git::head_branch(&workdir) {
                     rows.push(SharedString::from(format!("Branch: {branch}")));
                 }
-                rows.push(SharedString::from(format!("Hook file: {hook}")));
+                for file in hooks.files {
+                    rows.push(SharedString::from(format!("Hook file: {file}")));
+                }
+                for (name, command) in hooks.commands {
+                    let line = format!("Configured hook {name}: {command}");
+                    rows.push(SharedString::from(line));
+                }
                 Some(rows)
             })
             .await;

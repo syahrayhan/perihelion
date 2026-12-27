@@ -291,12 +291,13 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         crate::secret_source::offer(&self.settings, cx);
-        self.secret_cards
-            .cards
-            .iter()
-            .filter(|card| card.chat == *chat)
-            .map(|card| self.render_secret_card(card, cx))
-            .collect()
+        let mut cards = self.render_push_approvals(chat, cx);
+        for card in &self.secret_cards.cards {
+            if card.chat == *chat {
+                cards.push(self.render_secret_card(card, cx));
+            }
+        }
+        cards
     }
 
     fn render_secret_card(&self, card: &Card, cx: &mut Context<Self>) -> AnyElement {
