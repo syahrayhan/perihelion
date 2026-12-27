@@ -150,7 +150,7 @@ mod tests {
         cx.update(|app| {
             let view = view.read(app);
             let draft = view.current_draft(app);
-            assert_eq!(draft.text, "compare with ");
+            assert_eq!(draft.text, "compare with [Thread: Fix the login page] ");
             let prompt = draft.prompt();
             assert!(prompt.contains(ids[1].as_str()), "{prompt}");
             assert!(prompt.contains("read_chat"), "{prompt}");
@@ -209,13 +209,13 @@ mod tests {
             let link = format!("perihelion://thread/{}", ids[1]);
             assert_eq!(copied.as_deref(), Some(link.as_str()));
             view.update(app, |view, cx| {
-                assert!(view.paste_chat_reference(&link, cx));
+                assert!(view.paste_chat_reference(&link, w, cx));
                 assert_eq!(view.attached_references.len(), 1);
                 // A link to this chat, or to none, pastes as the text it is.
                 let own = format!("perihelion://thread/{}", ids[0]);
-                assert!(!view.paste_chat_reference(&own, cx));
+                assert!(!view.paste_chat_reference(&own, w, cx));
                 let gone = format!("perihelion://thread/{}", ThreadId::generate());
-                assert!(!view.paste_chat_reference(&gone, cx));
+                assert!(!view.paste_chat_reference(&gone, w, cx));
             });
         })
         .unwrap();

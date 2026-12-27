@@ -31,7 +31,8 @@ impl ComposerDraft {
     }
 
     /// Adds what `other` holds after what is here.
-    pub(super) fn merge(&mut self, other: Self) {
+    pub(super) fn merge(&mut self, mut other: Self) {
+        composer_chips::join(&mut self.references, &mut other.text, other.references);
         if !other.text.is_empty() {
             if !self.text.is_empty() {
                 self.text.push_str("\n\n");
@@ -44,7 +45,6 @@ impl ComposerDraft {
             }
         }
         self.attachment_origins.extend(other.attachment_origins);
-        self.references.extend(other.references);
         self.comments.extend(other.comments);
         // Each viewer holds one comment being typed: an older one is kept as a
         // comment on the message.
@@ -341,6 +341,10 @@ impl Workspace {
         draft: &ComposerDraft,
     ) -> SavedComposerDraft {
         let mut saved = saved_form(id, draft);
+        // Picked quotes are not written down: their marks are saved as names.
+        let mut unsaved = draft.references.clone();
+        unsaved.retain(|r| !r.is_pointer());
+        saved.text = composer_chips::named(&saved.text, &unsaved);
         if !draft.files.is_empty()
             && let Some(workdir) = self.draft_workdir(id)
         {
@@ -700,7 +704,7 @@ impl Workspace {
         self.attached_files = draft.files;
         self.attachment_origins = draft.attachment_origins;
         self.attached_references = draft.references;
-        self.drop_unusable_references(cx);
+        let text = self.name_unusable(draft.text, cx);
         self.reply_draft = draft.reply.filter(|reply| {
             self.open
                 .as_ref()
@@ -720,7 +724,7 @@ impl Workspace {
         self.reference_picker = None;
         self.suggestion_menu.reset();
         self.composer.update(cx, |editor, cx| {
-            editor.set_value(draft.text, window, cx);
+            editor.set_value(text, window, cx);
             if focus {
                 editor.focus(window, cx);
             }

@@ -1,6 +1,7 @@
 //! The up arrow in an empty message brings back what was sent before in this
 //! chat, and the down arrow goes on to newer messages, as in T3 Code.
 
+use super::references::ChatReference;
 use super::*;
 
 /// The sent message now in the composer, and its text when it came back.
@@ -13,8 +14,8 @@ fn step(
     at: Option<&Recalled>,
     draft: &str,
     back: bool,
-) -> Option<Option<Recalled>> {
-    let mut sent: Vec<(&ItemId, String)> = Vec::new();
+) -> Option<Option<(Recalled, Vec<ChatReference>)>> {
+    let mut sent: Vec<(&ItemId, String, Vec<ChatReference>)> = Vec::new();
     for item in items.iter().filter(|i| i.kind == ItemKind::UserMessage) {
         let text = item.text.strip_prefix(PLAN_PREFIX).unwrap_or(&item.text);
         // Comments quote lines that may have changed; they do not come back.
@@ -23,19 +24,22 @@ fn step(
         // Cited words do not come back either, so their markers go.
         let text = super::cite::without_markers(text, &references);
         let text = text.trim();
+        // What a mark in the words stands for comes back with them.
+        let mut references = references;
+        references.retain(|r| r.quote.is_none() && r.mark().is_some());
         if text.is_empty() {
             continue;
         }
         // Sent twice in a row, it counts once.
-        if sent.last().is_some_and(|(_, last)| last == text) {
+        if sent.last().is_some_and(|(_, last, _)| last == text) {
             sent.pop();
         }
-        sent.push((&item.id, text.to_owned()));
+        sent.push((&item.id, text.to_owned(), references));
     }
     let now = at.filter(|(_, text)| text == draft).and_then(|(id, text)| {
         sent.iter()
-            .position(|(sent, _)| *sent == id)
-            .or_else(|| sent.iter().rposition(|(_, sent)| sent == text))
+            .position(|(sent, ..)| *sent == id)
+            .or_else(|| sent.iter().rposition(|(_, sent, _)| sent == text))
     });
     let next = match (now, back) {
         (None, true) if draft.is_empty() => sent.len().checked_sub(1)?,
@@ -44,8 +48,8 @@ fn step(
         (Some(now), false) if now + 1 == sent.len() => return Some(None),
         (Some(now), false) => now + 1,
     };
-    let (id, text) = sent.swap_remove(next);
-    Some(Some((id.clone(), text)))
+    let (id, text, references) = sent.swap_remove(next);
+    Some(Some(((id.clone(), text), references)))
 }
 
 impl Workspace {
@@ -58,9 +62,14 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> bool {
         let Some(open) = &self.open else { return false };
-        // Files, chats and replies belong to the message being written.
+        // Files, chats and replies belong to the message being written. What came
+        // back with a recalled message steps on with it.
+        let draft = self.composer.read(cx).value();
+        let recalled = (self.recalled_prompt.as_ref()).is_some_and(|(_, text)| *text == *draft);
+        let came_back =
+            |r: &ChatReference| recalled && r.mark().is_some_and(|mark| draft.contains(&*mark));
         if !self.attached_files.is_empty()
-            || !self.attached_references.is_empty()
+            || !self.attached_references.iter().all(came_back)
             || self.reply_draft.is_some()
         {
             return false;
@@ -75,11 +84,14 @@ impl Workspace {
         if !edge {
             return false;
         }
-        let draft = composer.value();
         let Some(next) = step(&open.items, self.recalled_prompt.as_ref(), &draft, back) else {
             return false;
         };
+        let (next, references) = next.unzip();
         let text = next.as_ref().map_or("", |(_, text)| text).to_owned();
+        self.attached_references = references.unwrap_or_default();
+        let text = self.name_unusable(text, cx);
+        let next = next.map(|(id, _)| (id, text.clone()));
         // A message that ends in a command does not open the list.
         self.suggestion_menu.dismissed =
             suggestions::trigger_at(&text, text.len()).map(|trigger| trigger.range.start);
@@ -123,7 +135,9 @@ mod tests {
                 created_at: 0,
             });
         }
-        let walk = |at: Option<&Recalled>, draft: &str, back| step(&items, at, draft, back);
+        let walk = |at: Option<&Recalled>, draft: &str, back| {
+            step(&items, at, draft, back).map(|next| next.map(|(at, _)| at))
+        };
 
         // Only an empty message starts it.
         assert_eq!(walk(None, "typed", true), None);

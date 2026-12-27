@@ -159,11 +159,16 @@ impl Workspace {
 
     /// A chat dropped on the composer becomes its chip, and so does each one that
     /// goes along.
-    pub(super) fn reference_dragged(&mut self, id: &ThreadId, cx: &mut Context<Self>) {
+    pub(super) fn reference_dragged(
+        &mut self,
+        id: &ThreadId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let chats = self.dragged_chats(id);
         // Without sharing, each chat asks which quotes to take: one at a time.
         if !self.settings.share_chats_with_agents && chats.len() > 1 {
-            self.reference_chat(id, cx);
+            self.reference_chat(id, window, cx);
             self.notice = Some(
                 "Turn on Share chat history with agents to attach several threads at once.".into(),
             );
@@ -172,7 +177,7 @@ impl Workspace {
         }
         let open = self.open.as_ref().map(|open| open.thread.id.clone());
         for chat in chats {
-            if Some(&chat) != open.as_ref() && !self.reference_chat(&chat, cx) {
+            if Some(&chat) != open.as_ref() && !self.reference_chat(&chat, window, cx) {
                 break;
             }
         }

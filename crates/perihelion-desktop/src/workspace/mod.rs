@@ -689,8 +689,9 @@ pub struct Workspace {
     toasts: toasts::Toasts,
     link_menu: Option<file_links::LinkMenu>,
     file_dialog: Option<file_dialog::FileDialog>,
-    /// Cites of this run, so a pasted marker brings its chip.
-    cites_made: Vec<references::ChatReference>,
+    /// Cites and other marked references of this run, each with the chat whose composer
+    /// held it, so a mark pasted or undone back there brings its chip.
+    cites_made: Vec<(ThreadId, references::ChatReference)>,
     cite_comment: Option<cite::CiteComment>,
     /// The reply and words last drawn as selected, for the cite shortcut.
     citable: std::cell::RefCell<Option<(ItemId, String)>>,
@@ -879,6 +880,7 @@ mod code_workspace;
 mod command_notice;
 mod compare;
 mod composer_attachments;
+mod composer_chips;
 mod composer_format;
 mod composer_limits;
 mod composer_paste;

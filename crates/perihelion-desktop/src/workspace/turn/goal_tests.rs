@@ -186,3 +186,21 @@ fn stopping_an_agents_goal_leaves_the_composer_alone(cx: &mut TestAppContext) {
         assert_eq!(ws.queue.len_for(&fake.thread), 1);
     });
 }
+
+#[gpui_kit::test]
+fn a_goal_says_the_name_a_mark_stood_for(cx: &mut TestAppContext) {
+    let fake = Fake::new(cx);
+    announce_goals(&fake, cx);
+    fake.act(cx, |ws, w, cx| {
+        ws.attached_references = vec![
+            serde_json::from_value(serde_json::json!({
+                "source": "elsewhere", "title": "Login", "messages": [], "mark": "[Thread: Login]",
+            }))
+            .unwrap(),
+        ];
+        ws.run_slash(SlashCommand::Goal, "finish [Thread: Login]", w, cx);
+        assert_eq!(ws.goals[&fake.thread].text, "finish Login");
+    });
+    fake.wait(cx, |ws| fake.prompts().len() == 1 && fake.idle(ws));
+    assert!(fake.prompts()[0].contains("\"/goal finish Login\""));
+}

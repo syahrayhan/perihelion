@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - On macOS, visuals and MCP apps run inside the chat when you point at, click or tab to them.
+- Threads, pull requests, terminal lines and quotes sit in your message where you put them, as chips.
 - Add project can clone `owner/repo` from a source host you are signed in to.
 - A project without a chosen icon takes one found in its repository.
 - Settings → Tools also finds GitHub Copilot's MCP servers.
@@ -419,6 +420,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - Clicking a visual on macOS runs it in place. Full screen stays on its button, and the buttons sit beside the visual.
+- Markdown markers and link addresses in the message box are dimmed while the cursor is elsewhere.
+- Long messages keep their styling up to 120,000 bytes.
 - Below Full access, an agent's pull request push asks before it runs repository hooks.
 - A reply typed while Claude asks for approval declines the request and is sent to Claude.
 - Codex offers only the permission modes its requirements allow.
