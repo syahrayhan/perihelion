@@ -60,6 +60,12 @@ pub(in crate::workspace) struct Live {
 }
 
 impl Live {
+    /// Nothing is lost with it: a hover may end it for another page. Only a
+    /// click or the keyboard ends one the user worked in or that asks.
+    fn spare(&self) -> bool {
+        self.run.stopped.is_some() || !self.kept && self.run.ask.is_none() && !self.run.asks_link()
+    }
+
     fn disarm(&mut self, cx: &mut App) {
         self.arming = None;
         if std::mem::take(&mut self.armed)
@@ -134,6 +140,14 @@ impl Workspace {
     fn under_pointer(&self, item: &ItemId, window: &Window) -> bool {
         (self.visuals.inline.hitboxes.get(item))
             .is_some_and(|hitbox| hitbox.is_hovered_at(window.mouse_position(), window))
+    }
+
+    /// Whether a hover may start one more page.
+    fn hover_may_run(&self) -> bool {
+        let inline = &self.visuals.inline;
+        inline.pages.len() < AT_ONCE
+            || (inline.pages.iter())
+                .any(|live| live.spare() && inline.focused.as_ref() != Some(&live.run.item))
     }
 
     /// Before each frame: the keyboard starts and keeps pages, the chat's end
@@ -238,13 +252,15 @@ impl Workspace {
             return;
         };
         while self.visuals.inline.pages.len() >= AT_ONCE {
-            let used = &self.visuals.inline.focused;
-            let oldest = (self.visuals.inline.pages.iter())
-                .find(|live| Some(&live.run.item) != used.as_ref())
-                .map_or_else(
-                    || self.visuals.inline.pages[0].run.item.clone(),
-                    |live| live.run.item.clone(),
-                );
+            let inline = &self.visuals.inline;
+            let unused = |live: &&Live| Some(&live.run.item) != inline.focused.as_ref();
+            let oldest = (inline.pages.iter().filter(unused))
+                .find(|live| live.spare())
+                .or_else(|| inline.pages.iter().find(unused))
+                .unwrap_or(&inline.pages[0])
+                .run
+                .item
+                .clone();
             self.retire_visual(&oldest, window, cx);
         }
         let engine = self.engine.clone();
@@ -491,6 +507,7 @@ impl Workspace {
                     if of == item
                         && this.under_pointer(&item, window)
                         && !this.inline_covered(window, cx)
+                        && this.hover_may_run()
                     {
                         this.run_visual(item, false, window, cx);
                     }
@@ -1013,5 +1030,33 @@ mod tests {
             owner.update(app, |view, cx| view.quit_asked(Some(false), window, cx));
             assert!(owner.read(app).inline_covered(window, app));
         });
+    }
+
+    #[gpui_kit::test]
+    fn a_hover_ends_no_page_the_user_worked_in(cx: &mut TestAppContext) {
+        let (owner, mut cx, items, _dirs) = chat(cx, 3);
+        let at: Vec<Point<Pixels>> = (items.iter())
+            .map(|item| visual_bounds(&mut cx, item).center())
+            .collect();
+        for &point in &at[..2] {
+            move_to(&mut cx, point);
+            cx.simulate_click(point, Modifiers::default());
+            draw(&mut cx);
+        }
+        // With no page in the store they stopped; a stopped one holds nothing.
+        cx.update(|_, app| {
+            owner.update(app, |view, _| {
+                for live in &mut view.visuals.inline.pages {
+                    live.run.stopped = None;
+                }
+            })
+        });
+        move_to(&mut cx, at[2]);
+        wait(&mut cx, DWELL);
+        assert_eq!(live(&mut cx, &owner), [items[0].clone(), items[1].clone()]);
+        // A click may.
+        cx.simulate_click(at[2], Modifiers::default());
+        draw(&mut cx);
+        assert_eq!(live(&mut cx, &owner), [items[1].clone(), items[2].clone()]);
     }
 }
