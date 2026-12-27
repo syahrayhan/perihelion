@@ -467,11 +467,12 @@ fn shorten_captured(text: &str, mut room: usize) -> Option<String> {
     let mut reviews = openings(REVIEW_OPENING, REVIEW_CLOSING);
     let mut terminals = openings(TERMINAL_OPENING, "\n```");
     let mut out = String::new();
-    // How far `text` is in `out`, and where an opening may next count.
-    let (mut written, mut next) = (0, 0);
+    // How far `text` is in `out`, and where an opening may next count: a review comment
+    // that leads nowhere holds back only others of its kind.
+    let (mut written, mut next, mut next_review) = (0, 0, 0);
     let mut cut = false;
     loop {
-        while reviews.next_if(|at| *at < next).is_some() {}
+        while reviews.next_if(|at| *at < next.max(next_review)).is_some() {}
         while terminals.next_if(|at| *at < next).is_some() {}
         // Where the next captured block opens, and whether its end matters.
         let (at, keep_end) = match (reviews.peek(), terminals.peek()) {
@@ -486,10 +487,13 @@ fn shorten_captured(text: &str, mut room: usize) -> Option<String> {
             quoted_lines(block)
         };
         // An opening that leads to no block, typed or quoted, is plain text, as
-        // is any other up to where this one stopped.
+        // is any other of its kind up to where this one stopped.
         let Some((from, to)) = found.map(|(from, to)| (at + from, at + to)) else {
-            let stop = if keep_end { "\n" } else { REVIEW_CLOSING };
-            next = at + block.find(stop).unwrap_or(block.len());
+            if keep_end {
+                next = at + block.find('\n').unwrap_or(block.len());
+            } else {
+                next_review = at + block.find(REVIEW_CLOSING).unwrap_or(block.len());
+            }
             continue;
         };
         let captured = &text[from..to];
@@ -541,6 +545,9 @@ fn terminal_output(block: &str) -> Option<(usize, usize)> {
     let fence_at = header + "\n\n".len();
     let start = fence_at + block[fence_at..].find('\n')? + 1;
     let fence = &block[fence_at..start - 1];
+    if !fence.bytes().all(|b| b == b'`') {
+        return None;
+    }
     let end = start + block[start..].find(&format!("\n{fence}"))?;
     Some((start, end))
 }
