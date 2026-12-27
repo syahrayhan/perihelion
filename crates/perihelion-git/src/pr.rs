@@ -404,9 +404,7 @@ fn cli_command(dir: &Path, program: &str, args: &[String]) -> Result<Command> {
         .env("AZURE_EXTENSION_USE_DYNAMIC_INSTALL", "no")
         .env("GIT_TERMINAL_PROMPT", "0");
     if crate::git::hooks_off() {
-        cmd.env("GIT_CONFIG_COUNT", "1")
-            .env("GIT_CONFIG_KEY_0", "core.hooksPath")
-            .env("GIT_CONFIG_VALUE_0", "/dev/null");
+        cmd.envs(crate::git::hooks_off_vars(dir)?);
     }
     for var in ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"]
         .into_iter()

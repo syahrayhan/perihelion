@@ -28,6 +28,11 @@ fn worktree_key(path: &str) -> String {
     format!("worktree_actions:{path}")
 }
 
+/// Marks a worktree of code from outside, which no git hook may run for.
+fn outside_key(path: &str) -> String {
+    format!("outside_worktree:{path}")
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ActionIcon {
@@ -239,6 +244,16 @@ impl Engine {
     pub(crate) fn note_new_worktree(&self, path: &str, held: bool) -> Result<()> {
         let mark = if held { "held" } else { "due" };
         Ok(self.store().set_setting(&worktree_key(path), mark)?)
+    }
+
+    /// Notes that the worktree at `path` holds code a link from outside named.
+    pub(crate) fn note_outside_worktree(&self, path: &str) -> Result<()> {
+        Ok(self.store().set_setting(&outside_key(path), "true")?)
+    }
+
+    /// Whether [`Self::note_outside_worktree`] was told of `path`.
+    pub(crate) fn is_outside_worktree(&self, path: &str) -> Result<bool> {
+        Ok(self.store().get_setting(&outside_key(path))?.is_some())
     }
 
     /// Holds the actions of the worktree of `thread`, asked for by an agent,

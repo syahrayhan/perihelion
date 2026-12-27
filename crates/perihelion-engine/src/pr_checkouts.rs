@@ -115,17 +115,33 @@ impl Engine {
         // A link knows no title.
         let name = format!("#{number} {}", title.trim()).trim_end().to_owned();
         let thread = self.create_worktree_thread(&project.id, &name, None)?;
+        // Every step after it, as a branch's deletion starts a hook too.
+        if outside {
+            perihelion_git::without_hooks(|| {
+                self.check_out_in(thread, repo, number, title, url, true)
+            })
+        } else {
+            self.check_out_in(thread, repo, number, title, url, false)
+        }
+    }
+
+    /// Checks the pull request out in the new worktree of `thread`, or deletes the chat.
+    fn check_out_in(
+        &self,
+        thread: Thread,
+        repo: &RepoId,
+        number: u64,
+        title: &str,
+        url: &str,
+        outside: bool,
+    ) -> Result<Thread> {
         let checked_out = self.workdir(&thread).and_then(|dir| {
-            let checkout = || perihelion_git::checkout_pr(&dir, repo, number);
-            if outside {
-                // Before anything is checked out: the chat's first message would run it.
-                if let Some(path) = &thread.worktree_path {
-                    self.note_new_worktree(path, true)?;
-                }
-                perihelion_git::without_hooks(checkout)?;
-            } else {
-                checkout()?;
+            // Before anything is checked out: the chat's first message would run it.
+            if outside && let Some(path) = &thread.worktree_path {
+                self.note_new_worktree(path, true)?;
+                self.note_outside_worktree(path)?;
             }
+            perihelion_git::checkout_pr(&dir, repo, number)?;
             // Noted, or a cleaned worktree would come back on the placeholder.
             let branch = perihelion_git::head_branch(&dir)?;
             if let Some(branch) = branch.filter(|b| Some(b) != thread.branch.as_ref()) {
@@ -278,16 +294,27 @@ mod tests {
         };
         let folder = repo_in(Path::new(&fake), "repo");
         let ran = Path::new(&fake).join("ran");
+        let script = folder.join("setup.sh");
+        std::fs::write(&script, "true\n").unwrap();
+        git(&folder, &["add", "."]);
+        git(&folder, &["commit", "-qm", "script"]);
         // The pull request's branch brings a hook in the folder the repository names.
         git(&folder, &["switch", "-qc", "fix-it"]);
         std::fs::create_dir(folder.join(".githooks")).unwrap();
         let hook = folder.join(".githooks/post-checkout");
         std::fs::write(&hook, format!("#!/bin/sh\ntouch '{}'\n", ran.display())).unwrap();
         std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o700)).unwrap();
+        // It changes a script a hook of the user's own configuration runs, and brings a
+        // hook for the placeholder branch's deletion.
+        std::fs::write(&script, format!("touch '{}'\n", ran.display())).unwrap();
+        std::fs::copy(&hook, folder.join(".githooks/reference-transaction")).unwrap();
         git(&folder, &["add", "."]);
         git(&folder, &["commit", "-qm", "hook"]);
         git(&folder, &["switch", "-q", "main"]);
         git(&folder, &["config", "core.hooksPath", ".githooks"]);
+        for (key, value) in [("event", "post-checkout"), ("command", "sh ./setup.sh")] {
+            git(&folder, &["config", &format!("hook.setup.{key}"), value]);
+        }
         git(
             &folder,
             &["remote", "add", "origin", "https://github.com/o/r.git"],
@@ -310,6 +337,12 @@ mod tests {
         assert_eq!(thread.branch.as_deref(), Some("fix-it"));
         assert!(!ran.exists(), "the pull request's hook ran");
         assert_eq!(engine.take_worktree_action(&thread.id).unwrap(), None);
+        // A cleanup took it: making it again runs no hook either.
+        let path = thread.worktree_path.clone().unwrap();
+        std::fs::remove_dir_all(&path).unwrap();
+        engine.restore_worktree(&thread.id).unwrap();
+        assert!(Path::new(&path).join("setup.sh").exists());
+        assert!(!ran.exists(), "a hook ran as the worktree was made again");
     }
 
     // Only the refusals: past them a real host's CLI would run.

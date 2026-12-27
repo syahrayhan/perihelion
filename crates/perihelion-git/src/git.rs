@@ -62,6 +62,45 @@ pub(crate) fn hooks_off() -> bool {
     NO_HOOKS.get()
 }
 
+const COUNT: &str = "GIT_CONFIG_COUNT";
+
+/// The variables that switch every hook off, after the `kept` entries the environment
+/// already names. As variables, not `-c`: a hook's name may hold `=`.
+fn hooks_off_env(
+    kept: Option<OsString>,
+    configured: Vec<crate::push_hooks::ConfiguredHook>,
+) -> Vec<(String, String)> {
+    let mut count: usize = kept
+        .and_then(|count| count.to_str()?.parse().ok())
+        .unwrap_or(0);
+    let off = configured
+        .into_iter()
+        .map(|hook| (format!("hook.{}.enabled", hook.name), "false"));
+    let mut vars = Vec::new();
+    for (key, value) in std::iter::once(("core.hooksPath".to_owned(), "/dev/null")).chain(off) {
+        vars.push((format!("GIT_CONFIG_KEY_{count}"), key));
+        vars.push((format!("GIT_CONFIG_VALUE_{count}"), value.to_owned()));
+        count += 1;
+    }
+    vars.push((COUNT.to_owned(), count.to_string()));
+    vars
+}
+
+/// The hooks Git's configuration names for `dir`, inside [`without_hooks`].
+fn hooks_to_switch_off(dir: &Path) -> Result<Vec<crate::push_hooks::ConfiguredHook>> {
+    // Reading them is a git command itself, which runs no hook.
+    NO_HOOKS.set(false);
+    let configured = crate::push_hooks::configured_hooks(dir);
+    NO_HOOKS.set(true);
+    configured
+}
+
+/// What a `gh` or `glab` call in `dir` needs, so that its git runs no hook.
+pub(crate) fn hooks_off_vars(dir: &Path) -> Result<Vec<(String, String)>> {
+    let configured = hooks_to_switch_off(dir)?;
+    Ok(hooks_off_env(std::env::var_os(COUNT), configured))
+}
+
 /// Runs `run`, stopping any git command it starts on this thread once `cancel` is set. A
 /// stopped command fails with a "cancelled" I/O error; what already finished stays.
 pub fn cancellable<T>(cancel: Arc<AtomicBool>, run: impl FnOnce() -> T) -> T {
@@ -170,22 +209,12 @@ impl<'a> Git<'a> {
 
     /// Starts no hook: neither a file of the hooks folder nor a `configured` one.
     pub fn without_hooks(mut self, configured: Vec<crate::push_hooks::ConfiguredHook>) -> Self {
-        // As variables, not `-c`: a hook's name may hold `=`.
-        let kept: usize = std::env::var("GIT_CONFIG_COUNT")
-            .ok()
-            .and_then(|count| count.parse().ok())
-            .unwrap_or(0);
-        let off = configured
-            .into_iter()
-            .map(|hook| (format!("hook.{}.enabled", hook.name), "false"));
-        let mut count = kept;
-        for (key, value) in std::iter::once(("core.hooksPath".to_owned(), "/dev/null")).chain(off) {
-            self = self
-                .env(format!("GIT_CONFIG_KEY_{count}"), key)
-                .env(format!("GIT_CONFIG_VALUE_{count}"), value);
-            count += 1;
+        let own = self.envs.iter().rev().find(|(key, _)| key == COUNT);
+        let kept = own.map(|(_, value)| value.clone());
+        for (key, value) in hooks_off_env(kept.or_else(|| std::env::var_os(COUNT)), configured) {
+            self = self.env(key, value);
         }
-        self.env("GIT_CONFIG_COUNT", count.to_string())
+        self
     }
 
     /// For a fetch nobody waits at a prompt for: no password dialog may open, as in T3 Code.
@@ -215,7 +244,11 @@ impl<'a> Git<'a> {
         self
     }
 
-    pub fn run(self) -> Result<Output> {
+    pub fn run(mut self) -> Result<Output> {
+        if hooks_off() {
+            let configured = hooks_to_switch_off(self.dir.as_ref())?;
+            self = self.without_hooks(configured);
+        }
         let described = describe(&self.args);
         let mut cmd = Command::new("git");
         cmd.arg("-C")
@@ -223,9 +256,6 @@ impl<'a> Git<'a> {
             .args(["-c", "core.quotepath=off", "-c", "color.ui=never"]);
         for kv in &self.config {
             cmd.arg("-c").arg(kv);
-        }
-        if hooks_off() {
-            cmd.args(["-c", "core.hooksPath=/dev/null"]);
         }
         cmd.args(&self.args);
         // Do not let a surrounding git invocation (a hook, for example) redirect us.
