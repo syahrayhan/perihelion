@@ -129,8 +129,16 @@ impl Workspace {
                 this.update(cx, |this, cx| {
                     let open = this.open.as_ref().map(|open| &open.thread.id);
                     if open == Some(&thread_id) && this.panel == Panel::Chat {
+                        // Already on show, the changes stay whoever's they were.
+                        let shown = this
+                            .tabs_mut()
+                            .filter(|tabs| tabs.open && tabs.active == Some(Surface::Diff))
+                            .map(|tabs| tabs.offered);
                         this.open_review(window, cx);
                         this.note_offered(&thread_id);
+                        if let Some((offered, tabs)) = shown.zip(this.tabs_mut()) {
+                            tabs.offered = offered;
+                        }
                         cx.notify();
                     }
                 })
@@ -313,6 +321,63 @@ mod tests {
         assert_eq!(active(cx), Some(Surface::Diff));
         // Left as proactive panels put it, it gives way.
         proactive(cx);
+        subagent(cx);
+        assert_eq!(active(cx), Some(Surface::Subagents));
+    }
+
+    #[gpui_kit::test]
+    fn changes_the_user_opened_stay_theirs_after_a_turn_that_changed_files(
+        cx: &mut TestAppContext,
+    ) {
+        let (owner, window, ids, dirs) = window_with_chats(cx, &["One"]);
+        let root = dirs[1].path();
+        let init = std::process::Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(root)
+            .status()
+            .unwrap();
+        assert!(init.success());
+        // What a turn is compared with, and what it then changed.
+        perihelion_git::create_checkpoint(root, &format!("run-1 {}", ids[0])).unwrap();
+        std::fs::write(root.join("new"), "made by the turn").unwrap();
+        let act = |cx: &mut TestAppContext,
+                   f: &dyn Fn(
+            &mut super::Workspace,
+            &mut Window,
+            &mut Context<super::Workspace>,
+        )| {
+            cx.update_window(window, |_, window, app| {
+                owner.update(app, |view, cx| f(view, window, cx));
+            })
+            .unwrap();
+            cx.run_until_parked();
+        };
+        let active = |cx: &mut TestAppContext| {
+            owner.update(cx, |view, _| view.tabs_mut().and_then(|tabs| tabs.active))
+        };
+        let turn_ends = |cx: &mut TestAppContext| {
+            act(cx, &|view, _, cx| {
+                view.open_changes_after_turn(&ids[0], 1, cx)
+            });
+        };
+        let subagent = |cx: &mut TestAppContext| {
+            act(cx, &|view, _, cx| view.offer_subagents(ids[0].clone(), cx));
+        };
+        act(cx, &|view, window, cx| {
+            view.settings.open_changes_proactively = true;
+            view.open_thread(&ids[0], window, cx);
+            view.open_surface(Surface::Diff, window, cx);
+        });
+        turn_ends(cx);
+        subagent(cx);
+        assert_eq!(active(cx), Some(Surface::Diff));
+        // Opened by the turn's end, they give way.
+        act(cx, &|view, window, cx| {
+            view.close_surface(Surface::Diff, window, cx);
+            view.close_surface(Surface::Subagents, window, cx);
+        });
+        turn_ends(cx);
+        assert_eq!(active(cx), Some(Surface::Diff));
         subagent(cx);
         assert_eq!(active(cx), Some(Surface::Subagents));
     }
