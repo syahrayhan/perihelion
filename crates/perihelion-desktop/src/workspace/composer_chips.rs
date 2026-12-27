@@ -100,6 +100,22 @@ pub(super) fn fit_marks(held: &[ChatReference], text: &mut String, other: &mut [
     *text = done;
 }
 
+/// Adds what `more`, written in `text`, stands for to `held`: the one step for putting
+/// two lists of references together. Marks are fitted, and one thing is held once.
+pub(super) fn join(held: &mut Vec<ChatReference>, text: &mut String, mut more: Vec<ChatReference>) {
+    fit_marks(held, text, &mut more);
+    for reference in more {
+        match held.iter_mut().find(|r| r.same(&reference)) {
+            // One kept beside the text takes the mark the other wrote there.
+            Some(held) => {
+                held.mark = held.mark.take().or_else(|| reference.mark.clone());
+                held.take_quotes_of(reference);
+            }
+            None => held.push(reference),
+        }
+    }
+}
+
 /// `text` with the name alone where a mark stands, for a title or a preview.
 pub(super) fn named(text: &str, references: &[ChatReference]) -> String {
     let mut text = text.to_owned();
@@ -181,6 +197,23 @@ impl Workspace {
         self.keep_made(reference);
         self.write_mark(&mark, window, cx);
         true
+    }
+
+    /// Holds `references` for `text` as it replaces what the composer says: what was
+    /// marked there goes with those words. Returns `text` as it is to be written.
+    pub(super) fn replace_marked(
+        &mut self,
+        mut text: String,
+        references: Vec<ChatReference>,
+        cx: &mut Context<Self>,
+    ) -> String {
+        let old = self.composer.read(cx).value();
+        for replaced in self.take_marked(&old) {
+            self.keep_made(replaced);
+        }
+        join(&mut self.attached_references, &mut text, references);
+        self.drop_unusable_references(cx);
+        text
     }
 
     /// Writes `mark` at the cursor, apart from the words around it.

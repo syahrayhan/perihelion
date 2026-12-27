@@ -407,3 +407,49 @@ fn a_saved_draft_names_a_chat_whose_quotes_it_leaves_out(cx: &mut TestAppContext
         assert!(saved.references.is_empty());
     });
 }
+
+#[gpui_kit::test]
+fn edit_from_here_keeps_one_mark_to_one_chat(cx: &mut TestAppContext) {
+    let (view, window, ids, _dirs) = open(cx, &["One", "Fix", "Fix"]);
+    let (x, y) = (&ids[1], &ids[2]);
+    let mut sent = String::new();
+    act(cx, window, &view, |view, w, cx| {
+        assert!(view.reference_chat(x, w, cx));
+        sent = view.current_draft(cx).prompt();
+        view.clear_composer(w, cx);
+        // After a restart, the new chat takes the mark and the old one the next.
+        view.cites_made.clear();
+    });
+    act(cx, window, &view, |view, w, cx| {
+        assert!(view.reference_chat(y, w, cx));
+        assert!(view.reference_chat(x, w, cx));
+    });
+    act(cx, window, &view, |view, w, cx| {
+        view.put_back_in_composer(&sent, w, cx)
+    });
+    let mark = "[Thread: Fix]".to_owned();
+    assert_eq!(
+        state(cx, &view),
+        (mark.clone(), vec![mark], vec![x.clone()])
+    );
+}
+
+#[test]
+fn messages_put_back_together_keep_their_marks_apart() {
+    let (x, y) = (ThreadId::generate(), ThreadId::generate());
+    let sent = |source: &ThreadId| {
+        ComposerDraft {
+            text: "[Thread: Fix]".into(),
+            references: vec![thread_ref(source, "[Thread: Fix]")],
+            ..Default::default()
+        }
+        .prompt()
+    };
+    let (first, second) = (sent(&x), sent(&y));
+    let (text, _, references) = super::super::rewind::unsent(&[&first, &second, &first]);
+    assert_eq!(text, "[Thread: Fix]\n\n[Thread: Fix 2]\n\n[Thread: Fix]");
+    let held: Vec<_> = (references.iter())
+        .map(|r| (r.source.clone(), r.mark.as_deref().unwrap()))
+        .collect();
+    assert_eq!(held, [(x, "[Thread: Fix]"), (y, "[Thread: Fix 2]")]);
+}

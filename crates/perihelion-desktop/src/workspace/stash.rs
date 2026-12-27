@@ -71,10 +71,10 @@ fn merged(
     files: &[PathBuf],
     workdir: &std::path::Path,
 ) -> ComposerDraft {
-    composer_chips::fit_marks(
-        &draft.references,
+    composer_chips::join(
+        &mut draft.references,
         &mut restored.text,
-        &mut restored.references,
+        restored.references,
     );
     if draft.text.trim().is_empty() {
         draft.text = restored.text;
@@ -90,16 +90,6 @@ fn merged(
             workdir,
             path.starts_with(&pasted),
         );
-    }
-    for reference in restored.references {
-        match draft.references.iter_mut().find(|r| r.same(&reference)) {
-            // One kept beside the text takes the mark the other wrote there.
-            Some(held) => {
-                held.mark = held.mark.take().or_else(|| reference.mark.clone());
-                held.take_quotes_of(reference);
-            }
-            None => draft.references.push(reference),
-        }
     }
     draft.reply = draft.reply.or(restored.reply);
     draft.comments.extend(restored.comments);

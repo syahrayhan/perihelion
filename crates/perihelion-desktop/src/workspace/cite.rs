@@ -294,8 +294,10 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.attached_references.extend(cites);
+        let text = self.replace_marked(text, cites, cx);
         self.write_draft_text(text, window, cx);
+        // Setting the text tells nobody.
+        self.sync_cites(cx);
     }
 
     /// Takes the mark of a removed reference out of the composer.

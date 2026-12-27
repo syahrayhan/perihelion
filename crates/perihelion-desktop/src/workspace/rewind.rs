@@ -184,13 +184,7 @@ impl Workspace {
     /// [`Self::put_back_in_composer`] for the messages of one turn.
     fn put_back_all(&mut self, sent: &[&str], window: &mut Window, cx: &mut Context<Self>) {
         let (text, comments, references) = unsent(sent);
-        for reference in references {
-            match (self.attached_references.iter_mut()).find(|r| r.same(&reference)) {
-                Some(held) => held.take_quotes_of(reference),
-                None => self.attached_references.push(reference),
-            }
-        }
-        self.drop_unusable_references(cx);
+        let text = self.replace_marked(text, references, cx);
         self.review_comments.update(cx, |list, cx| {
             list.splice(0..0, comments);
             cx.notify();
@@ -207,7 +201,7 @@ impl Workspace {
 }
 
 /// Sent messages as one to change: their words in turn, their chips together.
-fn unsent(
+pub(super) fn unsent(
     sent: &[&str],
 ) -> (
     String,
@@ -220,8 +214,9 @@ fn unsent(
         let (text, more) = crate::review_comment::split_comments(text);
         comments.extend(more);
         let (text, more) = super::references::split_references(text);
-        references.extend(more);
-        words.push(text.to_owned());
+        let mut text = text.to_owned();
+        super::composer_chips::join(&mut references, &mut text, more);
+        words.push(text);
     }
     words.retain(|text| !text.is_empty());
     (words.join("\n\n"), comments, references)

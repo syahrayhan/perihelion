@@ -32,7 +32,7 @@ impl ComposerDraft {
 
     /// Adds what `other` holds after what is here.
     pub(super) fn merge(&mut self, mut other: Self) {
-        composer_chips::fit_marks(&self.references, &mut other.text, &mut other.references);
+        composer_chips::join(&mut self.references, &mut other.text, other.references);
         if !other.text.is_empty() {
             if !self.text.is_empty() {
                 self.text.push_str("\n\n");
@@ -45,7 +45,6 @@ impl ComposerDraft {
             }
         }
         self.attachment_origins.extend(other.attachment_origins);
-        self.references.extend(other.references);
         self.comments.extend(other.comments);
         // Each viewer holds one comment being typed: an older one is kept as a
         // comment on the message.
