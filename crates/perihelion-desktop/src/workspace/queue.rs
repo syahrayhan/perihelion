@@ -271,19 +271,33 @@ impl Workspace {
     }
 
     fn send_now(&mut self, id: u64, how: Steer, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(open) = &self.open else { return };
-        let thread_id = open.thread.id.clone();
-        let running = open.running.clone();
+        let Some(chat) = self.open.as_ref().map(|open| open.thread.id.clone()) else {
+            return;
+        };
+        self.send_now_in(&chat, id, how, window, cx);
+    }
+
+    /// [`Self::send_now`] for the follow-up `id` of `chat`, on screen or not.
+    pub(super) fn send_now_in(
+        &mut self,
+        chat: &ThreadId,
+        id: u64,
+        how: Steer,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let running = self.running_key(chat);
         self.queue.move_to_front(id);
-        self.queue.resume(&thread_id);
+        self.queue.resume(chat);
         if let Some(key) = running {
-            self.stop_turn(cx);
+            self.cancel_chat_turn(chat, cx);
             // A turn the agent refused to stop was not steered.
             if (self.live.get(&key)).is_none_or(|live| live.stop_requested) {
                 self.queue.mark_steer(id, how);
             }
         } else {
-            self.dispatch_queued(window, cx);
+            // Also sends what waits in the open chat.
+            self.dispatch_popped(chat, window, cx);
         }
         cx.notify();
     }
