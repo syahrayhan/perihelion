@@ -259,6 +259,22 @@ impl TurnRecorder {
         self.stop_requested = true;
     }
 
+    /// Records a message the user sent into this turn. What the agent says from
+    /// here stands under it. Nothing once the turn has ended.
+    pub fn join(&mut self, text: &str, context: crate::UserMessageContext) -> Vec<ItemChange> {
+        let mut changes = Vec::new();
+        if self.finished {
+            return changes;
+        }
+        self.close_streaming(&mut changes);
+        let at = self.stamp();
+        let item = context.joined_item(&self.run, &self.session.id, text.to_owned(), at);
+        let idx = self.push(item, false, None);
+        self.persist(idx, true);
+        changes.push(self.change(idx, true));
+        changes
+    }
+
     /// Stable identity of this turn, even if a provider reuses a request ID.
     pub fn run_id(&self) -> &perihelion_core::RunId {
         &self.run.id
@@ -615,6 +631,8 @@ impl TurnRecorder {
             | AgentEvent::AuthRequired { .. }
             | AgentEvent::Authenticated { .. }
             | AgentEvent::QuestionCompleted { .. }
+            // The window records the message a turn took in, see `join`.
+            | AgentEvent::Steered { .. }
             // Taken by `subagent_event`.
             | AgentEvent::Subagent { .. }
             | AgentEvent::SessionMessage { .. } => {}

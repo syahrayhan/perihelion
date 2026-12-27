@@ -347,6 +347,8 @@ struct OpenThread {
     repository: Option<bool>,
     /// Whether the project has other repositories linked, which Changes can show.
     linked_repositories: bool,
+    /// Submodules seen with changes of their own while the chat is open.
+    submodules: Vec<(SharedString, PathBuf)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -460,6 +462,8 @@ pub struct Workspace {
     /// The providers the open project turns on although Settings turns them off.
     project_agents: std::collections::BTreeSet<String>,
     agent_ix: usize,
+    /// The instance the line about saved commands leads to.
+    old_command: Option<String>,
     /// A missing named Codex or Claude binding is not permission to use another account.
     blocked_named_scope: Option<String>,
     projects: Vec<ProjectEntry>,
@@ -740,7 +744,7 @@ pub struct Workspace {
     /// The sent message the up arrow brought back into the composer.
     recalled_prompt: Option<prompt_history::Recalled>,
     /// Threads waiting to continue after a usage limit.
-    resumes: HashMap<ThreadId, resume::PendingResume>,
+    resumes: kept::Kept<resume::PendingResume>,
     /// Chats whose last turn Perihelion's closing cut off, until it is continued
     /// or dismissed.
     interrupted: HashMap<ThreadId, perihelion_engine::InterruptedTurn>,
@@ -796,7 +800,7 @@ pub struct Workspace {
     /// The latest check of each thread that ran one.
     checks: HashMap<ThreadId, checks::CheckView>,
     /// Threads in goal mode.
-    goals: HashMap<ThreadId, checks::Goal>,
+    goals: kept::Kept<checks::Goal>,
     rename_input: Entity<InputState>,
     branch_notice: branch_notice::BranchNotice,
     /// Chats whose worktree was not made, with why; `None` after Stop.
@@ -875,6 +879,7 @@ mod clone_jobs;
 mod close_guard;
 mod code_block;
 mod code_workspace;
+mod command_notice;
 mod compare;
 mod composer_attachments;
 mod composer_format;
@@ -926,6 +931,8 @@ mod item_tabs;
 mod outside_calls;
 mod popout;
 mod popout_chat;
+#[cfg(target_os = "macos")]
+mod preview_window;
 pub(crate) use incoming::incoming_window;
 pub use incoming::{Incoming, opening_failed, opening_window, receive, take_incoming};
 mod inline_audio;
@@ -970,6 +977,8 @@ pub(crate) use app_menu::{
     About, BringAllToFront, CheckForUpdates, Hide, HideOthers, ShowAll, ToggleFullScreen,
 };
 pub use opened_pages::opened_page;
+mod goals;
+mod kept;
 mod processes;
 mod project_actions;
 mod project_defaults;
@@ -982,11 +991,13 @@ mod publish_repository;
 mod pull_mentions;
 mod push_hooks;
 mod queue;
+mod queue_store;
 mod quit;
 mod read_aloud;
 mod read_chat_row;
 mod recent_threads;
 mod restart_session;
+mod steer;
 pub(crate) use recent_threads::{RecentThreadNext, RecentThreadPrevious};
 mod cleanup_preview;
 mod key_actions;
@@ -1185,9 +1196,14 @@ impl Workspace {
         });
         init_recovery(data_dir.join("recovery"), cx);
         Self::guard_close(window, cx);
+        let (command_line, old_command) =
+            command_notice::line(&engine.take_old_commands().unwrap_or_default());
         let startup_notice = both_notices(
-            settings_error.clone(),
-            cx.global::<Recovery>().notice.clone(),
+            both_notices(
+                settings_error.clone(),
+                cx.global::<Recovery>().notice.clone(),
+            ),
+            command_line,
         );
         let subscriptions = vec![
             cx.observe_global::<Recovery>(move |this, cx| {
@@ -1516,6 +1532,7 @@ impl Workspace {
             archiving_merged: HashSet::new(),
             creating: false,
             notice: startup_notice,
+            old_command,
             toasts: toasts::Toasts::new(cx),
             link_menu: None,
             file_dialog: None,
@@ -1554,7 +1571,7 @@ impl Workspace {
             paste: Default::default(),
             next_prompt: Default::default(),
             rich_text: Default::default(),
-            resumes: HashMap::new(),
+            resumes: Default::default(),
             interrupted: HashMap::new(),
             scripts_put_off: HashSet::new(),
             scripts_read: Default::default(),
@@ -1586,7 +1603,7 @@ impl Workspace {
             plans_dismissed: HashSet::new(),
             splits_handled: HashSet::new(),
             checks: HashMap::new(),
-            goals: HashMap::new(),
+            goals: Default::default(),
             rename_input,
             branch_notice: Default::default(),
             setup_failed: HashMap::new(),
@@ -1621,6 +1638,9 @@ impl Workspace {
         }
         this.reload_projects();
         this.load_saved_drafts();
+        this.load_saved_queues();
+        this.load_goals();
+        this.load_resumes(cx);
         if home {
             this.go_home(window, cx);
         } else if let Some(thread_id) = this.latest_thread_id() {
@@ -1639,6 +1659,9 @@ impl Workspace {
         this.start_agent_browser(window, cx);
         this.start_shortcuts(window, cx);
         cx.observe_self(Self::leave_theme_editor).detach();
+        cx.observe_self(Self::save_queue).detach();
+        cx.observe_self(Self::save_goals).detach();
+        cx.observe_self(Self::save_resumes).detach();
         cx.observe_self(Self::leave_welcome).detach();
         this.watch_window_title(window, cx);
         this.start_snooze_watch(window, cx);
@@ -1996,6 +2019,7 @@ impl Workspace {
             workspace_locked: self.engine.workspace_locked(thread_id).unwrap_or(true),
             repository: None,
             linked_repositories: false,
+            submodules: Vec::new(),
         });
         if moved {
             self.widen_project_scope(cx);
@@ -2071,7 +2095,7 @@ impl Workspace {
         let workdir = open.workdir.clone();
         let revision = self.revision;
         cx.spawn(async move |this, cx| {
-            let (changes, memories, repository, linked) = cx
+            let (changes, memories, repository, linked, submodules) = cx
                 .background_spawn(async move {
                     (
                         engine.changes(&thread.id).unwrap_or_default(),
@@ -2080,6 +2104,7 @@ impl Workspace {
                         engine
                             .thread_repos(&thread)
                             .is_ok_and(|repos| !repos.is_empty()),
+                        engine.modified_submodules(&thread).unwrap_or_default(),
                     )
                 })
                 .await;
@@ -2094,6 +2119,7 @@ impl Workspace {
                     open.repository = Some(repository);
                     open.linked_repositories = linked;
                 }
+                this.add_submodules(submodules, cx);
                 if let Some(dialog) = &this.file_dialog {
                     dialog.view.update(cx, |view, cx| {
                         view.set_changes(changes.clone(), cx);
@@ -2229,7 +2255,8 @@ mod composer_scope_tests {
         assert!(initial.contains(&first_scope));
         assert!(!initial.contains(&other_scope));
         assert!(initial.contains(&legacy_scope));
-        assert!(!initial.contains("claude-code"));
+        // Claude Code's own login needs no account.
+        assert!(initial.contains("claude-code"));
         agents.reverse();
         assert_eq!(initial, composer_scopes(&engine, &agents));
 

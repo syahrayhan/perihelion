@@ -296,6 +296,7 @@ impl Toasts {
         let waits = stays
             || said.starts_with(SETTINGS_UNREAD)
             || kind == Kind::Loading
+            || said.contains(command_notice::TAIL)
             || notice_button(&said, cx).is_some();
         self.next += 1;
         let toast = Toast {
@@ -461,6 +462,9 @@ impl Workspace {
 
     fn tell_error(&mut self, context: &str, error: String, stays: bool, thread: Option<ThreadId>) {
         let said = SharedString::from(format!("{context}: {error}"));
+        if let Some(popout) = thread.as_ref().and_then(|id| self.popouts.get_mut(id)) {
+            popout.error = Some(said.clone());
+        }
         self.toasts.told = Some(Told {
             said: said.clone(),
             kind: Kind::Error,
@@ -547,7 +551,8 @@ impl Workspace {
         self.notice = Some(said);
     }
 
-    /// A line about one chat, shown only while that chat is on screen.
+    /// A line about one chat, shown only while that chat is on screen, also in
+    /// a window of its own.
     pub(super) fn notice_about(&mut self, thread: &ThreadId, said: impl Into<SharedString>) {
         self.say_about(thread, said.into(), None);
     }
@@ -558,6 +563,9 @@ impl Workspace {
     }
 
     fn say_about(&mut self, thread: &ThreadId, said: SharedString, kind: Option<Kind>) {
+        if let Some(popout) = self.popouts.get_mut(thread) {
+            popout.error = Some(said.clone());
+        }
         self.toasts.told = Some(Told {
             said: said.clone(),
             kind: kind.unwrap_or_else(|| kind_of(&said)),
@@ -800,7 +808,7 @@ impl Workspace {
         self.toasts.heard.remove(&source);
     }
 
-    fn dismiss_toast(&mut self, id: u64, cx: &mut Context<Self>) {
+    pub(super) fn dismiss_toast(&mut self, id: u64, cx: &mut Context<Self>) {
         self.forget_line(id, cx);
         let now = cx.background_executor().now();
         self.toasts.dismiss(id, now);
@@ -992,6 +1000,7 @@ impl Workspace {
             .map(IntoElement::into_any_element)
             .into_iter()
             .chain(self.stop_submodules_button(&said, cx))
+            .chain(self.command_setting_button(&said, id, cx))
             .chain(open_thread)
             .collect();
         let copy = (error && toast.open.is_none()).then(|| {

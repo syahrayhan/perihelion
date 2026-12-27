@@ -8,6 +8,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Claude Code runs on your own sign-in first; Perihelion's accounts are additions.
+- A second Claude or Codex can use a config folder of your own, and Codex accounts can share one with its chats.
+- `$` lists the skills of installed plugins, Copilot, Pi and fx.
+- The compact threshold can be set per Claude instance.
+- `/mcp reconnect` can sign in to the agent's own MCP servers.
+- `PERIHELION_<PROVIDER>_PROBE_TIMEOUT_MS` gives a slow provider check longer, and Settings installs a missing agent.
+- A managed policy can set each agent's program, arguments and environment (`providers.instances`).
+- New worktree works for a folder that holds several repositories: each gets a worktree, and other files are linked.
+- Modified submodules appear as repositories of their own in the review panel and for Git actions.
+- The built-in browser asks "Leave this page?" before it leaves a page with unsaved changes.
+- Sites ask for the camera and microphone (and the location on macOS 27 and later); the answer is kept for the site until the app quits or the profile's cookies are cleared.
+- The floating preview can be popped into a separate window that stays on top.
+- Queued messages, goals and a planned resume at reset survive a restart; the queue comes back paused.
+- Steer joins the running turn with Claude Code and Codex instead of stopping it.
+- `/goal` uses the agent's own goals where it has them, shown on a card above the composer.
 - Agents can watch, link and unlink pull requests and issues, and rerun failed checks.
 - Pull requests opened by an agent's commands, by Create PR in the review panel or by Ship it are linked to the chat, also in its other repositories.
 - A watch also wakes the chat when a pull request leaves the merge queue or all its required checks passed.
@@ -398,6 +413,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `/side`, "Ask in side chat" for text selected in a reply, "Add to chat" on a side chat answer, and "Fork from this response".
 
 ### Changed
+- A managed policy's config folder no longer moves your Perihelion accounts, and a locked program can't be replaced by a variable.
+- Command and Launch arguments of Claude and Codex apply to the agent itself instead of its adapter.
+- Set up all installs agents at the same time.
+- A skill in Claude's config folder wins over a project's skill of the same name.
+- A turn's changes no longer show files that a pull, merge or rebase brought in.
+- Other repositories in a new worktree start from the chat's base branch, or else from their default branch.
+- Background fetches open no password dialog; `PERIHELION_GIT_PRESERVE_ASKPASS=1` keeps your own `GIT_ASKPASS`.
+- Queued messages are sent when their turn ends, also in a chat that is not on screen.
+- Chats that wait on subagents or a watched pull request are listed as working.
 - While checks run, hosts without live updates are read every 30 seconds instead of every 2 minutes.
 - The main window says when a chat is in its own window, with Bring back here and Show window.
 - Issue links in a chat open beside the chat instead of on the Issues page.
@@ -495,6 +519,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - CI runs `cargo clippy` and `cargo test` with `--locked`.
 
 ### Fixed
+- Restoring a checkpoint no longer changes files outside a project folder that its repository does not track.
+- A project folder inside a repository that does not track it is refused a worktree, with that repository named, instead of getting a copy of all of it.
+- The first browser tab follows the app's new address again after it was closed and reopened, and a page you opened stays when the chat gets a worktree.
 - Switching agents keeps review comments when captured diffs or terminal output are too long.
 - A device tab that was being renamed keeps its new name when you change the chat.
 - A check, layout command or gate script that prints without end no longer fills the memory, and running ones end when the app quits.

@@ -24,6 +24,8 @@ use crate::recorder::TurnRecorder;
 
 /// Key of a user message's detail that says it was sent with Steer.
 const STEER_DETAIL_KEY: &str = "steer";
+/// Key of a user message's detail that says it went into a turn already running.
+const JOINED_DETAIL_KEY: &str = "joined";
 /// Key of a user message's detail that says it never reached the agent.
 pub(crate) const DELIVERY_DETAIL_KEY: &str = "delivery";
 
@@ -73,6 +75,14 @@ pub fn delivery_of(item: &Item) -> (Option<Steer>, Option<Unsent>) {
         field(STEER_DETAIL_KEY).and_then(|v| serde_json::from_value(v).ok()),
         field(DELIVERY_DETAIL_KEY).and_then(|v| serde_json::from_value(v).ok()),
     )
+}
+
+/// Whether `item` is a message that joined a running turn, so it is not where
+/// a turn starts.
+pub fn joined_turn(item: &Item) -> bool {
+    item.detail
+        .as_ref()
+        .is_some_and(|detail| detail[JOINED_DETAIL_KEY] == true)
 }
 
 /// Explicit metadata for the current user message, separate from its text.
@@ -177,6 +187,40 @@ impl UserMessageContext {
     pub fn with_captures(mut self, captures: Vec<SnapShotSource>) -> Self {
         self.captures = captures;
         self
+    }
+
+    /// What the agent gets for `text` sent into its running turn.
+    pub fn joined_prompt(&self, text: &str) -> String {
+        let request = prompt_with_reply(text, self.reply_to.as_ref()).into_owned();
+        crate::snapshots::with_captures(request, &self.captures)
+    }
+
+    /// The row of a message that joined the turn of `run`.
+    pub(crate) fn joined_item(
+        self,
+        run: &Run,
+        session_id: &ProviderSessionId,
+        text: String,
+        created_at: i64,
+    ) -> Item {
+        let id = ItemId::generate();
+        let mut detail = self
+            .into_detail(&run.thread_id, &id)
+            .unwrap_or_else(|| json!({}));
+        detail[JOINED_DETAIL_KEY] = json!(true);
+        Item {
+            id,
+            thread_id: run.thread_id.clone(),
+            run_id: Some(run.id.clone()),
+            run_ordinal: run.ordinal,
+            session_id: Some(session_id.clone()),
+            kind: ItemKind::UserMessage,
+            text,
+            detail: Some(detail),
+            status: ItemStatus::Completed,
+            run_status: Some(run.status),
+            created_at,
+        }
     }
 
     /// What the attached files take from the history budget.
@@ -421,6 +465,26 @@ impl Engine {
             log::warn!("couldn't forget the interrupted turn of {thread_id}: {error}");
         }
         Ok(plan)
+    }
+
+    /// Stores a message the agent took into the turn `run_id` after its
+    /// recording had ended.
+    pub fn add_joined_message(
+        &self,
+        thread_id: &ThreadId,
+        run_id: &RunId,
+        text: &str,
+        context: UserMessageContext,
+    ) -> Result<Item> {
+        let run = self
+            .store()
+            .list_runs(thread_id)?
+            .into_iter()
+            .find(|run| run.id == *run_id)
+            .ok_or_else(|| crate::error::Error::not_found("run", run_id))?;
+        let item = context.joined_item(&run, &run.session_id, text.to_owned(), now_ms());
+        self.store().insert_item(&item)?;
+        Ok(item)
     }
 
     /// Ends `plan`'s turn unsent, and says so, when it was stopped while the
@@ -803,7 +867,10 @@ impl Engine {
             model_context_window: session.context_window,
             used_tokens: session.used_tokens,
             max_tokens: None,
-            auto_compact_threshold: self.auto_compact_threshold(&session.provider),
+            auto_compact_threshold: self.auto_compact_threshold(&perihelion_core::provider_scope(
+                &session.provider,
+                session.account_id.as_deref(),
+            )),
             native_context_estimate,
             user_text,
             attachment_allowance: attached,

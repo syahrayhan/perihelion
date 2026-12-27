@@ -178,12 +178,11 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self
-            .open
-            .as_ref()
-            .is_some_and(|open| chats.contains(&open.thread.id) && open.workdir.is_dir())
-        {
-            self.dispatch_queued(window, cx);
+        for chat in chats {
+            let folder = self.draft_workdir(chat);
+            if folder.is_some_and(|folder| folder.is_dir()) {
+                self.dispatch_queued_in(chat, window, cx);
+            }
         }
     }
 

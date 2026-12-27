@@ -119,8 +119,8 @@ impl Engine {
             return Err("--option needs --provider and --model.".into());
         };
         let agent = catalog
-            .find(provider)
-            .or_else(|| catalog.find(&provider.to_ascii_lowercase()))
+            .of_driver(provider)
+            .or_else(|| catalog.of_driver(&provider.to_ascii_lowercase()))
             .ok_or_else(|| format!("Provider {provider} is not available."))?;
         self.check_options(None, agent, options, &[])?;
         self.start_command(command)

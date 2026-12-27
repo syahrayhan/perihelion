@@ -815,6 +815,48 @@ fn new_chat(fake: &Fake, cx: &mut TestAppContext) -> ThreadId {
     id
 }
 
+#[cfg(unix)]
+#[gpui_kit::test]
+fn a_sign_in_link_that_follows_its_turn_is_shown(cx: &mut TestAppContext) {
+    let fake = Fake::new(cx);
+    use_fake(&fake, cx);
+    fake.how("hang");
+    fake.act(cx, |ws, w, cx| {
+        ws.composer
+            .update(cx, |state, cx| state.set_value("/mcp reconnect", w, cx));
+        assert!(ws.send(w, cx));
+    });
+    fake.wait(cx, |ws| {
+        fake.prompts().len() == 1 && ws.live.contains_key(&fake.key)
+    });
+    fake.act(cx, |ws, _, cx| {
+        let generation = ws.live[&fake.key].generation;
+        ws.live.get_mut(&fake.key).unwrap().recorder = None;
+        let ask = |id: &str, elicitation| AgentEvent::Question {
+            request_id: id.into(),
+            session_id: Some("s1".into()),
+            message: "Authenticate with MCP server docs".into(),
+            elicitation: Box::new(elicitation),
+        };
+        let link = perihelion_acp::Elicitation::Link(perihelion_acp::Link {
+            id: "v1".into(),
+            url: "https://example.com/authorize".into(),
+            host: "example.com".into(),
+        });
+        ws.on_agent_event(&fake.key, generation, ask("ask-1", link), cx);
+        assert!(ws.question_card_of(&fake.thread).is_some());
+        // A later event of the chat leaves it there.
+        ws.sync_questions(&fake.key, cx);
+        assert!(ws.question_card_of(&fake.thread).is_some());
+        let gone = AgentEvent::QuestionWithdrawn {
+            request_id: "ask-1".into(),
+        };
+        ws.on_agent_event(&fake.key, generation, gone, cx);
+        assert!(ws.question_card_of(&fake.thread).is_none());
+        ws.live[&fake.key].connection.shutdown();
+    });
+}
+
 /// A permission request of the fake chat's running turn.
 fn ask(ws: &mut Workspace, key: &str, cx: &mut Context<Workspace>) {
     let generation = ws.live[key].generation;
@@ -1200,6 +1242,7 @@ fn a_goal_is_not_resumed_into_a_turn_that_is_stopping(cx: &mut TestAppContext) {
                 text: "ship it".into(),
                 round: 0,
                 paused: false,
+                agent: None,
             },
         );
         ws.start_goal("pause", w, cx);

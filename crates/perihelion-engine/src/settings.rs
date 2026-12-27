@@ -501,6 +501,9 @@ pub struct InstanceSettings {
     pub model_options: BTreeMap<String, Vec<crate::ModelOption>>,
     /// Its sign-in and limits are not read, though its agent's may be.
     pub usage_off: bool,
+    /// Where this Claude account compacts, instead of
+    /// `claude_auto_compact_window`.
+    pub compact_window: Option<u32>,
 }
 
 /// Overrides the launch of a built-in provider.
@@ -1054,6 +1057,10 @@ pub struct AppSettings {
     /// The managed policy keeps provider launch settings out; never saved.
     #[serde(skip)]
     pub managed_launch: bool,
+    /// What the managed policy sets on each agent's instances; never saved.
+    #[serde(skip)]
+    #[doc(hidden)]
+    pub pins: crate::managed_policy::providers::Pins,
     /// Where the local diagnostics are also sent; see [`Engine::set_otlp_export`].
     pub otlp: crate::diagnostics::OtlpExport,
     /// The `gh` logins chosen per host; see [`Engine::set_github_login`].
@@ -1265,6 +1272,7 @@ impl Default for AppSettings {
             github_tokens: Vec::new(),
             secret_provider: None,
             managed_launch: false,
+            pins: Default::default(),
             otlp: Default::default(),
             github_logins: BTreeMap::new(),
             bitbucket: Vec::new(),
@@ -1592,6 +1600,15 @@ impl Engine {
         binary_path: Option<String>,
         extra_args: Vec<String>,
     ) -> Result<AppSettings> {
+        // Arguments saved before the check stay, so the Command can be edited.
+        let kept = self
+            .settings()?
+            .provider_overrides
+            .iter()
+            .any(|o| o.provider_id == provider && o.extra_args == extra_args);
+        if !kept {
+            crate::agent_args::check(crate::scope_provider(provider), &extra_args)?;
+        }
         self.update_provider_settings(provider, |s| {
             s.provider_overrides.retain(|o| o.provider_id != provider);
             let own = provider != crate::scope_provider(provider);

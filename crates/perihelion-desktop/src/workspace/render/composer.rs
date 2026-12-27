@@ -41,6 +41,9 @@ impl Workspace {
         if making {
             hint = "Preparing worktree…";
         }
+        if hint == composer_controls::INTERRUPTS_HINT && self.joins_turn() {
+            hint = composer_controls::JOINS_HINT;
+        }
         let planning = self.interaction_mode == InteractionMode::Plan;
 
         let left = h_flex()
@@ -89,7 +92,7 @@ impl Workspace {
                         .map(|button| emphasis(button, !self.settings.queue_follow_ups))
                         .small()
                         .label("Steer")
-                        .tooltip("Stop the agent and send this now")
+                        .tooltip(self.steer_tooltip())
                         .on_click(cx.listener(|this, _, window, cx| this.steer(window, cx))),
                 )
                 .child(

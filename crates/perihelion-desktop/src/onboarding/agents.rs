@@ -2,9 +2,10 @@
 //! installing it, signing in and "Add to PATH". The order and words follow
 //! T3 Code; signing in is the code of Settings → Providers.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use crate::updates::failure_text;
 use perihelion_acp::Cancel;
 use perihelion_acp::provider_release::{UpdateCommand, UpdateFailure, Vendor};
 use perihelion_engine::CliPath;
@@ -24,10 +25,8 @@ pub(super) struct Setup {
     /// The one agent whose steps are open.
     pub(super) open: Option<String>,
     pub(super) terminal: Option<super::shell::SetupTerminal>,
-    queue: VecDeque<String>,
-    running: Option<(String, Arc<Cancel>)>,
-    /// The last line the running installer printed.
-    line: String,
+    /// Installs under way: how to stop each, and the last line it printed.
+    pub(super) running: HashMap<String, (Arc<Cancel>, String)>,
     failed: HashMap<String, String>,
     /// Agents whose sign-in this opening of their row already started, so a
     /// cancelled or failed one does not start again by itself.
@@ -94,8 +93,7 @@ impl OnboardingView {
     /// an install failed: leaving it then keeps it for the next opening.
     pub(crate) fn has_work(&self, cx: &App) -> bool {
         let setup = &self.setup;
-        setup.running.is_some()
-            || !setup.queue.is_empty()
+        !setup.running.is_empty()
             || !setup.failed.is_empty()
             || setup.all
             || setup
@@ -232,34 +230,25 @@ impl OnboardingView {
         }
         for (id, install) in todo {
             if install {
-                self.queue_install(&id, cx);
+                self.start_install(&id, cx);
             }
         }
     }
 
-    /// Installs run one after another.
-    pub(super) fn queue_install(&mut self, id: &str, cx: &mut Context<Self>) {
-        let running = self.setup.running.as_ref().is_some_and(|(r, _)| r == id);
-        if running || self.setup.queue.iter().any(|q| q == id) {
+    /// Installs run at the same time, one for each agent.
+    pub(super) fn start_install(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.setup.running.contains_key(id) {
             return;
         }
-        self.setup.failed.remove(id);
-        self.setup.queue.push_back(id.to_owned());
-        self.start_next_install(cx);
-    }
-
-    fn start_next_install(&mut self, cx: &mut Context<Self>) {
-        if self.setup.running.is_some() {
-            return;
-        }
-        let Some(id) = self.setup.queue.pop_front() else {
+        let Some(vendor) = Vendor::installer(id) else {
             return;
         };
-        let Some(vendor) = Vendor::installer(&id) else {
-            return;
-        };
+        let id = id.to_owned();
+        self.setup.failed.remove(&id);
         let cancel = Arc::new(Cancel::default());
-        self.setup.running = Some((id.clone(), cancel.clone()));
+        self.setup
+            .running
+            .insert(id.clone(), (cancel.clone(), String::new()));
         // On the app, not on this page: quitting ends it even when the page is gone.
         let quit = cancel.clone();
         App::on_app_quit(cx, move |_| {
@@ -267,7 +256,6 @@ impl OnboardingView {
             std::future::ready(())
         })
         .detach();
-        self.setup.line.clear();
         let install = self.computer.install.clone();
         let (said, lines) = async_channel::unbounded();
         let stop = cancel.clone();
@@ -279,26 +267,22 @@ impl OnboardingView {
         cx.spawn(async move |this, cx| {
             while let Ok(line) = lines.recv().await {
                 let _ = this.update(cx, |this, cx| {
-                    this.setup.line = line;
+                    if let Some(running) = this.setup.running.get_mut(&id) {
+                        running.1 = line;
+                    }
                     cx.notify();
                 });
             }
             let outcome = job.await;
             let _ = this.update(cx, |this, cx| {
-                this.setup.running = None;
+                this.setup.running.remove(&id);
                 match outcome {
                     Ok(()) => this.with_panel(cx, |panel, cx| panel.welcome_recheck(cx)),
                     Err(_) if cancel.cancelled() => {}
                     Err(failure) => {
-                        let tail: Vec<&str> = failure.output.lines().rev().take(4).collect();
-                        let mut said = tail.into_iter().rev().collect::<Vec<_>>().join("\n");
-                        if said.is_empty() {
-                            said = failure.message;
-                        }
-                        this.setup.failed.insert(id, said);
+                        this.setup.failed.insert(id, failure_text(failure));
                     }
                 }
-                this.start_next_install(cx);
                 cx.notify();
             });
         })
@@ -307,10 +291,7 @@ impl OnboardingView {
     }
 
     fn cancel_install(&mut self, id: &str) {
-        self.setup.queue.retain(|queued| queued != id);
-        if let Some((running, cancel)) = &self.setup.running
-            && running == id
-        {
+        if let Some((cancel, _)) = self.setup.running.get(id) {
             cancel.cancel();
         }
     }
@@ -471,16 +452,9 @@ impl OnboardingView {
         if self.setup.open.as_ref() == Some(&agent.id) {
             return self.open_agent(agent, look, cx);
         }
-        let installing = self
-            .setup
-            .running
-            .as_ref()
-            .is_some_and(|(r, _)| *r == agent.id);
-        let queued = self.setup.queue.contains(&agent.id);
+        let installing = self.setup.running.contains_key(&agent.id);
         let detail = if installing {
             "Installing…"
-        } else if queued {
-            "Up next"
         } else {
             match agent.state {
                 WelcomeState::Checking => "Checking…",
@@ -625,20 +599,18 @@ impl OnboardingView {
         look: &Look,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let running = self.setup.running.as_ref().is_some_and(|(r, _)| r == id);
-        let queued = self.setup.queue.iter().any(|q| q == id);
+        let line = self.setup.running.get(id).map(|(_, line)| line.clone());
+        let running = line.is_some();
         let failed = self.setup.failed.get(id);
         let show = self.setup.show_command;
         let install_id = id.to_owned();
         v_flex()
             .gap_2()
             .child(div().text_sm().child(format!("1. Install {name}")))
-            .when(running, |d| {
-                let line = self.setup.line.clone();
+            .when_some(line, |d, line| {
                 d.child(muted(look, "Starting the official installer…"))
                     .when(!line.is_empty(), |d| d.child(muted(look, line).truncate()))
             })
-            .when(queued, |d| d.child(muted(look, "Up next")))
             .when_some(failed, |d, said| {
                 d.child(
                     div()
@@ -656,9 +628,9 @@ impl OnboardingView {
                             .primary()
                             .small()
                             .label(if failed.is_some() { "Retry" } else { "Install" })
-                            .disabled(running || queued)
+                            .disabled(running)
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                this.queue_install(&install_id, cx)
+                                this.start_install(&install_id, cx)
                             })),
                     )
                     .child(

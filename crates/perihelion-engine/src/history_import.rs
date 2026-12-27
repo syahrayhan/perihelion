@@ -936,7 +936,7 @@ impl Engine {
         model: Option<&String>,
     ) -> Result<String> {
         let provider = file.source.provider();
-        // Claude Code runs on Perihelion's own accounts, which do not have the
+        // An agent that only runs on Perihelion's own accounts does not have the
         // terminal's sessions: its chats go on from the imported messages.
         let resumable = !crate::is_managed_provider(provider);
         let provider_session = resumable.then(|| ProviderSession {

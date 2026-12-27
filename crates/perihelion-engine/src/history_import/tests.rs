@@ -90,8 +90,15 @@ fn a_claude_project_is_found_imported_once_and_read_only() {
         .unwrap();
     assert_eq!(thread.project_id, project.id);
     assert_eq!(thread.title, "Fix the login");
-    // Claude Code runs on Perihelion's accounts: no terminal session to resume.
-    assert!(thread.active_session_id.is_none());
+    // Its own login has the terminal's session to resume.
+    let session = fixture
+        .engine
+        .store()
+        .get_session(thread.active_session_id.as_ref().unwrap())
+        .unwrap()
+        .unwrap();
+    assert_eq!(session.account_id, None);
+    assert_eq!(session.native_session_id.as_deref(), Some("aaaa-1"));
     let items = fixture.engine.store().list_items(&thread.id).unwrap();
     assert_eq!(
         items

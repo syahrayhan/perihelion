@@ -91,6 +91,15 @@ impl AgentCatalog {
                 .find(|a| a.provider == name && a.available)
         })
     }
+
+    /// The agent a bare provider name means: its first usable instance, which
+    /// the list puts the account in use on. Else as [`AgentCatalog::find`].
+    pub(crate) fn of_driver(&self, name: &str) -> Option<&AgentEntry> {
+        self.agents
+            .iter()
+            .find(|a| a.provider == name && a.available)
+            .or_else(|| self.find(name))
+    }
 }
 
 /// The agent options the composer offers, by id or category.
@@ -485,6 +494,7 @@ impl Engine {
                     RequestExtras {
                         model: choice.model,
                         options: choice.options,
+                        exact: true,
                         plan,
                         ..RequestExtras::default()
                     },
@@ -616,14 +626,17 @@ impl Engine {
         }
         let text = |key: &str| target[key].as_str().filter(|value| !value.is_empty());
         let own = session.as_ref().map(|session| session.provider_scope());
+        let driver = text("driverKind").filter(|_| text("providerInstanceId").is_none());
         let name = text("providerInstanceId")
-            .or_else(|| text("driverKind"))
+            .or(driver)
             .map(str::to_owned)
             .or_else(|| own.clone())
             .ok_or("target.providerInstanceId is required.")?;
-        let agent = catalog
-            .find(&name)
-            .ok_or_else(|| format!("Provider {name} is not available."))?;
+        let found = match driver {
+            Some(driver) => catalog.of_driver(driver),
+            None => catalog.find(&name),
+        };
+        let agent = found.ok_or_else(|| format!("Provider {name} is not available."))?;
         if !agent.available {
             return Err(format!("Provider {} is not available.", agent.id));
         }

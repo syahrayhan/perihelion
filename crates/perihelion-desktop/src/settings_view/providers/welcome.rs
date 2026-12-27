@@ -100,8 +100,8 @@ impl SettingsView {
         cx.notify();
     }
 
-    /// Starts the sign-in of agent `id`, adding its first account where the
-    /// agent only runs on Perihelion's accounts.
+    /// Starts the sign-in of agent `id`: of the account in use, else of the
+    /// agent's own, else of the first account of one that only runs on those.
     pub(crate) fn welcome_sign_in(
         &mut self,
         id: &str,
@@ -112,8 +112,12 @@ impl SettingsView {
             return;
         };
         let facts = self.agent_facts(&agent);
-        if facts.managed {
-            match facts.accounts.first().cloned() {
+        if facts.managed || agent.account.is_some() {
+            match agent
+                .account
+                .clone()
+                .or_else(|| facts.accounts.first().cloned())
+            {
                 None => self.add_account(id, window, cx),
                 Some(account) if supported_named_provider(id) => {
                     self.start_supported_login(id, Some(account), None, window, cx)
