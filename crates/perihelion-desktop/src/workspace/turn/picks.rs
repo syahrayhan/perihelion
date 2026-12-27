@@ -15,7 +15,7 @@ const NO_ANSWER: &str = "The agent did not answer when its model was set, so the
 
 /// A model or an option chosen in the composer.
 #[derive(Clone)]
-pub(super) enum Pick {
+pub(in crate::workspace) enum Pick {
     Model(String),
     Option(String, String),
 }
@@ -371,13 +371,9 @@ impl Workspace {
     /// Keeps a pick made before the open chat's session has said what it
     /// offers. True when nothing else is to be done with it: it is sent in its
     /// turn.
-    pub(super) fn record_pick(&mut self, pick: Pick) -> bool {
-        let Some((open, choice)) = self.open.as_ref().zip(self.agents.get(self.agent_ix)) else {
-            return false;
-        };
-        let key = live_key(&open.thread.id, choice);
+    pub(super) fn record_pick(&mut self, chat: &ThreadId, key: String, pick: Pick) -> bool {
         // The turn is still being planned: a new session takes this then.
-        if self.preparing.contains(&open.thread.id) {
+        if self.preparing.contains(chat) {
             let late = self.late_picks.entry(key.clone()).or_default();
             pick.clone().into_picks(&mut late.model, &mut late.options);
         }

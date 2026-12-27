@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - New worktree works for a folder that holds several repositories: each gets a worktree, and other files are linked.
 - Modified submodules appear as repositories of their own in the review panel and for Git actions.
+- A chat in its own window (Labs) can be worked in: write, attach, pick model, effort and permissions, send, queue, steer and stop, and answer approvals, questions, secrets and plans.
 - Each pull request and issue opened beside a chat has a tab of its own in the right panel, up to 12 per chat.
 - Cite text selected on a page open full screen, or ask about it in the side chat.
 - Copy a reply's table as a PNG (macOS).
@@ -396,6 +397,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A turn's changes no longer show files that a pull, merge or rebase brought in.
 - Other repositories in a new worktree start from the chat's base branch, or else from their default branch.
 - Background fetches open no password dialog; `PERIHELION_GIT_PRESERVE_ASKPASS=1` keeps your own `GIT_ASKPASS`.
+- The main window says when a chat is in its own window, with Bring back here and Show window.
 - Issue links in a chat open beside the chat instead of on the Issues page.
 - Move to project is a list you can search.
 - `thread start` on the command line follows the project's default for new chats, so it can make a worktree.
