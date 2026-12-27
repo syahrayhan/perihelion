@@ -419,7 +419,7 @@ pub(super) fn call(
         "pull_request_list" => list(&dir, &repo, &args),
         _ => {
             let remove_credits = engine
-                .settings()
+                .chat_settings(caller)
                 .is_ok_and(|settings| settings.remove_agent_credits_on_merge);
             on_pull_request(&dir, &repo, name, &args, remove_credits)
         }

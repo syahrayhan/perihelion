@@ -270,7 +270,7 @@ impl Workspace {
                     if self.terminal_at_work(thread) {
                         0
                     } else {
-                        self.engine.quiet_days(&self.settings, &thread.id)
+                        self.engine.quiet_days(&self.settings, thread)
                     },
                     now_ms(),
                 ),

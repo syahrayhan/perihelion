@@ -1623,7 +1623,10 @@ impl Render for SettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.move_panel_preview(window, cx);
         if std::mem::take(&mut self.refused_write) {
-            self.writing.show(&self.saved_settings, window, cx);
+            // The saved values: those of the picked project, if there is one.
+            let saved = self.scoped_settings();
+            let saved = saved.as_ref().unwrap_or(&self.saved_settings);
+            self.writing.show(saved, window, cx);
         }
         self.clear_saved_tracker_form(window, cx);
         if let Some(size) = self.settings.browser_viewport.size() {
@@ -1643,6 +1646,7 @@ impl Render for SettingsView {
         }
         self.sync_snooze_editor(window, cx);
         self.sync_scope(window, cx);
+        self.sync_scope_inputs(window, cx);
         self.sync_actions(cx);
         self.scope.marks = self.row_marks(cx);
         let look = self.look(cx);

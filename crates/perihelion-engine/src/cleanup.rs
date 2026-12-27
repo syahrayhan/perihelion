@@ -1400,7 +1400,7 @@ fn settled_at(
     }
     let id = thread.id.as_str();
     let mark = settings.settle_marks.get(id).copied();
-    let days = engine.quiet_days(settings, &thread.id);
+    let days = engine.quiet_days(settings, thread);
     if settings.keep_active.iter().any(|kept| kept == id) || !is_settled(thread, mark, days, now) {
         return None;
     }

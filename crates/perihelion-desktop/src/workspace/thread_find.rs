@@ -373,8 +373,14 @@ impl Workspace {
     /// How a reply still being written shows, while a turn runs.
     fn streaming_shown(&self) -> Option<StreamingMode> {
         (self.open.as_ref())
-            .is_some_and(|open| open.running.is_some())
-            .then_some(self.settings.streaming_mode)
+            .filter(|open| open.running.is_some())
+            .map(|open| self.streaming_mode(&open.project.id))
+    }
+
+    /// "Response streaming" as `project` has it.
+    pub(super) fn streaming_mode(&self, project: &ProjectId) -> StreamingMode {
+        (self.engine.project_overrides(project).streaming_mode)
+            .unwrap_or(self.settings.streaming_mode)
     }
 
     pub(super) fn open_thread_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {

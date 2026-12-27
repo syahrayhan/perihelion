@@ -88,6 +88,11 @@ impl Engine {
     }
 
     /// The project `dir` belongs to: its own folder or a chat's worktree.
+    /// The settings as the project of the folder `dir` has them.
+    pub fn folder_settings(&self, dir: &Path) -> Result<crate::AppSettings> {
+        self.settings_for(self.project_of_folder(dir)?.as_ref())
+    }
+
     fn project_of_folder(&self, dir: &Path) -> Result<Option<perihelion_core::ProjectId>> {
         for project in self.projects()? {
             let is = |folder: &str| Path::new(folder) == dir;

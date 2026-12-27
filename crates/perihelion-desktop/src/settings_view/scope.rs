@@ -8,7 +8,7 @@ use gpui_kit::component::{
     combobox::{Combobox, ComboboxEvent, ComboboxState},
     searchable_list::{SearchableListItem, SearchableVec},
 };
-use perihelion_engine::ProjectIcon;
+use perihelion_engine::{ProjectDefaults, ProjectIcon};
 
 const ALL: &str = "All projects";
 
@@ -52,6 +52,8 @@ pub(super) struct Scope {
     pub(super) marks: Option<Rc<scope_rows::Marks>>,
     menu: Entity<ComboboxState<SearchableVec<Pick>>>,
     listed: Vec<Pick>,
+    /// Whose values the fields that save as you type hold.
+    typed: Option<(ProjectId, ProjectDefaults)>,
     /// The projects are read again before the next frame, not on every one.
     pub(super) stale: bool,
     _picked: Subscription,
@@ -79,6 +81,7 @@ impl Scope {
             marks: None,
             menu,
             listed: Vec::new(),
+            typed: None,
             stale: true,
             _picked: picked,
         }
@@ -166,6 +169,21 @@ impl SettingsView {
             menu.set_items(SearchableVec::new(picks), window, cx);
             menu.set_selected_values(&current, window, cx);
         });
+    }
+
+    /// Puts the picked project's values into the fields that save as you type,
+    /// and the shared ones back.
+    pub(super) fn sync_scope_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let own = (self.scoped()).map(|id| (id.clone(), self.engine.project_overrides(id)));
+        if self.scope.typed == own {
+            return;
+        }
+        self.scope.typed = own;
+        let settings = self
+            .scoped_settings()
+            .unwrap_or_else(|| self.settings.clone());
+        self.writing.show(&settings, window, cx);
+        self.settle_days.show(settings.auto_settle_days, window, cx);
     }
 
     /// The name of the picked project; `None` when it is gone.
@@ -291,6 +309,9 @@ fn rows_per_project(group: Group) -> bool {
             | Group::Git
             | Group::Repositories
             | Group::Browser
+            | Group::Devices
+            | Group::Writing
+            | Group::Updates
             | Group::Labs
             | Group::OwnTools
             | Group::ScheduledTasks
@@ -383,6 +404,18 @@ mod tests {
             "auto-pull",
             "merge-method",
             "agent-browser-access",
+            "agent-device-access",
+            "stream",
+            "auto-settle-",
+            "settle-keep-pr",
+            "text-model",
+            "branch-naming",
+            "source-control-model",
+            "writing-style",
+            "follow-pr-templates",
+            "review-guide-model",
+            "remove-agent-credits",
+            "continue-interrupted-turns",
             "multi-combo-box",
         ];
         let data = tempfile::tempdir().unwrap();
@@ -411,6 +444,13 @@ mod tests {
                     view.set_scope(Some(a.clone()), window, cx);
                 });
                 window.render_frame(app);
+                let own: Vec<u64> = {
+                    let view = view.read(app);
+                    (view.writing.project_inputs().into_iter())
+                        .chain([view.settle_days.project_input()])
+                        .map(|id| id.as_u64())
+                        .collect()
+                };
                 for el in gpui_kit::base::test_support::snapshots(window) {
                     let id = match el.path().last() {
                         Some(gpui_kit::ElementId::Name(name)) => name.to_string(),
@@ -423,6 +463,12 @@ mod tests {
                         || WINDOW.contains(&id.as_str())
                         || id.starts_with("tab-")
                         || PROJECT.iter().any(|own| id.starts_with(own))
+                        // A field that writes the picked project's value.
+                        || (el.path().iter()).any(|part| match part {
+                            gpui_kit::ElementId::View(of) => own.contains(&of.as_u64()),
+                            gpui_kit::ElementId::NamedInteger(_, of) => own.contains(of),
+                            _ => false,
+                        })
                     {
                         continue;
                     }

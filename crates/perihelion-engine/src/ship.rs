@@ -573,7 +573,8 @@ impl Engine {
                     method: MergeMethod::Squash,
                     head: status.head_sha.clone(),
                 },
-                self.settings()?.remove_agent_credits_on_merge,
+                self.chat_settings(Some(thread_id))?
+                    .remove_agent_credits_on_merge,
             ) {
                 Ok(()) => Ok(ShipStep::Merged {
                     pr_number: number,
