@@ -25,13 +25,14 @@ use crate::publish::NewRepository;
 use crate::reactions::IssueReactions;
 use crate::{Error, NewIssue, Result, git::Git, git::NETWORK_TIMEOUT};
 
+pub(crate) mod work_items;
+
 pub(crate) struct Azure;
 
 const API_VERSION: &str = "7.1";
 const INSTALL: &str = "Install the Azure CLI (`az`), then run `az extension add --name \
     azure-devops`.";
 const ON_SITE: &str = "Comments and reviews on Azure DevOps are written on its own pages.";
-const NO_ISSUES: &str = "Azure DevOps work items are not read here.";
 const NO_LABELS: &str = "Labels are changed on Azure DevOps itself.";
 
 /// The organization's address, the project and the repository of `repo`.
@@ -969,6 +970,8 @@ impl Forge for Azure {
             // Azure says nothing of permission here; it refuses what is not allowed.
             can_write: true,
             workflows_waiting: 0,
+            required_checks: Vec::new(),
+            queue_removed: None,
             info,
         })
     }
@@ -1174,30 +1177,36 @@ impl Forge for Azure {
 
     fn issues(
         &self,
-        _: &Path,
-        _: &RepoId,
-        _: IssueState,
-        _: &str,
-        _: &IssueFilter,
-        _: usize,
+        dir: &Path,
+        repo: &RepoId,
+        state: IssueState,
+        query: &str,
+        filter: &IssueFilter,
+        limit: usize,
     ) -> Result<Vec<IssueInfo>> {
-        Err(unsupported(NO_ISSUES))
+        work_items::list(dir, repo, state, query, filter, limit)
     }
 
-    fn issue(&self, _: &Path, _: &RepoId, _: u64) -> Result<IssueDetail> {
-        Err(unsupported(NO_ISSUES))
+    fn issue(&self, dir: &Path, repo: &RepoId, number: u64) -> Result<IssueDetail> {
+        work_items::read(dir, repo, number)
     }
 
-    fn change_issue(&self, _: &Path, _: &RepoId, _: u64, _: &IssueAction) -> Result<()> {
-        Err(unsupported(NO_ISSUES))
+    fn change_issue(
+        &self,
+        dir: &Path,
+        repo: &RepoId,
+        number: u64,
+        action: &IssueAction,
+    ) -> Result<()> {
+        work_items::change(dir, repo, number, action)
     }
 
-    fn create_issue(&self, _: &Path, _: &RepoId, _: &NewIssue) -> Result<IssueInfo> {
-        Err(unsupported(NO_ISSUES))
+    fn create_issue(&self, dir: &Path, repo: &RepoId, issue: &NewIssue) -> Result<IssueInfo> {
+        work_items::create(dir, repo, issue)
     }
 
-    fn issue_choices(&self, _: &Path, _: &RepoId) -> Result<IssueChoices> {
-        Err(unsupported(NO_ISSUES))
+    fn issue_choices(&self, dir: &Path, repo: &RepoId) -> Result<IssueChoices> {
+        work_items::choices(dir, repo)
     }
 }
 

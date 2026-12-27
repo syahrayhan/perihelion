@@ -358,6 +358,8 @@ pub struct ReviewView {
     compare: Option<CompareStrip>,
     /// The chat whose turns the scope menu lists.
     thread: Option<String>,
+    /// Links what "Create PR" makes to that chat.
+    engine: Option<perihelion_engine::Engine>,
     /// What the header's menus list; reloaded with the change list.
     facts: RepoFacts,
     base_picker: panel::BasePicker,
@@ -478,6 +480,7 @@ impl ReviewView {
             action_error: None,
             compare: None,
             thread: None,
+            engine: None,
             facts: RepoFacts::default(),
             base_picker: panel::BasePicker::new(window, cx),
             header_w: Rc::default(),
@@ -1472,6 +1475,7 @@ impl ReviewView {
         let cancel = self.git_cancel.clone();
         let stop = cancel.clone();
         let worktree = self.worktree.clone();
+        let link = self.engine.clone().zip(self.thread.clone());
         let (busy, claimed) = (self.git_busy.clone(), worktree.clone());
         cx.spawn(async move |this, cx| {
             let result = cx
@@ -1509,8 +1513,12 @@ impl ReviewView {
                         if current_branch(&worktree) != started {
                             return Err(format!("{MOVED_BRANCH} No pull request was opened."));
                         }
-                        perihelion_git::create_pr(&worktree, &title, &body, false)
-                            .map_err(|error| error.to_string())
+                        let url = perihelion_git::create_pr(&worktree, &title, &body, false)
+                            .map_err(|error| error.to_string())?;
+                        if let Some((engine, thread)) = &link {
+                            engine.link_created_pr(&thread.clone().into(), &url, &title);
+                        }
+                        Ok(url)
                     };
                     perihelion_git::cancellable(cancel, open)
                 })

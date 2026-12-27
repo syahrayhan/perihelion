@@ -799,6 +799,9 @@ impl TurnRecorder {
         let idx = self.push(item, true, Some(state));
         self.tools.insert(call.tool_call_id.to_owned(), idx);
         self.refresh_tool_item(idx);
+        if status != ItemStatus::InProgress {
+            self.link_created(idx);
+        }
         self.persist(idx, status != ItemStatus::InProgress);
         changes.push(self.change(idx, true));
     }
@@ -877,8 +880,41 @@ impl TurnRecorder {
         }
         let done = tracked.item.status != ItemStatus::InProgress;
         self.refresh_tool_item(idx);
+        if done {
+            self.link_created(idx);
+        }
         self.persist(idx, done || diff.is_some());
         changes.push(self.change(idx, created));
+    }
+
+    /// Links the pull requests a finished command opened, from any of the chat's folders.
+    /// A link the user removed stays removed.
+    fn link_created(&self, idx: usize) {
+        let tracked = &self.tracked[idx];
+        let Some(state) = tracked
+            .tool
+            .as_ref()
+            .filter(|_| tracked.item.kind == ItemKind::CommandExecution)
+        else {
+            return;
+        };
+        let command = state.command.clone().unwrap_or_else(|| {
+            // Codex gives the words, its shell first.
+            match state.raw_input.get("command").and_then(Value::as_array) {
+                Some(words) => {
+                    let words: Vec<&str> = words.iter().filter_map(Value::as_str).collect();
+                    match words.as_slice() {
+                        [_, "-lc" | "-c", script] => (*script).to_owned(),
+                        words => words.join(" "),
+                    }
+                }
+                None => state.title.clone(),
+            }
+        });
+        let (engine, thread) = (self.engine.clone(), self.thread_id.clone());
+        let output = state.output.clone();
+        // Events arrive on the UI thread; `git` and a long output are not for it.
+        std::thread::spawn(move || engine.link_opened(&thread, &command, &output));
     }
 
     /// The pictures of a call replace the ones it sent before.

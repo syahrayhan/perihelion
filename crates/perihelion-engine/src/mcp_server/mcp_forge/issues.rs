@@ -35,7 +35,7 @@ pub(super) fn tracked(
 }
 
 /// `ENG-12`, as opposed to a repository's `12` or `#12`.
-fn is_tracker_key(key: &str) -> bool {
+pub(super) fn is_tracker_key(key: &str) -> bool {
     key.starts_with(|c: char| c.is_ascii_alphabetic()) && key.contains('-')
 }
 
