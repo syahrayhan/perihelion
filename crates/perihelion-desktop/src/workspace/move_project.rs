@@ -62,6 +62,27 @@ impl Workspace {
         choices
     }
 
+    /// A chat dropped on the folder of another project: the picker, with that
+    /// project first. A chat that works stays where it is, as in its menu.
+    pub(super) fn drop_on_folder(
+        &mut self,
+        thread_id: &ThreadId,
+        project: &ProjectId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let holds = |entry: &&ProjectEntry| entry.threads.iter().any(|t| t.id == *thread_id);
+        let elsewhere =
+            (self.projects.iter().find(holds)).is_some_and(|entry| entry.project.id != *project);
+        let Some(onto) = self.projects.iter().find(|e| e.project.id == *project) else {
+            return;
+        };
+        if elsewhere && !self.thread_busy(thread_id) {
+            let dropped = (!onto.scratch).then(|| project.clone());
+            self.open_move_thread(thread_id, Some(dropped), window, cx);
+        }
+    }
+
     /// Opens the picker, with the project the chat was `dropped` on first.
     pub(super) fn open_move_thread(
         &mut self,
@@ -193,6 +214,46 @@ mod tests {
                 .projects
                 .iter()
                 .find(|entry| entry.project.id == other)
+                .unwrap();
+            assert!(entry.threads.iter().any(|thread| thread.id == chats[0]));
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_chat_dropped_on_a_folder_has_that_project_first(cx: &mut TestAppContext) {
+        let (owner, window, chats, dirs) = window_with_chats(cx, &["One"]);
+        let _keep = dirs;
+        let folders = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
+        let (own, onto) = owner.update(cx, |owner, _| {
+            let own = owner.projects[0].project.id.clone();
+            let ids = folders
+                .each_ref()
+                .map(|folder| owner.engine.add_project(folder.path()).unwrap().id);
+            owner.reload_projects();
+            // The one the list would not start with.
+            (own, ids[1].clone())
+        });
+        cx.update_window(window, |_, window, app| {
+            owner.update(app, |owner, cx| {
+                owner.drop_on_folder(&chats[0], &own, window, cx)
+            });
+            assert!(!window.has_active_dialog(app), "it is in that project");
+            owner.update(app, |owner, cx| {
+                owner.drop_on_folder(&chats[0], &onto, window, cx)
+            });
+            window.render_frame(app);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, app| {
+            window.render_frame(app);
+            window.press("enter", app);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        owner.read_with(cx, |owner, _| {
+            let entry = (owner.projects.iter())
+                .find(|entry| entry.project.id == onto)
                 .unwrap();
             assert!(entry.threads.iter().any(|thread| thread.id == chats[0]));
         });

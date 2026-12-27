@@ -283,6 +283,7 @@ impl Workspace {
             section: (entry.meta.archived, pinned),
         };
         let (section, drop_id) = (dragged.section, project.id.clone());
+        let dropped_on = project.id.clone();
         let line = cx.theme().primary;
         div()
             .relative()
@@ -320,6 +321,14 @@ impl Workspace {
                             }
                         }))
                 })
+                .drag_over::<super::drag::DraggedThread>(move |style, _, _, _| {
+                    style.border_color(line)
+                })
+                .on_drop(cx.listener(
+                    move |this, dragged: &super::drag::DraggedThread, window, cx| {
+                        this.drop_on_folder(&dragged.id, &dropped_on, window, cx)
+                    },
+                ))
                 .aria_label(label)
                 .aria_expanded(!collapsed)
                 .on_click(
