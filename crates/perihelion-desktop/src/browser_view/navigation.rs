@@ -195,8 +195,7 @@ impl NavigationGuard {
     fn hold(&self, webview: &WKWebView, action: &AnyObject, answer: &Block<dyn Fn(isize)>) {
         let ivars = self.ivars();
         let by_user = mouse::just_pressed() || mouse::menu_chosen();
-        // The page does not replace a move of the user's that is pending.
-        if !by_user && ivars.asks.user_moving() {
+        if ivars.asks.refuses(by_user) {
             // `WKNavigationActionPolicyCancel`.
             return answer.call((0,));
         }

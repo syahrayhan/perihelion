@@ -150,6 +150,16 @@ impl Asks {
             || (self.checking.get()).is_some_and(|at| at.elapsed() < PENDING)
     }
 
+    pub(super) fn asking_to_leave(&self) -> bool {
+        self.leave.borrow().is_some()
+    }
+
+    /// Whether another move must wait: any while the user is asked, and the page's own
+    /// while one of the user's is pending.
+    pub(super) fn refuses(&self, by_user: bool) -> bool {
+        self.asking_to_leave() || (!by_user && self.user_moving())
+    }
+
     /// Holds a load the page started. An older one still held is answered no.
     pub(super) fn hold_page(&self, answer: Answer, by_user: bool) {
         let older = self.page.borrow_mut().replace((answer, by_user));

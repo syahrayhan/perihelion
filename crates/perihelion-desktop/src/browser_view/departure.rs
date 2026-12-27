@@ -24,11 +24,15 @@ impl BrowserView {
     /// Takes the page to `to`, for the user or, when not `by_user`, for the page itself: a
     /// page with unsaved changes then stays without a question, as in T3 Code.
     pub(super) fn depart(&mut self, to: Move, by_user: bool, cx: &mut Context<Self>) {
+        // Nothing else moves the page while the user decides about it: the answer is for
+        // the move that asked.
+        if self.asks.asking_to_leave() {
+            return self.stayed_here(cx);
+        }
         let Some(page) = self.page.clone() else {
             return;
         };
-        // The page does not move while the user decides about it.
-        if !by_user && self.asks.user_moving() {
+        if self.asks.refuses(by_user) {
             return;
         }
         // The newest move is the only one.
@@ -210,5 +214,24 @@ mod tests {
         cx.executor().advance_clock(ANSWER_LIMIT);
         cx.run_until_parked();
         assert_eq!(*left.borrow(), Some(true));
+    }
+
+    #[gpui_kit::test]
+    fn no_move_replaces_the_one_the_user_is_asked_about(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::component::init);
+        let (view, cx) = cx.add_window_view(BrowserView::new);
+        let given = Rc::new(RefCell::new(Vec::new()));
+        let out = given.clone();
+        view.update(cx, |view, cx| {
+            let answer = Answer::new(move |leave| out.borrow_mut().push(leave));
+            assert!(view.asks.hold_leave(answer));
+            for by_user in [true, false] {
+                view.loading = true;
+                view.depart(Move::Load("https://b.invalid/".into()), by_user, cx);
+                assert!(!view.loading, "the page stayed, and says so");
+            }
+            view.answer_leave(true, cx);
+        });
+        assert_eq!(*given.borrow(), [true], "\"Leave\" still leaves");
     }
 }
