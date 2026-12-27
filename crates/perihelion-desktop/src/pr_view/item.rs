@@ -49,9 +49,9 @@ impl PrView {
         true
     }
 
-    /// While `paused`, nothing is read from the host.
-    pub(crate) fn set_paused(&mut self, paused: bool) {
-        self.paused = paused;
+    /// While `paused`, nothing is read from the host. Whether reading just came back.
+    pub(crate) fn set_paused(&mut self, paused: bool) -> bool {
+        std::mem::replace(&mut self.paused, paused) && !paused
     }
 
     /// Reads what is on screen again, as when its tab comes back.

@@ -589,7 +589,6 @@ impl Workspace {
     /// Makes the view behind the surface on screen, if it isn't there yet.
     /// Views belong to the open chat, so a visit to another one drops them.
     pub(super) fn ensure_surface(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.pause_items(cx);
         match self.surface() {
             Some(Surface::Browser(slot)) => {
                 self.ensure_browser(slot, window, cx);
@@ -808,7 +807,6 @@ impl Workspace {
             tabs.open = false;
         }
         self.right.menu = None;
-        self.pause_items(cx);
         self.sync_browser_visibility(cx);
         self.focus_content(window, cx);
         cx.notify();
@@ -948,7 +946,7 @@ impl Workspace {
             self.right.selection = None;
         }
         self.right.dialog = window.has_active_dialog(cx);
-        self.follow_items(cx);
+        self.settle_items(cx);
         // The panel's own shell was in the drawer's area until this frame.
         let drawer = self.terminal_open.then_some(Area::Terminal);
         if self.chat_covered(window)

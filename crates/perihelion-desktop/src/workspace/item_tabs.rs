@@ -124,22 +124,32 @@ impl Workspace {
         self.open_surface(Surface::Item(slot), window, cx);
     }
 
-    /// Holds back every item view that is not the tab on show.
-    pub(super) fn pause_items(&self, cx: &mut Context<Self>) {
+    /// Before each frame, so that every change of what is on screen counts: only the item tab
+    /// on show reads from the host, it reads again when it comes back, and the open chat's
+    /// views follow it to another folder.
+    pub(super) fn settle_items(&self, cx: &mut Context<Self>) {
         let on_show = match (self.surface(), &self.open) {
             (Some(Surface::Item(slot)), Some(open)) => Some((&open.thread.id, slot)),
             _ => None,
         };
         for (chat, tabs) in &self.right.tabs {
+            let open = self.open.as_ref().filter(|open| open.thread.id == *chat);
             for (slot, tab) in &tabs.items {
-                if let Some(of) = &tab.view {
-                    let paused = on_show != Some((chat, *slot));
-                    of.view.update(cx, |view, _| view.set_paused(paused));
-                }
+                let Some(of) = &tab.view else { continue };
+                let shown = on_show == Some((chat, *slot));
+                of.view.update(cx, |view, cx| {
+                    let moved = open.is_some_and(|open| view.follow(&open.workdir, cx));
+                    let back = view.set_paused(!shown);
+                    if shown && (moved || back) {
+                        view.reread(cx);
+                    }
+                });
             }
         }
         for kept in &self.right.kept {
-            kept.view.update(cx, |view, _| view.set_paused(true));
+            kept.view.update(cx, |view, _| {
+                view.set_paused(true);
+            });
         }
     }
 
@@ -205,24 +215,6 @@ impl Workspace {
             tab.view = Some(ItemView {
                 view,
                 _events: events,
-            });
-        }
-    }
-
-    /// Keeps the open chat's item views in the folder the chat works in now.
-    pub(super) fn follow_items(&self, cx: &mut Context<Self>) {
-        let Some(open) = &self.open else { return };
-        let Some(tabs) = self.right.tabs.get(&open.thread.id) else {
-            return;
-        };
-        let shown = self.surface();
-        for (slot, tab) in &tabs.items {
-            let Some(of) = &tab.view else { continue };
-            let on_show = shown == Some(Surface::Item(*slot));
-            of.view.update(cx, |view, cx| {
-                if view.follow(&open.workdir, cx) && on_show {
-                    view.reread(cx);
-                }
             });
         }
     }
@@ -703,5 +695,35 @@ mod tests {
             std::path::Path::new(ran_in.trim()),
             dirs[1].path().canonicalize().unwrap()
         );
+    }
+
+    #[cfg(unix)]
+    #[gpui_kit::test]
+    fn a_tab_reads_again_when_the_chat_comes_back_from_the_board(cx: &mut TestAppContext) {
+        let name = "workspace::item_tabs::tests::\
+                    a_tab_reads_again_when_the_chat_comes_back_from_the_board";
+        let Some(fake) = crate::pr_view::tests::fork_clone(name) else {
+            return;
+        };
+        let (owner, window, ids, _dirs) = window_with_chats(cx, &["One"]);
+        let calls = || std::fs::read_to_string(fake.join("calls")).unwrap_or_default();
+        update(&owner, window, cx, |view, window, cx| {
+            view.open_thread(&ids[0], window, cx);
+            view.open_item(pull(7), window, cx);
+        });
+        update(&owner, window, cx, |view, _, cx| view.toggle_board(cx));
+        std::fs::write(fake.join("calls"), "").unwrap();
+        update(&owner, window, cx, |view, _, cx| {
+            view_of(view, &pull(7), cx).update(cx, |view, cx| view.refresh(cx));
+        });
+        assert_eq!(calls(), "", "a tab off screen asks the host for nothing");
+
+        update(&owner, window, cx, |view, _, cx| view.toggle_board(cx));
+        assert!(calls().contains("pr view 7"), "{}", calls());
+
+        // Frames after that ask for nothing more.
+        std::fs::write(fake.join("calls"), "").unwrap();
+        update(&owner, window, cx, |_, _, cx| cx.notify());
+        assert_eq!(calls(), "");
     }
 }
