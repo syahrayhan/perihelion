@@ -34,6 +34,14 @@ impl Vendor {
     pub fn installer(id: &str) -> Option<Self> {
         Self::from_id(id).filter(|vendor| *vendor != Self::Muse)
     }
+    fn id(self) -> &'static str {
+        match self {
+            Self::Codex => "codex",
+            Self::Claude => "claude-code",
+            Self::Antigravity => "antigravity",
+            Self::Muse => "muse",
+        }
+    }
     fn cli(self) -> &'static str {
         match self {
             Self::Codex => "codex",
@@ -813,7 +821,8 @@ pub fn check(vendor: Vendor, cli: &Path) -> ReleaseCheck {
     if let Some(root) = std::env::var_os("SystemRoot") {
         cmd.env("SystemRoot", root);
     }
-    let installed = run_with_timeout(&mut cmd, Duration::from_secs(3))
+    let timeout = crate::auth::probe_timeout(vendor.id(), Duration::from_secs(3));
+    let installed = run_with_timeout(&mut cmd, timeout)
         .ok()
         .filter(|o| o.status.success())
         .and_then(|o| installed_version(&o.stdout))

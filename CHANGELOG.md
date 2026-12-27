@@ -8,9 +8,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- A link with `pr=` opens the chat linked to that pull request, or asks to check it out in a new worktree.
+- A link with `pr=` opens the chat linked to that pull request, or asks to check it out in a new worktree, without running setup scripts, Git hooks or actions.
 - Drag a thread group's heading to move the whole group, and give a group an icon in Edit group; agents can set the icon too.
-- With proactive panels on, the Subagents tab opens when a subagent starts.
+- With proactive panels on, the Subagents tab opens when a subagent starts, without taking the place of a tab you opened.
+- Add project can clone `owner/repo` from a source host you are signed in to.
+- A project without a chosen icon takes one found in its repository.
+- Settings → Tools also finds GitHub Copilot's MCP servers.
+- Side chats are now real, saved chats. A chat can have several, listed under Side chats in its details, each in its own tab.
+- Claude Code runs on your own sign-in first; Perihelion's accounts are additions.
+- A second Claude or Codex can use a config folder of your own, and Codex accounts can share one with its chats.
+- `$` lists the skills of installed plugins, Copilot, Pi and fx.
+- The compact threshold can be set per Claude instance.
+- `/mcp reconnect` can sign in to the agent's own MCP servers.
+- `PERIHELION_<PROVIDER>_PROBE_TIMEOUT_MS` gives a slow provider check longer, and Settings installs a missing agent.
+- A managed policy can set each agent's program, arguments and environment (`providers.instances`).
 - New worktree works for a folder that holds several repositories: each gets a worktree, and other files are linked.
 - Modified submodules appear as repositories of their own in the review panel and for Git actions.
 - The built-in browser asks "Leave this page?" before it leaves a page with unsaved changes.
@@ -411,6 +422,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - Claude runs a skill named with `$` on any line of a message, not only at its start.
 - A rule in `keybindings.json` can take the keys of Find, close, hide and minimize.
+- Below Full access, an agent's pull request push asks before it runs repository hooks.
+- A reply typed while Claude asks for approval declines the request and is sent to Claude.
+- Codex offers only the permission modes its requirements allow.
+- A link from another app opens in a new browser tab when the browser is on screen.
+- A side chat may now change files when its parent may. It is no longer read-only.
+- `/side`, `/btw`, the shortcut and the + menu each start a new side chat. Closing one nobody wrote in deletes it.
+- Files can't be reverted to a message once a side chat has worked in the folder since.
+- A managed policy's config folder no longer moves your Perihelion accounts, and a locked program can't be replaced by a variable.
+- Command and Launch arguments of Claude and Codex apply to the agent itself instead of its adapter.
+- Set up all installs agents at the same time.
+- A skill in Claude's config folder wins over a project's skill of the same name.
 - A turn's changes no longer show files that a pull, merge or rebase brought in.
 - Other repositories in a new worktree start from the chat's base branch, or else from their default branch.
 - Background fetches open no password dialog; `PERIHELION_GIT_PRESERVE_ASKPASS=1` keeps your own `GIT_ASKPASS`.

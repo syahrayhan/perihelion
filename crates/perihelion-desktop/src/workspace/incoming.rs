@@ -466,21 +466,11 @@ impl Workspace {
         }
     }
 
-    /// In the browser already on screen, else in a chat of no project with the
-    /// browser over the whole window.
+    /// In a new tab of the browser already on screen, else in a chat of no project
+    /// with the browser over the whole window.
     fn show_outside_page(&mut self, url: String, window: &mut Window, cx: &mut Context<Self>) {
-        // The tab on screen takes it, as it did when there was one.
-        if let Some(Surface::Browser(slot)) = self.surface()
-            && self.panel == Panel::Chat
-            && let Some(view) = self.browser_view(slot)
-        {
-            if slot == 0
-                && let Some(key) = self.app_page_key()
-            {
-                self.browser_urls.insert(key, url.clone());
-            }
-            view.update(cx, |view, cx| view.navigate(url, cx));
-            return;
+        if matches!(self.surface(), Some(Surface::Browser(_))) && self.panel == Panel::Chat {
+            return self.load_page(url, window, cx);
         }
         self.in_scratch_chat(window, cx, move |this, window, cx| {
             this.load_page(url, window, cx);
@@ -825,16 +815,17 @@ mod tests {
             );
             open.thread.id.clone()
         });
-        // The next one goes to the browser on screen.
+        // The next one is a new tab there; the page on screen stays.
         open(cx, "https://example.invalid/next");
-        fixture.owner.read_with(cx, |view, _| {
+        fixture.owner.read_with(cx, |view, cx| {
             assert_eq!(view.open.as_ref().unwrap().thread.id, chat);
-            assert_eq!(
-                view.app_page_key()
-                    .and_then(|key| view.browser_urls.get(&key))
-                    .map(String::as_str),
-                Some("https://example.invalid/next")
-            );
+            let Some(Surface::Browser(slot)) = view.surface() else {
+                panic!("no browser on screen");
+            };
+            assert_ne!(slot, 0);
+            let url = |slot| view.browser_view(slot).unwrap().read(cx).url().unwrap();
+            assert_eq!(url(slot), "https://example.invalid/next");
+            assert_eq!(url(0), "https://example.invalid/page");
         });
     }
 

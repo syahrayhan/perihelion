@@ -879,7 +879,7 @@ pub(crate) const SHORTCUTS: &[Shortcut] = &[
     on(
         Place::Anywhere,
         "view.sideChat",
-        "Toggle Side Chat",
+        "New Side Chat",
         "mod-;",
         &ToggleSideChat,
     ),

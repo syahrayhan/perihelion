@@ -175,6 +175,17 @@ pub(super) fn as_agent_command(
             return (text, true);
         }
     }
+    // Copilot and Pi run a skill by their own slash form. fx takes `$name`.
+    let form = match provider {
+        "registry-github-copilot-cli" => Some("/"),
+        "pi" => Some("/skill:"),
+        _ => None,
+    };
+    if let Some(form) = form
+        && let Some(command) = claude_skill(skills, &text)
+    {
+        return (command.replacen('/', form, 1), true);
+    }
     let command = is_command(offered, &text);
     (text, command)
 }
@@ -536,6 +547,12 @@ mod tests {
         }
         assert!(!sent("claude-code", "/unknown").1);
         assert!(!sent("codex", "/deploy").1);
+        assert_eq!(sent("pi", "$deploy now").0, "/skill:deploy now");
+        assert_eq!(
+            sent("registry-github-copilot-cli", "$deploy $now").0,
+            "/deploy $now"
+        );
+        assert_eq!(sent("fx", "$deploy now"), ("$deploy now".to_owned(), false));
         assert!(blocked_in_plan_mode("/deploy now"));
         assert!(blocked_in_plan_mode("$deploy"));
         assert!(!blocked_in_plan_mode("/compact keep the plan"));

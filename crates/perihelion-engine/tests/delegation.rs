@@ -440,6 +440,15 @@ fn a_chat_archives_itself_once_its_turn_completes() {
         .store()
         .finish_run(&run.id, perihelion_core::RunStatus::Completed, 1)
         .unwrap();
+    // Not under a side chat that still works.
+    let side = engine.create_side_chat(&setup.parent.id, "Side").unwrap();
+    let set = |status| {
+        let store = engine.store();
+        store.modify_thread(&side.id, |side| side.status = status)
+    };
+    set(perihelion_core::ThreadStatus::Running).unwrap();
+    assert!(!engine.close_finished_chats().unwrap());
+    set(perihelion_core::ThreadStatus::Idle).unwrap();
     assert!(engine.close_finished_chats().unwrap());
     let thread = engine.thread_view(&setup.parent.id).unwrap().thread;
     assert_eq!(thread.status, perihelion_core::ThreadStatus::Archived);
@@ -1516,4 +1525,42 @@ fn only_a_chat_in_full_access_gives_a_scheduled_task_a_gate_script() {
         )
         .unwrap();
     assert!(cleared["gateScript"].is_null());
+}
+
+#[test]
+fn a_bare_driver_is_the_account_in_use_and_an_instance_id_is_exact() {
+    let setup = Setup::new();
+    let entry = |id: &str| AgentEntry {
+        id: id.into(),
+        provider: "claude-code".into(),
+        label: id.into(),
+        available: true,
+        models: Vec::new(),
+        options: Vec::new(),
+    };
+    // As the app lists them: the account in use before the own sign-in.
+    let mut catalog = setup.catalog();
+    catalog.agents = vec![entry("claude-code@work"), entry("claude-code")];
+    for (target, expected) in [
+        (json!({"driverKind": "claude-code"}), "claude-code@work"),
+        (json!({"providerInstanceId": "claude-code"}), "claude-code"),
+    ] {
+        let reply = setup
+            .fx
+            .engine
+            .agent_tool(
+                &setup.parent.id,
+                "delegate_task",
+                &json!({"task": expected, "target": target}),
+                &catalog,
+            )
+            .unwrap()
+            .reply;
+        let child = reply["childThreadId"].as_str().unwrap();
+        let waiting = setup.fx.engine.pending_agent_requests().unwrap();
+        let request = waiting.iter().find(|r| r.thread_id.as_str() == child);
+        let request = request.unwrap();
+        assert_eq!(request.agent.as_deref(), Some(expected));
+        assert!(request.exact);
+    }
 }

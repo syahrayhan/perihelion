@@ -204,7 +204,7 @@ fn handle(
             } else if mcp_device::is_device_tool(name) {
                 mcp_device::call(caller, link, name, &args)
             } else {
-                call_tool(engine, cwd, caller, name, &args)
+                call_tool(engine, cwd, caller, link, name, &args)
                     .map(|text| vec![json!({"type": "text", "text": text})])
             };
             match answer {
@@ -447,11 +447,18 @@ fn call_tool(
     engine: &Engine,
     cwd: &Path,
     caller: Option<&ThreadId>,
+    link: Option<&mcp_browser::Link>,
     name: &str,
     args: &Value,
 ) -> Result<String, String> {
     if mcp_forge::is_forge_tool(name) {
-        return mcp_forge::call(engine, cwd, caller, name, args);
+        let ask = caller.zip(link).map(|(chat, link)| {
+            move |branch: &str, hooks: &perihelion_git::PushHooks| {
+                link.approve_push(chat, branch, hooks)
+            }
+        });
+        let ask = ask.as_ref().map(|ask| ask as _);
+        return mcp_forge::call(engine, cwd, caller, name, args, ask);
     }
     if name == crate::html_render::HTML_RENDER_TOOL {
         let caller = caller.ok_or("Only the agent of a Perihelion chat can show a page.")?;

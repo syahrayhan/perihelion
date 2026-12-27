@@ -50,6 +50,7 @@ fn recorder_persists_fixed_buckets_only_and_clear_does_not_touch_other_logs() {
         id: "account-id-canary".into(),
         provider_id: "opencode".into(),
         label: "ACCOUNT_LABEL_CANARY".into(),
+        ..Default::default()
     };
     // Test identity, not a real provider path or credential read.
     engine

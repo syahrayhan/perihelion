@@ -86,13 +86,12 @@ impl Workspace {
     /// [`perihelion_engine::listening_servers`] takes them.
     pub(super) fn chat_processes(&self, open: &OpenThread, cx: &App) -> (Vec<u32>, Vec<u32>) {
         let thread = &open.thread.id;
-        let mut agents: Vec<u32> = self
+        let agents: Vec<u32> = self
             .live
             .values()
             .filter(|live| live.thread_id == *thread)
             .map(|live| live.connection.pid())
             .collect();
-        agents.extend(self.side_chats.get(thread).and_then(|side| side.pid()));
         let terminals: Vec<u32> = self
             .terminals
             .get(&open.workdir)

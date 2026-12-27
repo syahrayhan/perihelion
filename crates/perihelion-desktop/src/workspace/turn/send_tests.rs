@@ -815,6 +815,48 @@ fn new_chat(fake: &Fake, cx: &mut TestAppContext) -> ThreadId {
     id
 }
 
+#[cfg(unix)]
+#[gpui_kit::test]
+fn a_sign_in_link_that_follows_its_turn_is_shown(cx: &mut TestAppContext) {
+    let fake = Fake::new(cx);
+    use_fake(&fake, cx);
+    fake.how("hang");
+    fake.act(cx, |ws, w, cx| {
+        ws.composer
+            .update(cx, |state, cx| state.set_value("/mcp reconnect", w, cx));
+        assert!(ws.send(w, cx));
+    });
+    fake.wait(cx, |ws| {
+        fake.prompts().len() == 1 && ws.live.contains_key(&fake.key)
+    });
+    fake.act(cx, |ws, _, cx| {
+        let generation = ws.live[&fake.key].generation;
+        ws.live.get_mut(&fake.key).unwrap().recorder = None;
+        let ask = |id: &str, elicitation| AgentEvent::Question {
+            request_id: id.into(),
+            session_id: Some("s1".into()),
+            message: "Authenticate with MCP server docs".into(),
+            elicitation: Box::new(elicitation),
+        };
+        let link = perihelion_acp::Elicitation::Link(perihelion_acp::Link {
+            id: "v1".into(),
+            url: "https://example.com/authorize".into(),
+            host: "example.com".into(),
+        });
+        ws.on_agent_event(&fake.key, generation, ask("ask-1", link), cx);
+        assert!(ws.question_card_of(&fake.thread).is_some());
+        // A later event of the chat leaves it there.
+        ws.sync_questions(&fake.key, cx);
+        assert!(ws.question_card_of(&fake.thread).is_some());
+        let gone = AgentEvent::QuestionWithdrawn {
+            request_id: "ask-1".into(),
+        };
+        ws.on_agent_event(&fake.key, generation, gone, cx);
+        assert!(ws.question_card_of(&fake.thread).is_none());
+        ws.live[&fake.key].connection.shutdown();
+    });
+}
+
 /// A permission request of the fake chat's running turn.
 fn ask(ws: &mut Workspace, key: &str, cx: &mut Context<Workspace>) {
     let generation = ws.live[key].generation;
@@ -1433,7 +1475,21 @@ fn a_quote_is_written_out_for_a_box_without_chips(cx: &mut TestAppContext) {
             "drop use a cache"
         );
         assert!(ws.attached_references.is_empty());
-        // A side question goes to another chat too.
+        // A side question goes to another chat too, one that has started.
+        let said = Item {
+            id: ItemId::generate(),
+            thread_id: fake.thread.clone(),
+            run_id: None,
+            run_ordinal: 0,
+            session_id: None,
+            kind: ItemKind::UserMessage,
+            text: "start".into(),
+            detail: None,
+            status: ItemStatus::Completed,
+            run_status: None,
+            created_at: 0,
+        };
+        ws.engine.store().insert_item(&said).unwrap();
         let text = restored_cite(ws, w, cx);
         ws.slash_btw(text, w, cx);
         assert!(ws.attached_references.is_empty());
@@ -1492,5 +1548,143 @@ fn a_started_turn_shows_the_branch_it_starts_on(cx: &mut TestAppContext) {
     fake.workspace.read_with(cx, |ws, _| {
         let open = ws.open.as_ref().unwrap();
         assert_eq!(open.thread.branch.as_deref(), Some("main"));
+    });
+}
+
+/// [`AGENT`] as Claude Code is: it takes a message into its running turn, and asks to run a
+/// command before it ends.
+fn steering_agent() -> String {
+    let asks = r#"printf '{"jsonrpc":"2.0","id":99,"method":"session/request_permission","params":{"sessionId":"s1","toolCall":{"toolCallId":"c1","title":"npm test","kind":"execute"},"options":[{"optionId":"yes","name":"Allow","kind":"allow_once"},{"optionId":"no","name":"Reject","kind":"reject_once"}]}}\n'
+  asked=$id"#;
+    AGENT
+        .replace(
+            r#""agentCapabilities":{"loadSession":true}}'"#,
+            r#""agentCapabilities":{"loadSession":true},"_meta":{"steering":{"supported":true}}}'"#,
+        )
+        .replace(
+            r#"*'"method":"session/cancel"'*)"#,
+            r#"*'"method":"_session/steering"'*) if [ "$how" = gone ]; then reply '"result":{"outcome":"promptRequired"}'; else reply '"result":{"outcome":"injected"}'; fi ;;
+*'"method":"session/cancel"'*)"#,
+        )
+        .replace(
+            r#"  asked=$id
+  [ "$how" = hang ]"#,
+            &format!("  {asks}\n  [ \"$how\" = gone ] && how=hang\n  [ \"$how\" = hang ]"),
+        )
+}
+
+#[gpui_kit::test]
+fn a_reply_typed_while_claude_asks_declines_and_reaches_the_turn(cx: &mut TestAppContext) {
+    let fake = Fake::with_agent(cx, &steering_agent());
+    use_fake(&fake, cx);
+    fake.how("hang");
+    fake.type_message(cx, "work");
+    fake.act(cx, |ws, w, cx| {
+        ws.set_runtime_mode(RuntimeMode::ApprovalRequired, cx);
+        ws.submit(w, cx);
+    });
+    let asking = |ws: &Workspace| {
+        ws.open
+            .as_ref()
+            .is_some_and(|open| open.permission.is_some())
+    };
+    fake.wait(cx, asking);
+    fake.act(cx, |ws, _, _| {
+        ws.live.get_mut(&fake.key).unwrap().provider = "claude-code".into();
+    });
+    fake.type_message(cx, "use yarn instead");
+    fake.act(cx, |ws, w, cx| ws.submit(w, cx));
+    fake.wait(cx, |ws| {
+        let items = &ws.open.as_ref().unwrap().items;
+        items
+            .iter()
+            .any(|item| item.text == "use yarn instead" && item.kind == ItemKind::UserMessage)
+    });
+    assert_eq!(fake.typed(cx), "");
+    let answered = fake.requests_with(r#""id":99"#);
+    assert!(answered[0].contains(r#""optionId":"no""#), "{answered:?}");
+    let steered = fake.requests("_session/steering");
+    assert!(steered[0].contains("use yarn instead"), "{steered:?}");
+    fake.workspace.read_with(cx, |ws, _| {
+        assert!(ws.open.as_ref().unwrap().permission.is_none());
+        assert_eq!(ws.queue.for_thread(&fake.thread).count(), 0);
+        assert!(!ws.live[&fake.key].stop_requested, "the turn goes on");
+    });
+}
+
+#[gpui_kit::test]
+fn a_reply_the_agent_did_not_take_waits_as_a_follow_up(cx: &mut TestAppContext) {
+    let fake = Fake::with_agent(cx, &steering_agent());
+    use_fake(&fake, cx);
+    fake.how("gone");
+    fake.type_message(cx, "work");
+    fake.act(cx, |ws, w, cx| {
+        ws.set_runtime_mode(RuntimeMode::ApprovalRequired, cx);
+        ws.submit(w, cx);
+    });
+    let asking = |ws: &Workspace| {
+        ws.open
+            .as_ref()
+            .is_some_and(|open| open.permission.is_some())
+    };
+    fake.wait(cx, asking);
+    fake.act(cx, |ws, _, _| {
+        ws.live.get_mut(&fake.key).unwrap().provider = "claude-code".into();
+    });
+    fake.type_message(cx, "use yarn instead");
+    fake.act(cx, |ws, w, cx| ws.submit(w, cx));
+    fake.wait(cx, |ws| ws.queue.for_thread(&fake.thread).count() == 1);
+    fake.act(cx, |ws, _, _| {
+        let items = &ws.open.as_ref().unwrap().items;
+        assert!(!items.iter().any(|item| item.text == "use yarn instead"));
+        ws.live[&fake.key].connection.shutdown();
+    });
+}
+
+#[gpui_kit::test]
+fn a_dictated_message_never_declines_what_claude_asks(cx: &mut TestAppContext) {
+    let fake = Fake::with_agent(cx, &steering_agent());
+    use_fake(&fake, cx);
+    fake.how("hang");
+    fake.type_message(cx, "work");
+    let voice = crate::voice::fake::Fake::default();
+    cx.update(|app| crate::voice::install(std::sync::Arc::new(voice), app));
+    fake.act(cx, |ws, w, cx| {
+        ws.settings = (ws.engine)
+            .update_settings(|s| s.voice.destination = Some(perihelion_engine::Destination::Mac))
+            .unwrap();
+        ws.set_runtime_mode(RuntimeMode::ApprovalRequired, cx);
+        ws.submit(w, cx);
+    });
+    fake.wait(cx, |ws| ws.open.as_ref().unwrap().permission.is_some());
+    fake.act(cx, |ws, _, _| {
+        ws.live.get_mut(&fake.key).unwrap().provider = "claude-code".into();
+    });
+    // A command is run, not queued as a message.
+    fake.type_message(cx, "/remember");
+    fake.act(cx, |ws, w, cx| {
+        ws.composer
+            .update(cx, |input, cx| input.set_selected_range(9..9, cx));
+        ws.toggle_dictation(false, w, cx);
+    });
+    cx.run_until_parked();
+    fake.act(cx, |ws, w, cx| ws.submit(w, cx));
+    fake.wait(cx, |ws| {
+        let chat = &ws.open.as_ref().unwrap().thread;
+        let notes = ws.engine.memories(&chat.project_id, fake.folder.path());
+        !notes.unwrap().is_empty()
+    });
+    assert_eq!(fake.typed(cx), "");
+    fake.act(cx, |ws, w, cx| {
+        assert!(!ws.queue.has(&fake.thread));
+        ws.toggle_dictation(false, w, cx);
+    });
+    cx.run_until_parked();
+    fake.act(cx, |ws, w, cx| ws.submit(w, cx));
+    fake.wait(cx, |ws| ws.queue.has(&fake.thread));
+    fake.act(cx, |ws, _, _| {
+        assert!(ws.open.as_ref().unwrap().permission.is_some());
+        assert!(fake.requests("_session/steering").is_empty());
+        ws.live[&fake.key].connection.shutdown();
     });
 }

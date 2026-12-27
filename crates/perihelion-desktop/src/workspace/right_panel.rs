@@ -219,7 +219,7 @@ impl Tabs {
 
     /// Closes the tabs `keep` turns down. When the one on show goes, the next
     /// one takes its place; closing the last tab closes the panel.
-    fn retain(&mut self, keep: impl Fn(Surface) -> bool) {
+    pub(super) fn retain(&mut self, keep: impl Fn(Surface) -> bool) {
         let left_before_active = self
             .all
             .iter()
@@ -437,8 +437,14 @@ impl Workspace {
             {
                 Some("No subagents in this thread yet.")
             }
+            Surface::SideChat if self.side_chat(&open.thread.id).is_some() => {
+                Some("Side chats cannot start side chats.")
+            }
+            Surface::SideChat if self.read_only(&open.thread.id) => {
+                Some("Subagents are read-only.")
+            }
             Surface::SideChat if open.items.is_empty() => {
-                Some("Available after the first message.")
+                Some("Side chats start after the first message.")
             }
             _ => None,
         }
@@ -451,7 +457,10 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let leaving_side = self.surface() == Some(Surface::SideChat);
+        // Never a tab of its own: each one is a new chat's.
+        if surface == Surface::SideChat {
+            return self.new_side_chat(window, cx);
+        }
         self.right
             .tab_focus
             .entry(surface)
@@ -461,21 +470,12 @@ impl Workspace {
         let ix = tabs.all.iter().position(|tab| *tab == surface);
         self.right.strip.scroll_to_item(ix.unwrap_or_default());
         self.panel = Panel::Chat;
-        if leaving_side && surface != Surface::SideChat {
-            // The tab button can take focus before this activation runs. Do
-            // not depend on the old input still being the focused element.
-            self.focus_content(window, cx);
-        }
         if self.chat_covered(window) {
             self.areas.dock.focus(window, cx);
         }
         self.ensure_surface(window, cx);
-        match surface {
-            Surface::SideChat => self
-                .side_chat_input
-                .update(cx, |state, cx| state.focus(window, cx)),
-            Surface::Terminal => self.focus_terminal(window, cx),
-            _ => {}
+        if surface == Surface::Terminal {
+            self.focus_terminal(window, cx);
         }
         cx.notify();
     }
@@ -615,6 +615,9 @@ impl Workspace {
             Some(Surface::Item(slot)) => self.ensure_item(slot, window, cx),
             Some(Surface::Thread(slot)) => {
                 self.ensure_thread_tab(slot);
+                if let Some(id) = self.tab_thread(slot).cloned() {
+                    self.ensure_side_box(&id, window, cx);
+                }
                 self.refresh_subagent_list();
             }
             Some(Surface::Linked | Surface::SideChat | Surface::AgentBrowser(_)) | None => {}
@@ -718,6 +721,7 @@ impl Workspace {
             tabs.active = Some(Surface::Browser(opener));
         }
         let now = tabs.active;
+        let mut closed_threads = Vec::new();
         let closed: Vec<_> = closed
             .into_iter()
             .map(|tab| {
@@ -736,7 +740,7 @@ impl Workspace {
                     }
                     // Nothing to reopen: the chat stays where it is listed.
                     Surface::Thread(id) => {
-                        tabs.threads.remove(&id);
+                        closed_threads.extend(tabs.threads.remove(&id));
                         None
                     }
                     Surface::Device(slot) => {
@@ -790,6 +794,7 @@ impl Workspace {
                 .filter(|(tab, _)| !matches!(tab, Surface::AgentBrowser(_) | Surface::Thread(_)))
                 .map(|(tab, file)| (thread.clone(), tab, file)),
         );
+        self.discard_unused_side_chats(closed_threads, cx);
         self.ensure_surface(window, cx);
         if was != now {
             self.focus_content(window, cx);
@@ -1093,7 +1098,7 @@ impl Workspace {
             Some(Surface::Subagents) => self.render_subagents_panel(cx),
             Some(Surface::Thread(slot)) => view(self.render_thread_tab(slot, cx)),
             Some(Surface::Item(slot)) => view(self.item_view(slot)),
-            Some(Surface::SideChat) => view(self.render_side_chat(cx)),
+            Some(Surface::SideChat) => view(None),
         };
         let strip = self.render_tab_strip(tabs, cx).into_any_element();
         self.panel_column(strip, content, tabs.maximized, window, cx)
@@ -1261,6 +1266,11 @@ impl Workspace {
                 tabs.files.get(&id).is_some_and(|file| file.preview),
                 self.file_tab_unsaved(id, cx),
             ),
+            Surface::Thread(slot)
+                if (self.tab_thread(slot)).is_some_and(|id| self.side_chat(id).is_some()) =>
+            {
+                (Surface::SideChat.icon(), false, false)
+            }
             _ => (mark.map_or(tab.icon(), |(icon, _)| icon), false, false),
         };
         let hover = SharedString::from(format!("panel-tab-group-{}", tab.id()));

@@ -712,6 +712,9 @@ impl Engine {
                     warnings.push(format!("could not build the context preamble: {error}"))
                 }
             }
+            if self.side_chat_parent(thread_id)?.is_some() {
+                prompt_text = format!("{}\n\n{prompt_text}", crate::SIDE_CHAT_FRAMING);
+            }
             match self.thread_repos(&thread) {
                 Ok(repos) if !repos.is_empty() => {
                     prompt_text = format!("{}\n\n{prompt_text}", crate::repos_note(&repos));
@@ -867,7 +870,10 @@ impl Engine {
             model_context_window: session.context_window,
             used_tokens: session.used_tokens,
             max_tokens: None,
-            auto_compact_threshold: self.auto_compact_threshold(&session.provider),
+            auto_compact_threshold: self.auto_compact_threshold(&perihelion_core::provider_scope(
+                &session.provider,
+                session.account_id.as_deref(),
+            )),
             native_context_estimate,
             user_text,
             attachment_allowance: attached,

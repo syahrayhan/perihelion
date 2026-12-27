@@ -164,7 +164,8 @@ fn a_tag_of_the_branchs_name_does_not_rename_the_branch() {
     push_branch(&t.root).unwrap();
     // What `pull_request_create` checks and pushes is the branch's name too.
     let on = perihelion_git::repo_of_remote("https://github.com/o/r.git").unwrap();
-    let refused = perihelion_git::push_for_pull_request(&t.root, &on, &["v2"]).unwrap_err();
+    let refused =
+        perihelion_git::push_for_pull_request(&t.root, &on, &["v2"], |_| Ok(true)).unwrap_err();
     assert!(
         refused.to_string().contains("`v2` is a protected"),
         "{refused}"

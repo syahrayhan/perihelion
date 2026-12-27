@@ -23,7 +23,7 @@ pub(super) fn reviewer_for(
             .filter(usable)
             .map(|ix| (agents[ix].id.clone(), agents[ix].label.to_string()))
             .collect();
-        let id = pick_by_name(&choices, query)?;
+        let id = pick_agent_by_name(&choices, query)?;
         return agents.iter().position(|agent| agent.id == id);
     }
     let author = agents.get(current);

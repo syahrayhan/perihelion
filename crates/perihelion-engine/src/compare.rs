@@ -239,10 +239,17 @@ impl Engine {
         let mut threads = Vec::new();
         for candidate in &comparison.candidates {
             if let Some(thread) = self.inner.store.get_thread(&candidate.thread_id)? {
-                if matches!(
+                let mut working = matches!(
                     thread.status,
                     ThreadStatus::Running | ThreadStatus::NeedsApproval
-                ) {
+                );
+                // The others are archived below, which a working side chat refuses.
+                if thread.id != *winner {
+                    for side in self.side_chats(&thread.id)? {
+                        working |= self.has_turn_running(&side.id).map_err(Error::Invalid)?;
+                    }
+                }
+                if working {
                     return Err(Error::Invalid(format!(
                         "\"{}\" is still working; wait for every agent to finish before picking",
                         thread.title

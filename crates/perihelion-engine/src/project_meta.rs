@@ -90,7 +90,7 @@ fn settings_key(project_id: &ProjectId) -> String {
 
 impl Engine {
     /// The project's choices; the defaults when none were made. Without a
-    /// chosen icon it is the one `iconPath` of the repository's file names, as
+    /// chosen icon it is the repository's own picture, as
     /// [`Self::refresh_file_icons`] last found it.
     pub fn project_meta(&self, project_id: &ProjectId) -> Result<ProjectMeta> {
         let mut meta = self.stored_project_meta(project_id)?;
@@ -112,7 +112,7 @@ impl Engine {
         (self.inner.file_icons.lock()).unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// Looks at the picture each project's `iconPath` names and copies a new or
+    /// Looks for each project's own picture and copies a new or
     /// changed one. Whether an icon changed. Blocking.
     pub fn refresh_file_icons(&self) -> bool {
         let mut changed = false;
@@ -304,23 +304,68 @@ fn read_picture(path: &Path) -> Option<Vec<u8>> {
     (bytes.len() <= MAX_ICON_BYTES).then_some(bytes)
 }
 
-/// Where the file `iconPath` names really is, and what tells it from the file
-/// last read.
+/// The names T3 Code looks for when `iconPath` names no picture, in its order.
+/// shortcut: without its `.icns` names, which can't be drawn here, and the icons a
+/// page's `<link rel="icon">` declares, which take reading the sources.
+const ICON_NAMES: [&str; 29] = [
+    "favicon.svg",
+    "favicon.ico",
+    "favicon.png",
+    "public/favicon.svg",
+    "public/favicon.ico",
+    "public/favicon.png",
+    "web/public/favicon.svg",
+    "web/public/favicon.ico",
+    "web/public/favicon.png",
+    "app/favicon.ico",
+    "app/favicon.png",
+    "app/icon.svg",
+    "app/icon.png",
+    "app/icon.ico",
+    "src/favicon.ico",
+    "src/favicon.svg",
+    "src/app/favicon.ico",
+    "src/app/icon.svg",
+    "src/app/icon.png",
+    "assets/icon.svg",
+    "assets/icon.png",
+    "assets/logo.svg",
+    "assets/logo.png",
+    ".idea/icon.svg",
+    // Flutter's and SvelteKit's defaults rank last.
+    "web/favicon.png",
+    "static/favicon.svg",
+    "static/favicon.ico",
+    "static/favicon.png",
+    "src/lib/assets/favicon.svg",
+];
+
+/// The project's picture: the file `iconPath` names, else the first of
+/// [`ICON_NAMES`] there is. With it, what tells it from the file last read.
 fn icon_source(root: &Path) -> Option<(PathBuf, String)> {
-    let named = ProjectConfig::load(root).ok()?.icon_path?;
+    let named = ProjectConfig::load(root)
+        .ok()
+        .and_then(|file| file.icon_path);
     let root = root.canonicalize().ok()?;
+    (named.iter().map(|name| name.trim()))
+        .chain(ICON_NAMES)
+        .find_map(|name| picture_in(&root, name))
+}
+
+/// `name` in `root`, when it is a small file that is really inside it.
+fn picture_in(root: &Path, name: &str) -> Option<(PathBuf, String)> {
     // Where it really is: a link can lead anywhere.
-    let path = root.join(named.trim()).canonicalize().ok()?;
+    let path = root.join(name).canonicalize().ok()?;
     let meta = std::fs::symlink_metadata(&path).ok()?;
-    if !path.starts_with(&root) || !meta.is_file() || meta.len() > MAX_ICON_BYTES as u64 {
+    if !path.starts_with(root) || !meta.is_file() || meta.len() > MAX_ICON_BYTES as u64 {
         return None;
     }
     let changed = meta.modified().ok()?.duration_since(std::time::UNIX_EPOCH);
-    let mut name = std::hash::DefaultHasher::new();
-    path.hash(&mut name);
+    let mut hash = std::hash::DefaultHasher::new();
+    path.hash(&mut hash);
     let key = format!(
         "{:x}-{}-{}",
-        name.finish(),
+        hash.finish(),
         meta.len(),
         changed.ok()?.as_nanos()
     );
@@ -342,7 +387,13 @@ fn still_picture(bytes: &[u8]) -> Option<Vec<u8>> {
             let drawn = crate::svg_to_png(text, ICON_EDGE as u16, true);
             return drawn.ok().map(|(png, _)| png);
         }
-        Some(ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::WebP | ImageFormat::Gif) => {}
+        Some(
+            ImageFormat::Png
+            | ImageFormat::Jpeg
+            | ImageFormat::WebP
+            | ImageFormat::Gif
+            | ImageFormat::Ico,
+        ) => {}
         Some(_) => return None,
     }
     let mut limits = image::Limits::default();
@@ -398,6 +449,45 @@ mod tests {
         engine.remove_project(&id).unwrap();
         assert!(engine.set_project_pinned(&id, true).is_err());
         assert_eq!(engine.project_meta(&id).unwrap(), ProjectMeta::default());
+    }
+
+    #[test]
+    fn a_project_without_an_icon_path_takes_the_icon_found_in_it() {
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path();
+        let found = || icon_source(root).map(|(path, _)| path);
+        let write = |name: &str, bytes: &[u8]| {
+            std::fs::create_dir_all(root.join(name).parent().unwrap()).unwrap();
+            std::fs::write(root.join(name), bytes).unwrap();
+            Some(root.join(name).canonicalize().unwrap())
+        };
+        assert_eq!(found(), None);
+        let logo = write("assets/logo.png", b"x");
+        assert_eq!(found(), logo);
+        let favicon = write("public/favicon.ico", b"x");
+        assert_eq!(found(), favicon);
+        // Too large, and a link that leaves the project, are passed over.
+        write("favicon.svg", &vec![b' '; MAX_ICON_BYTES + 1]);
+        #[cfg(unix)]
+        {
+            let outside = tempfile::NamedTempFile::new().unwrap();
+            std::os::unix::fs::symlink(outside.path(), root.join("favicon.png")).unwrap();
+        }
+        assert_eq!(found(), favicon);
+        let named = write("brand.png", b"x");
+        write("perihelion.json", br#"{"iconPath":"brand.png"}"#);
+        assert_eq!(found(), named);
+        write("perihelion.json", br#"{"iconPath":"gone.png"}"#);
+        assert_eq!(found(), favicon);
+
+        let ico = {
+            let mut bytes = Cursor::new(Vec::new());
+            image::RgbaImage::new(16, 16)
+                .write_to(&mut bytes, image::ImageFormat::Ico)
+                .unwrap();
+            bytes.into_inner()
+        };
+        assert!(still_picture(&ico).is_some());
     }
 
     #[test]
@@ -470,6 +560,8 @@ mod tests {
         assert!(matches!(icon(), Some(ProjectIcon::Emoji(_))));
         engine.set_project_icon(&id, None).unwrap();
 
+        // Without it there is no icon of the repository's own to fall back to.
+        std::fs::remove_file(root.join("assets/logo.svg")).unwrap();
         // Out of the project, by path or by link.
         name("../outside.svg");
         assert_eq!(icon(), None);

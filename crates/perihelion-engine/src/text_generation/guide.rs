@@ -604,7 +604,7 @@ impl Engine {
         let mut launch = self.validated_account_launch(agent)?;
         self.apply_provider_env(agent, &mut launch)?;
         let cli = self
-            .writer_cli(&agent.provider)
+            .writer_cli(agent)
             .ok_or_else(|| Error::Invalid(NO_AGENT.to_owned()))?;
         if agent.provider == "codex" {
             let prompt = prompt(change, false);
