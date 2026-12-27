@@ -602,3 +602,44 @@ fn plan_mode_stays_with_a_chat_whose_window_went_with_it(cx: &mut TestAppContext
         });
     });
 }
+
+/// A turn of the popped chat that runs while the main window shows another.
+fn running(cx: &mut TestAppContext) -> Fake {
+    let (fake, window, _) = popped(cx, AGENT);
+    fake.how("hang");
+    write(cx, window, "first", "enter");
+    fake.wait(cx, |ws| {
+        !fake.prompts().is_empty() && ws.live.values().any(|l| l.session_config.is_some())
+    });
+    fake
+}
+
+#[gpui_kit::test]
+fn plan_mode_set_in_the_window_reaches_its_running_turn(cx: &mut TestAppContext) {
+    let fake = running(cx);
+    let before = fake.requests("session/set_mode").len();
+    fake.act(cx, |ws, _, cx| {
+        ws.popped_plan_mode(&fake.thread, InteractionMode::Plan, cx)
+    });
+    fake.wait(cx, |_| fake.requests("session/set_mode").len() > before);
+    assert!(
+        fake.requests("session/set_mode")
+            .last()
+            .unwrap()
+            .contains("plan")
+    );
+}
+
+#[gpui_kit::test]
+fn the_window_says_that_a_reply_keeps_full_access(cx: &mut TestAppContext) {
+    let fake = running(cx);
+    fake.act(cx, |ws, _, cx| {
+        for live in ws.live.values_mut() {
+            live.provider = "opencode".into();
+        }
+        ws.popped_permissions(&fake.thread, RuntimeMode::ApprovalRequired, cx);
+        let said = ws.popouts[&fake.thread].error.clone();
+        let said = said.expect("said in the window");
+        assert!(said.contains("keeps Full access"), "{said}");
+    });
+}

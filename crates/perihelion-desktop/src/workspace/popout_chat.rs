@@ -174,17 +174,18 @@ impl Workspace {
         mode: RuntimeMode,
         cx: &mut Context<Self>,
     ) {
-        if self.shows(id) {
-            return self.set_runtime_mode(mode, cx);
-        }
-        if let Err(error) = self.engine.set_chat_runtime_mode(id, mode) {
-            self.refuse_popped(
-                id,
-                format!("Couldn't save the chat's permissions: {error}"),
-                cx,
-            );
-        }
-        cx.notify();
+        self.told_popout(id, cx, |this, cx| {
+            if this.shows(id) {
+                return this.set_runtime_mode(mode, cx);
+            }
+            match this.engine.set_chat_runtime_mode(id, mode) {
+                Ok(()) => this.push_mode_to_live(id),
+                Err(error) => {
+                    let why = format!("Couldn't save the chat's permissions: {error}");
+                    this.notice = Some(why.into());
+                }
+            }
+        });
     }
 
     pub(super) fn popped_plan_mode(
@@ -193,12 +194,31 @@ impl Workspace {
         mode: InteractionMode,
         cx: &mut Context<Self>,
     ) {
-        if self.shows(id) {
-            return self.set_interaction_mode(mode, cx);
-        }
+        self.told_popout(id, cx, |this, cx| {
+            if this.shows(id) {
+                return this.set_interaction_mode(mode, cx);
+            }
+            if let Some(popout) = this.popouts.get_mut(id) {
+                popout.interaction = mode;
+            }
+            this.switch_interaction(id, mode, cx);
+        });
+    }
+
+    /// Runs `act` and says in the window of `id` what it had to say.
+    fn told_popout(
+        &mut self,
+        id: &ThreadId,
+        cx: &mut Context<Self>,
+        act: impl FnOnce(&mut Self, &mut Context<Self>),
+    ) {
+        let before = self.notice.take();
+        act(self, cx);
+        let said = self.notice.take();
         if let Some(popout) = self.popouts.get_mut(id) {
-            popout.interaction = mode;
+            popout.error = said.clone();
         }
+        self.notice = said.or(before);
         cx.notify();
     }
 

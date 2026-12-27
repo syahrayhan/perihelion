@@ -2247,41 +2247,55 @@ impl Workspace {
             return;
         }
         self.runtime_mode = mode;
-        self.push_mode_to_live();
+        if let Some(chat) = self.open.as_ref().map(|open| open.thread.id.clone()) {
+            self.push_mode_to_live(&chat);
+        }
         cx.notify();
     }
 
     pub(super) fn set_interaction_mode(&mut self, mode: InteractionMode, cx: &mut Context<Self>) {
         self.interaction_mode = mode;
-        // The reply in progress moves with the switch, see `push_mode_to_live`.
-        let holding = self.holding_send();
-        if let Some(open) = self.open.as_ref().filter(|_| !holding) {
-            self.window_modes.remove(&open.thread.id);
-        }
-        if let Some(open) = self
-            .open
-            .as_ref()
-            .filter(|open| !holding && open.running.is_some())
-            && let Err(error) = self
-                .engine
-                .record_chat_interaction(&open.thread.id, mode, true)
-        {
-            self.fail("Couldn't save the chat's mode", error);
-        }
-        if let Some(open) = self.open.as_ref().filter(|_| !holding)
-            && let Some(popout) = self.popouts.get_mut(&open.thread.id)
-        {
-            popout.interaction = mode;
-        }
-        if mode != InteractionMode::Plan
-            && !holding
-            && let Some(key) = self.open.as_ref().and_then(|o| o.running.clone())
-        {
-            self.drop_held_command(&key, plan_hold::TURNED_OFF, cx);
-        }
+        // The reply in progress moves with the switch, see `switch_interaction`.
+        let chat = (self.open.as_ref())
+            .filter(|_| !self.holding_send())
+            .map(|open| open.thread.id.clone());
         self.persist_modes();
-        self.push_mode_to_live();
+        if let Some(chat) = chat {
+            self.window_modes.remove(&chat);
+            if let Some(popout) = self.popouts.get_mut(&chat) {
+                popout.interaction = mode;
+            }
+            self.switch_interaction(&chat, mode, cx);
+        }
         cx.notify();
+    }
+
+    /// Moves a turn of `chat` that runs, on screen or not, to plan mode `mode`.
+    pub(super) fn switch_interaction(
+        &mut self,
+        chat: &ThreadId,
+        mode: InteractionMode,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(key) = self.running_key(chat) {
+            if let Err(error) = self.engine.record_chat_interaction(chat, mode, true) {
+                self.fail("Couldn't save the chat's mode", error);
+            }
+            if mode != InteractionMode::Plan {
+                self.drop_held_command(&key, plan_hold::TURNED_OFF, cx);
+            }
+        }
+        self.push_mode_to_live(chat);
+    }
+
+    /// The key in `live` of the turn of `chat` that runs.
+    pub(super) fn running_key(&self, chat: &ThreadId) -> Option<String> {
+        if let Some(open) = self.open.as_ref().filter(|open| open.thread.id == *chat) {
+            return open.running.clone();
+        }
+        (self.live.iter())
+            .find(|(_, live)| live.thread_id == *chat && live.recorder.is_some())
+            .map(|(key, _)| key.clone())
     }
 
     pub(super) fn persist_modes(&mut self) {
@@ -2294,30 +2308,41 @@ impl Workspace {
         }
     }
 
-    /// Gives the open chat the modes the composer shows, and asks its agent to
-    /// switch to them.
-    pub(super) fn push_mode_to_live(&mut self) {
+    /// Gives `chat` the modes its composer shows, in the main window or its
+    /// own, and asks its agent to switch to them.
+    pub(super) fn push_mode_to_live(&mut self, chat: &ThreadId) {
+        let shown = (self.open.as_ref()).is_some_and(|open| open.thread.id == *chat);
         // The composer already belongs to the next draft.
-        if self.holding_send() {
+        if shown && self.holding_send() {
             return;
         }
-        let Some(open) = &self.open else { return };
-        if let Some(run) = self.last_runs.get_mut(&open.thread.id) {
-            run.interaction = self.interaction_mode;
+        let interaction = self.interaction_for(chat);
+        let runtime = if shown {
+            self.runtime_mode
+        } else {
+            self.engine.chat_runtime_mode(chat)
+        };
+        if let Some(run) = self.last_runs.get_mut(chat) {
+            run.interaction = interaction;
         }
-        let picked = self.agents.get(self.agent_ix);
-        let Some(key) = open
-            .running
-            .clone()
-            .or_else(|| picked.map(|choice| live_key(&open.thread.id, choice)))
-        else {
+        // Without a running turn, the session of the agent picked for the chat.
+        let idle = || {
+            let choice = if shown {
+                self.agents.get(self.agent_ix).cloned()
+            } else {
+                let thread = self.engine.store().get_thread(chat).ok().flatten()?;
+                self.popped_pick(&thread).map(|(choice, _)| choice)
+            };
+            choice.map(|choice| live_key(chat, &choice))
+        };
+        let Some(key) = self.running_key(chat).or_else(idle) else {
             return;
         };
         let Some(live) = self.live.get_mut(&key) else {
             return;
         };
-        live.mode.interaction = self.interaction_mode;
-        if live.recorder.is_some() && plan_hold::acts_unasked(live, self.runtime_mode) {
+        live.mode.interaction = interaction;
+        if live.recorder.is_some() && plan_hold::acts_unasked(live, runtime) {
             self.notice = Some(
                 "This reply keeps Full access until it ends or you stop it. The new mode applies \
                  from the next message."
@@ -2327,12 +2352,7 @@ impl Workspace {
         let (Some(native), Some(config)) = (live.native.clone(), &live.session_config) else {
             return;
         };
-        if let Some(mode) = mode_switch(
-            &live.provider,
-            self.runtime_mode,
-            self.interaction_mode,
-            config,
-        ) {
+        if let Some(mode) = mode_switch(&live.provider, runtime, interaction, config) {
             // Muse fixes a session's permissions for the reply that runs.
             if live.recorder.is_some() && live.provider == "muse" {
                 self.notice = Some(
