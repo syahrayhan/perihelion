@@ -263,7 +263,9 @@ impl Engine {
                 },
                 from_origin: parent.is_none() && self.start_from_remote(&project.id)?,
             };
-            let path = self.build_folder_worktree(project, id, (&dir, &branch), &start)?;
+            let repos = self.linked_repos(&project.id)?;
+            let path =
+                self.build_folder_worktree((project, &repos), id, (&dir, &branch), &start)?;
             return Ok((Some(path), Some(branch), 0));
         }
         let repo = perihelion_git::Repo::discover(root)?;
@@ -340,7 +342,8 @@ impl Engine {
                 branch: base.and_then(branch_of),
                 from_origin: base.is_some_and(|base| base.starts_with("refs/remotes/")),
             };
-            self.create_linked_worktrees(project, id, &path, branch, &start);
+            let repos = self.linked_repos(&project.id)?;
+            self.create_linked_worktrees((project, &repos), id, &path, branch, &start);
             self.init_worktree_submodules(&project.id, &path);
         }
         Ok((path, carried))

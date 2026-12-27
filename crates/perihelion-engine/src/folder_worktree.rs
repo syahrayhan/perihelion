@@ -200,7 +200,7 @@ fn checkouts_in(dir: &Path, found: &mut Vec<PathBuf>, budget: &mut usize) -> Res
 }
 
 /// Whether no part of `relative` below `main` is a link.
-fn direct(main: &Path, relative: &Path) -> bool {
+pub(crate) fn direct(main: &Path, relative: &Path) -> bool {
     let mut at = main.to_path_buf();
     relative.components().all(|part| {
         at.push(part);
@@ -296,10 +296,10 @@ impl Engine {
     }
 
     /// Makes the folder of chat `id` at `dir`: links for everything, then a worktree of each
-    /// repository it takes, on `branch`. A failure takes back what was made.
+    /// repository of `repos` it takes, on `branch`. A failure takes back what was made.
     pub(crate) fn build_folder_worktree(
         &self,
-        project: &Project,
+        (project, repos): (&Project, &[LinkedRepo]),
         id: &ThreadId,
         (dir, branch): (&Path, &str),
         start: &RepoStart,
@@ -314,7 +314,6 @@ impl Engine {
         }
         self.leave_out_many_repos(project, id)?;
         let left_out = self.repos_left_out(id)?;
-        let repos = self.linked_repos(&project.id)?;
         if repos.iter().all(|repo| left_out.contains(&repo.root_path)) {
             return Err(Error::Invalid(
                 "No repository is chosen for this worktree. Choose one under the composer.".into(),
@@ -333,12 +332,12 @@ impl Engine {
         let built = set_boundary(&dir)
             .and_then(|()| link_folder(&root, &dir, &inside))
             .map_err(made)
-            .and_then(
-                |()| match self.create_linked_worktrees(project, id, &dir, branch, start) {
+            .and_then(|()| {
+                match self.create_linked_worktrees((project, repos), id, &dir, branch, start) {
                     failed if failed.is_empty() => Ok(()),
                     failed => Err(Error::Invalid(failed.join(" "))),
-                },
-            );
+                }
+            });
         if let Err(error) = built {
             self.remove_linked_worktrees(&project.id, &dir);
             clear_links(&dir, &mut MAX_ENTRIES.clone());

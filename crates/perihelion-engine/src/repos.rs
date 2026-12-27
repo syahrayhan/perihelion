@@ -353,17 +353,14 @@ impl Engine {
     /// why; the chat then works in its main checkout.
     pub(crate) fn create_linked_worktrees(
         &self,
-        project: &Project,
+        (project, repos): (&Project, &[LinkedRepo]),
         thread_id: &ThreadId,
         main: &Path,
         branch: &str,
         start: &RepoStart,
     ) -> Vec<String> {
         let mut failed = Vec::new();
-        let repos = self
-            .linked_repos(&project.id)
-            .and_then(|repos| Ok((repos, self.repos_left_out(thread_id)?)));
-        let (repos, left_out) = match repos {
+        let left_out = match self.repos_left_out(thread_id) {
             Ok(found) => found,
             Err(error) => {
                 log::warn!("couldn't read the linked repositories: {error}");
@@ -379,7 +376,7 @@ impl Engine {
             if left_out.contains(&repo.root_path) {
                 continue;
             }
-            let dir = self.repo_dir(&project.id, main, &repo);
+            let dir = self.repo_dir(&project.id, main, repo);
             let made = perihelion_git::Repo::discover(&repo.root_path).and_then(|git| {
                 if git.head_commit()?.is_none() {
                     return Ok(false);

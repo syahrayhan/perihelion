@@ -10,7 +10,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::engine::{Engine, canonical};
 use crate::error::{Error, Result};
-use crate::folder_worktree::{RepoStart, is_plain_folder, untracking_parent};
+use crate::folder_worktree::{RepoStart, direct, is_plain_folder, untracking_parent};
+use crate::repos::LinkedRepo;
 use crate::threads::{BRANCH_ID_CHARS, Isolation};
 
 /// What a thread that has not started will work in.
@@ -535,6 +536,13 @@ impl Engine {
         // A layout's command ran in these: it may have left work at any time.
         let laid = crate::layout::layout_root(&making.dir);
         for (root, dir) in &making.folders {
+            // One reached through a link is the original's, not something the attempt made.
+            if dir
+                .strip_prefix(&making.dir)
+                .is_ok_and(|below| !direct(&making.dir, below))
+            {
+                continue;
+            }
             let root_path = Path::new(root);
             let cleared = perihelion_git::Repo::discover(root).and_then(|repo| {
                 if (earlier || laid.is_some()) && holds_work(root_path, dir, branch) {
@@ -586,9 +594,12 @@ impl Engine {
     /// A folder and branch name nothing has: not on disk, not on git's list of
     /// worktrees (missing ones too) and no branch of the project or its linked
     /// repositories. With it, each repository's root and folder.
-    fn free_place(&self, project: &Project, thread: &Thread) -> Result<Making> {
+    fn free_place(
+        &self,
+        (project, linked): (&Project, &[LinkedRepo]),
+        thread: &Thread,
+    ) -> Result<Making> {
         let (dir, branch) = self.worktree_place(project, &thread.id, &thread.title)?;
-        let linked = self.linked_repos(&project.id)?;
         let mut listed = Vec::new();
         for root in std::iter::once(&project.root_path).chain(linked.iter().map(|r| &r.root_path)) {
             if let Ok(repo) = perihelion_git::Repo::discover(root) {
@@ -688,7 +699,9 @@ impl Engine {
         if stop.load(Ordering::Relaxed) {
             return Err(stopped());
         }
-        let making = self.free_place(&project, &thread)?;
+        // Once: a repository that left the list between two reads would be linked, not copied.
+        let linked = self.linked_repos(&project.id)?;
+        let making = self.free_place((&project, &linked), &thread)?;
         let (dir, branch) = (making.dir.clone(), making.branch.clone());
         pending.making = Some(making.clone());
         self.save_pending(thread_id, &pending)?;
@@ -707,7 +720,8 @@ impl Engine {
                     branch: pending.base.clone(),
                     from_origin: pending.from_origin,
                 };
-                let made = self.build_folder_worktree(&project, thread_id, (&dir, &branch), &start);
+                let of = (&project, linked.as_slice());
+                let made = self.build_folder_worktree(of, thread_id, (&dir, &branch), &start);
                 made.map(|path| (path, 0))
             }
         });

@@ -1246,7 +1246,9 @@ impl Engine {
         }
         self.make_worktree(&repo, &path, &branch, None)?;
         self.prepare_new_worktree(Path::new(&project.root_path), &path);
-        self.create_linked_worktrees(&project, thread_id, &path, &branch, &Default::default());
+        let repos = self.linked_repos(&project.id)?;
+        let linked = (&project, repos.as_slice());
+        self.create_linked_worktrees(linked, thread_id, &path, &branch, &Default::default());
         self.init_worktree_submodules(&project.id, &path);
         Ok(())
     }
