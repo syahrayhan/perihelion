@@ -501,6 +501,9 @@ pub struct InstanceSettings {
     pub model_options: BTreeMap<String, Vec<crate::ModelOption>>,
     /// Its sign-in and limits are not read, though its agent's may be.
     pub usage_off: bool,
+    /// Where this Claude account compacts, instead of
+    /// `claude_auto_compact_window`.
+    pub compact_window: Option<u32>,
 }
 
 /// Overrides the launch of a built-in provider.

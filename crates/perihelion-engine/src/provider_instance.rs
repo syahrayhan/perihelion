@@ -311,7 +311,7 @@ impl Engine {
         };
         // A variable of the same name set for this agent wins, below.
         if choice.provider == "claude-code"
-            && let Some(window) = settings.claude_auto_compact_window
+            && let Some(window) = self.compact_window(&choice.provider_scope())
         {
             launch.env.retain(|(key, _)| key != COMPACT_WINDOW_VAR);
             launch
@@ -330,20 +330,42 @@ impl Engine {
         Ok(())
     }
 
-    /// Sets when Claude compacts by itself, or `None` for its own default.
-    pub fn set_claude_auto_compact_window(&self, window: Option<u32>) -> Result<AppSettings> {
+    /// Sets when the Claude instance `scope` compacts by itself. `None` is
+    /// Claude's own default, or for an account what the own sign-in has, which
+    /// is what accounts without a value of their own use.
+    pub fn set_claude_auto_compact_window(
+        &self,
+        scope: &str,
+        window: Option<u32>,
+    ) -> Result<AppSettings> {
         if window.is_some_and(|w| !COMPACT_WINDOW.contains(&w)) {
             return Err(Error::Invalid(
                 "Enter a window from 100,000 to 1,000,000 tokens, or leave it empty.".into(),
             ));
         }
-        self.update_settings(|s| s.claude_auto_compact_window = window)
+        if scope == "claude-code" {
+            return self.update_settings(|s| s.claude_auto_compact_window = window);
+        }
+        self.set_instance(scope, |instance| instance.compact_window = window)
+    }
+
+    /// The window the Claude instance `scope` compacts at, when one is set.
+    fn compact_window(&self, scope: &str) -> Option<u32> {
+        let settings = self.settings().ok()?;
+        // What the organization fixes holds for every account.
+        let fixed = self
+            .managed_policy()
+            .is_some_and(|policy| policy.locks("claude_auto_compact_window"));
+        let own = settings.instances.get(scope).and_then(|i| i.compact_window);
+        own.filter(|_| !fixed)
+            .or(settings.claude_auto_compact_window)
     }
 
     /// The token count at which `provider` compacts by itself, when set.
-    pub(crate) fn auto_compact_threshold(&self, provider: &str) -> Option<u32> {
-        let window = self.settings().ok()?.claude_auto_compact_window?;
-        (provider == "claude-code").then(|| window.saturating_sub(COMPACT_RESERVE))
+    pub(crate) fn auto_compact_threshold(&self, scope: &str) -> Option<u32> {
+        let window = self.compact_window(scope)?;
+        (crate::scope_provider(scope) == "claude-code")
+            .then(|| window.saturating_sub(COMPACT_RESERVE))
     }
 
     /// Replaces the model ids the user added for an instance.
@@ -844,7 +866,7 @@ mod tests {
     fn a_named_account_keeps_its_isolation_and_the_users_window_still_wins() {
         let (_dir, engine) = engine();
         engine
-            .set_claude_auto_compact_window(Some(200_000))
+            .set_claude_auto_compact_window("claude-code", Some(200_000))
             .unwrap();
         engine
             .set_provider_env(
@@ -886,12 +908,28 @@ mod tests {
     fn the_compact_window_reaches_claude_only_and_is_range_checked() {
         let data = tempfile::tempdir().unwrap();
         let engine = Engine::in_memory(data.path()).unwrap();
-        assert!(engine.set_claude_auto_compact_window(Some(99_999)).is_err());
+        assert!(
+            engine
+                .set_claude_auto_compact_window("claude-code", Some(99_999))
+                .is_err()
+        );
         engine
-            .set_claude_auto_compact_window(Some(200_000))
+            .set_claude_auto_compact_window("claude-code", Some(200_000))
             .unwrap();
         assert_eq!(engine.auto_compact_threshold("claude-code"), Some(167_000));
         assert_eq!(engine.auto_compact_threshold("codex"), None);
+
+        // An account follows the own sign-in until it has a value of its own.
+        let account = engine.add_provider_account("claude-code", "Work").unwrap();
+        let scope = perihelion_core::provider_scope("claude-code", Some(&account.id));
+        assert_eq!(engine.auto_compact_threshold(&scope), Some(167_000));
+        engine
+            .set_claude_auto_compact_window(&scope, Some(500_000))
+            .unwrap();
+        assert_eq!(engine.auto_compact_threshold(&scope), Some(467_000));
+        assert_eq!(engine.auto_compact_threshold("claude-code"), Some(167_000));
+        engine.set_claude_auto_compact_window(&scope, None).unwrap();
+        assert_eq!(engine.auto_compact_threshold(&scope), Some(167_000));
 
         let mut choice = engine.agents().remove(0);
         for (provider, expected) in [("claude-code", Some("200000")), ("codex", None)] {
