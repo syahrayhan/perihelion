@@ -4,21 +4,27 @@
 mod common;
 
 use common::{Driver, Fixture, demo_choices, git, of_kind};
-use perihelion_core::ItemKind;
+use perihelion_core::{ItemId, ItemKind, Thread};
 use perihelion_engine::{Engine, Isolation};
+
+fn commit(dir: &std::path::Path, message: &str) {
+    let who = ["-c", "user.name=t", "-c", "user.email=t@t"];
+    git(dir, &[&who[..], &["commit", "-qm", message]].concat());
+}
+
+/// A repository at `dir` with `a.txt` committed.
+fn repo(dir: &std::path::Path) {
+    std::fs::create_dir_all(dir).unwrap();
+    git(dir, &["init", "-q", "-b", "main"]);
+    std::fs::write(dir.join("a.txt"), "committed\n").unwrap();
+    git(dir, &["add", "a.txt"]);
+    commit(dir, "one");
+}
 
 #[test]
 fn a_folder_worktree_never_restores_the_repository_around_the_data_folder() {
     let tmp = tempfile::tempdir().unwrap();
     let home = tmp.path().canonicalize().unwrap().join("home");
-    let repo = |dir: &std::path::Path| {
-        std::fs::create_dir_all(dir).unwrap();
-        git(dir, &["init", "-q", "-b", "main"]);
-        std::fs::write(dir.join("a.txt"), "committed\n").unwrap();
-        git(dir, &["add", "a.txt"]);
-        let who = ["-c", "user.name=t", "-c", "user.email=t@t"];
-        git(dir, &[&who[..], &["commit", "-qm", "one"]].concat());
-    };
     repo(&home);
     let shop = home.join("shop");
     repo(&shop.join("api"));
@@ -97,4 +103,87 @@ fn a_folder_worktree_never_restores_the_repository_around_the_data_folder() {
     let left = fx.engine.delete_thread(&chat.id, true).unwrap();
     assert!(left.is_empty(), "{left:?}");
     assert!(!workdir.exists());
+}
+
+/// A project in a repository at `home`: its folder, a chat in the current checkout and the
+/// message of one mock turn.
+fn turn_in(tmp: tempfile::TempDir, project_dir: std::path::PathBuf) -> (Fixture, Thread, ItemId) {
+    let data_dir = tmp.path().join("data");
+    let engine = Engine::in_memory(&data_dir).unwrap();
+    let project = engine.add_project(&project_dir).unwrap();
+    let (a, b) = demo_choices(&engine);
+    let fx = Fixture {
+        _tmp: tmp,
+        data_dir,
+        engine,
+        project,
+        project_dir,
+        a,
+        b,
+    };
+    let chat = fx.thread("Current", Isolation::ProjectRoot);
+    fx.driver().turn(&chat, &fx.a, "please edit the readme");
+    let view = fx.engine.thread_view(&chat.id).unwrap();
+    let message = of_kind(&view.items, ItemKind::UserMessage)[0].id.clone();
+    (fx, chat, message)
+}
+
+#[test]
+fn a_folder_its_repository_does_not_track_is_never_restored() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().canonicalize().unwrap().join("home");
+    repo(&home);
+    let shop = home.join("shop");
+    std::fs::create_dir_all(&shop).unwrap();
+    std::fs::write(shop.join("list.txt"), "milk\n").unwrap();
+
+    let (fx, chat, _) = turn_in(tmp, shop.clone());
+
+    assert_eq!(git(&home, &["for-each-ref", "refs/perihelion/"]), "");
+    // A snapshot as an earlier build took it.
+    let snapshot = perihelion_git::create_checkpoint(&shop, "before").unwrap();
+    std::fs::write(home.join("a.txt"), "edited\n").unwrap();
+    std::fs::write(home.join("thesis.txt"), "years of work\n").unwrap();
+    for refused in [
+        fx.engine
+            .restore_checkpoint(&chat.id, &snapshot.id)
+            .map_err(|error| error.to_string()),
+        // The review panel's way in.
+        perihelion_git::restore_checkpoint(&shop, &snapshot.id).map_err(|error| error.to_string()),
+    ] {
+        assert!(
+            refused
+                .unwrap_err()
+                .contains("is not committed to the repository")
+        );
+    }
+    assert_eq!(
+        std::fs::read_to_string(home.join("a.txt")).unwrap(),
+        "edited\n"
+    );
+    assert!(home.join("thesis.txt").is_file());
+}
+
+#[test]
+fn a_tracked_package_is_still_snapshotted_and_restored() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mono = tmp.path().canonicalize().unwrap().join("mono");
+    repo(&mono);
+    let package = mono.join("packages/a");
+    std::fs::create_dir_all(&package).unwrap();
+    std::fs::write(package.join("lib.rs"), "one\n").unwrap();
+    git(&mono, &["add", "-A"]);
+    commit(&mono, "package");
+
+    let (fx, chat, _) = turn_in(tmp, package.clone());
+
+    let checkpoints = fx.engine.checkpoints(&chat.id).unwrap();
+    std::fs::write(package.join("lib.rs"), "two\n").unwrap();
+    fx.engine
+        .restore_checkpoint(&chat.id, &checkpoints[0].id)
+        .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(package.join("lib.rs")).unwrap(),
+        "one\n"
+    );
 }

@@ -1415,6 +1415,7 @@ impl ReviewView {
         let place = self
             .git_repository()
             .map_or_else(String::new, |name| format!(" in {name}"));
+        let beyond = beyond_folder(&self.worktree, &self.root);
         crate::dialogs::alert(window, cx, move |alert, _, _| {
             let owner = owner.clone();
             let checkpoint = checkpoint.clone();
@@ -1425,7 +1426,7 @@ impl ReviewView {
                 ))
                 .description(format!(
                     "The working tree goes back to this snapshot. Files changed or created \
-                     since then are overwritten or deleted. This can't be undone.{}",
+                     since then are overwritten or deleted. This can't be undone.{beyond}{}",
                     match checkpoint.folder {
                         Some(_) => "",
                         None => {
@@ -1858,6 +1859,20 @@ fn candidate_state(status: ThreadStatus) -> &'static str {
         ThreadStatus::Failed => "Failed",
         ThreadStatus::Archived => "Archived",
         ThreadStatus::Idle => "Finished",
+    }
+}
+
+/// What the restore question adds for a folder that is only part of its repository, such as a
+/// package of a monorepo: a checkpoint holds, and puts back, all of it.
+fn beyond_folder(folder: &Path, root: &Path) -> String {
+    let real = |dir: &Path| dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
+    if real(folder) == real(root) {
+        String::new()
+    } else {
+        format!(
+            " It restores the whole repository at {}, not only this folder.",
+            root.display()
+        )
     }
 }
 
@@ -3325,5 +3340,12 @@ mod tests {
             std::fs::read_to_string(repo.path().join("a.txt")).unwrap(),
             "theirs\n"
         );
+    }
+
+    #[test]
+    fn the_restore_question_names_a_repository_wider_than_the_folder() {
+        let root = Path::new("/r/mono");
+        assert_eq!(beyond_folder(root, root), "");
+        assert!(beyond_folder(&root.join("packages/a"), root).contains("/r/mono"));
     }
 }

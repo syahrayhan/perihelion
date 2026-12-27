@@ -42,6 +42,10 @@ pub(crate) const CHECKPOINTS_PER_REPO: usize = 1000;
 
 /// Snapshots `dir` before run `ordinal` of `thread_id`.
 fn checkpoint(dir: &Path, thread_id: &ThreadId, ordinal: u32) -> Option<String> {
+    // A folder its repository doesn't track would snapshot the whole of that repository.
+    if perihelion_git::untracking_parent(dir).is_some() {
+        return None;
+    }
     let label = run_checkpoint_label(thread_id, ordinal);
     if let Err(error) = perihelion_git::create_checkpoint(dir, &label) {
         return Some(format!("could not create checkpoint {label}: {error}"));

@@ -297,6 +297,16 @@ pub fn tracks_folder(root: &Path, folder: &Path) -> Result<bool> {
     Ok(found.code == 0)
 }
 
+/// The repository a folder sits in without being committed to it.
+pub fn untracking_parent(folder: &Path) -> Option<PathBuf> {
+    if folder.join(".git").symlink_metadata().is_ok() {
+        return None;
+    }
+    let repo = Repo::discover(folder).ok()?;
+    let tracked = tracks_folder(repo.root(), folder).ok()?;
+    (!tracked).then(|| repo.root().to_path_buf())
+}
+
 /// Whether the local branch `name` is there. One git call, however many
 /// branches the repository has.
 pub fn branch_exists(dir: &Path, name: &str) -> Result<bool> {

@@ -13,6 +13,7 @@ use perihelion_core::{Project, ProjectId, ThreadId};
 use crate::engine::{Engine, canonical};
 use crate::error::{Error, Result};
 use crate::repos::{LinkedRepo, linked_worktree_dir};
+pub(crate) use perihelion_git::untracking_parent;
 
 /// Where the work of a repository's new worktree starts.
 #[derive(Clone, Debug, Default)]
@@ -66,16 +67,6 @@ fn in_git(dir: &Path) -> bool {
         let found = dir.join(".git").symlink_metadata();
         !found.is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
     })
-}
-
-/// The repository a project folder sits in without being committed to it.
-pub(crate) fn untracking_parent(root: &Path) -> Option<PathBuf> {
-    if root.join(".git").symlink_metadata().is_ok() {
-        return None;
-    }
-    let repo = perihelion_git::Repo::discover(root).ok()?;
-    let tracked = perihelion_git::tracks_folder(repo.root(), root).ok()?;
-    (!tracked).then(|| repo.root().to_path_buf())
 }
 
 /// Whether the project folder is no repository and no committed part of one, so that a

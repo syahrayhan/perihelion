@@ -162,7 +162,7 @@ pub use reactions::{
 };
 pub use repo::{
     Repo, Worktree, branch_exists, only_on_branch, remote_branch_exists, repair_worktrees,
-    tracks_folder,
+    tracks_folder, untracking_parent,
 };
 pub use safety::{
     WorktreeSafety, branch_holding_head, branch_is_safe, branch_tip, git_dir, holds_only_checkout,
