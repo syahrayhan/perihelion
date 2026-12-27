@@ -277,6 +277,34 @@ pub fn remote_branch_exists(dir: &Path, name: &str) -> Result<bool> {
     Ok(out.code == 0)
 }
 
+/// Whether `folder`, inside the work tree at `root`, is committed to the repository. A
+/// repository without commits tracks no more than it did, so it counts.
+pub fn tracks_folder(root: &Path, folder: &Path) -> Result<bool> {
+    let folder = folder.canonicalize()?;
+    let relative = folder.strip_prefix(root.canonicalize()?).ok();
+    let Some(relative) = relative.filter(|relative| !relative.as_os_str().is_empty()) else {
+        return Ok(true);
+    };
+    if head_sha(root)?.is_none() {
+        return Ok(true);
+    }
+    let parts: Vec<_> = relative.iter().map(|part| part.to_string_lossy()).collect();
+    let spec = format!("HEAD:{}", parts.join("/"));
+    let found = Git::new(root, ["cat-file", "-e", &spec])
+        .allow_exit(1)
+        .allow_exit(128)
+        .run()?;
+    Ok(found.code == 0)
+}
+
+/// The repository a folder sits in without being committed to it.
+pub fn untracking_parent(folder: &Path) -> Option<PathBuf> {
+    // Not by a `.git` in it: Git walks past one that is empty or broken.
+    let repo = Repo::discover(folder).ok()?;
+    let tracked = tracks_folder(repo.root(), folder).ok()?;
+    (!tracked).then(|| repo.root().to_path_buf())
+}
+
 /// Whether the local branch `name` is there. One git call, however many
 /// branches the repository has.
 pub fn branch_exists(dir: &Path, name: &str) -> Result<bool> {

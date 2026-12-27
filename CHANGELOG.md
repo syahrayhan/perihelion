@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - Side chats are now real, saved chats. A chat can have several, listed under Side chats in its details, each in its own tab.
+- New worktree works for a folder that holds several repositories: each gets a worktree, and other files are linked.
+- Modified submodules appear as repositories of their own in the review panel and for Git actions.
 - The built-in browser asks "Leave this page?" before it leaves a page with unsaved changes.
 - Sites ask for the camera and microphone (and the location on macOS 27 and later); the answer is kept for the site until the app quits or the profile's cookies are cleared.
 - The floating preview can be popped into a separate window that stays on top.
@@ -408,6 +410,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A side chat may now change files when its parent may. It is no longer read-only.
 - `/side`, `/btw`, the shortcut and the + menu each start a new side chat. Closing one nobody wrote in deletes it.
 - Files can't be reverted to a message once a side chat has worked in the folder since.
+- A turn's changes no longer show files that a pull, merge or rebase brought in.
+- Other repositories in a new worktree start from the chat's base branch, or else from their default branch.
+- Background fetches open no password dialog; `PERIHELION_GIT_PRESERVE_ASKPASS=1` keeps your own `GIT_ASKPASS`.
 - Queued messages are sent when their turn ends, also in a chat that is not on screen.
 - Chats that wait on subagents or a watched pull request are listed as working.
 - While checks run, hosts without live updates are read every 30 seconds instead of every 2 minutes.
@@ -507,6 +512,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - CI runs `cargo clippy` and `cargo test` with `--locked`.
 
 ### Fixed
+- Restoring a checkpoint no longer changes files outside a project folder that its repository does not track.
+- A project folder inside a repository that does not track it is refused a worktree, with that repository named, instead of getting a copy of all of it.
 - The first browser tab follows the app's new address again after it was closed and reopened, and a page you opened stays when the chat gets a worktree.
 - Switching agents keeps review comments when captured diffs or terminal output are too long.
 - A device tab that was being renamed keeps its new name when you change the chat.
