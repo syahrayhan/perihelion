@@ -29,11 +29,14 @@ const TTL: Duration = Duration::from_secs(6 * 60 * 60);
 const RETRY: Duration = Duration::from_secs(5 * 60);
 
 /// The agent CLIs Perihelion knows how to check, in the order they are updated.
-pub(crate) const VENDORS: [Vendor; 4] = [
+pub(crate) const VENDORS: [Vendor; 7] = [
     Vendor::Codex,
     Vendor::Claude,
     Vendor::Antigravity,
     Vendor::Muse,
+    Vendor::OpenCode,
+    Vendor::Fx,
+    Vendor::Pi,
 ];
 
 pub(crate) fn provider_id(vendor: Vendor) -> &'static str {
@@ -42,6 +45,9 @@ pub(crate) fn provider_id(vendor: Vendor) -> &'static str {
         Vendor::Claude => "claude-code",
         Vendor::Antigravity => "antigravity",
         Vendor::Muse => "muse",
+        Vendor::OpenCode => "opencode",
+        Vendor::Fx => "fx",
+        Vendor::Pi => "pi",
     }
 }
 
@@ -51,6 +57,9 @@ pub(crate) fn provider_name(vendor: Vendor) -> &'static str {
         Vendor::Claude => "Claude Code",
         Vendor::Antigravity => "Antigravity",
         Vendor::Muse => "Muse Code",
+        Vendor::OpenCode => "OpenCode",
+        Vendor::Fx => "Fx",
+        Vendor::Pi => "Pi",
     }
 }
 
@@ -267,6 +276,7 @@ pub(crate) struct Updates {
     at_work: Vec<AtWork>,
     worker: Option<Task<()>>,
     watcher: Option<Task<()>>,
+    registry: Option<Task<()>>,
     pub(crate) app: AppState,
     /// What was just updated, and to which version, for a short while.
     pub(crate) succeeded: Vec<(Vendor, Option<String>)>,
@@ -286,6 +296,10 @@ pub(crate) struct Installing {
 /// A missing program was just installed.
 pub(crate) struct Installed;
 impl EventEmitter<Installed> for Updates {}
+
+/// Agents added from the registry were updated, so their programs changed.
+pub(crate) struct RegistryUpdated;
+impl EventEmitter<RegistryUpdated> for Updates {}
 
 /// What a failed installer said last, which names the cause.
 pub(crate) fn failure_text(failure: UpdateFailure) -> String {
@@ -322,6 +336,7 @@ pub(crate) fn shared(engine: &Engine, cx: &mut App) -> Entity<Updates> {
             at_work: Vec::new(),
             worker: None,
             watcher: None,
+            registry: None,
             app: AppState::default(),
             succeeded: Vec::new(),
             forget_succeeded: None,
@@ -530,6 +545,7 @@ impl Updates {
     fn sweep(&mut self, cx: &mut Context<Self>) {
         self.update_by_itself(now_ms(), cx);
         self.check_app(false, cx);
+        self.update_registry(cx);
         if self
             .engine
             .settings()
@@ -544,9 +560,37 @@ impl Updates {
     fn may_update_by_itself(&self, cx: &App) -> bool {
         self.engine
             .settings()
-            .is_ok_and(|s| s.auto_update_providers && s.check_provider_releases)
+            .is_ok_and(|s| s.auto_update_providers)
+            && self.may_fetch_and_install(cx)
+    }
+
+    /// Release checks are allowed and no agent is at work.
+    fn may_fetch_and_install(&self, cx: &App) -> bool {
+        self.engine
+            .settings()
+            .is_ok_and(|s| s.check_provider_releases)
             && !self.engine.agents_busy()
             && !self.at_work.iter().any(|at_work| at_work(cx))
+    }
+
+    /// Agents from the registry update without being asked, as in T3 Code.
+    fn update_registry(&mut self, cx: &mut Context<Self>) {
+        if !self.may_fetch_and_install(cx) {
+            return;
+        }
+        let engine = self.engine.clone();
+        self.registry = Some(cx.spawn(async move |this, cx| {
+            let updated = cx
+                .background_spawn(async move { engine.update_registry_agents() })
+                .await;
+            match updated {
+                Ok(updated) if !updated.is_empty() => {
+                    let _ = this.update(cx, |_, cx| cx.emit(RegistryUpdated));
+                }
+                Ok(_) => {}
+                Err(error) => log::warn!("couldn't check the ACP Registry: {error}"),
+            }
+        }));
     }
 
     pub(crate) fn update_by_itself(&mut self, now_ms: i64, cx: &mut Context<Self>) {

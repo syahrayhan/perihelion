@@ -794,8 +794,46 @@ impl Engine {
                 provider
             }
         };
+        // A new version keeps what the user chose for the old one.
+        let mut provider = provider;
+        if let Some(old) = self
+            .custom_providers()?
+            .into_iter()
+            .find(|old| old.id == provider.id && old.registry.is_some())
+        {
+            provider.label = old.label;
+            provider.enabled = old.enabled;
+            provider.default_model = old.default_model;
+        }
         self.upsert_custom_provider(provider.clone())?;
         Ok(provider)
+    }
+
+    /// Installs what the registry now has newer of the agents added from it,
+    /// stopping as soon as an agent works. Returns their names. Blocks: call it
+    /// off the UI thread.
+    pub fn update_registry_agents(&self) -> Result<Vec<String>> {
+        let added = self.custom_providers()?;
+        if !added.iter().any(|provider| provider.registry.is_some()) {
+            return Ok(Vec::new());
+        }
+        Ok(self.update_agents_from(&self.acp_registry()?.registry))
+    }
+
+    fn update_agents_from(&self, registry: &AcpRegistry) -> Vec<String> {
+        let mut updated = Vec::new();
+        let entries = self.registry_entries(registry).into_iter();
+        for entry in entries.filter(RegistryEntry::has_update) {
+            // The old version goes, so never under an agent that works.
+            if self.agents_busy() {
+                break;
+            }
+            match self.install_registry_agent(&entry.agent) {
+                Ok(provider) => updated.push(provider.label),
+                Err(error) => log::warn!("couldn't update {}: {error}", entry.agent.id),
+            }
+        }
+        updated
     }
 
     /// Removes registry agent provider `provider_id` and anything it
@@ -1147,6 +1185,46 @@ mod tests {
             assert!(!dir.path().join("data/registry/my-agent").exists());
             assert!(engine.agents().iter().all(|a| a.id != "registry-my-agent"));
         }
+    }
+
+    #[test]
+    fn a_newer_release_installs_by_itself_but_not_under_an_agent_at_work() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::open(&dir.path().join("data")).unwrap();
+        let archive = make_tarball(dir.path(), None);
+        let Some(target) = current_target() else {
+            return;
+        };
+        let at = |version: &str| {
+            let json = serde_json::json!({"version": "1.0.0", "agents": [
+                {"id": "my-agent", "name": "My Agent", "version": version, "description": "t",
+                 "distribution": {"binary": {target: {
+                    "archive": archive.to_string_lossy(), "cmd": "./my-agent"}}}}]});
+            parse_registry(&json.to_string()).unwrap()
+        };
+        let mut added = engine
+            .install_registry_agent(&at("2.0.0").agents[0])
+            .unwrap();
+        added.label = "Mine".into();
+        added.enabled = false;
+        engine.upsert_custom_provider(added).unwrap();
+        assert!(engine.update_agents_from(&at("2.0.0")).is_empty());
+
+        engine
+            .inner
+            .writing
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        assert!(engine.update_agents_from(&at("3.0.0")).is_empty());
+        engine
+            .inner
+            .writing
+            .fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+
+        assert_eq!(engine.update_agents_from(&at("3.0.0")), ["Mine"]);
+        let now = engine.custom_providers().unwrap().remove(0);
+        assert_eq!(now.registry.unwrap().version, "3.0.0");
+        assert!(!now.enabled, "still switched off");
+        assert!(Path::new(&now.program).is_file());
     }
 
     #[test]

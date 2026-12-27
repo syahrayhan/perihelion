@@ -17,6 +17,9 @@ pub enum Vendor {
     Claude,
     Antigravity,
     Muse,
+    OpenCode,
+    Fx,
+    Pi,
 }
 
 impl Vendor {
@@ -26,13 +29,17 @@ impl Vendor {
             "claude-code" => Some(Self::Claude),
             "antigravity" => Some(Self::Antigravity),
             "muse" => Some(Self::Muse),
+            "opencode" => Some(Self::OpenCode),
+            "fx" => Some(Self::Fx),
+            "pi" => Some(Self::Pi),
             _ => None,
         }
     }
-    /// [`Self::from_id`] for an agent Perihelion can install itself. Muse Code
-    /// publishes no install line that Perihelion runs.
+    /// [`Self::from_id`] for an agent Perihelion can install itself: the ones
+    /// T3 Code sets up from its Welcome page.
     pub fn installer(id: &str) -> Option<Self> {
-        Self::from_id(id).filter(|vendor| *vendor != Self::Muse)
+        Self::from_id(id)
+            .filter(|vendor| matches!(vendor, Self::Codex | Self::Claude | Self::Antigravity))
     }
     fn id(self) -> &'static str {
         match self {
@@ -40,6 +47,9 @@ impl Vendor {
             Self::Claude => "claude-code",
             Self::Antigravity => "antigravity",
             Self::Muse => "muse",
+            Self::OpenCode => "opencode",
+            Self::Fx => "fx",
+            Self::Pi => "pi",
         }
     }
     fn cli(self) -> &'static str {
@@ -48,6 +58,9 @@ impl Vendor {
             Self::Claude => "claude",
             Self::Antigravity => "agy",
             Self::Muse => "muse",
+            Self::OpenCode => "opencode",
+            Self::Fx => "fx",
+            Self::Pi => "pi",
         }
     }
     pub fn guide(self) -> &'static str {
@@ -56,6 +69,9 @@ impl Vendor {
             Self::Claude => "https://code.claude.com/docs/en/setup#update-claude-code",
             Self::Antigravity => "https://antigravity.google/docs/cli/reference/",
             Self::Muse => "https://dev.meta.ai/docs/muse-code",
+            Self::OpenCode => "https://opencode.ai/docs/",
+            Self::Fx => "https://fx.sh",
+            Self::Pi => "https://pi.dev",
         }
     }
     fn channel(self, latest_channel: bool) -> &'static str {
@@ -87,6 +103,9 @@ impl Vendor {
                 }
                 Ok(_) => None,
             },
+            Self::Fx => Some("https://releases.fx.sh/latest.txt"),
+            // Their releases are read from npm.
+            Self::OpenCode | Self::Pi => None,
         }
     }
 }
@@ -106,7 +125,18 @@ impl Vendor {
         match self {
             Self::Codex => Some("@openai/codex"),
             Self::Claude => Some("@anthropic-ai/claude-code"),
-            Self::Antigravity | Self::Muse => None,
+            Self::OpenCode => Some("opencode-ai"),
+            Self::Pi => Some("@earendil-works/pi-coding-agent"),
+            Self::Antigravity | Self::Muse | Self::Fx => None,
+        }
+    }
+    /// The npm package of the install at `canonical`. OpenCode 2 is another one,
+    /// and an update never crosses from 1 to 2.
+    fn package_at(self, canonical: &str) -> Option<&'static str> {
+        const OPENCODE_2: &str = "@opencode/cli";
+        match self {
+            Self::OpenCode if canonical.contains("/@opencode/cli/") => Some(OPENCODE_2),
+            _ => self.npm_package(),
         }
     }
     /// The vendor's own install line for this system, as T3 Code runs it. It
@@ -120,7 +150,7 @@ impl Vendor {
                 Self::Claude => "irm https://claude.ai/install.ps1 | iex",
                 Self::Antigravity => "irm https://antigravity.google/cli/install.ps1 | iex",
                 // Not offered, see [`Self::installer`].
-                Self::Muse => "",
+                Self::Muse | Self::OpenCode | Self::Fx | Self::Pi => "",
             }
         } else {
             match self {
@@ -130,7 +160,7 @@ impl Vendor {
                 Self::Claude => "curl -fsSL https://claude.ai/install.sh | bash",
                 Self::Antigravity => "curl -fsSL https://antigravity.google/cli/install.sh | bash",
                 // Not offered, see [`Self::installer`].
-                Self::Muse => "",
+                Self::Muse | Self::OpenCode | Self::Fx | Self::Pi => "",
             }
         }
     }
@@ -166,6 +196,8 @@ impl Vendor {
     fn brew_name(self, cask: bool, name: &str) -> Option<&'static str> {
         match (self, cask) {
             (Self::Codex, _) => (name == "codex").then_some("codex"),
+            (Self::OpenCode, false) => (name == "opencode").then_some("opencode"),
+            (Self::Fx, false) => (name == "fx-agent").then_some("fx-agent"),
             (Self::Claude, true) => ["claude-code", "claude-code@latest"]
                 .into_iter()
                 .find(|known| *known == name),
@@ -253,7 +285,7 @@ fn source(vendor: Vendor, found: &Path, canonical: &Path, home: Option<&Path>) -
     let (found_text, real) = (text(found), text(canonical));
     let paths = [&found_text, &real];
     let any = |needle: &str| paths.iter().any(|path| path.contains(needle));
-    let package = vendor.npm_package();
+    let package = vendor.package_at(&real);
     let manual = |command: String| Source::Manual(Some(command));
     let mise_node = real.contains("/mise/installs/node/");
     if (any("/mise/installs/") && !mise_node) || any("/mise/shims/") {
@@ -282,10 +314,32 @@ fn source(vendor: Vendor, found: &Path, canonical: &Path, home: Option<&Path>) -
         Vendor::Antigravity => home
             .is_some_and(|h| canonical == h.join(".local/bin/agy"))
             .then_some(Source::Native { codex_home: None }),
-        Vendor::Muse => None,
+        // The curl installer's own binary.
+        Vendor::OpenCode => real
+            .ends_with("/.opencode/bin/opencode")
+            .then_some(Source::Native { codex_home: None }),
+        Vendor::Muse | Vendor::Fx | Vendor::Pi => None,
     };
     if let Some(native) = native.filter(|_| npm.is_none()) {
         return native;
+    }
+    // MacPorts owns what it installed.
+    if matches!(vendor, Vendor::Fx | Vendor::Pi) && real.starts_with("/opt/local/") {
+        return Source::Manual(None);
+    }
+    // fx updates itself wherever it was put, but Homebrew's copy is Homebrew's.
+    if vendor == Vendor::Fx {
+        return match keg(&real) {
+            None => Source::Native { codex_home: None },
+            Some((prefix, cask, name)) => match vendor.brew_name(cask, name) {
+                Some(name) => Source::Brew {
+                    cask,
+                    name,
+                    prefix: PathBuf::from(prefix),
+                },
+                None => Source::Unknown,
+            },
+        };
     }
     let Some(package) = package else {
         return Source::Unknown;
@@ -327,6 +381,13 @@ fn source(vendor: Vendor, found: &Path, canonical: &Path, home: Option<&Path>) -
             name,
             prefix: PathBuf::from(prefix),
         };
+    }
+    // Pi updates itself, but its single-binary release refuses to.
+    let release_binary = canonical
+        .parent()
+        .is_some_and(|folder| folder.join("export-html").is_dir());
+    if vendor == Vendor::Pi && !release_binary && !real.contains("/node_modules/") {
+        return Source::Native { codex_home: None };
     }
     Source::Unknown
 }
@@ -382,8 +443,9 @@ fn invocation(
     source: &Source,
     allow_builds: bool,
     release: Option<&Version>,
+    package: Option<&'static str>,
 ) -> Option<(&'static str, Vec<String>)> {
-    let package = vendor.npm_package().unwrap_or_default();
+    let package = package.unwrap_or_default();
     let latest = format!("{package}@latest");
     let args = |list: &[&str]| list.iter().map(|a| (*a).to_owned()).collect::<Vec<_>>();
     Some(match source {
@@ -416,6 +478,13 @@ fn invocation(
         } => ("brew", args(&["upgrade", "--cask", name])),
         Source::Brew { name, .. } => ("brew", args(&["upgrade", name])),
         Source::Native { .. } if vendor == Vendor::Muse => (vendor.cli(), args(&["--version"])),
+        Source::Native { .. } if vendor == Vendor::OpenCode => {
+            (vendor.cli(), args(&["upgrade", "--method", "curl"]))
+        }
+        Source::Native { .. } if vendor == Vendor::Fx => (vendor.cli(), args(&["upgrade"])),
+        Source::Native { .. } if vendor == Vendor::Pi => {
+            (vendor.cli(), args(&["update", "--self"]))
+        }
         Source::Native { .. } => (vendor.cli(), args(&["update"])),
         Source::Manual(_) | Source::Unknown => return None,
     })
@@ -450,7 +519,10 @@ fn plan(
     let allow_builds = matches!(source, Source::Pnpm { .. })
         && probe(resolve_program("pnpm").as_deref(), "--version")
             .is_some_and(|out| pnpm_allows_builds(&out));
-    let Some((name, args)) = invocation(vendor, source, allow_builds, release) else {
+    let package = vendor.package_at(&text(
+        &cli.canonicalize().unwrap_or_else(|_| cli.to_owned()),
+    ));
+    let Some((name, args)) = invocation(vendor, source, allow_builds, release, package) else {
         return (None, None);
     };
     let mut command = shown(name, &args);
@@ -483,6 +555,15 @@ fn plan(
         Source::Native { .. } if vendor == Vendor::Muse => MUSE_UPDATE
             .iter()
             .map(|(key, value)| (*key, PathBuf::from(value)))
+            .collect(),
+        // The curl installer writes below `HOME`: point it at the install it replaces.
+        Source::Native { .. } if vendor == Vendor::OpenCode => cli
+            .canonicalize()
+            .unwrap_or_else(|_| cli.to_owned())
+            .ancestors()
+            .nth(3)
+            .map(|home| ("HOME", home.to_owned()))
+            .into_iter()
             .collect(),
         _ => Vec::new(),
     };
@@ -693,7 +774,7 @@ fn parse_release(vendor: Vendor, bytes: &[u8]) -> Option<Version> {
         return None;
     }
     let ver = match vendor {
-        Vendor::Claude => version(std::str::from_utf8(bytes).ok()?),
+        Vendor::Claude | Vendor::Fx => version(std::str::from_utf8(bytes).ok()?),
         Vendor::Muse => {
             let val: serde_json::Value = serde_json::from_slice(bytes).ok()?;
             // Muse's releases are all revisions, which count as pre-releases.
@@ -707,6 +788,8 @@ fn parse_release(vendor: Vendor, bytes: &[u8]) -> Option<Version> {
             }
             version(val.get("version")?.as_str()?)
         }
+        // Read with [`parse_npm`].
+        Vendor::OpenCode | Vendor::Pi => None,
     }?;
     ver.pre.is_empty().then_some(ver)
 }
@@ -727,15 +810,24 @@ fn parse_brew(cask: bool, bytes: &[u8]) -> Option<Version> {
 }
 
 /// The newest release of the channel this install follows.
-fn latest(vendor: Vendor, source: &Source, latest_channel: bool) -> Option<Version> {
+fn latest(
+    vendor: Vendor,
+    source: &Source,
+    latest_channel: bool,
+    package: Option<&str>,
+) -> Option<Version> {
     if let Source::Brew { cask, name, .. } = source {
         let kind = if *cask { "cask" } else { "formula" };
         let url = format!("https://formulae.brew.sh/api/{kind}/{name}.json");
         return parse_brew(*cask, &fetch_https(&url, 512 * 1024)?);
     }
-    let own_releases = vendor != Vendor::Claude || matches!(source, Source::Native { .. });
+    let own_releases = match vendor {
+        Vendor::OpenCode | Vendor::Pi => false,
+        Vendor::Claude => matches!(source, Source::Native { .. }),
+        _ => true,
+    };
     if !own_releases {
-        let package = vendor.npm_package()?;
+        let package = package?;
         let url = format!(
             "https://registry.npmjs.org/{}/latest",
             package.replace('/', "%2f")
@@ -807,13 +899,17 @@ pub fn check(vendor: Vendor, cli: &Path) -> ReleaseCheck {
         .env(
             "HOME",
             match (vendor, &home) {
-                // Muse's launcher finds its install there.
-                (Vendor::Muse, Some(home)) => home.clone(),
+                // Muse's launcher finds its install there, and the others do not
+                // start in a folder they cannot write.
+                (Vendor::Muse | Vendor::OpenCode | Vendor::Fx | Vendor::Pi, Some(home)) => {
+                    home.clone()
+                }
                 _ => version_home(&trusted, home.as_deref()),
             },
         )
         .env("MUSE_NO_AUTO_UPDATE", "1")
         .env("DISABLE_AUTOUPDATER", "1")
+        .env("OPENCODE_DISABLE_AUTOUPDATE", "1")
         .env("DISABLE_TELEMETRY", "1")
         .env("AGY_CLI_DISABLE_AUTO_UPDATE", "true")
         .stdin(Stdio::null());
@@ -840,7 +936,10 @@ pub fn check(vendor: Vendor, cli: &Path) -> ReleaseCheck {
         ),
         _ => true,
     };
-    let release = latest(vendor, &found, latest_channel);
+    let package = vendor.package_at(&text(
+        &trusted.canonicalize().unwrap_or_else(|_| trusted.clone()),
+    ));
+    let release = latest(vendor, &found, latest_channel, package);
     let (command, update) = plan(vendor, &trusted, &found, release.as_ref());
     ReleaseCheck {
         latest_channel,
@@ -962,8 +1061,61 @@ mod tests {
     fn command(vendor: Vendor, on_path: &str, real: &str) -> Option<String> {
         match found(vendor, on_path, real) {
             Source::Manual(command) => command,
-            source => invocation(vendor, &source, true, None).map(|(p, a)| shown(p, &a)),
+            source => invocation(vendor, &source, true, None, vendor.package_at(real))
+                .map(|(p, a)| shown(p, &a)),
         }
+    }
+
+    #[test]
+    fn opencode_fx_and_pi_update_the_way_they_were_installed() {
+        let same = |vendor, path: &str| command(vendor, path, path);
+        let at = |vendor, path: &str, expected: &str| {
+            assert_eq!(same(vendor, path).as_deref(), Some(expected), "{path}");
+        };
+        at(
+            Vendor::OpenCode,
+            "/Users/example/.opencode/bin/opencode",
+            "opencode upgrade --method curl",
+        );
+        for (package, version) in [("opencode-ai", "1"), ("@opencode/cli", "2")] {
+            let real = format!("/opt/node/lib/node_modules/{package}/bin/opencode");
+            let update = same(Vendor::OpenCode, &real).expect(version);
+            assert!(update.ends_with(&format!("{package}@latest")), "{update}");
+        }
+        at(
+            Vendor::OpenCode,
+            "/opt/homebrew/Cellar/opencode/1.0/bin/opencode",
+            "brew upgrade opencode",
+        );
+        assert_eq!(same(Vendor::OpenCode, "/usr/local/bin/opencode"), None);
+        at(Vendor::Fx, "/usr/local/bin/fx", "fx upgrade");
+        at(
+            Vendor::Fx,
+            "/opt/homebrew/Cellar/fx-agent/0.1/bin/fx",
+            "brew upgrade fx-agent",
+        );
+        // Another program's formula of the same command name.
+        assert_eq!(same(Vendor::Fx, "/opt/homebrew/Cellar/fx/1.0/bin/fx"), None);
+        assert_eq!(same(Vendor::Fx, "/opt/local/bin/fx"), None);
+        at(
+            Vendor::Pi,
+            "/Users/example/.local/bin/pi",
+            "pi update --self",
+        );
+        at(
+            Vendor::Pi,
+            "/opt/node/lib/node_modules/@earendil-works/pi-coding-agent/dist/cli.js",
+            "npm install -g --prefix /opt/node \
+             --allow-scripts=@earendil-works/pi-coding-agent \
+             @earendil-works/pi-coding-agent@latest",
+        );
+        at(
+            Vendor::Pi,
+            "/Users/example/.local/share/mise/installs/pi/1/pi",
+            "mise upgrade pi",
+        );
+        assert_eq!(parse_release(Vendor::Fx, b"v0.0.14\n"), version("0.0.14"));
+        assert_eq!(Vendor::installer("fx"), None);
     }
 
     #[test]
@@ -1160,8 +1312,14 @@ mod tests {
             "/Users/example/Library/pnpm/global/5/x/bin/codex.js",
         );
         let release = version("2.3.4");
-        let (program, args) =
-            invocation(Vendor::Codex, &source, false, release.as_ref()).expect("pnpm");
+        let (program, args) = invocation(
+            Vendor::Codex,
+            &source,
+            false,
+            release.as_ref(),
+            Some("@openai/codex"),
+        )
+        .expect("pnpm");
         assert_eq!(shown(program, &args), "pnpm add -g @openai/codex@2.3.4");
         assert_eq!(
             source,
