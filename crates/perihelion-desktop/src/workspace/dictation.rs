@@ -573,7 +573,9 @@ impl Workspace {
             match how {
                 SendAs::Chord => self.send_chord(window, cx),
                 // A turn that ended meanwhile leaves nothing to stop.
-                SendAs::Steer if self.turn_running() => self.steer(window, cx),
+                SendAs::Steer if self.turn_running() && !self.composer_holds_command(cx) => {
+                    self.steer(window, cx)
+                }
                 SendAs::Submit | SendAs::Steer => self.submit(window, cx),
             }
         }

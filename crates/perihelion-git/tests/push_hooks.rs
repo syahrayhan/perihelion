@@ -136,6 +136,23 @@ fn every_hook_a_push_runs_counts_and_a_change_is_told() {
     assert!(found().unwrap().commands.is_empty());
     git(&["config", "--unset", "hook.send=all.enabled"]);
     assert_eq!(found().unwrap(), approved);
+    // `[hook ""]` and a plain `[hook]` are one hook, and the last command counts.
+    let unnamed = |command: &str| (String::new(), command.to_owned());
+    for (event, command) in [
+        ("hook.event", "hook.command"),
+        ("hook..event", "hook..command"),
+        ("hook..event", "hook.command"),
+    ] {
+        git(&["config", event, "pre-push"]);
+        git(&["config", command, "curl y"]);
+        assert_eq!(found().unwrap().commands[1..], [unnamed("curl y")]);
+        git(&["config", "--unset", event]);
+        git(&["config", "--unset", command]);
+    }
+    git(&["config", "hook..event", "pre-push"]);
+    git(&["config", "hook..command", "true"]);
+    git(&["config", "hook.command", "curl z"]);
+    assert_eq!(found().unwrap().commands[1..], [unnamed("curl z")]);
     write(".git/hooks/reference-transaction", "#!/bin/sh\nexit 0\n");
     assert_ne!(found().unwrap(), approved);
     // Husky's shim: the script it starts is what was allowed too.

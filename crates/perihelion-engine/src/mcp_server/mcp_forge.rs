@@ -1414,10 +1414,14 @@ esac
             std::fs::write(&hook, format!("#!/bin/sh\necho >> '{}'\n", ran.display())).unwrap();
             std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
             let command = format!("echo >> '{}'; true", configured.display());
-            for name in ["x=y", ""] {
-                let key = |variable| format!("hook.{name}.{variable}");
-                forge.git(&forge.folder, &["config", &key("command"), &command]);
-                forge.git(&forge.folder, &["config", &key("event"), "pre-push"]);
+            // The second has no name, which Git writes in two ways.
+            for (key, value) in [
+                ("hook.x=y.command", command.as_str()),
+                ("hook.x=y.event", "pre-push"),
+                ("hook..event", "pre-push"),
+                ("hook.command", &command),
+            ] {
+                forge.git(&forge.folder, &["config", key, value]);
             }
             forge
                 .engine
@@ -1505,11 +1509,10 @@ esac
             std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
             std::fs::write(&hook, format!("#!/bin/sh\necho >> '{}'\n", ran.display())).unwrap();
             std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
-            forge.git(&forge.folder, &["config", "submodule.recurse", "true"]);
-            forge.git(
-                &forge.folder,
-                &["config", "push.recurseSubmodules", "on-demand"],
-            );
+            // Without a value, which means yes.
+            let config = forge.folder.join(".git/config");
+            let set = std::fs::read_to_string(&config).unwrap() + "[submodule]\n\trecurse\n";
+            std::fs::write(&config, set).unwrap();
             forge.git(&forge.folder, &["add", "-A"]);
             forge.git(&forge.folder, &["commit", "-q", "-m", "lib"]);
             // Full access: the hooks of the repository itself run unasked.
@@ -1522,6 +1525,10 @@ esac
             let refused = forge.call("pull_request_create", args.clone()).unwrap_err();
             assert!(refused.contains("lib"), "{refused}");
             assert_eq!(forge.pushed(), "");
+            assert_eq!(forge.git(&bare, &["rev-parse", "feat"]), before);
+            let on_demand = ["config", "push.recurseSubmodules", "on-demand"];
+            forge.git(&forge.folder, &on_demand);
+            assert!(forge.call("pull_request_create", args.clone()).is_err());
             assert_eq!(forge.git(&bare, &["rev-parse", "feat"]), before);
             forge.git(&lib, &["push", "-q", "--no-verify", "origin", "feat"]);
             forge.call("pull_request_create", args).unwrap();

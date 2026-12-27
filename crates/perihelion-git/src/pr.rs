@@ -609,10 +609,11 @@ pub fn push_for_pull_request(
         let set = Git::new(&dir, ["config", "--get", key])
             .allow_exit(1)
             .run()?
-            .text()
+            .raw_text()
             .to_ascii_lowercase();
+        // A key without a value is an empty line, and means yes.
         if !set.is_empty() {
-            if !["no", "false", "off", "0"].contains(&set.as_str()) {
+            if !["no", "false", "off", "0"].contains(&set.trim()) {
                 recurse = "--recurse-submodules=check";
             }
             break;

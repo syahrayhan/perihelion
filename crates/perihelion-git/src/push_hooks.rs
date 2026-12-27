@@ -186,8 +186,8 @@ pub(crate) fn configured_hooks(dir: &Path) -> Result<Vec<ConfiguredHook>> {
             "config",
             "--null",
             "--get-regexp",
-            // `[hook ""]` has an empty name, and Git runs it.
-            r"^hook\..*\.(command|event|enabled)$",
+            // `[hook ""]` and a plain `[hook]` are one hook with an empty name, and Git runs it.
+            r"^hook\.(.*\.)?(command|event|enabled)$",
         ],
     )
     // Git exits 1 when no key matches.
@@ -206,7 +206,7 @@ pub(crate) fn configured_hooks(dir: &Path) -> Result<Vec<ConfiguredHook>> {
         };
         let Some((name, variable)) = key
             .strip_prefix("hook.")
-            .and_then(|rest| rest.rsplit_once('.'))
+            .map(|rest| rest.rsplit_once('.').unwrap_or(("", rest)))
         else {
             continue;
         };
