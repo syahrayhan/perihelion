@@ -337,3 +337,20 @@ fn a_folder_that_is_gone_is_made_again_on_its_branches() {
     assert!(shop.engine.folder_worktree_of(&dir).is_some());
     shop.assert_originals();
 }
+
+#[test]
+fn deleting_a_chat_with_work_in_one_repository_keeps_them_all() {
+    let shop = shop();
+    let (chat, dir) = shop.chat();
+    std::fs::write(dir.join("packages/web/mine.txt"), "mine\n").unwrap();
+
+    let kept = shop.engine.delete_thread(&chat.id, true).unwrap();
+
+    assert!(!kept.is_empty());
+    assert!(dir.join("packages/web/mine.txt").is_file());
+    assert!(dir.join("api/a.txt").is_file());
+    assert_eq!(
+        (shop.worktrees("api"), shop.worktrees("packages/web")),
+        (1, 1)
+    );
+}

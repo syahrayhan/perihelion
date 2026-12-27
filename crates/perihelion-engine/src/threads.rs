@@ -551,10 +551,13 @@ impl Engine {
         {
             let main = Path::new(main);
             let mut held = None;
+            // A folder of several repositories goes whole or not at all.
+            let mut stays = false;
             if self.is_made_worktree(main)
                 && let Err(error) = self.remove_main_worktree(&thread, main)
             {
                 log::warn!("kept worktree {}: {error}", main.display());
+                stays = self.folder_worktree_of(main).is_some();
                 if let Error::FolderHeld { root, names } = error {
                     held = Some((root, names));
                 }
@@ -565,6 +568,7 @@ impl Engine {
                     kept.extend(names.iter().map(|name| root.join(name)));
                     kept.push(root);
                 }
+                None if stays => {}
                 None => self.remove_linked_worktrees(&thread.project_id, main),
             }
             kept.extend(self.made_thread_worktrees(&thread)?);
