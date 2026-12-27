@@ -73,7 +73,7 @@ impl Global for Settings {}
 
 /// What [`shown`] made of the texts it was asked about, oldest first out.
 #[derive(Default)]
-struct Seen {
+pub(crate) struct Seen {
     texts: HashMap<Rc<str>, Option<Rc<str>>>,
     order: VecDeque<Rc<str>>,
     bytes: usize,
@@ -98,39 +98,50 @@ pub(crate) fn shown<'a>(text: &'a str, cx: &App) -> Cow<'a, str> {
     let Some(settings) = cx.try_global::<Settings>() else {
         return parsed_whole(shallow(text));
     };
-    let mut seen = settings.seen.borrow_mut();
-    let found = match seen.texts.get(text) {
-        Some(found) => found.clone(),
-        None => {
-            let view = match shallow(text) {
-                // What it let through, not `text`: it can have dropped a mark.
-                Cow::Borrowed(let_through) if settings.enabled => hide_shallow(let_through),
-                view => view,
-            };
-            let found = match parsed_whole(view) {
-                Cow::Borrowed(same) if same == text => None,
-                view => Some(Rc::<str>::from(view)),
-            };
-            // shortcut: each piece of a streaming reply is a text of its own
-            // and stays until it is the oldest.
-            let key: Rc<str> = text.into();
-            seen.bytes += key.len() + found.as_ref().map_or(0, |f| f.len());
-            seen.order.push_back(key.clone());
-            seen.texts.insert(key, found.clone());
-            while seen.bytes > REMEMBERED && seen.order.len() > 1 {
-                let Some(old) = seen.order.pop_front() else {
-                    break;
-                };
-                if let Some(value) = seen.texts.remove(&old) {
-                    seen.bytes -= old.len() + value.map_or(0, |f| f.len());
-                }
-            }
-            found
-        }
-    };
+    let found = settings.seen.borrow_mut().of(text, |text| {
+        let view = match shallow(text) {
+            // What it let through, not `text`: it can have dropped a mark.
+            Cow::Borrowed(let_through) if settings.enabled => hide_shallow(let_through),
+            view => view,
+        };
+        parsed_whole(view)
+    });
     match found {
         Some(hidden) => Cow::Owned(hidden.to_string()),
         None => Cow::Borrowed(text),
+    }
+}
+
+impl Seen {
+    /// What `make` made of `text`, asked for once; `None` when it left it as it
+    /// was.
+    pub(crate) fn of(
+        &mut self,
+        text: &str,
+        make: impl for<'a> FnOnce(&'a str) -> Cow<'a, str>,
+    ) -> Option<Rc<str>> {
+        if let Some(found) = self.texts.get(text) {
+            return found.clone();
+        }
+        let found = match make(text) {
+            Cow::Borrowed(same) if same == text => None,
+            view => Some(Rc::<str>::from(view)),
+        };
+        // shortcut: each piece of a streaming reply is a text of its own and
+        // stays until it is the oldest.
+        let key: Rc<str> = text.into();
+        self.bytes += key.len() + found.as_ref().map_or(0, |f| f.len());
+        self.order.push_back(key.clone());
+        self.texts.insert(key, found.clone());
+        while self.bytes > REMEMBERED && self.order.len() > 1 {
+            let Some(old) = self.order.pop_front() else {
+                break;
+            };
+            if let Some(value) = self.texts.remove(&old) {
+                self.bytes -= old.len() + value.map_or(0, |f| f.len());
+            }
+        }
+        found
     }
 }
 

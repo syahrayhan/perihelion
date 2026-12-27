@@ -71,12 +71,17 @@ fn bar(block: &CodeBlock, run: Option<(String, RunCommand)>, cx: &App) -> gpui_k
                 .child(title),
         )
         .child(
-            h_flex().gap_0p5().opacity(0.7).children(run).child(
-                Clipboard::new("copy")
-                    .value(block.code())
-                    .tooltip("Copy code")
-                    .accessibility_label("Copy code"),
-            ),
+            h_flex()
+                .gap_0p5()
+                .opacity(0.7)
+                .children(run)
+                .children(fence_preview::switch(block, cx))
+                .child(
+                    Clipboard::new("copy")
+                        .value(block.code())
+                        .tooltip("Copy code")
+                        .accessibility_label("Copy code"),
+                ),
         );
     div()
         .relative()
