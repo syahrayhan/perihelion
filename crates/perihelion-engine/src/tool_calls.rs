@@ -66,7 +66,7 @@ pub fn hidden_items(items: &[Item], shown: ToolCallVisibility, running: bool) ->
     while start < items.len() {
         let end = items[start + 1..]
             .iter()
-            .position(|item| item.kind == ItemKind::UserMessage)
+            .position(|item| item.kind == ItemKind::UserMessage && !crate::joined_turn(item))
             .map_or(items.len(), |next| start + 1 + next);
         let turn = &items[start..end];
         let answering = end == items.len() && running;

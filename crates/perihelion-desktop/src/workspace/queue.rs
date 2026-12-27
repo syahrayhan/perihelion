@@ -2,13 +2,14 @@
 //! and goes out as its own turn, in order, once the running turn ends.
 //!
 //! Stopping a turn pauses that thread's queue so nothing leaves behind the
-//! user's back; steering stops the turn and sends one follow-up first.
+//! user's back; steering sends one follow-up first, see `steer`.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use perihelion_core::ThreadId;
 use perihelion_engine::Steer;
 
+use super::steer::{self, Steering};
 use super::*;
 
 /// One waiting follow-up.
@@ -25,6 +26,8 @@ pub(super) struct QueuedPrompt {
     pub steer: Option<Steer>,
     /// The app or an agent wrote it, not the user.
     pub by_app: bool,
+    /// The agent may already have it: it goes only when the user says so.
+    pub maybe_sent: bool,
 }
 
 impl QueuedPrompt {
@@ -53,6 +56,14 @@ pub(super) struct FollowUpQueue {
     paused: HashSet<ThreadId>,
     /// Threads whose long queue shows every row.
     unfolded: HashSet<ThreadId>,
+    /// Threads whose follow-ups changed since the store was last written.
+    dirty: HashSet<ThreadId>,
+    /// The follow-up of each thread on its way to the agent, until it went.
+    going: HashMap<ThreadId, QueuedPrompt>,
+    /// Follow-ups on their way into a running turn, see `steer`.
+    steering: Vec<Steering>,
+    /// Follow-ups that came back from a turn, kept in the order they were sent.
+    returned: HashSet<u64>,
 }
 
 /// A longer queue shows its first two follow-ups and a button for the rest, as in T3 Code.
@@ -81,6 +92,7 @@ impl FollowUpQueue {
     pub fn push_draft(&mut self, thread_id: ThreadId, draft: ComposerDraft) -> u64 {
         self.next_id += 1;
         let id = self.next_id;
+        self.dirty.insert(thread_id.clone());
         self.items.push(QueuedPrompt {
             id,
             thread_id,
@@ -89,8 +101,36 @@ impl FollowUpQueue {
             agent: None,
             steer: None,
             by_app: false,
+            maybe_sent: false,
         });
         id
+    }
+
+    /// Puts back a follow-up an earlier run kept, at the end of its queue.
+    pub fn restore(
+        &mut self,
+        thread_id: ThreadId,
+        draft: ComposerDraft,
+        fresh: bool,
+        agent: Option<ThreadId>,
+        steer: Option<Steer>,
+        by_app: bool,
+    ) -> u64 {
+        let id = self.push_draft(thread_id, draft);
+        if let Some(item) = self.items.last_mut() {
+            (item.fresh, item.agent, item.steer, item.by_app) = (fresh, agent, steer, by_app);
+        }
+        id
+    }
+
+    /// Sets or lifts the hold on a follow-up the agent may already have.
+    pub fn set_maybe_sent(&mut self, id: u64, maybe_sent: bool) {
+        if let Some(item) = self.items.iter_mut().find(|item| item.id == id)
+            && item.maybe_sent != maybe_sent
+        {
+            item.maybe_sent = maybe_sent;
+            self.dirty.insert(item.thread_id.clone());
+        }
     }
 
     /// Gives the follow-up `id` the words an agent wrote. Its attachments stay.
@@ -99,6 +139,7 @@ impl FollowUpQueue {
             item.draft.text = text;
             item.draft.references.clear();
             item.agent = agent;
+            self.dirty.insert(item.thread_id.clone());
         }
     }
 
@@ -110,6 +151,7 @@ impl FollowUpQueue {
             .iter()
             .position(|q| Some(q.id) == before && q.thread_id == item.thread_id)
             .unwrap_or(self.items.len());
+        self.dirty.insert(item.thread_id.clone());
         self.items.insert(ix, item);
     }
 
@@ -117,6 +159,7 @@ impl FollowUpQueue {
     pub fn mark_steer(&mut self, id: u64, how: Steer) {
         if let Some(item) = self.items.iter_mut().find(|item| item.id == id) {
             item.steer = Some(how);
+            self.dirty.insert(item.thread_id.clone());
         }
     }
 
@@ -124,6 +167,7 @@ impl FollowUpQueue {
     pub fn mark_fresh(&mut self, id: u64) {
         if let Some(item) = self.items.iter_mut().find(|item| item.id == id) {
             item.fresh = true;
+            self.dirty.insert(item.thread_id.clone());
         }
     }
 
@@ -162,22 +206,104 @@ impl FollowUpQueue {
             return None;
         }
         let ix = self.items.iter().position(|q| q.thread_id == *thread_id)?;
+        // Whatever resumed the queue, this one waits for the user.
+        if self.items[ix].maybe_sent {
+            self.paused.insert(thread_id.clone());
+            return None;
+        }
+        self.dirty.insert(thread_id.clone());
         Some(self.items.remove(ix))
     }
 
     /// Puts `item` back at the front of its thread's queue (it couldn't go).
     pub fn put_back(&mut self, item: QueuedPrompt) {
+        self.going.retain(|_, going| going.id != item.id);
         let ix = self
             .items
             .iter()
             .position(|q| q.thread_id == item.thread_id)
             .unwrap_or(self.items.len());
+        self.dirty.insert(item.thread_id.clone());
         self.items.insert(ix, item);
     }
 
     pub fn remove(&mut self, id: u64) -> Option<QueuedPrompt> {
         let ix = self.items.iter().position(|q| q.id == id)?;
-        Some(self.items.remove(ix))
+        let item = self.items.remove(ix);
+        self.dirty.insert(item.thread_id.clone());
+        Some(item)
+    }
+
+    /// Keeps `item`, taken out to be sent, until the transcript has it.
+    pub fn going(&mut self, item: QueuedPrompt) {
+        self.dirty.insert(item.thread_id.clone());
+        self.going.insert(item.thread_id.clone(), item);
+    }
+
+    /// The follow-up of `thread_id` that was on its way.
+    pub fn take_going(&mut self, thread_id: &ThreadId) -> Option<QueuedPrompt> {
+        let item = self.going.remove(thread_id)?;
+        self.dirty.insert(thread_id.clone());
+        Some(item)
+    }
+
+    /// The follow-ups of `thread_id` that left the queue and are not yet in the
+    /// transcript.
+    pub fn on_their_way<'a>(
+        &'a self,
+        thread_id: &'a ThreadId,
+    ) -> impl Iterator<Item = &'a QueuedPrompt> + 'a {
+        let steering = self.steering.iter().map(|s| &s.item);
+        let steering = steering.filter(move |item| item.thread_id == *thread_id);
+        self.going.get(thread_id).into_iter().chain(steering)
+    }
+
+    pub fn start_steering(&mut self, steering: Steering) {
+        self.dirty.insert(steering.item.thread_id.clone());
+        self.steering.push(steering);
+    }
+
+    pub fn steering_mut(&mut self, id: u64) -> Option<&mut Steering> {
+        self.steering.iter_mut().find(|s| s.item.id == id)
+    }
+
+    pub fn end_steering(&mut self, id: u64) -> Option<Steering> {
+        let ix = self.steering.iter().position(|s| s.item.id == id)?;
+        let steering = self.steering.remove(ix);
+        self.dirty.insert(steering.item.thread_id.clone());
+        Some(steering)
+    }
+
+    /// The follow-ups of `thread_id` on their way into a turn.
+    pub fn steering_of(&self, thread_id: &ThreadId) -> Vec<u64> {
+        let of_thread = |s: &&Steering| s.item.thread_id == *thread_id;
+        let open = self.steering.iter().filter(of_thread);
+        open.map(|s| s.item.id).collect()
+    }
+
+    pub fn is_steering(&self, thread_id: &ThreadId) -> bool {
+        steer::any_of(&self.steering, thread_id)
+    }
+
+    /// Puts back a follow-up the running turn did not take: ahead of the
+    /// queue, behind those sent before it.
+    pub fn put_returned(&mut self, item: QueuedPrompt) {
+        let ix = (self.items.iter())
+            .position(|q| q.thread_id == item.thread_id && !self.returned.contains(&q.id))
+            .unwrap_or(self.items.len());
+        self.returned.insert(item.id);
+        self.dirty.insert(item.thread_id.clone());
+        self.items.insert(ix, item);
+    }
+
+    /// Has `thread_id`'s queue written again, after a write that failed.
+    pub fn mark_dirty(&mut self, thread_id: ThreadId) {
+        self.dirty.insert(thread_id);
+    }
+
+    /// The threads whose follow-ups changed since this was last asked.
+    pub fn take_dirty(&mut self) -> HashSet<ThreadId> {
+        std::mem::take(&mut self.dirty)
     }
 
     /// Swaps `id` with the follow-up before it in the same thread.
@@ -188,6 +314,7 @@ impl FollowUpQueue {
         let thread = self.items[ix].thread_id.clone();
         if let Some(prev) = self.items[..ix].iter().rposition(|q| q.thread_id == thread) {
             self.items.swap(prev, ix);
+            self.dirty.insert(thread);
         }
     }
 
@@ -202,6 +329,7 @@ impl FollowUpQueue {
             .position(|q| q.thread_id == thread)
         {
             self.items.swap(ix, ix + 1 + next);
+            self.dirty.insert(thread);
         }
     }
 
@@ -214,7 +342,11 @@ impl FollowUpQueue {
 
     /// Drops the follow-ups and pauses of chats that are gone.
     pub fn forget(&mut self, gone: impl Fn(&ThreadId) -> bool) {
+        let lost = self.items.iter().filter(|item| gone(&item.thread_id));
+        self.dirty.extend(lost.map(|item| item.thread_id.clone()));
         self.items.retain(|item| !gone(&item.thread_id));
+        self.going.retain(|id, _| !gone(id));
+        self.steering.retain(|s| !gone(&s.item.thread_id));
         self.paused.retain(|id| !gone(id));
         self.unfolded.retain(|id| !gone(id));
     }
@@ -264,46 +396,14 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Sends a waiting follow-up now: when the agent is busy, its turn is
-    /// stopped and this follow-up goes first.
+    /// Sends a waiting follow-up now, into the running turn or ahead of the
+    /// others, see [`Self::send_now`].
     pub(super) fn steer_queued(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
         self.send_now(id, Steer::Queued, window, cx);
     }
 
-    fn send_now(&mut self, id: u64, how: Steer, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(chat) = self.open.as_ref().map(|open| open.thread.id.clone()) else {
-            return;
-        };
-        self.send_now_in(&chat, id, how, window, cx);
-    }
-
-    /// [`Self::send_now`] for the follow-up `id` of `chat`, on screen or not.
-    pub(super) fn send_now_in(
-        &mut self,
-        chat: &ThreadId,
-        id: u64,
-        how: Steer,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let running = self.running_key(chat);
-        self.queue.move_to_front(id);
-        self.queue.resume(chat);
-        if let Some(key) = running {
-            self.cancel_chat_turn(chat, cx);
-            // A turn the agent refused to stop was not steered.
-            if (self.live.get(&key)).is_none_or(|live| live.stop_requested) {
-                self.queue.mark_steer(id, how);
-            }
-        } else {
-            // Also sends what waits in the open chat.
-            self.dispatch_popped(chat, window, cx);
-        }
-        cx.notify();
-    }
-
-    /// The composer's Steer: stops the running turn and sends the composer's
-    /// words as soon as it ends, ahead of anything already queued.
+    /// The composer's Steer: sends the composer's words into the running turn,
+    /// or as soon as it ends, ahead of anything already queued.
     pub(super) fn steer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.dictation_takes_send(dictation::SendAs::Steer, cx) {
             return;
@@ -339,6 +439,11 @@ impl Workspace {
         let Some(open) = &self.open else { return };
         let thread_id = open.thread.id.clone();
         self.queue.resume(&thread_id);
+        // "Send next" is the user's word for one that may have been sent.
+        let next = self.queue.for_thread(&thread_id).next().map(|item| item.id);
+        if let Some(id) = next {
+            self.queue.set_maybe_sent(id, false);
+        }
         self.dispatch_queued(window, cx);
         cx.notify();
     }
@@ -440,6 +545,14 @@ impl Workspace {
                             .text_color(palette.text_secondary)
                             .child(item.preview()),
                     )
+                    .when(item.maybe_sent, |this| {
+                        this.child(
+                            div()
+                                .flex_none()
+                                .text_color(palette.warning)
+                                .child("May have been sent"),
+                        )
+                    })
                     .child(
                         Button::new(("queued-steer", id as usize))
                             .ghost()
@@ -447,7 +560,7 @@ impl Workspace {
                             .icon(IconName::ArrowUp)
                             .accessibility_label("Send now")
                             .tooltip(if running {
-                                "Stop the agent and send this now"
+                                self.steer_tooltip()
                             } else {
                                 "Send this now"
                             })
@@ -676,6 +789,7 @@ mod tests {
             agent: None,
             steer: None,
             by_app: false,
+            maybe_sent: false,
             draft: ComposerDraft {
                 comments: vec![comment],
                 ..ComposerDraft::default()
@@ -695,6 +809,7 @@ mod tests {
             agent: None,
             steer: None,
             by_app: false,
+            maybe_sent: false,
             draft: ComposerDraft {
                 text: "\n\n  fix the test  \nmore".into(),
                 ..ComposerDraft::default()

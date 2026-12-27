@@ -246,9 +246,9 @@ impl Workspace {
         cx.notify();
     }
 
-    /// What the popped chat `id` holds: the main window's copy is the fresher
-    /// one while the chat is open there.
-    fn popped_items(&self, id: &ThreadId) -> &[Item] {
+    /// What the chat `id` holds as a window shows it: the main window's copy is
+    /// the fresher one while the chat is open there too.
+    pub(super) fn items_shown(&self, id: &ThreadId) -> &[Item] {
         match &self.open {
             Some(open) if open.thread.id == *id => &open.items,
             _ => (self.popouts.get(id)).map_or(&[], |popout| popout.pane.items.as_slice()),
@@ -297,7 +297,7 @@ impl Workspace {
             Some(KEYS_WAIT.to_owned())
         } else if self.multi_models.contains_key(id) {
             Some("Bring the chat back to send to several models.".to_owned())
-        } else if !reply::reply_stands(&draft, id, self.popped_items(id)) {
+        } else if !reply::reply_stands(&draft, id, self.items_shown(id)) {
             Some(reply::REPLY_GONE.to_owned())
         } else {
             composer_paste::too_long(&draft)
@@ -327,7 +327,12 @@ impl Workspace {
             self.queue_popped(id, draft, other, ran.is_none(), window, cx);
             true
         } else {
-            self.launch_popped(&thread, workdir, TurnMessage::Composer(draft), window, cx)
+            let Some((target, choice)) = self.popped_turn(id) else {
+                return self.refuse_popped(id, NO_AGENT, cx);
+            };
+            let images = split_images(&draft.files, &workdir).0;
+            let message = TurnMessage::Composer(draft);
+            self.launch_hidden_turn(target, choice, message, images, window, cx)
         };
         if !sent {
             return;
@@ -349,38 +354,18 @@ impl Workspace {
         self.keep_popped_draft(id, cx);
     }
 
-    fn launch_popped(
-        &mut self,
-        thread: &Thread,
-        workdir: PathBuf,
-        message: TurnMessage,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        let id = &thread.id;
-        let Some((choice, pick)) = self.popped_pick(thread) else {
-            self.refuse_popped(id, NO_AGENT, cx);
-            return false;
-        };
-        let images = match &message {
-            TurnMessage::Composer(draft) | TurnMessage::Queued(draft, ..) => {
-                split_images(&draft.files, &workdir).0
-            }
-            _ => Vec::new(),
-        };
+    /// What a message from the window of `id` goes with.
+    pub(super) fn popped_turn(&self, id: &ThreadId) -> Option<(TurnTarget, AgentChoice)> {
+        let thread = self.popped_thread(id)?;
+        let workdir = self.engine.workdir(&thread).ok()?;
+        let (choice, pick) = self.popped_pick(&thread)?;
         let target = TurnTarget {
             thread_id: id.clone(),
             workdir,
             model: pick.model,
             options: pick.options.into_iter().collect(),
         };
-        let told = self.notice.take();
-        let started = self.launch_turn(target, choice, message, images, window, cx);
-        if let Some(popout) = self.popouts.get_mut(id) {
-            popout.error = self.notice.clone().filter(|_| !started);
-        }
-        self.notice = self.notice.take().or(told);
-        started
+        Some((target, choice))
     }
 
     /// Queues behind the running turn, or stops it for this message.
@@ -393,7 +378,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let allowed = may_steer && send_keys::lets_steer(&draft.text, self.popped_items(id));
+        let allowed = may_steer && send_keys::lets_steer(&draft.text, self.items_shown(id));
         let fresh = self.fresh_session_due(id);
         let steer = self.settings.queue_follow_ups == other && allowed && !fresh;
         let queued = self.queue.push_draft(id.clone(), draft);
@@ -403,58 +388,6 @@ impl Workspace {
         if steer {
             self.send_now_in(id, queued, Steer::Composer, window, cx);
         }
-    }
-
-    /// Sends the next follow-up of a popped-out chat that is idle.
-    pub(super) fn dispatch_popped(
-        &mut self,
-        id: &ThreadId,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.shows(id) {
-            return self.dispatch_queued(window, cx);
-        }
-        if self.thread_busy(id) || self.engine.worktree_handoff_pending(id) {
-            return;
-        }
-        let Some(thread) = self.popped_thread(id) else {
-            return;
-        };
-        let Ok(workdir) = self.engine.workdir(&thread) else {
-            return;
-        };
-        let Some(item) = self.queue.pop_next(id) else {
-            return;
-        };
-        let held = item.agent.as_ref().and_then(|agent| {
-            self.engine.agent_write_refusal(agent, id).or_else(|| {
-                let provider = self.popped_pick(&thread)?.0.provider;
-                self.engine.agent_turn_refusal(Some(agent), id, &provider)
-            })
-        });
-        if let Some(reason) = held {
-            self.refuse_popped(id, reason, cx);
-            self.queue.put_back(item);
-            self.queue.pause(id.clone());
-            return;
-        }
-        if !reply::reply_stands(&item.draft, id, self.popped_items(id)) {
-            self.refuse_popped(id, reply::REPLY_GONE, cx);
-            self.queue.put_back(item);
-            self.queue.pause(id.clone());
-            return;
-        }
-        let message = TurnMessage::Queued(
-            item.draft.clone(),
-            item.fresh,
-            item.steer,
-            item.by_app || item.agent.is_some(),
-        );
-        if !self.launch_popped(&thread, workdir, message, window, cx) {
-            self.queue.put_back(item);
-        }
-        cx.notify();
     }
 
     /// The Stop of the window: the main window's, for this chat.

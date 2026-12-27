@@ -771,6 +771,60 @@ fn send_now_in_the_window_is_the_main_windows_send_now(cx: &mut TestAppContext) 
     });
 }
 
+#[gpui_kit::test]
+fn send_now_in_the_window_joins_the_turn_of_an_agent_that_takes_it(cx: &mut TestAppContext) {
+    let (fake, window, other) = popped(cx, &super::steer_tests::takes_steers());
+    std::fs::write(fake.file_path("steer"), "injected").unwrap();
+    fake.how("hang");
+    write(cx, window, "first", "enter");
+    fake.wait(cx, |_| fake.prompts().len() == 1);
+    write(cx, window, "second", "enter");
+    fake.wait(cx, |ws| ws.queue.has(&fake.thread));
+    let id = fake.workspace.read_with(cx, |ws, _| {
+        ws.queue.for_thread(&fake.thread).next().unwrap().id
+    });
+    click(cx, window, ("popout-send-queued", id));
+    let joined = |ws: &Workspace, chat: &ThreadId| {
+        let items = ws.engine.store().list_items(chat).unwrap();
+        items
+            .iter()
+            .filter(|i| perihelion_engine::joined_turn(i))
+            .count()
+    };
+    fake.wait(cx, |ws| joined(ws, &fake.thread) == 1);
+    assert!(fake.requests("session/cancel").is_empty());
+    fake.workspace.read_with(cx, |ws, _| {
+        assert!(!ws.queue.has(&fake.thread));
+        assert_eq!(joined(ws, &other), 0);
+        let shown = &ws.popouts[&fake.thread].pane.items;
+        assert!(shown.iter().any(perihelion_engine::joined_turn));
+    });
+}
+
+#[gpui_kit::test]
+fn a_queued_message_that_cannot_start_waits_in_the_queue_the_window_shows(cx: &mut TestAppContext) {
+    let (fake, window, _) = popped(cx, AGENT);
+    fake.act(cx, |ws, w, cx| {
+        ws.open_thread(&fake.thread, w, cx);
+        let mine = |a: &AgentChoice| a.provider == fake.choice.provider;
+        ws.agent_ix = ws.agents.iter().position(mine).unwrap();
+        let ix = ws.agent_ix;
+        ws.agents[ix].launch.program = "/no/such/program".into();
+    });
+    write(cx, window, "typing", "");
+    fake.act(cx, |ws, w, cx| {
+        ws.queue.push(fake.thread.clone(), "queued".into());
+        let id = ws.queue.for_thread(&fake.thread).next().unwrap().id;
+        ws.send_now_in(&fake.thread, id, Steer::Queued, w, cx);
+    });
+    fake.wait(cx, |ws| ws.queue.is_paused(&fake.thread));
+    assert_eq!(draft(&fake, cx), "typing");
+    fake.workspace.read_with(cx, |ws, _| {
+        assert_eq!(ws.queue.len_for(&fake.thread), 1);
+        assert!(!ws.spare_drafts.contains_key(&fake.thread));
+    });
+}
+
 /// A reply to a message that is not in the chat any more.
 fn stale_reply(fake: &Fake) -> ReplyDraft {
     let gone = Item {
@@ -819,7 +873,7 @@ fn a_queued_reply_to_what_is_gone_waits(cx: &mut TestAppContext) {
             ..Default::default()
         };
         ws.queue.push_draft(fake.thread.clone(), held);
-        ws.dispatch_popped(&fake.thread, w, cx);
+        ws.dispatch_queued_in(&fake.thread, w, cx);
         assert!(ws.queue.has(&fake.thread));
         assert!(ws.queue.is_paused(&fake.thread));
     });
