@@ -71,12 +71,17 @@ impl Workspace {
         }
     }
 
+    /// Whether the composer's text is a workflow or a slash command, which `submit` runs.
+    pub(super) fn composer_holds_command(&self, cx: &App) -> bool {
+        let text = self.composer.read(cx).value();
+        perihelion_engine::match_workflow(&self.settings.workflows, text.trim()).is_some()
+            || slash_parse(&text).is_some()
+    }
+
     pub(super) fn send_chord(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // A command is not a message to move on from.
         let text = self.composer.read(cx).value().trim().to_string();
-        if perihelion_engine::match_workflow(&self.settings.workflows, &text).is_some()
-            || slash_parse(&text).is_some()
-        {
+        if self.composer_holds_command(cx) {
             self.submit(window, cx);
             return;
         }

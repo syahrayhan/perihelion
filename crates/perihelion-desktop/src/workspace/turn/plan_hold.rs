@@ -197,7 +197,9 @@ impl Workspace {
             return;
         };
         let planning = live.mode.interaction == InteractionMode::Plan;
-        let runtime = self.engine.chat_runtime_mode(&live.thread_id);
+        let runtime = self
+            .engine
+            .agent_runtime_mode(&live.thread_id, &live.provider);
         let Some(session) = live.native.clone() else {
             return;
         };
@@ -230,7 +232,9 @@ impl Workspace {
             .iter()
             .find(|choice| live_key(&live.thread_id, choice) == key)
             .map_or("the agent", |choice| choice.label.as_str());
-        let runtime = self.engine.chat_runtime_mode(&live.thread_id);
+        let runtime = self
+            .engine
+            .agent_runtime_mode(&live.thread_id, &live.provider);
         prompt_gate(live, runtime, live.mode.interaction, agent)
     }
 

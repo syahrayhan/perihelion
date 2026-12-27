@@ -29,6 +29,8 @@ pub(crate) struct Inner {
     pub(crate) resources: Mutex<crate::resource_history::ResourceLog>,
     /// The chat of every [`crate::TurnRecorder`] alive: those with a turn under way.
     pub(crate) turns: Mutex<Vec<perihelion_core::ThreadId>>,
+    /// What the computer's requirements leave to Codex, see `codex_requirements`.
+    pub(crate) codex_modes: Mutex<Option<Option<Vec<crate::settings::RuntimeMode>>>>,
     /// Serialize account registry read-modify-write operations across cloned handles.
     pub(crate) account_writes: Mutex<()>,
     /// Serialize settings read-modify-write operations across cloned handles.
@@ -424,6 +426,7 @@ impl Engine {
                 diagnostics: OnceLock::new(),
                 resources: Default::default(),
                 turns: Mutex::default(),
+                codex_modes: Mutex::default(),
                 account_writes: Mutex::new(()),
                 settings_writes: Mutex::new(()),
                 secret_writes: Mutex::new(()),

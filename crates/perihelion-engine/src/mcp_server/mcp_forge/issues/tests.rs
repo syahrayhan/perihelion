@@ -27,7 +27,14 @@ struct Chat {
 
 impl Chat {
     fn call(&self, name: &str, args: Value) -> Result<String, String> {
-        super::super::call(&self.engine, self.dir.path(), Some(&self.chat), name, &args)
+        super::super::call(
+            &self.engine,
+            self.dir.path(),
+            Some(&self.chat),
+            name,
+            &args,
+            None,
+        )
     }
 }
 
