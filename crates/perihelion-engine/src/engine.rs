@@ -1008,6 +1008,11 @@ impl Engine {
         id: &str,
     ) -> Result<()> {
         let dir = self.workdir_of(thread_id)?;
+        if self.is_folder_worktree(&dir) {
+            return Err(Error::Invalid(
+                "Files can't be reverted: this folder is not a git repository.".into(),
+            ));
+        }
         Ok(perihelion_git::restore_checkpoint(&dir, id)?)
     }
 

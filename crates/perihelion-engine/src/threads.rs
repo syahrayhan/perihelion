@@ -748,7 +748,8 @@ impl Engine {
 
     /// Whether the thread's work directory is a git repository.
     pub(crate) fn is_repo(&self, thread: &Thread) -> bool {
-        self.workdir(thread).is_ok_and(|dir| is_git_repo(&dir))
+        self.workdir(thread)
+            .is_ok_and(|dir| !self.is_folder_worktree(&dir) && is_git_repo(&dir))
     }
 }
 

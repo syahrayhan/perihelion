@@ -127,7 +127,8 @@ impl Workspace {
         let own = open
             .workdir
             .ancestors()
-            .any(|dir| dir.join(".git").exists());
+            .find(|dir| dir.join(".git").exists())
+            .is_some_and(|dir| !perihelion_engine::is_folder_worktree_root(dir));
         own.then(|| (SharedString::from(main), open.workdir.clone()))
             .into_iter()
             .chain(

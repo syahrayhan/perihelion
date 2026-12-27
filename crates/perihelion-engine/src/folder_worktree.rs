@@ -26,6 +26,31 @@ pub(crate) struct RepoStart {
 /// Folders of a chat's folder that are looked at when it goes.
 const MAX_ENTRIES: usize = 100_000;
 
+/// A `.git` that leads nowhere, at the root of a chat's folder. Git stops there, so no command
+/// run in the folder, ours or the agent's, acts on a repository above it.
+const BOUNDARY: &str = "gitdir: .perihelion-not-a-repository\n";
+
+fn is_boundary(path: &Path) -> bool {
+    path.ends_with(".git")
+        && !path.is_symlink()
+        && std::fs::read(path).is_ok_and(|text| text == BOUNDARY.as_bytes())
+}
+
+/// Whether `dir` is the folder of a chat that has worktrees of several repositories in it.
+pub fn is_folder_worktree_root(dir: &Path) -> bool {
+    is_boundary(&dir.join(".git"))
+}
+
+/// Writes the boundary; a `.git` that is there stays.
+fn set_boundary(dir: &Path) -> std::io::Result<()> {
+    use std::io::Write;
+    match std::fs::File::create_new(dir.join(".git")) {
+        Ok(mut file) => file.write_all(BOUNDARY.as_bytes()),
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
 fn mark_key(dir: &Path) -> String {
     // Through the parent: a folder that is gone has no path of its own.
     let real = match (dir.parent(), dir.file_name()) {
@@ -137,6 +162,10 @@ fn clear_links(dir: &Path, budget: &mut usize) {
             let _ = std::fs::remove_file(&path);
         }
     }
+    // The boundary goes last, and only with the folder.
+    if is_folder_worktree_root(dir) && std::fs::read_dir(dir).is_ok_and(|all| all.count() == 1) {
+        let _ = std::fs::remove_file(dir.join(".git"));
+    }
     // Only when empty.
     let _ = std::fs::remove_dir(dir);
 }
@@ -152,7 +181,7 @@ fn checkouts_in(dir: &Path, found: &mut Vec<PathBuf>, budget: &mut usize) -> Res
             .ok_or_else(|| Error::Invalid(format!("{} holds too much to check", dir.display())))?;
         let path = entry.path();
         let kind = entry.file_type().map_err(read)?;
-        if kind.is_symlink() || entry.file_name() == ".DS_Store" {
+        if kind.is_symlink() || entry.file_name() == ".DS_Store" || is_boundary(&path) {
             continue;
         }
         let git = path.join(".git").symlink_metadata();
@@ -184,6 +213,16 @@ impl Engine {
     pub(crate) fn folder_worktree_of(&self, dir: &Path) -> Option<ProjectId> {
         let found = self.store().get_setting(&mark_key(dir)).ok().flatten()?;
         Some(ProjectId::from(found))
+    }
+
+    /// Whether `dir` is such a folder, which is never a repository itself. Puts the boundary
+    /// back should something have taken it.
+    pub(crate) fn is_folder_worktree(&self, dir: &Path) -> bool {
+        let is = self.folder_worktree_of(dir).is_some() && dir.is_dir();
+        if is && let Err(error) = set_boundary(dir) {
+            log::warn!("couldn't close {} to Git: {error}", dir.display());
+        }
+        is
     }
 
     pub(crate) fn forget_folder_worktree(&self, dir: &Path) {
@@ -291,7 +330,8 @@ impl Engine {
         let dir = canonical(dir);
         self.store()
             .set_setting(&mark_key(&dir), project.id.as_str())?;
-        let built = link_folder(&root, &dir, &inside)
+        let built = set_boundary(&dir)
+            .and_then(|()| link_folder(&root, &dir, &inside))
             .map_err(made)
             .and_then(
                 |()| match self.create_linked_worktrees(project, id, &dir, branch, start) {
