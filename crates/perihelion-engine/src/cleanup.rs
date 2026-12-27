@@ -702,6 +702,7 @@ impl Engine {
             report.add(entry);
             if !failed {
                 self.forget_worktree(dir);
+                self.forget_folder_worktree(dir);
             }
             // Saved as it goes: the cleanup may not get to its end.
             self.save_report(report, now);
@@ -1353,8 +1354,7 @@ fn worktrees_of(roots: &[String]) -> Worktrees {
 /// Empty folders git does not know, which a cleanup by hand takes away.
 fn is_leftover(group: &Group, owners: &HashMap<PathBuf, PathBuf>) -> bool {
     group.dirs.iter().all(|dir| {
-        !owners.contains_key(&canonical(dir))
-            && std::fs::read_dir(dir).is_ok_and(|mut entries| entries.next().is_none())
+        !owners.contains_key(&canonical(dir)) && crate::folder_worktree::is_empty_folder(dir)
     })
 }
 
@@ -1497,7 +1497,7 @@ fn remove(
 ) -> CleanupEntry {
     let removed = match owners.get(&canonical(dir)) {
         // Only an empty folder goes this way.
-        None => std::fs::remove_dir(dir).map_err(|error| error.to_string()),
+        None => crate::folder_worktree::remove_empty_folder(dir).map_err(|error| error.to_string()),
         Some(root) => perihelion_git::Repo::discover(root)
             .and_then(|repo| repo.remove_worktree(dir, false))
             .map_err(|error| error.to_string()),

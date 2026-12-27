@@ -42,6 +42,20 @@ pub fn is_folder_worktree_root(dir: &Path) -> bool {
     is_boundary(&dir.join(".git"))
 }
 
+/// Whether `dir` holds nothing but, at most, the boundary.
+pub(crate) fn is_empty_folder(dir: &Path) -> bool {
+    std::fs::read_dir(dir)
+        .is_ok_and(|mut all| all.all(|entry| entry.is_ok_and(|entry| is_boundary(&entry.path()))))
+}
+
+/// Removes such a folder, the boundary with it. Anything else in it stays, and so does it.
+pub(crate) fn remove_empty_folder(dir: &Path) -> std::io::Result<()> {
+    if is_empty_folder(dir) && is_folder_worktree_root(dir) {
+        std::fs::remove_file(dir.join(".git"))?;
+    }
+    std::fs::remove_dir(dir)
+}
+
 /// Writes the boundary; a `.git` that is there stays.
 fn set_boundary(dir: &Path) -> std::io::Result<()> {
     use std::io::Write;
@@ -153,12 +167,8 @@ fn clear_links(dir: &Path, budget: &mut usize) {
             let _ = std::fs::remove_file(&path);
         }
     }
-    // The boundary goes last, and only with the folder.
-    if is_folder_worktree_root(dir) && std::fs::read_dir(dir).is_ok_and(|all| all.count() == 1) {
-        let _ = std::fs::remove_file(dir.join(".git"));
-    }
-    // Only when empty.
-    let _ = std::fs::remove_dir(dir);
+    // Only when empty; the boundary goes last, and only with the folder.
+    let _ = remove_empty_folder(dir);
 }
 
 /// The checkouts in a chat's folder, or why it must stay: what is in it that is neither a

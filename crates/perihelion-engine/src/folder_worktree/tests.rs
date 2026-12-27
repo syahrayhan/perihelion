@@ -368,3 +368,28 @@ fn the_boundary_is_never_written_through_a_link_to_the_project() {
 
     assert!(!shop.root.join(".git").exists());
 }
+
+#[test]
+fn an_emptied_folder_is_cleaned_up_with_its_boundary() {
+    let shop = shop();
+    let (chat, dir) = shop.chat();
+    for repo in ["api", "packages/web"] {
+        let at = dir.join(repo);
+        git(
+            &shop.root.join(repo),
+            &["worktree", "remove", at.to_str().unwrap()],
+        );
+    }
+    for link in ["docs", "todo.txt", "packages/notes.md"] {
+        unlink(&dir.join(link)).unwrap();
+    }
+    std::fs::remove_dir(dir.join("packages")).unwrap();
+    assert!(is_folder_worktree_root(&dir));
+    shop.engine.archive_thread(&chat.id, false).unwrap();
+
+    let later = perihelion_core::now_ms() + 100 * 24 * 60 * 60 * 1000;
+    let report = shop.engine.prune_unused_worktrees(&[], later).unwrap();
+
+    assert!(!dir.exists(), "{report:?}");
+    assert!(shop.engine.folder_worktree_of(&dir).is_none());
+}
