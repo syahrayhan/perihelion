@@ -672,15 +672,27 @@ impl PrView {
                 .is_some_and(|open| !open.on_commit)
     }
 
+    /// What the open box is on: the pull request, the box and its lines.
+    fn line_target(&self, number: u64) -> impl PartialEq + use<> {
+        let line = self.line_boxes.get(&number).map(|open| {
+            let input = open.input.entity_id();
+            (input, open.head.clone(), open.draft.clone())
+        });
+        (self.shown_pull(), line)
+    }
+
     pub(super) fn add_to_review(&mut self, number: u64, cx: &mut Context<Self>) {
         match self
             .line_boxes
             .get(&number)
             .map(|open| open.input.entity_id())
         {
-            Some(input) => crate::dictate_box::send(input, self, cx, move |this, cx| {
-                this.add_to_review_now(number, cx)
-            }),
+            Some(input) => {
+                let to = move |this: &Self, _: &App| this.line_target(number);
+                crate::dictate_box::send(input, self, cx, to, move |this, cx| {
+                    this.add_to_review_now(number, cx)
+                })
+            }
             None => self.add_to_review_now(number, cx),
         }
     }
@@ -719,9 +731,12 @@ impl PrView {
             .get(&number)
             .map(|open| open.input.entity_id())
         {
-            Some(input) => crate::dictate_box::send(input, self, cx, move |this, cx| {
-                this.add_to_agent_now(number, cx)
-            }),
+            Some(input) => {
+                let to = move |this: &Self, _: &App| this.line_target(number);
+                crate::dictate_box::send(input, self, cx, to, move |this, cx| {
+                    this.add_to_agent_now(number, cx)
+                })
+            }
             None => self.add_to_agent_now(number, cx),
         }
     }

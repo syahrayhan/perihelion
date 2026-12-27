@@ -158,6 +158,18 @@ impl PrView {
         });
     }
 
+    /// Posts what `comment`, the shown issue's box, holds.
+    fn post_issue_comment(&mut self, comment: Entity<TextareaState>, cx: &mut Context<Self>) {
+        // Another issue may be shown once dictated words arrive.
+        let shown = |this: &Self, _: &App| this.issue.as_ref().map(|p| p.comment.entity_id());
+        crate::dictate_box::send(comment.entity_id(), self, cx, shown, move |this, cx| {
+            let body = comment.read(cx).value().to_string();
+            if !body.trim().is_empty() {
+                this.change_issue(Some(IssueAction::Comment(body)), cx);
+            }
+        });
+    }
+
     /// Applies `action`, if any, to the shown issue and reads it again.
     pub(crate) fn change_issue(&mut self, action: Option<IssueAction>, cx: &mut Context<Self>) {
         let dir = self.worktree.clone();
@@ -567,21 +579,7 @@ impl PrView {
                                 .accessibility_label("Comment")
                                 .disabled(busy)
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    let value = value.clone();
-                                    crate::dictate_box::send(
-                                        value.entity_id(),
-                                        this,
-                                        cx,
-                                        move |this, cx| {
-                                            let body = value.read(cx).value().to_string();
-                                            if !body.trim().is_empty() {
-                                                this.change_issue(
-                                                    Some(IssueAction::Comment(body)),
-                                                    cx,
-                                                );
-                                            }
-                                        },
-                                    );
+                                    this.post_issue_comment(value.clone(), cx)
                                 })),
                         )
                 }))
@@ -688,6 +686,36 @@ mod tests {
                 let comment = &view.issue.as_ref().unwrap().comment;
                 assert_eq!(*comment.read(cx).value(), *"");
             });
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn a_dictated_comment_is_never_posted_on_another_issue(cx: &mut TestAppContext) {
+        let (view, window, _data) = open(cx);
+        cx.update_window(window.into(), |_, window, app| {
+            let comment = view.update(app, |view, cx| {
+                view.show_issue(None, 1, window, cx);
+                view.issue.as_ref().unwrap().comment.clone()
+            });
+            comment.update(app, |state, cx| state.set_value("for one", window, cx));
+            let held = crate::dictate_box::held_send(comment.entity_id(), app);
+            // Comment is pressed on issue 1 and issue 2 opened while it is written.
+            for (other, posted) in [(Some(2), false), (None, true)] {
+                view.update(app, |view, cx| {
+                    view.show_issue(None, 1, window, cx);
+                    view.post_issue_comment(comment.clone(), cx);
+                    if let Some(other) = other {
+                        view.show_issue(None, other, window, cx);
+                    }
+                    view.issue.as_mut().unwrap().busy = false;
+                });
+                let then = held.borrow_mut().take().unwrap();
+                then(window, app);
+                assert_eq!(view.read(app).issue.as_ref().unwrap().busy, posted);
+                assert_eq!(window.notifications(app).len(), 1);
+            }
+            assert_eq!(*comment.read(app).value(), *"for one");
         })
         .unwrap();
     }

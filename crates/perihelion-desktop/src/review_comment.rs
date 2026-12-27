@@ -76,7 +76,9 @@ impl CommentBox {
 
     /// Adds the comment, quoting the lines as they read when the box opened.
     pub(crate) fn submit(&mut self, cx: &mut Context<Self>) {
-        crate::dictate_box::send(self.input.entity_id(), self, cx, Self::add);
+        // Other lines, or another chat's box, are another comment.
+        let lines = |this: &Self, _: &App| this.anchor.as_ref().map(|anchor| anchor.id);
+        crate::dictate_box::send(self.input.entity_id(), self, cx, lines, Self::add);
     }
 
     fn add(&mut self, cx: &mut Context<Self>) {

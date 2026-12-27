@@ -18,6 +18,7 @@ use perihelion_engine::{
 
 use super::*;
 use crate::dictate_box::{self, TextBox};
+use crate::review_comment::ReviewComment;
 use crate::voice::{self, MICROPHONE_SETTINGS};
 
 const POLL: Duration = Duration::from_millis(100);
@@ -44,8 +45,11 @@ struct Session {
     project: Option<ProjectId>,
     /// The box it was started from, when that is not the composer.
     into: Option<TextBox>,
-    /// The box's send, pressed while recording.
-    then: Option<dictate_box::Then>,
+    /// The box's send, pressed before the words were in, and the chat that
+    /// was open then.
+    then: Option<(Option<ThreadId>, dictate_box::Then)>,
+    /// Where the diff or file comment box was when its chat was left.
+    parked_box: Option<(ThreadId, Box<ReviewComment>)>,
     phase: Phase,
     /// When the shortcut that started it went down, while it is still down.
     pressed: Option<Instant>,
@@ -295,8 +299,9 @@ impl Workspace {
         else {
             return;
         };
+        let chat = self.open.as_ref().map(|open| open.thread.id.clone());
         if let Some(session) = self.session(id) {
-            session.then = Some(then);
+            session.then = Some((chat, then));
         }
         self.finish_dictation(id, cx);
     }
@@ -456,6 +461,7 @@ impl Workspace {
             project,
             into,
             then: None,
+            parked_box: None,
             phase: Phase::Starting,
             pressed: by_key.then(Instant::now),
             send: None,
@@ -556,6 +562,7 @@ impl Workspace {
         self.dictation.denied = None;
         // A box's microphone closes too: its controls may be out of sight.
         if let Some(id) = self.boxed().map(|s| s.id) {
+            self.park_comment_box(id, cx);
             self.finish_dictation(id, cx);
         }
         let Some((id, starting)) = self
@@ -574,6 +581,67 @@ impl Workspace {
             session.held = session.send.is_some();
         }
         self.finish_dictation(id, cx);
+    }
+
+    /// The diff and file comment boxes are shared by the chats, so what is
+    /// being said into one is noted as its chat's before that chat is left.
+    fn park_comment_box(&mut self, id: u64, cx: &mut Context<Self>) {
+        let Some(open) = self.open.as_ref().map(|open| open.thread.id.clone()) else {
+            return;
+        };
+        let boxes = [self.diff_box.clone(), self.file_box.clone()];
+        let Some(session) = self.session(id) else {
+            return;
+        };
+        let into = session.into.as_ref().map(TextBox::id);
+        let anchor = boxes.iter().find_map(|comment_box| {
+            let comment_box = comment_box.read(cx);
+            let mine = Some(comment_box.input.entity_id()) == into;
+            comment_box.anchor.clone().filter(|_| mine)
+        });
+        if let Some(anchor) = anchor {
+            session.parked_box = Some((open, Box::new(anchor)));
+        }
+    }
+
+    fn comment_box_of(&self, anchor: &ReviewComment) -> Entity<CommentBox> {
+        match anchor.side {
+            Some(_) => self.diff_box.clone(),
+            None => self.file_box.clone(),
+        }
+    }
+
+    /// Writes the words of a comment box whose chat was left into that chat's
+    /// draft, or back into the box when the chat is open again without it.
+    fn place_in_comment_box(
+        &mut self,
+        thread: &ThreadId,
+        mut anchor: ReviewComment,
+        words: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.composer_holds(thread) {
+            let text = spaced(&anchor.text, words, "");
+            anchor.text.push_str(&text);
+            let comment_box = self.comment_box_of(&anchor);
+            comment_box.update(cx, |b, cx| b.set_draft(Some(anchor), window, cx));
+            return;
+        }
+        let draft = self.parked_draft(thread);
+        let at = draft
+            .boxes
+            .iter()
+            .position(|b| b.side.is_some() == anchor.side.is_some());
+        let at = at.unwrap_or_else(|| {
+            draft.boxes.push(anchor);
+            draft.boxes.len() - 1
+        });
+        let text = &mut draft.boxes[at].text;
+        let words = spaced(text, words, "");
+        text.push_str(&words);
+        let draft = draft.clone();
+        self.persist_composer_draft(thread, &draft);
     }
 
     /// Stops the microphone and turns what it heard into text.
@@ -696,10 +764,28 @@ impl Workspace {
         cx.notify();
         if let Some(into) = &session.into {
             if let Heard::Words(text) = &heard {
-                if !into.insert(text, window, cx) {
+                let chat = self.open.as_ref().map(|open| open.thread.id.clone());
+                let pressed = session.then.take().filter(|_| !session.partial);
+                if pressed.as_ref().is_some_and(|(of, _)| *of != chat) {
+                    self.notice = Some(dictate_box::NOT_SENT.into());
+                }
+                let then = pressed.filter(|(of, _)| *of == chat).map(|(_, then)| then);
+                // A box still open in the chat takes its words as usual.
+                let left = session.parked_box.take().filter(|(thread, anchor)| {
+                    let comment_box = self.comment_box_of(anchor);
+                    !self.composer_holds(thread) || comment_box.read(cx).anchor.is_none()
+                });
+                let placed = match left {
+                    Some((thread, anchor)) => {
+                        self.place_in_comment_box(&thread, *anchor, text, window, cx);
+                        true
+                    }
+                    None => into.insert(text, window, cx),
+                };
+                if !placed {
                     let text: String = text.chars().take(80).collect();
                     self.notice = Some(format!("“{text}…” was for a box that is closed.").into());
-                } else if let Some(then) = session.then.take().filter(|_| !session.partial) {
+                } else if let Some(then) = then {
                     window.defer(cx, then);
                 }
             }

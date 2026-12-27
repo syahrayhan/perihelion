@@ -11,8 +11,8 @@ use gpui_kit::component::{
     v_flex,
 };
 use gpui_kit::{
-    AnyElement, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Styled as _,
-    Window, div, prelude::FluentBuilder as _, px,
+    AnyElement, App, AppContext as _, Context, Entity, IntoElement, ParentElement as _,
+    Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
 use perihelion_git::{PrAction, PrDetail, PrState};
 
@@ -58,7 +58,11 @@ impl PrView {
         let Some(input) = self.composers.get(&number) else {
             return;
         };
-        crate::dictate_box::send(input.entity_id(), self, cx, move |this, cx| {
+        let to = move |this: &Self, _: &App| {
+            let input = this.composers.get(&number).map(Entity::entity_id);
+            (this.shown_pull(), input)
+        };
+        crate::dictate_box::send(input.entity_id(), self, cx, to, move |this, cx| {
             this.post_now(number, then, cx)
         });
     }

@@ -765,6 +765,14 @@ impl PrView {
         }
     }
 
+    /// The pull request on screen, told from one of the same number elsewhere.
+    fn shown_pull(&self) -> Option<(RepoId, u64)> {
+        match &self.detail {
+            Load::Ready(detail) => Some((detail.repository.clone(), detail.info.number)),
+            _ => None,
+        }
+    }
+
     fn shown_number(&self) -> Option<u64> {
         match &self.detail {
             Load::Ready(detail) => Some(detail.info.number),

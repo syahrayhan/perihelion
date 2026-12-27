@@ -148,23 +148,55 @@ pub(crate) fn recording(of: EntityId, cx: &App) -> bool {
     )
 }
 
+/// Said when words arrive for something else than their Send was pressed on.
+pub(crate) const NOT_SENT: &str = "Not posted: what you had on screen changed while your words were written. They stay in the box you spoke them into.";
+
 /// Runs a box's send: now, or while it records once the words are in, which
-/// also ends the recording.
-pub(crate) fn send<T: 'static>(
+/// also ends the recording. `target` is what the send acts on (the item, the
+/// line, the audience): when it is another one by then, nothing is sent.
+pub(crate) fn send<T: 'static, K: PartialEq + 'static>(
     of: EntityId,
     view: &mut T,
     cx: &mut Context<T>,
+    target: impl Fn(&T, &App) -> K + 'static,
     send: impl FnOnce(&mut T, &mut Context<T>) + 'static,
 ) {
     let host = cx.try_global::<Host>().map(|host| host.send.clone());
     let (true, Some(host)) = (recording(of, cx), host) else {
         return send(view, cx);
     };
+    let pressed = target(view, cx);
     let view = cx.entity().downgrade();
-    let then = move |_: &mut Window, cx: &mut App| {
-        let _ = view.update(cx, send);
+    let then = move |window: &mut Window, cx: &mut App| {
+        let sent = view.update(cx, |view, cx| {
+            let same = target(view, cx) == pressed;
+            if same {
+                send(view, cx);
+            }
+            same
+        });
+        if matches!(sent, Ok(false)) {
+            window.push_notification(NOT_SENT, cx);
+        }
     };
     host(of, Box::new(then), cx);
+}
+
+/// A recording in `of` with no microphone, holding back the box's send for the
+/// test to run when it likes.
+#[cfg(test)]
+pub(crate) fn held_send(of: EntityId, cx: &mut App) -> Rc<std::cell::RefCell<Option<Then>>> {
+    use gpui_kit::AppContext as _;
+    let held = Rc::new(std::cell::RefCell::new(None));
+    let (kept, state) = (held.clone(), cx.new(|_| Some((of, State::Recording(0)))));
+    cx.set_global(Host {
+        state,
+        act: Rc::new(|_, _, _, _| {}),
+        send: Rc::new(move |_, then, _| *kept.borrow_mut() = Some(then)),
+        on: Rc::new(|_| true),
+        boxes: Vec::new(),
+    });
+    held
 }
 
 /// The microphone of one box.

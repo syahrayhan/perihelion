@@ -481,7 +481,23 @@ impl PrView {
             .and_then(|(shared, _)| shared.read(cx).existing(&Field::Summary));
         match summary {
             Some(input) => {
-                crate::dictate_box::send(input.entity_id(), self, cx, move |this, cx| {
+                // The verdict is who hears it, the head what is approved.
+                let to = move |this: &Self, cx: &App| {
+                    let review = this.shared.get(&number).map(|(shared, _)| shared.read(cx));
+                    let input = review.and_then(|review| review.existing(&Field::Summary));
+                    let head = match &this.detail {
+                        Load::Ready(detail) => Some(this.head(detail)),
+                        _ => None,
+                    };
+                    let verdict = review.map(|review| review.verdict);
+                    (
+                        this.shown_pull(),
+                        input.map(|i| i.entity_id()),
+                        verdict,
+                        head,
+                    )
+                };
+                crate::dictate_box::send(input.entity_id(), self, cx, to, move |this, cx| {
                     this.submit_review_now(number, cx)
                 })
             }
@@ -689,7 +705,13 @@ impl PrView {
             .and_then(|(shared, _)| shared.read(cx).existing(&Field::Reply(thread.clone())));
         match input {
             Some(input) => {
-                crate::dictate_box::send(input.entity_id(), self, cx, move |this, cx| {
+                let field = Field::Reply(thread.clone());
+                let to = move |this: &Self, cx: &App| {
+                    let shared = this.shared.get(&number);
+                    let input = shared.and_then(|(shared, _)| shared.read(cx).existing(&field));
+                    (this.shown_pull(), input.map(|input| input.entity_id()))
+                };
+                crate::dictate_box::send(input.entity_id(), self, cx, to, move |this, cx| {
                     this.submit_reply_now(number, thread, cx)
                 })
             }

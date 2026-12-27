@@ -353,16 +353,29 @@ impl Workspace {
                 }
                 InputEvent::PressEnter { .. } => {
                     let window = window.window_handle();
-                    crate::dictate_box::send(input.entity_id(), this, cx, move |this, cx| {
-                        this.cite_comment = None;
-                        let composer = this.composer.clone();
-                        cx.defer(move |cx| {
-                            let _ = window.update(cx, |_, window, cx| {
-                                composer.update(cx, |state, cx| state.focus(window, cx));
+                    let of = input.entity_id();
+                    // Nothing is posted: the words are saved as they land.
+                    crate::dictate_box::send(
+                        of,
+                        this,
+                        cx,
+                        |_, _| (),
+                        move |this, cx| {
+                            // Another citation's box may be open by now.
+                            let open = this.cite_comment.as_ref();
+                            if open.is_none_or(|edit| edit.input.entity_id() != of) {
+                                return;
+                            }
+                            this.cite_comment = None;
+                            let composer = this.composer.clone();
+                            cx.defer(move |cx| {
+                                let _ = window.update(cx, |_, window, cx| {
+                                    composer.update(cx, |state, cx| state.focus(window, cx));
+                                });
                             });
-                        });
-                        cx.notify();
-                    });
+                            cx.notify();
+                        },
+                    );
                 }
                 _ => {}
             },
@@ -375,13 +388,27 @@ impl Workspace {
         cx.notify();
     }
 
-    fn comment_cite(&mut self, id: &str, comment: String, cx: &mut Context<Self>) {
+    pub(super) fn comment_cite(&mut self, id: &str, comment: String, cx: &mut Context<Self>) {
         for reference in self
             .attached_references
             .iter_mut()
             .chain(&mut self.cites_made)
         {
             reference.set_comment(id, &comment);
+        }
+        // Dictated words can arrive once the citation's chat was left.
+        let cited = |r: &ChatReference| r.quote.as_ref().is_some_and(|quote| quote.id == id);
+        let left: Vec<ThreadId> = (self.drafts.iter())
+            .filter(|(_, draft)| draft.references.iter().any(cited))
+            .map(|(thread, _)| thread.clone())
+            .collect();
+        for thread in left {
+            let draft = self.parked_draft(&thread);
+            for reference in &mut draft.references {
+                reference.set_comment(id, &comment);
+            }
+            let draft = draft.clone();
+            self.persist_composer_draft(&thread, &draft);
         }
         self.schedule_composer_draft_save(cx);
         cx.notify();

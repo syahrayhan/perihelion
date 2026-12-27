@@ -739,7 +739,13 @@ impl PrView {
                                 };
                                 let id = saved.clone();
                                 let input = editor.state.entity_id();
-                                crate::dictate_box::send(input, this, cx, move |this, cx| {
+                                let note = id.clone();
+                                let to = move |this: &Self, _: &App| {
+                                    let open = this.note_editors.get(&note);
+                                    let input = open.map(|editor| editor.state.entity_id());
+                                    (this.shown_pull(), input)
+                                };
+                                crate::dictate_box::send(input, this, cx, to, move |this, cx| {
                                     this.save_edit(number, id, on_line, cx)
                                 });
                             })),

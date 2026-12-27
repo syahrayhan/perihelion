@@ -2,7 +2,9 @@ use std::sync::{Arc, Mutex};
 
 use super::super::shortcuts::tests::window_with_chats;
 use super::*;
+use crate::review_comment::ReviewComment;
 use crate::voice::fake::Fake;
+use crate::workspace::references::ChatReference;
 use gpui_kit::{AnyWindowHandle, TestAppContext, test::TestWindowExt as _};
 
 type Owner = Entity<Workspace>;
@@ -748,6 +750,98 @@ fn a_box_gets_its_words_wherever_the_focus_went_and_its_send_waits(cx: &mut Test
     assert_eq!(box_text(cx, &input), "Note: ship the fix");
     assert_eq!(sent.lock().unwrap().as_deref(), Some("Note: ship the fix"));
     assert_eq!(t.draft(cx), "Please");
+}
+
+#[gpui_kit::test]
+fn a_boxs_send_stays_in_the_chat_it_was_pressed_in(cx: &mut TestAppContext) {
+    let t = setup(cx, Some(Destination::Mac));
+    let input = comment_box(&t, cx);
+    let into = crate::dictate_box::TextBox::from(&input);
+    t.update(cx, move |view, w, cx| view.dictate_into(into, false, w, cx));
+    cx.run_until_parked();
+    let sent = Arc::new(Mutex::new(false));
+    let (seen, of, two) = (sent.clone(), input.entity_id(), t.ids[1].clone());
+    t.update(cx, move |view, w, cx| {
+        view.box_takes_send(of, Box::new(move |_, _| *seen.lock().unwrap() = true), cx);
+        view.open_thread(&two, w, cx);
+    });
+    cx.run_until_parked();
+    assert!(!*sent.lock().unwrap());
+    assert_eq!(t.notice(cx), crate::dictate_box::NOT_SENT);
+    assert_eq!(box_text(cx, &input), "Note: ship the fix");
+}
+
+#[gpui_kit::test]
+fn a_boxs_send_never_adds_the_comment_to_other_lines(cx: &mut TestAppContext) {
+    let t = setup(cx, Some(Destination::Mac));
+    let anchor = |line| ReviewComment::file_anchor("a.rs", "one\ntwo\n", line, line);
+    let input = t.update(cx, |view, w, cx| {
+        view.file_box.update(cx, |b, cx| b.open(anchor(1), w, cx));
+        view.file_box.read(cx).input.clone()
+    });
+    let into = crate::dictate_box::TextBox::from(&input);
+    t.update(cx, move |view, w, cx| view.dictate_into(into, false, w, cx));
+    cx.run_until_parked();
+    // Add is pressed, and other lines picked while the words are written.
+    t.update(cx, |view, _, cx| {
+        view.file_box.update(cx, |b, cx| b.submit(cx));
+    });
+    t.update(cx, |view, w, cx| {
+        view.file_box.update(cx, |b, cx| b.open(anchor(2), w, cx));
+    });
+    cx.run_until_parked();
+    cx.update(|app| assert!(t.owner.read(app).review_comments.read(app).is_empty()));
+    assert_eq!(box_text(cx, &input), "ship the fix");
+}
+
+#[gpui_kit::test]
+fn words_for_a_comment_on_lines_follow_their_chat(cx: &mut TestAppContext) {
+    let t = setup(cx, Some(Destination::Mac));
+    // Nothing typed yet: the box would be forgotten with the chat.
+    let input = t.update(cx, |view, w, cx| {
+        let anchor = ReviewComment::file_anchor("a.rs", "one\n", 1, 1);
+        view.file_box.update(cx, |b, cx| b.open(anchor, w, cx));
+        view.file_box.read(cx).input.clone()
+    });
+    let into = crate::dictate_box::TextBox::from(&input);
+    t.update(cx, move |view, w, cx| view.dictate_into(into, false, w, cx));
+    cx.run_until_parked();
+    let two = t.ids[1].clone();
+    t.update(cx, move |view, w, cx| view.open_thread(&two, w, cx));
+    cx.run_until_parked();
+    assert_eq!(box_text(cx, &input), "", "not in the other chat's box");
+    let one = t.ids[0].clone();
+    t.update(cx, move |view, w, cx| view.open_thread(&one, w, cx));
+    assert_eq!(box_text(cx, &input), "ship the fix");
+}
+
+#[gpui_kit::test]
+fn words_for_a_citations_comment_reach_the_chat_that_was_left(cx: &mut TestAppContext) {
+    let t = setup(cx, Some(Destination::Mac));
+    let two = t.ids[1].clone();
+    let id = t.update(cx, |view, w, cx| {
+        let id = "cite-1".to_owned();
+        let quote = super::super::cite::Citation {
+            id: id.clone(),
+            message: ItemId::generate(),
+            text: "quoted".into(),
+            comment: String::new(),
+        };
+        let thread = view.open.as_ref().unwrap().thread.id.clone();
+        view.attached_references
+            .push(ChatReference::cite(thread, quote));
+        view.open_thread(&two, w, cx);
+        view.comment_cite(&id, "said".into(), cx);
+        id
+    });
+    cx.update(|app| {
+        let draft = &t.owner.read(app).drafts[&t.ids[0]];
+        let quote = draft.references[0].quote.as_ref().unwrap();
+        assert_eq!(
+            (quote.id.as_str(), quote.comment.as_str()),
+            (id.as_str(), "said")
+        );
+    });
 }
 
 #[gpui_kit::test]
