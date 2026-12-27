@@ -1351,7 +1351,7 @@ fn a_chip_alone_is_sent_queued_and_edited(cx: &mut TestAppContext) {
     });
     fake.act(cx, |ws, w, cx| {
         ws.settings.share_chats_with_agents = true;
-        assert!(ws.reference_chat(&other, cx));
+        assert!(ws.reference_chat(&other, w, cx));
         // Turned off after the pick: the agent is not told to read it.
         ws.settings.share_chats_with_agents = false;
         assert!(ws.send(w, cx));
@@ -1380,7 +1380,7 @@ fn a_chip_alone_is_sent_queued_and_edited(cx: &mut TestAppContext) {
     // Editing what was sent brings the chip back, not the block of text.
     fake.act(cx, |ws, w, cx| {
         ws.put_back_in_composer(&sent.text, w, cx);
-        assert_eq!(ws.composer.read(cx).value(), "");
+        assert_eq!(ws.composer.read(cx).value(), "[Thread: Flaky test]");
         assert_eq!(ws.attached_references.len(), 1);
         ws.settings.queue_follow_ups = true;
         ws.open.as_mut().unwrap().running = Some("turn".into());
@@ -1408,7 +1408,7 @@ fn a_rewind_says_which_chip_could_not_come_back(cx: &mut TestAppContext) {
         };
         let (stays, goes) = (other("Stays"), other("Goes"));
         ws.settings.share_chats_with_agents = true;
-        assert!(ws.reference_chat(&stays, cx) && ws.reference_chat(&goes, cx));
+        assert!(ws.reference_chat(&stays, w, cx) && ws.reference_chat(&goes, w, cx));
         assert!(ws.send(w, cx));
         ws.engine.delete_thread(&goes, false).unwrap();
     });
@@ -1460,6 +1460,22 @@ fn a_quote_in_the_plan_notes_goes_to_the_build_thread(cx: &mut TestAppContext) {
         assert_eq!(ws.open.as_ref().unwrap().thread.title, "Chat (build)");
         let prompt = ws.current_draft(cx).prompt();
         assert!(prompt.contains("use a cache"), "{prompt}");
+    });
+}
+
+#[gpui_kit::test]
+fn a_marked_chat_in_the_plan_notes_goes_to_the_build_thread(cx: &mut TestAppContext) {
+    let fake = Fake::new(cx);
+    use_fake(&fake, cx);
+    let other = new_chat(&fake, cx);
+    fake.act(cx, |ws, w, cx| {
+        ws.settings.share_chats_with_agents = true;
+        assert!(ws.reference_chat(&other, w, cx));
+        ws.approve_plan_in_new_thread(w, cx);
+        let draft = ws.current_draft(cx);
+        assert!(draft.text.contains("[Thread: Elsewhere]"), "{}", draft.text);
+        let prompt = draft.prompt();
+        assert!(prompt.contains(other.as_str()), "{prompt}");
     });
 }
 
