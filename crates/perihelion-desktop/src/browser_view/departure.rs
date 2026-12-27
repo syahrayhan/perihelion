@@ -28,7 +28,7 @@ impl BrowserView {
             return;
         };
         // The page does not move while the user decides about it.
-        if !by_user && self.asks.asking_to_leave() {
+        if !by_user && self.asks.user_moving() {
             return;
         }
         // The newest move is the only one.
@@ -57,6 +57,9 @@ impl BrowserView {
                 self.asks.leaving();
             }
             return self.go(to, cx);
+        }
+        if by_user {
+            self.asks.checking();
         }
         let (reply, objects) = bounded(1);
         before_leave::ask(&webview, move |objects| {

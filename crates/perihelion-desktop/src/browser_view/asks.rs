@@ -12,6 +12,9 @@ use super::{BrowserEvent, BrowserView};
 
 /// How long after the user asked to leave a page its question may still come.
 const LEAVING: Duration = Duration::from_secs(5);
+/// How long the user's own move counts as pending before its question is up: longer than
+/// the page has to answer.
+const PENDING: Duration = Duration::from_secs(1);
 /// Characters shown of an origin in a question, as in T3 Code.
 const MAX_ORIGIN: usize = 2_000;
 
@@ -87,6 +90,8 @@ pub(super) struct Asks {
     /// When the page was last found free to leave for another site.
     agreed: Cell<Option<Instant>>,
     leave: RefCell<Option<Answer>>,
+    /// When the page was last asked about a move of the user's.
+    checking: Cell<Option<Instant>>,
     /// A load for another site the page started, and whether it was the user's.
     page: RefCell<Option<(Answer, bool)>>,
     site: RefCell<Option<Site>>,
@@ -116,6 +121,7 @@ impl Asks {
     pub(super) fn settled(&self) {
         self.leaving.set(None);
         self.agreed.set(None);
+        self.checking.set(None);
     }
 
     /// The page may be left as it is about to be: neither this app nor WebKit asks again.
@@ -136,8 +142,15 @@ impl Asks {
         true
     }
 
-    pub(super) fn asking_to_leave(&self) -> bool {
+    /// The user's move waits for the page's answer.
+    pub(super) fn checking(&self) {
+        self.checking.set(Some(Instant::now()));
+    }
+
+    /// Whether a move of the user's is pending: no other one of the page's may replace it.
+    pub(super) fn user_moving(&self) -> bool {
         self.leave.borrow().is_some()
+            || (self.checking.get()).is_some_and(|at| at.elapsed() < PENDING)
     }
 
     /// Holds a load the page started. An older one still held is answered no.
@@ -504,6 +517,15 @@ mod tests {
         asks.drop_all();
         assert_eq!(*given.borrow(), [false, false]);
         assert!(asks.take_page().is_none());
+        // The user's move is pending from its check to the end of its question.
+        assert!(!asks.user_moving());
+        asks.checking();
+        assert!(asks.user_moving());
+        asks.settled();
+        assert!(asks.hold_leave(answer(&given)));
+        assert!(asks.user_moving());
+        asks.drop_all();
+        assert!(!asks.user_moving());
     }
 
     fn view(cx: &mut TestAppContext) -> (Entity<BrowserView>, Rc<RefCell<Vec<String>>>) {

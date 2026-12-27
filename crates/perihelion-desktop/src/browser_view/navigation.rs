@@ -194,12 +194,12 @@ impl NavigationGuard {
     /// Keeps WebKit waiting while the pane asks the page. Unanswered, the load is cancelled.
     fn hold(&self, webview: &WKWebView, action: &AnyObject, answer: &Block<dyn Fn(isize)>) {
         let ivars = self.ivars();
-        // Not while the user decides about another move.
-        if ivars.asks.asking_to_leave() {
+        let by_user = mouse::just_pressed() || mouse::menu_chosen();
+        // The page does not replace a move of the user's that is pending.
+        if !by_user && ivars.asks.user_moving() {
             // `WKNavigationActionPolicyCancel`.
             return answer.call((0,));
         }
-        let by_user = mouse::just_pressed() || mouse::menu_chosen();
         let (wry, webview, answer) = (ivars.wry.clone(), webview.retain(), answer.copy());
         // SAFETY: a live object; retained until the answer.
         let Some(action) = (unsafe { Retained::retain(std::ptr::from_ref(action).cast_mut()) })
