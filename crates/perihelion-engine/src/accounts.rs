@@ -843,6 +843,12 @@ impl Engine {
             .collect())
     }
 
+    /// An unreadable list is not "no accounts": it may hold the account to run
+    /// on, so the own sign-in is not offered in its place.
+    pub(crate) fn account_list_unread(&self, provider: &str) -> bool {
+        runs_on_account_in_use(provider) && self.account_book().is_err()
+    }
+
     /// The account new connections of `provider` run on, if any.
     pub fn active_provider_account(&self, provider: &str) -> Result<Option<ProviderAccount>> {
         let book = self.account_book()?;
@@ -1726,6 +1732,20 @@ mod tests {
         // The folder of an instance is not given to a second one.
         assert!(engine.add_pending_profile_in("codex", &folders).is_err());
         assert_eq!(engine.chosen_config_folders("codex"), [root.join("shared")]);
+    }
+
+    #[test]
+    fn an_unreadable_account_list_does_not_offer_claudes_own_sign_in() {
+        let (dir, engine) = engine();
+        engine.store().set_setting(ACCOUNTS_KEY, "{").unwrap();
+        for choices in [engine.agents(), engine.workspace_agents()] {
+            let of = |provider: &str| choices.iter().find(|a| a.provider == provider).unwrap();
+            assert!(of("claude-code").needs_account);
+            assert!(!of("codex").needs_account);
+            let error = engine.connect(of("claude-code"), dir.path());
+            let error = error.err().expect("refused").to_string();
+            assert!(error.contains("unreadable"), "{error}");
+        }
     }
 
     #[test]

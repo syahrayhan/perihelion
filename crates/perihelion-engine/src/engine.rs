@@ -686,7 +686,8 @@ impl Engine {
             }
             let enabled = !settings.is_off(&instance);
             AgentChoice {
-                needs_account: managed && account_dir.is_none(),
+                needs_account: self.account_list_unread(&preset.id)
+                    || (managed && account_dir.is_none()),
                 account,
                 enabled,
                 available: enabled && perihelion_acp::is_preset_available(&preset),
@@ -801,6 +802,7 @@ impl Engine {
                     })
                 });
             }
+            let unread = self.account_list_unread(&preset.id);
             let build_choice = |account: Option<crate::ProviderAccount>, qualified: bool| {
                 let mut own = preset.clone();
                 let instance = perihelion_core::provider_scope(
@@ -831,7 +833,7 @@ impl Engine {
                 };
                 let label = settings.name_of(&instance).map_or(label, str::to_owned);
                 AgentChoice {
-                    needs_account: managed && account_dir.is_none(),
+                    needs_account: unread || (managed && account_dir.is_none()),
                     account,
                     available,
                     enabled,
@@ -931,6 +933,10 @@ impl Engine {
                 && !project.is_some_and(|p| self.project_agents_on(p).contains(&choice.provider));
             if off || !choice.enabled {
                 return Err(Error::Invalid(disabled_message(&choice.label)));
+            }
+            if crate::accounts::runs_on_account_in_use(&choice.provider) {
+                // Says why, when the list can't be read.
+                self.provider_accounts(&choice.provider)?;
             }
             if choice.needs_account {
                 return Err(Error::Invalid(format!(
