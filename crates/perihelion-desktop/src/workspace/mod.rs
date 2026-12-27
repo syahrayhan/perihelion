@@ -786,7 +786,8 @@ pub struct Workspace {
     /// Room the card took from the messages at the last render.
     card_inset: Cell<Pixels>,
     /// Chats whose branch is being committed, pushed or opened as a PR.
-    publishing: HashSet<ThreadId>,
+    /// The chats publishing now, each with what stops it.
+    publishing: HashMap<ThreadId, std::sync::Arc<std::sync::atomic::AtomicBool>>,
     /// Project folders whose repository is being created on a source host.
     publishing_repositories: HashSet<PathBuf>,
     /// Folders with a git step running, shared with the review views.
@@ -1582,7 +1583,7 @@ impl Workspace {
             chat_area: Rc::default(),
             details_over_chat: false,
             card_inset: Cell::new(px(0.)),
-            publishing: HashSet::new(),
+            publishing: HashMap::new(),
             publishing_repositories: HashSet::new(),
             git_busy: {
                 let busy = git_busy(cx);
