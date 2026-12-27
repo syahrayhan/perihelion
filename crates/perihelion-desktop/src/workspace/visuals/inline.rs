@@ -495,6 +495,7 @@ impl Workspace {
         for item in gone {
             self.retire_visual(&item, window, cx);
         }
+        let covered = self.inline_covered(window, cx);
         let mut arm = None;
         for live in &mut self.visuals.inline.pages {
             let Some(&at) = rows.get(&live.run.item) else {
@@ -505,9 +506,16 @@ impl Workspace {
             if live.placed != Some(at) {
                 live.placed = Some(at);
                 live.disarm(cx);
-                if live.shown && at.intersect(&clip).contains(&window.mouse_position()) {
-                    arm = Some(live.run.item.clone());
-                }
+            }
+            // Also for a pointer at rest, as after a cover over the page closed.
+            if live.shown
+                && !covered
+                && !live.over_actions
+                && !live.armed
+                && live.arming.is_none()
+                && at.intersect(&clip).contains(&window.mouse_position())
+            {
+                arm = Some(live.run.item.clone());
             }
             if live.shown
                 && let Some(page) = &live.run.page
@@ -754,6 +762,16 @@ mod tests {
             cx.update(|_, app| owner.read(app).visuals.inline.pages[0].armed)
         };
         assert!(!armed(&mut cx));
+        wait(&mut cx, ARM);
+        assert!(armed(&mut cx));
+        // A cover closes over a pointer at rest.
+        cx.update(|window, app| {
+            window.open_dialog(app, |dialog, _, _| dialog);
+        });
+        draw(&mut cx);
+        assert!(!armed(&mut cx));
+        cx.update(|window, app| window.close_dialog(app));
+        draw(&mut cx);
         wait(&mut cx, ARM);
         assert!(armed(&mut cx));
         // A page that scrolled itself was worked in.
