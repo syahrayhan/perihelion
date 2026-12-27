@@ -3,6 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use gpui_kit::{App, Context, SharedString};
+use perihelion_core::Project;
 use perihelion_git::{PrState, RepoId};
 
 use super::list::ListTab;
@@ -23,21 +24,22 @@ pub(crate) struct ItemHead {
 }
 
 impl PrView {
-    /// Keeps a view in a tab of its own off the chat's branch: Ship it, Auto-fix, Auto-send
-    /// and Update branch belong to the chat's "Pull request" tab. `project_root` is the
-    /// project's own folder.
-    pub(crate) fn detach_from_chat(&mut self, project_root: PathBuf) {
-        self.detached = Some(project_root);
-    }
-
     /// Where what is done in this view is done.
     pub(crate) fn folder(&self) -> &Path {
         &self.worktree
     }
 
-    /// The chat moved: what is done from here on is done in `folder`. Waits while a change is
-    /// on its way. Whether it moved, and so wants a read again.
-    pub(crate) fn follow(&mut self, folder: &Path, cx: &App) -> bool {
+    /// Keeps a view in a tab of its own off the chat's branch: Ship it, Auto-fix, Auto-send
+    /// and Update branch belong to the chat's "Pull request" tab. What is done from here on is
+    /// done in `folder`, where the chat works, and in `project`. Waits while a change is on its
+    /// way. Whether the chat moved, and the view so wants a read again.
+    pub(crate) fn follow(&mut self, folder: &Path, project: &Project, cx: &App) -> bool {
+        if self.detached.as_deref() != Some(Path::new(&project.root_path)) {
+            self.detached = Some(PathBuf::from(&project.root_path));
+        }
+        if self.tracked.project.as_ref() != Some(&project.id) {
+            self.set_project(project.id.clone());
+        }
         if self.worktree == folder || self.is_writing(cx) {
             return false;
         }

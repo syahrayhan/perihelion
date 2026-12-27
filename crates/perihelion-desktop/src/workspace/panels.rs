@@ -1,9 +1,9 @@
 //! Side panels: review, PRs, devices, preview, terminal, explorer, settings, memory.
 
-use super::item_tabs::Item;
 use super::*;
 use crate::writer::Writer;
 use perihelion_engine::{ChatWidth, HtmlPreviewWidth};
+use perihelion_git::ItemRef;
 
 impl Workspace {
     pub(super) fn open_review(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -182,7 +182,12 @@ impl Workspace {
                 self.refresh_side_data(cx);
             }
             PrViewEvent::OpenPull(repo, number) => {
-                self.open_item(Item::Pull(repo.clone(), *number), window, cx)
+                let item = ItemRef {
+                    repo: repo.clone(),
+                    number: *number,
+                    issue: false,
+                };
+                self.show_pr(item, window, cx)
             }
             PrViewEvent::OpenThread(thread) => {
                 self.reload_projects();

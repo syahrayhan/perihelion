@@ -78,7 +78,7 @@ impl Workspace {
             .iter()
             .any(|(_, view)| view.read(cx).has_unsaved_text(cx))
             || self
-                .item_views()
+                .item_tab_views()
                 .any(|view| view.read(cx).has_unsaved_text(cx))
             || self
                 .list_pages

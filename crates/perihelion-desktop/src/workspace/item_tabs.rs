@@ -126,7 +126,8 @@ impl Workspace {
                 let Some(of) = &tab.view else { continue };
                 let shown = on_show == Some((chat, *slot));
                 of.view.update(cx, |view, cx| {
-                    let moved = open.is_some_and(|open| view.follow(&open.workdir, cx));
+                    let moved =
+                        open.is_some_and(|open| view.follow(&open.workdir, &open.project, cx));
                     let back = view.set_paused(!shown);
                     if shown && (moved || back) {
                         view.reread(cx);
@@ -145,14 +146,13 @@ impl Workspace {
     pub(super) fn ensure_item(&mut self, slot: u32, window: &mut Window, cx: &mut Context<Self>) {
         let Some(open) = &self.open else { return };
         let (chat, folder) = (open.thread.id.clone(), open.workdir.clone());
-        let project = open.project.id.clone();
-        let root = PathBuf::from(&open.project.root_path);
+        let project = open.project.clone();
         let Some(tab) = self.item_tab(slot) else {
             return;
         };
         if let Some(of) = &tab.view {
             return of.view.update(cx, |view, cx| {
-                view.follow(&folder, cx);
+                view.follow(&folder, &project, cx);
                 view.reread(cx);
             });
         }
@@ -171,11 +171,9 @@ impl Workspace {
         });
         let writer = Writer::new(&self.engine, &chat);
         view.update(cx, |view, cx| {
-            view.detach_from_chat(root);
             view.set_paused(false);
             view.set_writer(writer, cx);
-            view.set_project(project);
-            view.follow(&folder, cx);
+            view.follow(&folder, &project, cx);
             if !fresh {
                 return view.reread(cx);
             }
@@ -219,13 +217,17 @@ impl Workspace {
         Some(of.view.clone().into_any_element())
     }
 
-    /// Every item view of every chat, the closed ones still writing included.
-    pub(super) fn item_views(&self) -> impl Iterator<Item = &Entity<PrView>> {
+    /// The view of every item tab of every chat.
+    pub(super) fn item_tab_views(&self) -> impl Iterator<Item = &Entity<PrView>> {
         let tabs = self.right.tabs.values();
         let held = tabs.flat_map(|tabs| tabs.items.values());
-        let held = held.filter_map(|tab| tab.view.as_ref());
+        held.filter_map(|tab| tab.view.as_ref()).map(|of| &of.view)
+    }
+
+    /// [`Self::item_tab_views`] and those of closed tabs still writing.
+    pub(super) fn item_views(&self) -> impl Iterator<Item = &Entity<PrView>> {
         let kept = self.right.kept.iter();
-        held.chain(kept.map(|kept| &kept.of)).map(|of| &of.view)
+        self.item_tab_views().chain(kept.map(|kept| &kept.of.view))
     }
 
     /// `#12 Title`, once the title is read.
@@ -531,6 +533,11 @@ mod tests {
             assert_eq!(tabs(view), [Surface::PullRequest]);
             view.show_pr(item("https://github.com/o/r/pull/8"), window, cx);
             assert_eq!(tabs(view), [Surface::PullRequest, Surface::Item(1)]);
+            // A row of a stack leads to the chat's own tab as well.
+            let row = PrViewEvent::OpenPull(repo(), 7);
+            view.pr_event(Surface::Item(1), &row, window, cx);
+            assert_eq!(tabs(view), [Surface::PullRequest, Surface::Item(1)]);
+            assert_eq!(view.surface(), Some(Surface::PullRequest));
             // The same number in another repository is another pull request.
             view.show_pr(item("https://github.com/o/other/pull/8"), window, cx);
             assert_eq!(tabs(view).len(), 3);
@@ -672,6 +679,71 @@ mod tests {
             std::path::Path::new(ran_in.trim()),
             dirs[1].path().canonicalize().unwrap()
         );
+    }
+
+    #[cfg(unix)]
+    #[gpui_kit::test]
+    fn a_worktree_is_made_in_the_project_the_chat_was_moved_to(cx: &mut TestAppContext) {
+        let name = "workspace::item_tabs::tests::\
+                    a_worktree_is_made_in_the_project_the_chat_was_moved_to";
+        if crate::pr_view::tests::fork_clone(name).is_none() {
+            return;
+        }
+        let (owner, window, ids, dirs) = window_with_chats(cx, &["One"]);
+        committed(dirs[1].path());
+        let folder = tempfile::tempdir().unwrap();
+        committed(folder.path());
+        update(&owner, window, cx, |view, window, cx| {
+            view.open_thread(&ids[0], window, cx);
+            view.open_item(pull(7), window, cx);
+        });
+        let other = update(&owner, window, cx, |view, window, cx| {
+            let other = view.engine.add_project(folder.path()).unwrap().id;
+            view.reload_projects();
+            view.move_chat(&ids[0], Some(other.clone()), window, cx);
+            other
+        });
+        update(&owner, window, cx, |view, _, cx| {
+            let made = Some((
+                "Fix".to_string(),
+                "https://github.com/o/r/pull/7".to_string(),
+            ));
+            view_of(view, &pull(7)).update(cx, |tab, cx| tab.checkout(repo(), 7, made, cx));
+        });
+        owner.read_with(cx, |view, _| {
+            for project in view.engine.projects().unwrap() {
+                let chats = view.engine.threads(&project.id).unwrap();
+                let here = project.id == other;
+                assert_eq!(chats.len(), if here { 2 } else { 0 }, "{chats:?}");
+            }
+        });
+    }
+
+    #[cfg(unix)]
+    #[gpui_kit::test]
+    fn the_text_of_a_tab_closed_for_good_does_not_hold_back_the_window(cx: &mut TestAppContext) {
+        let name = "workspace::item_tabs::tests::\
+                    the_text_of_a_tab_closed_for_good_does_not_hold_back_the_window";
+        if crate::pr_view::tests::fork_clone(name).is_none() {
+            return;
+        }
+        let (owner, window, ids, _dirs) = window_with_chats(cx, &["One"]);
+        let issue = Item::Issue(IssueKey::Repository(repo(), 5));
+        update(&owner, window, cx, |view, window, cx| {
+            view.open_thread(&ids[0], window, cx);
+            view.open_item(issue.clone(), window, cx);
+        });
+        update(&owner, window, cx, |view, window, cx| {
+            let tab = view_of(view, &issue);
+            crate::pr_view::tests::type_issue_comment(&tab, "half", window, cx);
+            let close = Some(perihelion_git::IssueAction::Close);
+            tab.update(cx, |tab, cx| tab.change_issue(close, cx));
+            view.close_surfaces_now(|_| false, window, cx);
+            assert_eq!(view.item_views().count(), 1);
+        });
+        update(&owner, window, cx, |view, window, cx| {
+            assert!(view.may_close(window, cx));
+        });
     }
 
     #[cfg(unix)]
