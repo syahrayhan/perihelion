@@ -335,7 +335,11 @@ impl Workspace {
                 || path.starts_with(self.data_dir.join("screenshots")))
     }
 
-    fn saved_with_files(&self, id: &ThreadId, draft: &ComposerDraft) -> SavedComposerDraft {
+    pub(super) fn saved_with_files(
+        &self,
+        id: &ThreadId,
+        draft: &ComposerDraft,
+    ) -> SavedComposerDraft {
         let mut saved = saved_form(id, draft);
         if !draft.files.is_empty()
             && let Some(workdir) = self.draft_workdir(id)
@@ -357,7 +361,7 @@ impl Workspace {
     }
 
     /// A saved draft with its files back, those that have gone put back first.
-    fn revive_with_files(
+    pub(super) fn revive_with_files(
         &self,
         id: &ThreadId,
         mut saved: SavedComposerDraft,
@@ -856,7 +860,7 @@ mod tests {
             });
             window.input(" Still A", app);
             view.update(app, |ws, _| {
-                // A follow-up which was queued before shutdown is not a draft.
+                // A follow-up queued before shutdown is kept, but not sent by itself.
                 ws.queue
                     .push(b.clone(), "Do not resume this queued turn".into());
                 assert!(ws.queue.has(&b));
@@ -901,7 +905,8 @@ mod tests {
                     other.reply.is_none(),
                     "a different thread cannot authorize the quote"
                 );
-                assert!(!ws.queue.has(&b));
+                assert!(ws.queue.is_paused(&b));
+                assert_eq!(ws.queue.for_thread(&b).count(), 1);
             });
         })
         .unwrap();

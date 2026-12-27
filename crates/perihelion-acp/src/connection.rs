@@ -22,6 +22,7 @@ use crate::elicitation::{self, Answers, Elicitation};
 use crate::error::{AcpError, Result};
 use crate::event::{
     AgentEvent, AuthMethod, ConfigOption, McpServerSpec, PermissionDecision, PromptBlock,
+    SteerOutcome,
 };
 use crate::fsops::{self, FsError};
 use crate::launch::AgentLaunch;
@@ -178,6 +179,10 @@ enum Pending {
     Authenticate {
         method_id: String,
     },
+    Steer {
+        session_id: String,
+        token: u64,
+    },
     AccountQuota(mpsc::Sender<std::result::Result<AccountQuotaSnapshot, AccountQuotaError>>),
     ListSessions(mpsc::Sender<std::result::Result<Value, String>>),
     Steer(async_channel::Sender<bool>),
@@ -196,6 +201,7 @@ impl Pending {
             Pending::SetConfigOption { .. } => "session/set_config_option",
             Pending::Authenticate { .. } => "authenticate",
             Pending::ListSessions(_) => "session/list",
+            Pending::Steer { .. } => "_session/steering",
             Pending::AccountQuota(_) => "quota/status",
         }
     }
@@ -261,6 +267,7 @@ struct Core {
     can_resume_session: AtomicBool,
     can_list_sessions: AtomicBool,
     advertises_quota: AtomicBool,
+    supports_steering: AtomicBool,
     quota_read_gate: Mutex<()>,
     supports_images: AtomicBool,
     supports_audio: AtomicBool,
@@ -1149,6 +1156,19 @@ impl Core {
                 self.clear_account_quota();
                 self.emit(AgentEvent::Authenticated { method_id });
             }
+            Pending::Steer { session_id, token } => {
+                let outcome = match result.get("outcome").and_then(Value::as_str) {
+                    // `startedNewTurn`: the agent has it, so it is not sent again.
+                    Some("injected" | "startedNewTurn") => SteerOutcome::Injected,
+                    Some("promptRequired") => SteerOutcome::PromptRequired,
+                    _ => SteerOutcome::Failed,
+                };
+                self.emit(AgentEvent::Steered {
+                    session_id,
+                    token,
+                    outcome,
+                });
+            }
             Pending::Prompt { session_id, .. } => {
                 // Nobody is left to use an answer once the turn is over.
                 self.withdraw_questions(&session_id);
@@ -1231,6 +1251,12 @@ impl Core {
             Pending::Initialize(done) => {
                 let _ = done.send(Err(message));
             }
+            // The message stays the client's to send: no error ends the turn.
+            Pending::Steer { session_id, token } => self.emit(AgentEvent::Steered {
+                session_id,
+                token,
+                outcome: SteerOutcome::Failed,
+            }),
             Pending::ListSessions(done) => {
                 let _ = done.send(Err(message));
             }
@@ -1289,6 +1315,13 @@ impl Core {
             .store(init.can_list_sessions(), Ordering::SeqCst);
         self.supports_images
             .store(init.supports_images(), Ordering::SeqCst);
+        self.supports_steering.store(
+            result
+                .pointer("/_meta/steering/supported")
+                .and_then(Value::as_bool)
+                == Some(true),
+            Ordering::SeqCst,
+        );
         self.supports_audio
             .store(init.supports_audio(), Ordering::SeqCst);
         self.steering.store(
@@ -1322,8 +1355,16 @@ impl Core {
             state.pending.drain().map(|(_, p)| p).collect()
         };
         for p in pending {
-            if let Pending::Initialize(done) = p {
-                let _ = done.send(Err("agent exited before it answered initialize".to_owned()));
+            match p {
+                Pending::Initialize(done) => {
+                    let _ = done.send(Err("agent exited before it answered initialize".to_owned()));
+                }
+                Pending::Steer { session_id, token } => self.emit(AgentEvent::Steered {
+                    session_id,
+                    token,
+                    outcome: SteerOutcome::Unanswered,
+                }),
+                _ => {}
             }
         }
 
@@ -1504,6 +1545,7 @@ impl AgentConnection {
             can_resume_session: AtomicBool::new(false),
             can_list_sessions: AtomicBool::new(false),
             advertises_quota: AtomicBool::new(false),
+            supports_steering: AtomicBool::new(false),
             quota_read_gate: Mutex::new(()),
             supports_images: AtomicBool::new(false),
             supports_audio: AtomicBool::new(false),
@@ -1915,20 +1957,7 @@ impl AgentConnection {
     /// Like [`AgentConnection::prompt`], sending several content blocks
     /// (text and images) in one turn.
     pub fn prompt_blocks(&self, session_id: &str, blocks: &[PromptBlock]) -> Result<()> {
-        let prompt: Vec<Value> = blocks
-            .iter()
-            .map(|b| match b {
-                PromptBlock::Text(t) => json!({"type": "text", "text": t}),
-                PromptBlock::Image {
-                    mime_type,
-                    data_base64,
-                } => json!({"type": "image", "mimeType": mime_type, "data": data_base64}),
-                PromptBlock::Audio {
-                    mime_type,
-                    data_base64,
-                } => json!({"type": "audio", "mimeType": mime_type, "data": data_base64}),
-            })
-            .collect();
+        let prompt = blocks_json(blocks);
         let params = json!({"sessionId": session_id, "prompt": prompt});
         lock(&self.core.state).stopped = false;
         if blocks
@@ -1946,6 +1975,30 @@ impl AgentConnection {
             Pending::Prompt {
                 session_id: session_id.to_owned(),
                 image_attempts: IMAGE_ATTEMPTS_PER_PROMPT,
+            },
+        )
+    }
+
+    /// Whether the agent takes a message into its running turn.
+    pub fn can_steer(&self) -> bool {
+        self.core.supports_steering.load(Ordering::SeqCst)
+    }
+
+    /// Sends `blocks` into the running turn of `session_id`. The answer is an
+    /// [`AgentEvent::Steered`] carrying `token`.
+    pub fn steer(&self, session_id: &str, blocks: &[PromptBlock], token: u64) -> Result<()> {
+        let params = json!({
+            "sessionId": session_id,
+            "prompt": blocks_json(blocks),
+            // Idle, the agent leaves the message to us.
+            "_meta": {"steering": {"idleBehavior": "promptRequired"}},
+        });
+        self.core.send_request(
+            "_session/steering",
+            params,
+            Pending::Steer {
+                session_id: session_id.to_owned(),
+                token,
             },
         )
     }
@@ -2197,6 +2250,24 @@ fn start_threads(
 }
 
 /// `cwd` made absolute and canonical, as ACP requires.
+/// The content blocks of a message.
+fn blocks_json(blocks: &[PromptBlock]) -> Vec<Value> {
+    blocks
+        .iter()
+        .map(|b| match b {
+            PromptBlock::Text(t) => json!({"type": "text", "text": t}),
+            PromptBlock::Image {
+                mime_type,
+                data_base64,
+            } => json!({"type": "image", "mimeType": mime_type, "data": data_base64}),
+            PromptBlock::Audio {
+                mime_type,
+                data_base64,
+            } => json!({"type": "audio", "mimeType": mime_type, "data": data_base64}),
+        })
+        .collect()
+}
+
 fn canonical(cwd: PathBuf) -> Result<PathBuf> {
     cwd.canonicalize()
         .map_err(|source| AcpError::InvalidCwd { path: cwd, source })

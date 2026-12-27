@@ -33,10 +33,16 @@ pub(super) use picks::Pick;
 pub(super) use plan_hold::{ModeState, PromptGate, is_mode_failure};
 use plan_hold::{mode_switch, request_mode};
 
+/// Why the queue of a chat off screen waits for the user.
+const QUEUE_NO_AGENT: &str =
+    "This chat's queued message waits: open the chat and pick an agent to send it.";
+
 #[cfg(test)]
 mod account_tests;
 #[cfg(test)]
 mod force_stop_tests;
+#[cfg(test)]
+mod goal_tests;
 #[cfg(test)]
 mod option_tests;
 #[cfg(test)]
@@ -46,7 +52,11 @@ mod prompt_tests;
 #[cfg(test)]
 mod question_tests;
 #[cfg(test)]
+mod queue_tests;
+#[cfg(test)]
 mod send_tests;
+#[cfg(test)]
+mod steer_tests;
 #[cfg(test)]
 mod subagent_tests;
 
@@ -213,76 +223,178 @@ impl Workspace {
         started
     }
 
-    /// Sends the next queued follow-up if its thread is on screen and idle.
+    /// Sends the next queued follow-up of the open thread, if it is idle.
     pub(super) fn dispatch_queued(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(open) = &self.open else { return };
-        let thread_id = open.thread.id.clone();
-        if open.running.is_some()
-            || self.preparing.contains(&thread_id)
+        if let Some(thread_id) = self.open.as_ref().map(|open| open.thread.id.clone()) {
+            self.dispatch_queued_in(&thread_id, window, cx);
+        }
+    }
+
+    /// Sends the next queued follow-up of `thread_id` if it is idle. The chat
+    /// on screen goes with what the composer shows, any other with its own.
+    pub(super) fn dispatch_queued_in(
+        &mut self,
+        thread_id: &ThreadId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let thread_id = thread_id.clone();
+        let open = self
+            .open
+            .as_ref()
+            .filter(|open| open.thread.id == thread_id);
+        let on_screen = open.is_some();
+        if open.is_some_and(|open| open.running.is_some())
+            || self.thread_busy(&thread_id)
+            // A message on its way into a turn may come back to go first.
+            || self.queue.is_steering(&thread_id)
             // It goes out once the chat is in its worktree.
             || self.engine.worktree_handoff_pending(&thread_id)
+            || self.queue.is_paused(&thread_id)
+            || !self.queue.has(&thread_id)
         {
             return;
         }
+        let hidden = if on_screen {
+            None
+        } else {
+            let stored = self.engine.store().get_thread(&thread_id).ok().flatten();
+            let Some(thread) = stored else { return };
+            let turn = (thread.status != ThreadStatus::Archived)
+                .then(|| self.chat_turn(&thread_id))
+                .flatten();
+            let Some(turn) = turn else {
+                self.queue.pause(thread_id.clone());
+                self.notice_about(&thread_id, QUEUE_NO_AGENT);
+                cx.notify();
+                return;
+            };
+            Some(turn)
+        };
         let Some(item) = self.queue.pop_next(&thread_id) else {
             return;
         };
-        let workdir = open.workdir.clone();
+        // Noted as on its way before it goes, see `save_queue`.
+        self.queue.going(item.clone());
+        self.save_queue(cx);
         let held = item.agent.as_ref().and_then(|agent| {
             self.engine
                 .agent_write_refusal(agent, &thread_id)
                 .or_else(|| {
-                    let provider = &self.agents.get(self.agent_ix)?.provider;
+                    let provider = match &hidden {
+                        Some((_, choice)) => &choice.provider,
+                        None => &self.agents.get(self.agent_ix)?.provider,
+                    };
                     self.engine
                         .agent_turn_refusal(Some(agent), &thread_id, provider)
                 })
         });
         if let Some(reason) = held {
-            self.notice = Some(reason.into());
+            self.notice_about(&thread_id, reason);
             self.queue.put_back(item);
             self.queue.pause(thread_id);
             cx.notify();
             return;
         }
-        if !self.check_reply_draft(&item.draft, cx) {
+        if !self.check_reply_in(&thread_id, &item.draft, cx) {
             self.queue.put_back(item);
             self.queue.pause(thread_id);
             return;
         }
+        let workdir = match &hidden {
+            Some((target, _)) => target.workdir.clone(),
+            None => match &self.open {
+                Some(open) => open.workdir.clone(),
+                None => return self.queue.put_back(item),
+            },
+        };
         let (images, _) = split_images(&item.draft.files, &workdir);
-        if !self.start_turn(
-            TurnMessage::Queued(
-                item.draft.clone(),
-                item.fresh,
-                item.steer,
-                item.by_app || item.agent.is_some(),
-            ),
-            images,
-            window,
-            cx,
-        ) {
+        let message = TurnMessage::Queued(
+            item.draft.clone(),
+            item.fresh,
+            item.steer,
+            item.by_app || item.agent.is_some(),
+        );
+        let started = match hidden {
+            Some((target, choice)) => {
+                self.launch_hidden_turn(target, choice, message, images, window, cx)
+            }
+            None => self.start_turn(message, images, window, cx),
+        };
+        // The chat's own window says it too.
+        if on_screen
+            && !started
+            && let Some(popout) = self.popouts.get_mut(&thread_id)
+        {
+            popout.error = self.notice.clone();
+        }
+        if !started {
             // Keep the words: the agent can't take them right now.
             self.queue.put_back(item);
         }
         cx.notify();
     }
 
-    /// Runs `dispatch_queued` once the current update ends: events arrive
+    /// What a chat off screen sends with: what its own window shows, else the
+    /// pick its composer was left with, else what it last ran with.
+    pub(super) fn chat_turn(&self, thread_id: &ThreadId) -> Option<(TurnTarget, AgentChoice)> {
+        if self.popped(thread_id) {
+            return self.popped_turn(thread_id);
+        }
+        let (scope, model, options) = if let Some(pick) = self.saved_chat_pick(thread_id) {
+            (
+                pick.agent_id,
+                pick.model,
+                pick.options.into_iter().collect(),
+            )
+        } else if let Some(run) = self.last_runs.get(thread_id) {
+            (run.scope.clone(), run.model.clone(), run.options.clone())
+        } else {
+            let (scope, model) = super::ci::session_hint(&self.engine, thread_id)?;
+            (scope, (!model.is_empty()).then_some(model), Vec::new())
+        };
+        self.turn_of(thread_id, &scope, model, options)
+    }
+
+    /// [`Self::launch_turn`] for a chat that is not on screen: what the screen
+    /// says stays, and what goes wrong is said about that chat.
+    pub(super) fn launch_hidden_turn(
+        &mut self,
+        target: TurnTarget,
+        choice: AgentChoice,
+        message: TurnMessage,
+        images: Vec<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let thread_id = target.thread_id.clone();
+        let notice = self.notice.take();
+        let missing = self.missing_folder.clone();
+        let started = self.launch_turn(target, choice, message, images, window, cx);
+        // A chat in its own window can be on screen here too.
+        if (self.open.as_ref()).is_none_or(|open| open.thread.id != thread_id) {
+            self.missing_folder = missing;
+        }
+        let said = std::mem::replace(&mut self.notice, notice);
+        if let Some(popout) = self.popouts.get_mut(&thread_id) {
+            popout.error = None;
+        }
+        if let Some(said) = said {
+            self.notice_about(&thread_id, said);
+        }
+        started
+    }
+
+    /// Runs `dispatch_queued_in` once the current update ends: events arrive
     /// without a window, which starting a turn needs.
-    pub(super) fn dispatch_queued_soon(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn dispatch_queued_soon(&mut self, thread_id: &ThreadId, cx: &mut Context<Self>) {
         let handle = self.window_handle;
         let this = cx.entity();
+        let thread_id = thread_id.clone();
         cx.defer(move |cx| {
             let _ = handle.update(cx, |_, window, cx| {
                 this.update(cx, |this, cx| {
-                    this.dispatch_queued(window, cx);
-                    // A popped-out chat is on screen too.
-                    let popped: Vec<ThreadId> = this.popouts.keys().cloned().collect();
-                    for id in popped {
-                        if !this.open.as_ref().is_some_and(|o| o.thread.id == id) {
-                            this.dispatch_popped(&id, window, cx);
-                        }
-                    }
+                    this.dispatch_queued_in(&thread_id, window, cx)
                 })
             });
         });
@@ -498,6 +610,7 @@ impl Workspace {
         let needs_connection = existing.is_none();
         let quota_revision = self.quota_profile_revision;
         let typed = message.is_typed();
+        let queued = matches!(message, TurnMessage::Queued(..));
         let (mut text, editable, follow_on_send) = message.into_parts();
         // Sharing may have been turned off since the chips were picked.
         if editable.is_some() && !self.settings.share_chats_with_agents {
@@ -727,6 +840,12 @@ impl Workspace {
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.preparing.remove(&thread_id);
+                // A queued message that could not go waits in its queue again,
+                // unless its chat's message box is here: that one takes it.
+                let waited = queued
+                    .then(|| this.queue.take_going(&thread_id))
+                    .flatten()
+                    .filter(|_| !this.composer_holds(&thread_id));
                 match outcome {
                     Ok((plan, connection, blocks, bound_quota, (mcp, own_server), held)) => {
                         // The engine forgot any cut-off turn when this one began.
@@ -756,7 +875,7 @@ impl Workspace {
                             cx,
                         );
                         if started && !mcp.problems.is_empty() {
-                            this.notice = Some(mcp.problems.join(" ").into());
+                            this.notice_about(&thread_id, mcp.problems.join(" "));
                         }
                         if let Some(dispatch) = &task {
                             this.task_turn_started(dispatch, &thread_id, started, cx);
@@ -764,9 +883,11 @@ impl Workspace {
                         if !started {
                             // What waited for the compaction goes without it.
                             if compaction.is_some() {
-                                this.dispatch_queued_soon(cx);
+                                this.dispatch_queued_soon(&thread_id, cx);
                             }
-                            if own {
+                            if let Some(item) = waited {
+                                this.queue_again(item);
+                            } else if own {
                                 this.resume_failed(&thread_id, cx);
                                 if let Some(draft) = editable {
                                     this.recover_draft(&thread_id, draft, window, cx);
@@ -787,7 +908,7 @@ impl Workspace {
                     }
                     Err(error) if compaction.is_some() => {
                         log::warn!("compacting an idle chat: {error}");
-                        this.dispatch_queued_soon(cx);
+                        this.dispatch_queued_soon(&thread_id, cx);
                     }
                     Err(error) => {
                         let reason = error.to_string();
@@ -808,6 +929,8 @@ impl Workspace {
                         );
                         if let Some(dispatch) = &task {
                             this.task_run_failed(dispatch, &reason, cx);
+                        } else if let Some(item) = waited {
+                            this.queue_again(item);
                         } else if !this.resume_failed(&thread_id, cx) {
                             // A resume that failed has its card, not a draft.
                             let draft = editable.unwrap_or(ComposerDraft {
@@ -819,7 +942,7 @@ impl Workspace {
                     }
                 }
                 if restore && let Some(warning) = this.engine.take_worktree_warnings(&thread_id) {
-                    this.notice = Some(warning.into());
+                    this.notice_about(&thread_id, warning);
                 }
                 cx.notify();
             });
@@ -948,7 +1071,7 @@ impl Workspace {
             }
             Some(Err(error)) => {
                 recorder.finish_if_needed();
-                self.fail("Couldn't start the agent", error);
+                self.fail_about(&plan.thread_id, "Couldn't start the agent", error);
                 self.reload_open_thread();
                 self.reload_projects();
                 self.notify_thread(
@@ -1078,7 +1201,7 @@ impl Workspace {
             {
                 recorder.finish_if_needed();
             }
-            self.fail("Couldn't reach the agent", error);
+            self.fail_about(&plan.thread_id, "Couldn't reach the agent", error);
             self.reload_open_thread();
             self.notify_thread(
                 &plan.thread_id,
@@ -1097,7 +1220,7 @@ impl Workspace {
         self.right.note(&plan.thread_id);
         self.reload_projects();
         match gate {
-            PromptGate::Tell(said) if started => self.notice = Some(said.into()),
+            PromptGate::Tell(said) if started => self.notice_about(&plan.thread_id, said),
             PromptGate::Refuse(reason) if started => {
                 self.withdraw_prompt(&key, Some(reason), cx);
             }
@@ -1121,6 +1244,10 @@ impl Workspace {
         event: AgentEvent,
         cx: &mut Context<Self>,
     ) {
+        // Answered by token: a turn or agent that is gone must not lose it.
+        if let AgentEvent::Steered { token, outcome, .. } = event {
+            return self.steered(token, outcome, cx);
+        }
         // Events are routed by key, and a restarted agent reuses its key: the
         // generation tells a dead process's last words from the live one's.
         let Some(live) = self
@@ -1667,11 +1794,17 @@ impl Workspace {
                 self.open_changes_after_turn(&thread_id, ordinal, cx);
             }
             if self.queue.has(&thread_id) {
-                self.dispatch_queued_soon(cx);
+                self.dispatch_queued_soon(&thread_id, cx);
             }
+            self.expire_steers(&thread_id, cx);
             let limited =
                 !compacted && self.handle_usage_limit(&thread_id, scheduled.is_some(), cx);
-            if !compacted && !limited && !self.queue.is_paused(&thread_id) {
+            if !compacted
+                && !limited
+                && !self.queue.is_paused(&thread_id)
+                // Its answer runs this, see `steered`.
+                && !self.queue.is_steering(&thread_id)
+            {
                 self.after_turn(&thread_id, cx);
             }
         } else if asked
@@ -1758,16 +1891,15 @@ impl Workspace {
         }
     }
 
-    /// The Stop of `chat`, on screen or not.
+    /// The Stop of `chat`, on screen or not: also pauses its goal.
     pub(super) fn press_stop(&mut self, chat: &ThreadId, cx: &mut Context<Self>) {
         if self.stop_making_of(chat) {
             return;
         }
         if self.running_key(chat).is_some() {
             self.queue.pause(chat.clone());
-            // Stopping the agent also pauses its goal.
             if let Some(goal) = self.goals.get_mut(chat) {
-                goal.paused = true;
+                goal.on_stop();
             }
         }
         // Stop also ends the chat's watches and what it delegated.

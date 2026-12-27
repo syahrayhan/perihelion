@@ -1,7 +1,7 @@
 //! CI of the current branch's pull request: one combined verdict over its checks, and the
 //! failing GitHub Actions logs, trimmed so they fit in an agent prompt (GitHub only).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use crate::git::{NETWORK_TIMEOUT, absolute};
@@ -9,6 +9,7 @@ use crate::pr::{
     PrCheck, PrHost, PullRequestInfo, cli_failed, detect_pr_host, github_pr_from_value, parse_json,
     pr_checks, run_cli, run_cli_tail, str_field,
 };
+use crate::pr_actions::{CliCall, encode, run_call};
 use crate::pr_detail::RepoId;
 use crate::{Error, Result};
 
@@ -280,6 +281,66 @@ pub fn failed_check_logs(
     sections.join("\n\n")
 }
 
+/// Runs the checks at `links` again. One answer for each: `None` when it started, else why
+/// it did not. Jobs of one run start with one call.
+pub fn rerun_checks(dir: &Path, repo: &RepoId, links: &[String]) -> Vec<Option<String>> {
+    const NOT_HERE: &str = "Perihelion cannot run this check again; run it on the host.";
+    let dir = match absolute(dir) {
+        Ok(dir) => dir,
+        Err(error) => return vec![Some(error.to_string()); links.len()],
+    };
+    let paths: Vec<Option<String>> = links
+        .iter()
+        .map(|link| rerun_path(repo, link, links))
+        .collect();
+    let mut told: HashMap<&str, Option<String>> = HashMap::new();
+    paths
+        .iter()
+        .map(|path| {
+            let Some(path) = path else {
+                return Some(NOT_HERE.to_owned());
+            };
+            told.entry(path)
+                .or_insert_with(|| {
+                    let started = match crate::forge::forge_for(repo) {
+                        Some(forge) => forge.rerun(repo, path),
+                        None => run_call(&dir, &CliCall::api(repo, "POST", path, None)).map(drop),
+                    };
+                    started.err().map(|error| error.to_string())
+                })
+                .clone()
+        })
+        .collect()
+}
+
+/// Where to ask for the check at `link` to run again; `asked` are all the links asked for.
+fn rerun_path(repo: &RepoId, link: &str, asked: &[String]) -> Option<String> {
+    if let Some(forge) = crate::forge::forge_for(repo) {
+        return forge.rerun_path(repo, link);
+    }
+    // A link elsewhere names a run of another repository.
+    let rest = link.strip_prefix(&format!("https://{}/{}/", repo.domain, repo.path))?;
+    match repo.host {
+        PrHost::GitHub => {
+            let (run, job) = actions_ids(link).filter(|_| rest.starts_with("actions/runs/"))?;
+            let root = format!("repos/{}/actions", repo.path);
+            let jobs = asked
+                .iter()
+                .filter(|other| actions_ids(other).is_some_and(|(of, _)| of == run))
+                .count();
+            Some(match job.filter(|_| jobs == 1) {
+                Some(job) => format!("{root}/jobs/{job}/rerun"),
+                None => format!("{root}/runs/{run}/rerun-failed-jobs"),
+            })
+        }
+        PrHost::GitLab => {
+            let job: u64 = rest.strip_prefix("-/jobs/")?.parse().ok()?;
+            Some(format!("projects/{}/jobs/{job}/retry", encode(&repo.path)))
+        }
+        _ => None,
+    }
+}
+
 fn read_failed_log(
     dir: &Path,
     repo: Option<&RepoId>,
@@ -313,6 +374,38 @@ mod tests {
             state: state.into(),
             link: None,
         }
+    }
+
+    #[test]
+    fn a_rerun_asks_for_a_job_or_for_the_failed_jobs_of_its_run() {
+        let repo = crate::repo_of_remote("git@github.com:o/r.git").unwrap();
+        let job =
+            |run: u64, job: u64| format!("https://github.com/o/r/actions/runs/{run}/job/{job}");
+        let asked = [
+            job(1, 5),
+            job(1, 6),
+            job(2, 7),
+            "https://ci.example/x".into(),
+        ];
+        let path = |link: &str| rerun_path(&repo, link, &asked);
+        assert_eq!(
+            path(&asked[0]).as_deref(),
+            Some("repos/o/r/actions/runs/1/rerun-failed-jobs")
+        );
+        assert_eq!(
+            path(&asked[2]).as_deref(),
+            Some("repos/o/r/actions/jobs/7/rerun")
+        );
+        assert_eq!(path(&asked[3]), None);
+        assert_eq!(
+            path("https://github.com/o/other/actions/runs/1/job/5"),
+            None
+        );
+        let lab = crate::repo_of_remote("git@gitlab.com:g/p.git").unwrap();
+        assert_eq!(
+            rerun_path(&lab, "https://gitlab.com/g/p/-/jobs/9", &asked).as_deref(),
+            Some("projects/g%2Fp/jobs/9/retry")
+        );
     }
 
     #[test]

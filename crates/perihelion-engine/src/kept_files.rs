@@ -8,6 +8,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use perihelion_core::ThreadId;
+use perihelion_store::{QUEUE_ASIDE_PREFIX, QUEUE_PREFIX, SavedQueued};
 
 use crate::{Engine, Error, Result, SavedComposerDraft, SavedFile, sha256, stash};
 
@@ -142,6 +143,16 @@ impl Engine {
         self.keep_draft_files(&old.unwrap_or_default(), drafts)
     }
 
+    /// Saves a chat's waiting follow-ups with copies of their files.
+    pub fn save_queued_messages(&self, thread: &ThreadId, queued: &[SavedQueued]) -> Result<()> {
+        let old = self.inner.store.queued_messages(thread).unwrap_or_default();
+        self.inner.store.save_queued_messages(thread, queued)?;
+        let drafts = |of: &[SavedQueued]| -> Vec<SavedComposerDraft> {
+            of.iter().map(|queued| queued.draft.clone()).collect()
+        };
+        self.keep_draft_files(&drafts(&old), &drafts(queued))
+    }
+
     /// The store asks the saved settings whether drafts are kept; a managed policy can
     /// say it instead of them.
     fn drafts_under_policy(&self) {
@@ -261,6 +272,19 @@ impl Engine {
             };
             saved.extend(drafts);
         }
+        // What can't be read may name any of the copies: keep them all.
+        let aside = self
+            .inner
+            .store
+            .settings_with_prefix(QUEUE_ASIDE_PREFIX)
+            .ok()?;
+        if !aside.is_empty() {
+            return None;
+        }
+        for (_, value) in self.inner.store.settings_with_prefix(QUEUE_PREFIX).ok()? {
+            let queued: Vec<SavedQueued> = serde_json::from_str(&value).ok()?;
+            saved.extend(queued.into_iter().map(|queued| queued.draft));
+        }
         Some(saved)
     }
 
@@ -318,6 +342,35 @@ mod tests {
             .unwrap();
         assert_eq!(count(), 0);
         assert!(file.exists(), "only Perihelion's copy goes");
+    }
+
+    #[test]
+    fn a_queued_messages_copy_stays_until_it_leaves_the_queue() {
+        let data = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(data.path()).unwrap();
+        let project_row = engine.add_project(project.path()).unwrap();
+        let thread = engine
+            .create_thread(&project_row.id, "Chat", Isolation::ProjectRoot)
+            .unwrap()
+            .id;
+        let file = project.path().join("paste.txt");
+        std::fs::write(&file, "kept").unwrap();
+        let queued = SavedQueued {
+            draft: SavedComposerDraft {
+                files: vec![engine.draft_file(file, true)],
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        engine
+            .save_queued_messages(&thread, std::slice::from_ref(&queued))
+            .unwrap();
+        let count = || std::fs::read_dir(drafts_dir(data.path())).unwrap().count();
+        engine.sweep_kept_files();
+        assert_eq!(count(), 1);
+        engine.save_queued_messages(&thread, &[]).unwrap();
+        assert_eq!(count(), 0);
     }
 
     #[test]

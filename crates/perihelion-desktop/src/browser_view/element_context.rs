@@ -68,10 +68,8 @@ fn describe(json: &str) -> Option<String> {
 #[cfg(target_os = "macos")]
 mod macos {
     use super::*;
-    use block2::RcBlock;
-    use objc2::{MainThreadMarker, runtime::AnyObject};
-    use objc2_foundation::{NSDictionary, NSError, NSString};
-    use objc2_web_kit::WKContentWorld;
+    use crate::browser_view::native_js;
+    use objc2::MainThreadMarker;
     use wry::WebViewExtMacOS as _;
 
     const SCRIPT: &str = include_str!("pick_element.js");
@@ -83,60 +81,26 @@ mod macos {
         cancel: bool,
         result: impl Fn(Option<String>) + 'static,
     ) -> bool {
-        let Some(mtm) = MainThreadMarker::new() else {
-            return false;
-        };
         let actual_origin = page.url().ok().and_then(|address| super::origin(&address));
         if actual_origin.as_deref() != Some(origin) {
             return false;
         }
-        let completion = RcBlock::new(move |value: *mut AnyObject, error: *mut NSError| {
-            // WebKit owns these callback arguments until the block returns.
-            let text = (!value.is_null() && error.is_null())
-                .then(|| unsafe { &*value })
-                .and_then(AnyObject::downcast_ref::<NSString>)
-                .filter(|s| s.length() <= MAX_RESULT_BYTES)
-                .and_then(|text| describe(&text.to_string()));
-            result(text);
-        });
-        let values = [
-            NSString::from_str(origin),
-            NSString::from_str(&request.to_string()),
-            NSString::from_str(if cancel { "cancel" } else { "pick" }),
-            NSString::from_str(TAGS),
-            NSString::from_str(&MAX_DEPTH.to_string()),
-            NSString::from_str(&MAX_POSITION.to_string()),
-        ];
-        let keys = [
-            "origin",
-            "request",
-            "operation",
-            "tags",
-            "maxDepth",
-            "maxPosition",
-        ]
-        .map(NSString::from_str);
-        let arguments = NSDictionary::<NSString, AnyObject>::from_slices(
-            &keys.each_ref().map(|key| -> &NSString { key }),
-            &values.each_ref().map(|value| -> &AnyObject { value }),
-        );
-
-        // The app requires macOS 13+. The arguments are supported NSString
-        // values and nil frame runs in the main document only. The client
-        // world keeps JS globals separate from page scripts and from the
-        // browser's untrusted console IPC.
-        unsafe {
-            let world = WKContentWorld::defaultClientWorld(mtm);
-            page.webview()
-                .callAsyncJavaScript_arguments_inFrame_inContentWorld_completionHandler(
-                    &NSString::from_str(SCRIPT),
-                    Some(&arguments),
-                    None,
-                    &world,
-                    Some(&completion),
-                );
-        }
-        true
+        native_js::call(
+            page,
+            SCRIPT,
+            &[
+                ("origin", origin),
+                ("request", &request.to_string()),
+                ("operation", if cancel { "cancel" } else { "pick" }),
+                ("tags", TAGS),
+                ("maxDepth", &MAX_DEPTH.to_string()),
+                ("maxPosition", &MAX_POSITION.to_string()),
+            ],
+            move |text| {
+                // `describe` bounds what it reads.
+                result(text.as_deref().and_then(describe));
+            },
+        )
     }
 
     pub(in crate::browser_view) fn current_page(page: &wry::WebView) -> Option<Url> {

@@ -696,6 +696,8 @@ impl Forge for CursorOrigin {
             // Origin says nothing of what the reader may do, and explains a refusal itself.
             can_write: true,
             workflows_waiting: 0,
+            required_checks: Vec::new(),
+            queue_removed: None,
             info,
         })
     }

@@ -1,36 +1,53 @@
 //! What a page in the user's browser pane may only do once the user said yes.
 
-use std::rc::Rc;
-
+use gpui_kit::TaskExt as _;
 use gpui_kit::component::{WindowExt as _, h_flex};
 
 use super::*;
 use crate::browser_view::BrowserView;
 use crate::motion::Button;
 
-/// Asks a yes-or-no question a page raised. Enter and Escape say no, so that typing into the
-/// page cannot accept it. Nothing is asked over another dialog, so a page cannot stack them.
+/// What a question of a page is answered with.
+struct Choice {
+    /// The labels that say no and yes.
+    no: &'static str,
+    yes: &'static str,
+    /// What Enter says; Escape always says no.
+    enter: bool,
+}
+
+/// Asks a yes-or-no question a page raised. Nothing is asked over another dialog, so
+/// a page cannot stack them: false then, and `answer` is never called.
 fn ask(
     window: &mut Window,
     cx: &mut App,
     title: SharedString,
     lines: Vec<SharedString>,
-    yes: &'static str,
-    answer: impl Fn(bool, &mut Window, &mut App) + 'static,
-) {
+    choice: Choice,
+    answer: impl FnOnce(bool, &mut Window, &mut App) + 'static,
+) -> bool {
     if window.has_active_dialog(cx) {
-        return;
+        return false;
     }
-    let answer = Rc::new(answer);
+    // The first word counts. A dialog that something else closes drops every sender,
+    // which says no: whoever waits for the answer is never left waiting.
+    let (give, given) = async_channel::bounded::<bool>(1);
+    window
+        .spawn(cx, async move |cx| {
+            let yes = given.recv().await.unwrap_or(false);
+            cx.update(|window, cx| answer(yes, window, cx))
+        })
+        .detach_and_log_err(cx);
+    let Choice { no, yes, enter } = choice;
     crate::dialogs::alert(window, cx, move |alert, _, _| {
         let button = |id: &'static str, label: &'static str, yes: bool| {
-            let answer = answer.clone();
+            let give = give.clone();
             Button::new(id).label(label).on_click(move |_, window, cx| {
+                let _ = give.try_send(yes);
                 window.close_dialog(cx);
-                answer(yes, window, cx);
             })
         };
-        let [enter, escape] = [answer.clone(), answer.clone()];
+        let [confirm, escape] = [give.clone(), give.clone()];
         let mut alert = alert.title(title.clone());
         for (index, line) in lines.iter().enumerate() {
             // A long address scrolls; it is never cut.
@@ -47,18 +64,19 @@ fn ask(
                 h_flex()
                     .justify_end()
                     .gap_2()
-                    .child(button("browser-ask-no", "Cancel", false).outline())
+                    .child(button("browser-ask-no", no, false).outline())
                     .child(button("browser-ask-yes", yes, true).primary()),
             )
-            .on_ok(move |_, window, cx| {
-                enter(false, window, cx);
+            .on_ok(move |_, _, _| {
+                let _ = confirm.try_send(enter);
                 true
             })
-            .on_cancel(move |_, window, cx| {
-                escape(false, window, cx);
+            .on_cancel(move |_, _, _| {
+                let _ = escape.try_send(false);
                 true
             })
     });
+    true
 }
 
 /// How the trust given to a certificate in `profile` can be taken back.
@@ -96,7 +114,12 @@ impl Workspace {
                 "A page in the browser wants to open another application:".into(),
                 url.clone().into(),
             ],
-            "Open",
+            // Enter says no, so that typing into the page cannot accept it.
+            Choice {
+                no: "Cancel",
+                yes: "Open",
+                enter: false,
+            },
             move |yes, _, cx| {
                 if yes {
                     cx.open_url(&url);
@@ -105,6 +128,86 @@ impl Workspace {
                 }
             },
         );
+    }
+
+    /// T3 Code's question before a page with unsaved changes is left. Enter leaves, as
+    /// there: it follows the user's own toolbar, not the page's asking.
+    pub(super) fn ask_to_leave_page(
+        &mut self,
+        view: &Entity<BrowserView>,
+        on_screen: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let weak = view.downgrade();
+        let asked = on_screen
+            && ask(
+                window,
+                cx,
+                "Leave this page?".into(),
+                vec!["Changes you made may not be saved.".into()],
+                Choice {
+                    no: "Stay",
+                    yes: "Leave",
+                    enter: true,
+                },
+                move |leave, _, cx| {
+                    let _ = weak.update(cx, |view, cx| view.answer_leave(leave, cx));
+                },
+            );
+        if !asked {
+            view.update(cx, |view, cx| view.answer_leave(false, cx));
+        }
+    }
+
+    /// A site's wish for the camera, the microphone or the location. A tab nobody sees,
+    /// or one behind another question, is refused without it being remembered.
+    pub(super) fn ask_for_site(
+        &mut self,
+        view: &Entity<BrowserView>,
+        (serial, question): (u64, &str),
+        on_screen: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let weak = view.downgrade();
+        let asked = on_screen
+            && ask(
+                window,
+                cx,
+                question.to_owned().into(),
+                Vec::new(),
+                Choice {
+                    no: "Block",
+                    yes: "Allow",
+                    enter: false,
+                },
+                move |allow, _, cx| {
+                    let _ = weak.update(cx, |view, cx| view.answer_site(serial, Some(allow), cx));
+                },
+            );
+        if !asked {
+            view.update(cx, |view, cx| view.answer_site(serial, None, cx));
+        }
+    }
+
+    /// What to do when macOS itself refuses a device a site was allowed.
+    pub(super) fn tell_system_blocked(
+        &mut self,
+        message: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if window.has_active_dialog(cx) {
+            return;
+        }
+        let message = SharedString::from(message.to_owned());
+        crate::dialogs::alert(window, cx, move |alert, _, _| {
+            alert.title(message.clone()).description(
+                "Allow Perihelion in System Settings › Privacy & Security, then restart \
+                 Perihelion.",
+            )
+        });
     }
 
     /// T3 Code's question for a certificate the system refused.
@@ -137,7 +240,11 @@ impl Workspace {
             cx,
             format!("{} has an untrusted certificate", asked.host()).into(),
             lines.into_iter().map(Into::into).collect(),
-            "Trust and Remember",
+            Choice {
+                no: "Cancel",
+                yes: "Trust and Remember",
+                enter: false,
+            },
             move |yes, _, cx| {
                 if yes {
                     let _ = owner.update(cx, |this, cx| {
@@ -255,6 +362,52 @@ mod tests {
         wish(cx);
         press(cx, "browser-ask-yes");
         assert_eq!(cx.opened_url().as_deref(), Some(url));
+    }
+
+    #[gpui_kit::test]
+    fn a_question_closed_by_something_else_is_answered_no(cx: &mut TestAppContext) {
+        let (_owner, window, _ids, _dirs) = window_with_chats(cx, &["One"]);
+        let given = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let question = |cx: &mut TestAppContext| {
+            let given = given.clone();
+            cx.update_window(window, |_, window, app| {
+                let choice = Choice {
+                    no: "Stay",
+                    yes: "Leave",
+                    enter: true,
+                };
+                let asked = ask(window, app, "Leave?".into(), Vec::new(), choice, {
+                    move |yes, _, _| given.borrow_mut().push(yes)
+                });
+                assert!(asked);
+                window.render_frame(app);
+            })
+            .unwrap();
+            cx.run_until_parked();
+        };
+        question(cx);
+        cx.update_window(window, |_, window, app| window.close_all_dialogs(app))
+            .unwrap();
+        // Two frames: the one on screen still holds the buttons.
+        for _ in 0..2 {
+            cx.update_window(window, |_, window, app| window.render_frame(app))
+                .unwrap();
+            cx.run_until_parked();
+        }
+        assert_eq!(*given.borrow(), [false]);
+        // A button answers once, and the dialog's end adds nothing.
+        question(cx);
+        cx.update_window(window, |_, window, app| {
+            window.click("browser-ask-yes", app)
+        })
+        .unwrap();
+        cx.run_until_parked();
+        for _ in 0..2 {
+            cx.update_window(window, |_, window, app| window.render_frame(app))
+                .unwrap();
+            cx.run_until_parked();
+        }
+        assert_eq!(*given.borrow(), [false, true]);
     }
 
     #[gpui_kit::test]

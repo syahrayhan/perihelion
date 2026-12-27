@@ -35,6 +35,22 @@ impl RepoId {
         self.host == other.host && self.slug().eq_ignore_ascii_case(&other.slug())
     }
 
+    /// Whether `item` is of this repository; an Azure work item is of the whole project.
+    pub fn holds(&self, item: &crate::ItemRef) -> bool {
+        if !item.issue || self.host != PrHost::AzureDevOps {
+            return self.same(&item.repo);
+        }
+        let project = |repo: &RepoId| {
+            let project = repo.path.rsplit_once('/').map(|(project, _)| project);
+            (
+                repo.host,
+                format!("{}/{}", repo.domain, project.unwrap_or_default()),
+            )
+        };
+        let (host, path) = project(&item.repo);
+        host == self.host && path.eq_ignore_ascii_case(&project(self).1)
+    }
+
     /// Reads `https://domain/owner/repo/pull/N`, `https://domain/group/project/-/merge_requests/N`
     /// or Forgejo's `https://domain/owner/repo/pulls/N`.
     /// `None` when the URL has another shape or a part that could be read as a flag.
@@ -305,6 +321,19 @@ pub struct PrDetail {
     pub can_write: bool,
     /// Workflow runs of the head that wait for a maintainer to approve them.
     pub workflows_waiting: u32,
+    /// Names of the checks the base branch requires; empty where the host does not say.
+    pub required_checks: Vec<String>,
+    /// The last time the merge queue dropped it, merged or not.
+    pub queue_removed: Option<QueueRemoval>,
+}
+
+/// One removal from a merge queue.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QueueRemoval {
+    /// Tells one removal from the next.
+    pub id: String,
+    /// In the host's words; empty when it gave none.
+    pub reason: String,
 }
 
 /// A pull request's place in a merge queue.
@@ -517,13 +546,20 @@ const GITHUB_QUERY: &str = "query=query($owner: String!, $repo: String!, $number
     commits(last: 100) { totalCount nodes { commit { oid messageHeadline committedDate \
     authors(first: 1) { nodes { name user { login } } } } } } \
     head: commits(last: 1) { nodes { commit { statusCheckRollup { contexts(last: 100) { totalCount nodes { \
-    ... on CheckRun { detailsUrl checkSuite { workflowRun { event } } } } } } } } } } } }";
+    ... on CheckRun { name detailsUrl isRequired(pullRequestNumber: $number) \
+    checkSuite { workflowRun { event } } } \
+    ... on StatusContext { context isRequired(pullRequestNumber: $number) } } } } } } } } } }";
+
+/// Left out of [`GITHUB_QUERY`] for a GitHub Enterprise server that does not know it.
+const REQUIRED_FIELD: &str = " isRequired(pullRequestNumber: $number)";
 
 /// The merge queue and the maintainer flag, apart from [`GITHUB_QUERY`]: an older GitHub
 /// Enterprise server refuses a whole query over a field it does not know.
 const GITHUB_EXTRA_QUERY: &str = "query=query($owner: String!, $repo: String!, $number: Int!) { \
     repository(owner: $owner, name: $repo) { pullRequest(number: $number) { \
     mergeQueueEntry { state position } \
+    timelineItems(itemTypes: [REMOVED_FROM_MERGE_QUEUE_EVENT], last: 1) { nodes { \
+    ... on RemovedFromMergeQueueEvent { id reason } } } \
     state isCrossRepository viewerDidAuthor maintainerCanModify headRef { id } \
     headRepositoryOwner { __typename } } } }";
 
@@ -532,6 +568,12 @@ fn github_extra(detail: &mut PrDetail, answer: &str) -> Result<()> {
     let answer = parse_json(answer)?;
     let pr = field(field(field(&answer, "data")?, "repository")?, "pullRequest")?;
     detail.merge_queue = queue_entry(pr);
+    detail.queue_removed = nodes(pr, "timelineItems").next().and_then(|removal| {
+        Some(QueueRemoval {
+            id: some_str(removal, "id")?,
+            reason: opt_str(removal, "reason"),
+        })
+    });
     detail.maintainer_edits = maintainer_edits(pr);
     Ok(())
 }
@@ -562,6 +604,16 @@ fn check_events(pr: &Value) -> HashMap<String, String> {
             let event = run.pointer("/checkSuite/workflowRun/event")?.as_str()?;
             Some((some_str(run, "detailsUrl")?, event.to_string()))
         })
+        .collect()
+}
+
+/// The names of the head's checks that the base branch requires.
+fn required_checks(pr: &Value) -> Vec<String> {
+    nodes(pr, "head")
+        .filter_map(|head| head.pointer("/commit/statusCheckRollup"))
+        .flat_map(|rollup| nodes(rollup, "contexts"))
+        .filter(|check| flag(check, "isRequired"))
+        .filter_map(|check| some_str(check, "name").or_else(|| some_str(check, "context")))
         .collect()
 }
 
@@ -751,8 +803,10 @@ fn github_detail(view: &str, repo_answer: &str) -> Result<PrDetail> {
             _ => Mergeability::Unknown,
         },
         workflows_waiting: 0,
+        queue_removed: None,
         behind_base: merge_state == "BEHIND",
         checks: github_checks(&v, &check_events(pr)),
+        required_checks: required_checks(pr),
         checks_truncated: check_total(pr) > array(&v, "statusCheckRollup").count() as u64,
         commits_truncated: total_commits > commits.len() as u64,
         commits,
@@ -954,6 +1008,8 @@ fn gitlab_detail(raw: &GitLabAnswers<'_>) -> Result<PrDetail> {
         },
         mergeable,
         workflows_waiting: 0,
+        required_checks: Vec::new(),
+        queue_removed: None,
         behind_base: count(mr, "diverged_commits_count") > 0,
         auto_merge: flag(mr, "merge_when_pipeline_succeeds").then(|| {
             if flag(mr, "squash") {
@@ -1037,7 +1093,14 @@ pub fn pr_detail_in(dir: &Path, other: Option<&RepoId>, number: u64) -> Result<P
                     ],
                 )
             };
-            let mut detail = github_detail(&view, &ask(GITHUB_QUERY)?)?;
+            let answer = ask(GITHUB_QUERY).or_else(|error| {
+                if !error.to_string().contains("isRequired") {
+                    return Err(error);
+                }
+                // No check counts as required there.
+                ask(&GITHUB_QUERY.replace(REQUIRED_FIELD, ""))
+            })?;
+            let mut detail = github_detail(&view, &answer)?;
             if let Err(error) =
                 ask(GITHUB_EXTRA_QUERY).and_then(|answer| github_extra(&mut detail, &answer))
             {

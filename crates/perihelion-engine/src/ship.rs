@@ -628,6 +628,7 @@ impl Engine {
                 )));
             }
         };
+        self.auto_link(&thread.id, &url, &title);
         record.pr_number = perihelion_git::pr_number_from_url(&url);
         record.pushed_at = now_ms();
         let opened = match record.pr_number {
