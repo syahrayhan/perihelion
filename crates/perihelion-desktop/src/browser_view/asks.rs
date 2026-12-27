@@ -374,19 +374,22 @@ impl BrowserView {
     }
 }
 
-/// A mouse's Back or Forward button, which wry turns into `history.back()` in the page:
-/// without this the page's question would take it for the page's own navigation.
+/// What the user does in the page that the page's question would take for the page's own
+/// navigation: a mouse's Back or Forward button, which wry turns into `history.back()`,
+/// and Reload or Back in WebKit's right-click menu.
 #[cfg(target_os = "macos")]
 pub(super) mod mouse {
     use std::cell::Cell;
     use std::ptr::NonNull;
     use std::time::{Duration, Instant};
 
-    use objc2_app_kit::{NSEvent, NSEventMask};
+    use objc2_app_kit::{NSEvent, NSEventMask, NSEventModifierFlags, NSEventType};
 
     thread_local! {
         static LAST: Cell<Option<Instant>> = const { Cell::new(None) };
         static WATCHING: Cell<bool> = const { Cell::new(false) };
+        /// A right-click menu was the last thing the user opened.
+        static MENU: Cell<bool> = const { Cell::new(false) };
     }
 
     /// Watches the app's own events, once; it changes none.
@@ -396,20 +399,45 @@ pub(super) mod mouse {
         }
         let seen = block2::RcBlock::new(|event: NonNull<NSEvent>| {
             // SAFETY: AppKit hands over a live event.
-            if matches!(unsafe { event.as_ref() }.buttonNumber(), 3 | 4) {
-                LAST.set(Some(Instant::now()));
-            }
+            let seen = unsafe { event.as_ref() };
+            let kind = seen.r#type();
+            // Only a mouse event has a button: AppKit raises for any other.
+            let button = (kind == NSEventType::OtherMouseUp).then(|| seen.buttonNumber());
+            let control = seen.modifierFlags().contains(NSEventModifierFlags::Control);
+            noted(kind, button, control);
             event.as_ptr()
         });
         // SAFETY: the block hands the event on unchanged. The monitor lasts as long as
         // the app, so its handle is let go of.
         unsafe {
             let monitor = NSEvent::addLocalMonitorForEventsMatchingMask_handler(
-                NSEventMask::OtherMouseUp,
+                NSEventMask::OtherMouseUp
+                    | NSEventMask::RightMouseDown
+                    | NSEventMask::LeftMouseDown
+                    | NSEventMask::KeyDown,
                 &seen,
             );
             std::mem::forget(monitor);
         }
+    }
+
+    /// One event of the app's. A menu's own clicks and keys do not come here, so after a
+    /// right-click the flag stands until the user clicks or types outside a menu.
+    pub(super) fn noted(kind: NSEventType, button: Option<isize>, control: bool) {
+        if matches!(button, Some(3 | 4)) {
+            LAST.set(Some(Instant::now()));
+        } else if kind == NSEventType::RightMouseDown
+            || (kind == NSEventType::LeftMouseDown && control)
+        {
+            MENU.set(true);
+        } else if kind == NSEventType::LeftMouseDown || kind == NSEventType::KeyDown {
+            MENU.set(false);
+        }
+    }
+
+    /// Whether an item of a right-click menu may have asked for what follows; once.
+    pub(crate) fn menu_chosen() -> bool {
+        MENU.replace(false)
     }
 
     pub(crate) fn just_pressed() -> bool {
@@ -609,6 +637,26 @@ mod tests {
         grant(cx, Device::Camera);
         assert!(!dropped(cx, "another"), "another profile's page stays");
         assert!(dropped(cx, "default"));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_right_click_menus_reload_or_back_is_the_users_own() {
+        use objc2_app_kit::NSEventType as Kind;
+        for (kind, control, menu) in [
+            (Kind::RightMouseDown, false, true),
+            (Kind::LeftMouseDown, true, true),
+            (Kind::LeftMouseDown, false, false),
+            (Kind::KeyDown, false, false),
+        ] {
+            mouse::noted(Kind::RightMouseDown, None, false);
+            mouse::noted(kind, None, control);
+            assert_eq!(mouse::menu_chosen(), menu, "{kind:?}, control {control}");
+            assert!(!mouse::menu_chosen(), "once");
+        }
+        assert!(!mouse::just_pressed());
+        mouse::noted(Kind::OtherMouseUp, Some(3), false);
+        assert!(mouse::just_pressed());
     }
 
     #[test]

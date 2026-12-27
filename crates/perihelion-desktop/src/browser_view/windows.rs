@@ -108,7 +108,7 @@ define_class!(
             if self.ivars().asks.agreed() {
                 return done.call((Bool::new(true),));
             }
-            if mouse::just_pressed() {
+            if mouse::just_pressed() || mouse::menu_chosen() {
                 self.ivars().asks.leaving();
             }
             let answer = Answer::new(move |leave| done.call((Bool::new(leave),)));

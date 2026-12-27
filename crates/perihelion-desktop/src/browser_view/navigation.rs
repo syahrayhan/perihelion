@@ -199,7 +199,7 @@ impl NavigationGuard {
             // `WKNavigationActionPolicyCancel`.
             return answer.call((0,));
         }
-        let by_user = mouse::just_pressed();
+        let by_user = mouse::just_pressed() || mouse::menu_chosen();
         let (wry, webview, answer) = (ivars.wry.clone(), webview.retain(), answer.copy());
         // SAFETY: a live object; retained until the answer.
         let Some(action) = (unsafe { Retained::retain(std::ptr::from_ref(action).cast_mut()) })
