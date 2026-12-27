@@ -80,24 +80,58 @@ fn unquoted(text: &str) -> &str {
         .unwrap_or(text)
 }
 
+/// Claude Code's flags that add up, and the name each goes on by.
+const LIST_FLAGS: [(&str, &str); 5] = [
+    ("allowedTools", "allowedTools"),
+    ("allowed-tools", "allowedTools"),
+    ("disallowedTools", "disallowedTools"),
+    ("disallowed-tools", "disallowedTools"),
+    ("tools", "tools"),
+];
+
 /// Claude Code's flags, as the Agent SDK takes them: name to value, `null` for
-/// a switch.
-fn claude_flags(args: &[String]) -> Result<Map<String, Value>> {
+/// a switch. And why the first that can't be given that way can't.
+fn claude_flags(args: &[String]) -> (Map<String, Value>, Option<String>) {
     let mut flags = Map::new();
+    let mut refused = None;
+    let mut refuse = |why: String| {
+        refused.get_or_insert(why);
+    };
     let mut args = args.iter().map(|a| unquoted(a)).peekable();
     while let Some(arg) = args.next() {
         let Some(flag) = arg.strip_prefix("--").filter(|f| !f.is_empty()) else {
-            return Err(Error::Invalid(format!(
+            refuse(format!(
                 "Claude Code takes `--flag` or `--flag value` here, not `{arg}`."
-            )));
+            ));
+            continue;
         };
-        let (name, value) = match flag.split_once('=') {
+        let (name, inline) = match flag.split_once('=') {
             Some((name, value)) => (name, Some(unquoted(value))),
-            None => (flag, args.next_if(|next| !next.starts_with("--"))),
+            None => (flag, None),
         };
-        flags.insert(name.to_owned(), value.map_or(Value::Null, Into::into));
+        let mut next = || args.next_if(|next| !next.starts_with("--"));
+        if let Some((_, name)) = LIST_FLAGS.iter().find(|(flag, _)| *flag == name) {
+            // One value holds the whole list: dropping part of it would allow
+            // more than was written.
+            let mut all: Vec<&str> = flags
+                .get(*name)
+                .and_then(Value::as_str)
+                .into_iter()
+                .collect();
+            all.extend(inline);
+            all.extend(std::iter::from_fn(&mut next));
+            flags.insert((*name).to_owned(), all.join(",").into());
+            continue;
+        }
+        let value = inline.or_else(next);
+        if flags
+            .insert(name.to_owned(), value.map_or(Value::Null, Into::into))
+            .is_some()
+        {
+            refuse(format!("`--{name}` is there twice. Give it once."));
+        }
     }
-    Ok(flags)
+    (flags, refused)
 }
 
 /// Codex's arguments as settings of its configuration. Only `-c key=value`,
@@ -143,7 +177,10 @@ fn codex_settings(args: &[String]) -> Result<Vec<(String, Value)>> {
 /// Why `args` can't be given to `provider`'s agent, before they are saved.
 pub(crate) fn check(provider: &str, args: &[String]) -> Result<()> {
     match provider {
-        "claude-code" => claude_flags(args).map(drop),
+        "claude-code" => match claude_flags(args).1 {
+            Some(why) => Err(Error::Invalid(why)),
+            None => Ok(()),
+        },
         "codex" => codex_settings(args).map(drop),
         _ => Ok(()),
     }
@@ -162,13 +199,14 @@ pub(crate) fn apply(
     }
     let skipped = |error| log::warn!("launch arguments of {provider} are not passed: {error}");
     match provider {
-        "claude-code" => match claude_flags(args) {
-            Ok(flags) => {
-                let meta = options.session_meta.get_or_insert_with(|| json!({}));
-                meta["claudeCode"]["options"]["extraArgs"] = Value::Object(flags);
+        "claude-code" => {
+            let (flags, refused) = claude_flags(args);
+            if let Some(why) = refused {
+                skipped(Error::Invalid(why));
             }
-            Err(error) => skipped(error),
-        },
+            let meta = options.session_meta.get_or_insert_with(|| json!({}));
+            meta["claudeCode"]["options"]["extraArgs"] = Value::Object(flags);
+        }
         "codex" => match codex_settings(args) {
             Ok(settings) => crate::skills::edit_json(launch, "CODEX_CONFIG", |config| {
                 for (key, value) in settings {
@@ -289,6 +327,27 @@ mod tests {
         );
         assert!(check("claude-code", &words("-p")).is_err());
         assert!(check("claude-code", &words("opus")).is_err());
+    }
+
+    #[test]
+    fn repeated_claude_flags_add_up_or_are_refused() {
+        let (flags, refused) = claude_flags(&words(
+            "--disallowedTools Bash --disallowed-tools=Write --disallowedTools Edit Read \
+             --model a --model b",
+        ));
+        assert_eq!(flags["disallowedTools"], "Bash,Write,Edit,Read");
+        assert_eq!(flags["model"], "b");
+        assert!(refused.unwrap().contains("--model"));
+        assert!(
+            check(
+                "claude-code",
+                &words("--allowedTools Bash --allowedTools Read")
+            )
+            .is_ok()
+        );
+        for twice in ["--add-dir /a --add-dir /b", "--chrome --chrome"] {
+            assert!(check("claude-code", &words(twice)).is_err(), "{twice}");
+        }
     }
 
     #[test]
