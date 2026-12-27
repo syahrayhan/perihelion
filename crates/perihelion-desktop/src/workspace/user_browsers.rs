@@ -398,19 +398,13 @@ impl Workspace {
             }
             #[cfg(target_os = "macos")]
             BrowserEvent::Annotation {
-                thread,
-                origin,
                 png,
-                text,
-            } => {
-                if open
-                    && self.surface() == Some(surface)
-                    && self
-                        .local_preview_scope(cx)
-                        .is_some_and(|scope| scope.thread == *thread && scope.origin == *origin)
-                {
-                    self.attach_annotation(thread.clone(), png.clone(), text.clone(), window, cx);
-                }
+                annotation,
+                comment,
+            } if open && self.surface() == Some(surface) => {
+                let annotation = annotation.clone();
+                let comment = comment.clone();
+                self.attach_annotation(chat.clone(), png.clone(), annotation, comment, window, cx);
             }
             #[cfg(target_os = "macos")]
             BrowserEvent::RecordingStarted(written) => {

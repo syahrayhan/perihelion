@@ -24,6 +24,10 @@ name = "record_script"
 harness = false
 
 [[test]]
+name = "annotate_script"
+harness = false
+
+[[test]]
 name = "before_leave"
 harness = false
 

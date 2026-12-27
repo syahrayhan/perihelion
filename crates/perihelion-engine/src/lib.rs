@@ -37,6 +37,7 @@ mod agent_args;
 mod agent_browser;
 mod agent_requests;
 mod agent_tools;
+mod annotation;
 mod announce;
 mod antigravity_sign_in;
 mod app_commands;
@@ -223,6 +224,11 @@ mod wrapped_story;
 pub use agent_browser::{
     BrowserCommand, BrowserRequest, EVALUATE_BYTES, HIDDEN, MAX_AGENT_TABS, Mask, SCREENSHOT_WIDTH,
     SNAPSHOT_TEXT, agent_url, cut, page_block, page_json, page_url_allowed, parse_browser_request,
+};
+pub use annotation::{
+    AnnotatedElement, AnnotationSession, AnnotationStatus, AnnotationStyle, AnnotationTool,
+    MAX_ANNOTATION_REPLY, PageAnnotation, PageRect, StyleChange, annotation_address,
+    counts as annotation_counts,
 };
 pub use app_log::{LogTail, log_tail};
 pub use app_socket::{

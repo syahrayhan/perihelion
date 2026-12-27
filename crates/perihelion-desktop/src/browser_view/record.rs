@@ -57,6 +57,18 @@ pub(super) struct Recording {
     capture: Task<()>,
 }
 
+/// The theme's primary colour for a page script.
+pub(super) fn primary_css(cx: &App) -> String {
+    let color = gpui_kit::Rgba::from(cx.theme().primary);
+    let channel = |value: f32| (value * 255.).round() as u8;
+    format!(
+        "#{:02x}{:02x}{:02x}",
+        channel(color.r),
+        channel(color.g),
+        channel(color.b)
+    )
+}
+
 /// A recording still running when Perihelion quits is finished, waiting at most this long.
 /// The wait is in the hook itself: GPUI gives the future it returns only a moment.
 const QUIT_WAIT: Duration = Duration::from_secs(3);
@@ -107,7 +119,7 @@ impl BrowserView {
 
     /// Runs `record.js` and answers whether it did. `recording` draws the pointer and
     /// what the settings ask for; without it only secrets are hidden.
-    fn dress(
+    pub(super) fn dress(
         &self,
         start: bool,
         recording: bool,
@@ -115,14 +127,7 @@ impl BrowserView {
         then: impl Fn(bool) + 'static,
     ) -> bool {
         let Some(page) = &self.page else { return false };
-        let color = gpui_kit::Rgba::from(cx.theme().primary);
-        let channel = |value: f32| (value * 255.).round() as u8;
-        let color = format!(
-            "#{:02x}{:02x}{:02x}",
-            channel(color.r),
-            channel(color.g),
-            channel(color.b)
-        );
+        let color = primary_css(cx);
         let flag = |on: bool| if on && recording { "1" } else { "0" };
         native_js::call(
             page.read(cx).raw(),
@@ -292,6 +297,7 @@ impl BrowserView {
         if self.on_screen_for != chat {
             self.on_screen_for = chat;
             self.stop_recording(cx);
+            self.end_annotation(cx);
         }
     }
 }

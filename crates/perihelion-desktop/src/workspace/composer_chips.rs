@@ -14,6 +14,7 @@ const NAME_CHARS: usize = 60;
 pub(super) const THREAD: &str = "[Thread: ";
 pub(super) const PULL: &str = "[Pull request: ";
 pub(super) const TERMINAL: &str = "[Terminal: ";
+pub(super) const ANNOTATION: &str = "[Annotation: ";
 
 /// A name as a mark may hold it. Titles of pull requests and terminals are written by
 /// others, and the mark is part of the typed message: nothing in it may name a file
@@ -129,11 +130,21 @@ pub(super) fn named(text: &str, references: &[ChatReference]) -> String {
 
 /// What a mark says, without its brackets and kind.
 fn name_in(mark: &str) -> &str {
-    [THREAD, PULL, TERMINAL]
+    [THREAD, PULL, TERMINAL, ANNOTATION]
         .iter()
         .find_map(|kind| mark.strip_prefix(kind))
         .and_then(|rest| rest.strip_suffix(']'))
         .unwrap_or(mark)
+}
+
+/// What a click on a terminal's or a page's chip shows: the title, and what the agent gets.
+fn dialog_text(reference: &ChatReference) -> Option<(String, SharedString)> {
+    if let Some(terminal) = &reference.terminal {
+        return Some((terminal.label(), terminal.numbered().into()));
+    }
+    let annotation = reference.annotation.as_ref()?;
+    let text = serde_json::to_string_pretty(annotation).ok()?;
+    Some((reference.title().to_owned(), text.into()))
 }
 
 /// What the chip of `mark` says.
@@ -311,12 +322,11 @@ impl Workspace {
         if let Some(quote) = &reference.quote {
             let message = quote.message.clone();
             self.show_citation(&source, &message, window, cx);
-        } else if let Some(terminal) = &reference.terminal {
-            let (title, text) = (terminal.label(), SharedString::from(terminal.numbered()));
+        } else if let Some((title, text)) = dialog_text(reference) {
             window.open_dialog(cx, move |dialog, _, _| {
                 dialog.title(title.clone()).child(
                     div()
-                        .id("terminal-excerpt")
+                        .id("chip-contents")
                         .max_h(px(360.))
                         .overflow_y_scroll()
                         .text_xs()
@@ -346,6 +356,10 @@ impl Workspace {
                     Some(quote.text.clone().into()),
                 ),
                 (_, Some(terminal)) => (IconName::SquareTerminal, Some(terminal.preview().into())),
+                _ if reference.annotation.is_some() => {
+                    let summary = reference.annotation.as_ref().map(|a| a.summary().into());
+                    (reference.icon(), summary)
+                }
                 _ => (reference.icon(), None),
             };
             Some((mark, icon, more))

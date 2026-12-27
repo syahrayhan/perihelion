@@ -13,7 +13,7 @@
 
 #[cfg(target_os = "macos")]
 mod agent_native;
-#[cfg(any(target_os = "macos", test))]
+#[cfg(target_os = "macos")]
 mod annotate;
 pub(crate) mod asks;
 mod audio;
@@ -155,13 +155,13 @@ pub enum BrowserEvent {
         origin: String,
         text: String,
     },
-    /// A picture of a box the user drew on the preview, for this thread's draft.
+    /// What the user marked on the page, and a picture of it, for the draft of the tab's chat.
     #[cfg(target_os = "macos")]
     Annotation {
-        thread: ThreadId,
-        origin: String,
         png: Vec<u8>,
-        text: String,
+        annotation: Box<perihelion_engine::PageAnnotation>,
+        /// The user's own words.
+        comment: String,
     },
     #[cfg(target_os = "macos")]
     RecordingStarted(async_channel::Receiver<Result<PathBuf, String>>),
@@ -263,9 +263,14 @@ enum PageMessage {
     Departing,
     /// Delivered only by the isolated native WebKit completion, never page IPC.
     #[cfg(target_os = "macos")]
-    RegionPicked {
-        request: u64,
-        json: Option<String>,
+    Annotation {
+        token: String,
+        reply: Option<String>,
+    },
+    #[cfg(target_os = "macos")]
+    AnnotationCollected {
+        token: String,
+        reply: Option<String>,
     },
     #[cfg(target_os = "macos")]
     ElementPicked {
@@ -602,7 +607,9 @@ impl BrowserView {
         }
         self.shown = shown;
         if !shown {
-            self.reset_element_pick(cx);
+            // Not an annotation: a menu over the page hides it for a moment.
+            #[cfg(target_os = "macos")]
+            self.cancel_element_pick(cx);
             self.pause_visual_review();
         }
         self.sync_native(cx);
@@ -803,7 +810,11 @@ impl BrowserView {
                 self.element_pick.complete(request, page, text);
             }
             #[cfg(target_os = "macos")]
-            PageMessage::RegionPicked { request, json } => self.region_picked(request, json, cx),
+            PageMessage::Annotation { token, reply } => self.annotation_changed(&token, reply, cx),
+            #[cfg(target_os = "macos")]
+            PageMessage::AnnotationCollected { token, reply } => {
+                self.annotation_collected(&token, reply, cx)
+            }
             PageMessage::Shortcut(key) => {
                 let has_keyboard = self.page_has_keyboard(cx);
                 self.page_shortcut(key, has_keyboard, cx);
@@ -1402,13 +1413,17 @@ impl Render for BrowserView {
             self.ensure_page(window, cx);
             self.sync_page(cx);
             let current = self.eligible_element_page(cx);
-            if self.element_pick.stale(current.as_ref())
-                || self
-                    .annotating
-                    .as_ref()
-                    .is_some_and(|a| current.as_ref() != Some(&a.page))
+            if self.element_pick.stale(current.as_ref()) {
+                self.cancel_element_pick(cx);
+            }
+            // The page left the address the session is on.
+            if let Some(annotating) = &self.annotating
+                && let Some(page) = &self.page
+                && element_context::current_page(page.read(cx).raw())
+                    .is_none_or(|current| current != annotating.page)
+                && self.shown
             {
-                self.reset_element_pick(cx);
+                self.end_annotation(cx);
             }
         }
         #[cfg(target_os = "macos")]
@@ -1454,6 +1469,7 @@ impl Render for BrowserView {
         let pane = pane.children(self.render_find(cx));
         #[cfg(target_os = "macos")]
         let pane = pane
+            .children(self.render_annotation(window, cx).filter(|_| full))
             .children(element_picker)
             .children(self.render_visual_review_controls(cx));
         pane.child(div().relative().flex_1().min_h_0().child(body).when(

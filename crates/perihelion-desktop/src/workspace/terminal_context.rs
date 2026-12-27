@@ -11,8 +11,8 @@ use gpui_kit::Entity;
 /// T3 Code's `COMPOSER_CONTEXT_TERMINAL_TEXT_MAX_CHARS`, in UTF-16 units.
 const MAX_TEXT: usize = 64_000;
 const TRUNCATED: &str = "\n… truncated …";
-// shortcut: all the terminal text of one message, in bytes, so its block stays under
-// the size a sent message is still read back at (see `split_references`).
+// shortcut: all the terminal text and annotations of one message, in bytes, so its block
+// stays under the size a sent message is still read back at (see `split_references`).
 const MAX_MESSAGE_BYTES: usize = 200_000;
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -146,11 +146,7 @@ impl Workspace {
         let Some(excerpt) = TerminalExcerpt::new(&name, selection) else {
             return;
         };
-        let held: usize = (self.attached_references.iter())
-            .filter_map(|reference| reference.terminal.as_ref())
-            .map(|other| other.text.len())
-            .sum();
-        if held + excerpt.text.len() > MAX_MESSAGE_BYTES {
+        if !self.fits_in_message(&ChatReference::terminal(excerpt.clone())) {
             self.notice = Some("That is more terminal output than one message holds.".into());
             cx.notify();
             return;
@@ -162,6 +158,21 @@ impl Workspace {
         view.update(cx, |view, cx| view.deselect(cx));
         self.composer
             .update(cx, |state, cx| state.focus(window, cx));
+    }
+}
+
+impl Workspace {
+    /// Whether the message can hold `more` beside what it already quotes at length.
+    pub(super) fn fits_in_message(&self, more: &ChatReference) -> bool {
+        let size = |reference: &ChatReference| {
+            let terminal = reference.terminal.as_ref().map_or(0, |t| t.text.len());
+            let annotation = (reference.annotation.as_ref())
+                .and_then(|annotation| serde_json::to_string(annotation).ok())
+                .map_or(0, |json| json.len());
+            terminal + annotation
+        };
+        let held: usize = self.attached_references.iter().map(size).sum();
+        held + size(more) <= MAX_MESSAGE_BYTES
     }
 }
 
