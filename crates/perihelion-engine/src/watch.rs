@@ -143,6 +143,65 @@ pub struct WatchWake {
     watch: u64,
 }
 
+impl Watches {
+    fn push(&mut self, thread: ThreadId, url: String, state: WatchState) {
+        self.last_id += 1;
+        self.list.push(Watch {
+            id: self.last_id,
+            ended: false,
+            done: false,
+            running: false,
+            thread,
+            url,
+            saved: state.clone(),
+            state,
+        });
+    }
+}
+
+/// Brings `watches` in step with the saved `text`. A watch held here takes what was saved
+/// unless it has read something the chat was not told yet.
+fn merge(watches: &mut Watches, text: Option<&str>) {
+    let saved: Vec<Saved> = match text.map(serde_json::from_str) {
+        None => Vec::new(),
+        Some(Ok(saved)) => saved,
+        Some(Err(error)) => {
+            log::warn!("could not read the saved watches: {error}");
+            return;
+        }
+    };
+    let same = |w: &Watch, s: &Saved| w.url == s.url && s.thread == w.thread.as_str();
+    watches
+        .list
+        .retain(|w| w.done || saved.iter().any(|s| same(w, s)));
+    for saved in saved {
+        let held = watches.list.iter_mut().find(|w| !w.done && same(w, &saved));
+        match held {
+            Some(held) if held.state == held.saved => {
+                held.state = saved.state.clone();
+                held.saved = saved.state;
+            }
+            Some(_) => {}
+            None => watches.push(ThreadId::from(saved.thread), saved.url, saved.state),
+        }
+    }
+}
+
+/// What is saved of `watches`.
+fn saved_text(watches: &Watches) -> String {
+    let saved: Vec<Saved> = watches
+        .list
+        .iter()
+        .filter(|w| !w.done)
+        .map(|w| Saved {
+            thread: w.thread.to_string(),
+            url: w.url.clone(),
+            state: w.saved.clone(),
+        })
+        .collect();
+    serde_json::to_string(&saved).unwrap_or_else(|_| "[]".into())
+}
+
 /// The event of `url`'s head `head` conflicting with its base.
 pub(crate) fn conflict_event(url: &str, head: &str) -> String {
     format!("{url}|conflict:{head}")
@@ -419,80 +478,33 @@ impl Engine {
     }
 
     /// Brings the list in step with the saved one: another process may have added or removed
-    /// watches. One held here keeps what it has read.
-    // shortcut: two processes saving at the same moment lose one change; lock a row if it shows.
+    /// watches, or saved what it knows of one.
     fn merge_saved_watches(&self, watches: &mut Watches) {
-        let Some(saved) = self.saved_watches() else {
-            return;
-        };
-        watches.list.retain(|w| {
-            w.done
-                || saved
-                    .iter()
-                    .any(|s| s.url == w.url && s.thread == w.thread.as_str())
-        });
-        for saved in saved {
-            let held = watches
-                .list
-                .iter()
-                .any(|w| !w.done && w.url == saved.url && saved.thread == w.thread.as_str());
-            if held {
-                continue;
-            }
-            watches.last_id += 1;
-            let id = watches.last_id;
-            watches.list.push(Watch {
-                id,
-                ended: false,
-                done: false,
-                running: false,
-                thread: ThreadId::from(saved.thread),
-                url: saved.url,
-                saved: saved.state.clone(),
-                state: saved.state,
-            });
-        }
-    }
-
-    /// `None` when they could not be read, which changes nothing.
-    fn saved_watches(&self) -> Option<Vec<Saved>> {
         let read = self.inner.store.get_setting(WATCHES_KEY);
-        match read.map(|text| text.map(|text| serde_json::from_str(&text))) {
-            Ok(Some(Ok(saved))) => Some(saved),
-            Ok(None) => Some(Vec::new()),
-            Ok(Some(Err(error))) => {
-                log::warn!("could not read the saved watches: {error}");
-                None
-            }
-            Err(error) => {
-                log::warn!("could not read the saved watches: {error}");
-                None
-            }
+        match read {
+            Ok(text) => merge(watches, text.as_deref()),
+            Err(error) => log::warn!("could not read the saved watches: {error}"),
         }
     }
 
-    /// Writes the watches down. Called with the lock held, so two writes keep their order.
-    fn save_watches(&self, watches: &Watches) {
-        let saved: Vec<Saved> = watches
-            .list
-            .iter()
-            .filter(|w| !w.done)
-            .map(|w| Saved {
-                thread: w.thread.to_string(),
-                url: w.url.clone(),
-                state: w.saved.clone(),
-            })
-            .collect();
-        let written = serde_json::to_string(&saved)
-            .map_err(|error| error.to_string())
-            .and_then(|text| {
-                self.inner
-                    .store
-                    .set_setting(WATCHES_KEY, &text)
-                    .map_err(|error| error.to_string())
-            });
+    /// Changes the watches and writes them down, all in one write transaction: the list is
+    /// brought in step with the saved one first, so nothing another process saved is lost.
+    /// `change` must not call the store.
+    fn change_watches(&self, watches: &mut Watches, change: impl FnOnce(&mut Watches)) {
+        let mut change = Some(change);
+        let written = self.inner.store.update_setting(WATCHES_KEY, |text| {
+            merge(watches, text.as_deref());
+            if let Some(change) = change.take() {
+                change(watches);
+            }
+            saved_text(watches)
+        });
         if let Err(error) = written {
             log::warn!("could not save the watches: {error}");
+        }
+        // The transaction did not start: the change still holds in this run.
+        if let Some(change) = change {
+            change(watches);
         }
     }
 
@@ -510,43 +522,31 @@ impl Engine {
                 "Perihelion does not read pull requests of that host".into(),
             ));
         }
-        if !self.watching(thread_id, url) {
+        self.change_watches(&mut self.watches(), |watches| {
+            let here = |w: &Watch| w.thread == *thread_id && w.url == url;
+            if watches.list.iter().any(|w| !w.ended && here(w)) {
+                return;
+            }
             // One that ended is replaced.
-            self.unwatch(thread_id, url);
-            let mut watches = self.watches();
-            watches.last_id += 1;
-            let id = watches.last_id;
-            watches.list.push(Watch {
-                id,
-                ended: false,
-                done: false,
-                running: false,
-                thread: thread_id.clone(),
-                url: url.to_owned(),
-                state: WatchState::default(),
-                saved: WatchState::default(),
-            });
-            self.save_watches(&watches);
-        }
+            watches.list.retain(|w| !here(w));
+            watches.push(thread_id.clone(), url.to_owned(), WatchState::default());
+        });
         Ok(())
     }
 
     pub fn unwatch(&self, thread_id: &ThreadId, url: &str) {
-        let mut watches = self.watches();
-        watches
-            .list
-            .retain(|w| !(w.thread == *thread_id && w.url == url));
-        self.save_watches(&watches);
+        self.change_watches(&mut self.watches(), |watches| {
+            watches
+                .list
+                .retain(|w| !(w.thread == *thread_id && w.url == url));
+        });
     }
 
     /// Ends every watch of a chat: it was stopped, settled, archived or deleted.
     pub fn unwatch_all(&self, thread_id: &ThreadId) {
-        let mut watches = self.watches();
-        let had = watches.list.len();
-        watches.list.retain(|w| w.thread != *thread_id);
-        if watches.list.len() != had {
-            self.save_watches(&watches);
-        }
+        self.change_watches(&mut self.watches(), |watches| {
+            watches.list.retain(|w| w.thread != *thread_id);
+        });
     }
 
     pub fn watching(&self, thread_id: &ThreadId, url: &str) -> bool {
@@ -672,84 +672,88 @@ impl Engine {
         let failure = failed_key(&now.head, broke);
         // Saved by whoever sent it, this chat or another, also before a restart.
         let told = self.event_claimed(&failure);
-        let mut watches = self.watches();
-        let Watches { list, claimed, .. } = &mut *watches;
-        let at = list
-            .iter()
-            .position(|w| !w.ended && w.thread == *thread_id && w.url == url)?;
-        let before = list[at].state.clone();
-        // Shipping takes these up itself. Left unread here, what it does not send is news once
-        // it stops. Comments already there when the watch began are its baseline, not news.
-        if shipping {
-            now.conflicting = None;
-            if before.seeded {
-                now.remarks.clear();
+        let mut wake = None;
+        self.change_watches(&mut self.watches(), |watches| {
+            let Watches { list, claimed, .. } = watches;
+            let at = list
+                .iter()
+                .position(|w| !w.ended && w.thread == *thread_id && w.url == url);
+            let Some(at) = at else {
+                return;
+            };
+            let before = list[at].state.clone();
+            // Shipping takes these up itself. Left unread here, what it does not send is news once
+            // it stops. Comments already there when the watch began are its baseline, not news.
+            if shipping {
+                now.conflicting = None;
+                if before.seeded {
+                    now.remarks.clear();
+                }
+                if !now.failed.is_empty() {
+                    now.checks = 0;
+                }
             }
-            if !now.failed.is_empty() {
-                now.checks = 0;
+            let (mut changes, next) = evaluate(&before, &now);
+            let mut keys = Vec::new();
+            let mut claim = |key: String| {
+                let new = claimed.insert(key.clone());
+                if new {
+                    keys.push(key);
+                }
+                new
+            };
+            changes.retain_mut(|change| match change {
+                Change::Failed(_) => !told && claim(failure.clone()),
+                Change::Passed(..) => claim(format!("{url}|passed:{}", now.head)),
+                Change::LeftQueue(_) => {
+                    let removed = now.removed.as_ref().map(|(id, _)| id.as_str());
+                    claim(format!("{url}|queue:{}", removed.unwrap_or_default()))
+                }
+                Change::Conflict => claim(conflict_event(url, &now.head)),
+                Change::Merged => claim(format!("{url}|merged")),
+                Change::Closed => claim(format!("{url}|closed")),
+                Change::Remarks(remarks) => {
+                    remarks.retain(|r| claim(format!("remark:{}", r.id)));
+                    !remarks.is_empty()
+                }
+            });
+            let ended = if matches!(now.state, PrState::Merged | PrState::Closed) {
+                Some("The pull request is closed, so Perihelion stopped watching it.".to_owned())
+            } else if next.wakes >= WATCH_WAKE_LIMIT {
+                Some(format!(
+                    "Perihelion stopped watching after {WATCH_WAKE_LIMIT} comment wakes in a row."
+                ))
+            } else {
+                None
+            };
+            let watch = list[at].id;
+            list[at].running = now.pending && read_often(url);
+            if ended.is_some() {
+                list[at].ended = true;
+            } else {
+                list[at].state = next;
             }
-        }
-        let (mut changes, next) = evaluate(&before, &now);
-        let mut keys = Vec::new();
-        let mut claim = |key: String| {
-            let new = claimed.insert(key.clone());
-            if new {
-                keys.push(key);
+            if changes.is_empty() {
+                // Nothing to tell, so what was read is saved as it is.
+                list[at].done = ended.is_some();
+                list[at].saved = list[at].state.clone();
+                if ended.is_none() {
+                    return;
+                }
             }
-            new
-        };
-        changes.retain_mut(|change| match change {
-            Change::Failed(_) => !told && claim(failure.clone()),
-            Change::Passed(..) => claim(format!("{url}|passed:{}", now.head)),
-            Change::LeftQueue(_) => {
-                let removed = now.removed.as_ref().map(|(id, _)| id.as_str());
-                claim(format!("{url}|queue:{}", removed.unwrap_or_default()))
-            }
-            Change::Conflict => claim(conflict_event(url, &now.head)),
-            Change::Merged => claim(format!("{url}|merged")),
-            Change::Closed => claim(format!("{url}|closed")),
-            Change::Remarks(remarks) => {
-                remarks.retain(|r| claim(format!("remark:{}", r.id)));
-                !remarks.is_empty()
-            }
+            let prompt = (!changes.is_empty())
+                .then(|| wake_prompt(url, &now.head, &changes, ended.as_deref()));
+            wake = Some(WatchWake {
+                thread: thread_id.clone(),
+                url: url.to_owned(),
+                prompt,
+                ended,
+                claimed: keys,
+                before,
+                watch,
+            });
         });
-        let ended = if matches!(now.state, PrState::Merged | PrState::Closed) {
-            Some("The pull request is closed, so Perihelion stopped watching it.".to_owned())
-        } else if next.wakes >= WATCH_WAKE_LIMIT {
-            Some(format!(
-                "Perihelion stopped watching after {WATCH_WAKE_LIMIT} comment wakes in a row."
-            ))
-        } else {
-            None
-        };
-        let watch = list[at].id;
-        list[at].running = now.pending && read_often(url);
-        if ended.is_some() {
-            list[at].ended = true;
-        } else {
-            list[at].state = next;
-        }
-        if changes.is_empty() {
-            // Nothing to tell, so what was read is saved as it is.
-            list[at].done = ended.is_some();
-            let dirty = list[at].done || list[at].saved != list[at].state;
-            list[at].saved = list[at].state.clone();
-            if dirty {
-                self.save_watches(&watches);
-            }
-            ended.as_ref()?;
-        }
-        let prompt =
-            (!changes.is_empty()).then(|| wake_prompt(url, &now.head, &changes, ended.as_deref()));
-        Some(WatchWake {
-            thread: thread_id.clone(),
-            url: url.to_owned(),
-            prompt,
-            ended,
-            claimed: keys,
-            before,
-            watch,
-        })
+        wake
     }
 
     /// Whether one of the checks in `awaited` had failed when the watch last read.
@@ -787,33 +791,38 @@ impl Engine {
             watches.paused_until = now_ms() + RATE_LIMIT_PAUSE_MS;
             return None;
         }
-        let at = watches
-            .list
-            .iter()
-            .position(|w| !w.ended && w.thread == *thread_id && w.url == url)?;
-        // Back to the slow pace until it can be read again.
-        watches.list[at].running = false;
-        watches.list[at].state.failures += 1;
-        watches.list[at].saved.failures = watches.list[at].state.failures;
-        let over = watches.list[at].state.failures >= WATCH_FAILURE_LIMIT;
-        watches.list[at].ended = over;
-        watches.list[at].done = over;
-        self.save_watches(&watches);
-        if !over {
-            return None;
-        }
-        let (watch, before) = (watches.list[at].id, watches.list[at].state.clone());
-        Some(WatchWake {
-            thread: thread_id.clone(),
-            url: url.to_owned(),
-            prompt: None,
-            ended: Some(format!(
-                "Perihelion stopped watching {url}: it could not be read {WATCH_FAILURE_LIMIT} times in a row."
-            )),
-            claimed: Vec::new(),
-            before,
-            watch,
-        })
+        let mut wake = None;
+        self.change_watches(&mut watches, |watches| {
+            let at = watches
+                .list
+                .iter()
+                .position(|w| !w.ended && w.thread == *thread_id && w.url == url);
+            let Some(at) = at else {
+                return;
+            };
+            let watch = &mut watches.list[at];
+            // Back to the slow pace until it can be read again.
+            watch.running = false;
+            watch.state.failures += 1;
+            watch.saved.failures = watch.state.failures;
+            let over = watch.state.failures >= WATCH_FAILURE_LIMIT;
+            watch.ended = over;
+            watch.done = over;
+            if over {
+                wake = Some(WatchWake {
+                    thread: thread_id.clone(),
+                    url: url.to_owned(),
+                    prompt: None,
+                    ended: Some(format!(
+                        "Perihelion stopped watching {url}: it could not be read {WATCH_FAILURE_LIMIT} times in a row."
+                    )),
+                    claimed: Vec::new(),
+                    before: watch.state.clone(),
+                    watch: watch.id,
+                });
+            }
+        });
+        wake
     }
 
     /// Whether the watch that made `wake` still stands: the user has not removed it, stopped
@@ -824,27 +833,25 @@ impl Engine {
 
     /// Counts the conflict of `thread_id`'s pull requests as told: Ship it sent it.
     pub(crate) fn mark_conflict_told(&self, thread_id: &ThreadId) {
-        let mut watches = self.watches();
-        for watch in &mut watches.list {
-            if watch.thread == *thread_id {
-                watch.state.conflicting = true;
-                watch.saved.conflicting = true;
+        self.change_watches(&mut self.watches(), |watches| {
+            for watch in &mut watches.list {
+                if watch.thread == *thread_id {
+                    watch.state.conflicting = true;
+                    watch.saved.conflicting = true;
+                }
             }
-        }
-        self.save_watches(&watches);
+        });
     }
 
     /// Saves what a delivered wake told the chat where auto-fix and the review comments keep
     /// what they sent, so neither sends it again after a restart.
     pub fn wake_delivered(&self, wake: &WatchWake) -> Result<()> {
-        {
-            let mut watches = self.watches();
+        self.change_watches(&mut self.watches(), |watches| {
             if let Some(watch) = watches.list.iter_mut().find(|w| w.id == wake.watch) {
                 watch.done = wake.ended.is_some();
                 watch.saved = watch.state.clone();
-                self.save_watches(&watches);
             }
-        }
+        });
         let remarks: Vec<String> = wake
             .claimed
             .iter()
@@ -867,23 +874,23 @@ impl Engine {
     /// Takes a wake back that no agent was given, so a later round tells it again. A watch
     /// removed meanwhile stays removed, and another of the same pull request can tell it.
     pub fn release_wake(&self, wake: &WatchWake) {
-        let mut watches = self.watches();
-        for key in &wake.claimed {
-            watches.claimed.remove(key);
-        }
-        for watch in &mut watches.list {
-            if watch.id == wake.watch {
-                watch.ended = false;
-                watch.state = wake.before.clone();
-            } else if watch.url == wake.url {
-                // It may have read the same events, found them claimed and kept them as told.
-                for key in &wake.claimed {
-                    watch.forget(key);
-                }
-                watch.saved = watch.state.clone();
+        self.change_watches(&mut self.watches(), |watches| {
+            for key in &wake.claimed {
+                watches.claimed.remove(key);
             }
-        }
-        self.save_watches(&watches);
+            for watch in &mut watches.list {
+                if watch.id == wake.watch {
+                    watch.ended = false;
+                    watch.state = wake.before.clone();
+                } else if watch.url == wake.url {
+                    // It may have read the same events, found them claimed and kept them as told.
+                    for key in &wake.claimed {
+                        watch.forget(key);
+                    }
+                    watch.saved = watch.state.clone();
+                }
+            }
+        });
     }
 }
 
@@ -1105,6 +1112,29 @@ mod tests {
         assert!(app.apply_read(&id, url, open()).is_none());
         tools.unwatch(&id, url);
         assert!(!app.watching(&id, url));
+    }
+
+    #[test]
+    fn a_watch_another_process_adds_does_not_undo_what_was_told() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = Engine::open(dir.path()).unwrap();
+        let tools = Engine::open(dir.path()).unwrap();
+        let (url, other, id) = (
+            "https://github.com/o/r/pull/1",
+            "https://github.com/o/r/pull/2",
+            ThreadId::from("one".to_owned()),
+        );
+        tools.auto_link(&id, url, "");
+        tools.watch_item(&id, url).unwrap();
+        app.apply_read(&id, url, open());
+        let mut conflicting = open();
+        conflicting.conflicting = Some(true);
+        let wake = app.apply_read(&id, url, conflicting.clone()).unwrap();
+        app.wake_delivered(&wake).unwrap();
+        tools.auto_link(&id, other, "");
+        tools.watch_item(&id, other).unwrap();
+        let restarted = Engine::open(dir.path()).unwrap();
+        assert!(restarted.apply_read(&id, url, conflicting).is_none());
     }
 
     #[test]
