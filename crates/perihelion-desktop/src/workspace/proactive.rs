@@ -54,6 +54,41 @@ impl Workspace {
         });
     }
 
+    /// With the setting on, opens the Subagents tab for a subagent that just started in the open
+    /// chat `parent`, also after it was closed. A user looking at another tab keeps it, and
+    /// finds the tab added.
+    pub(super) fn offer_subagents(&mut self, parent: ThreadId, cx: &mut Context<Self>) {
+        if !self.settings.open_changes_proactively {
+            return;
+        }
+        let handle = self.window_handle;
+        let this = cx.weak_entity();
+        cx.defer(move |cx| {
+            let _ = handle.update(cx, |_, window, cx| {
+                this.update(cx, |this, cx| {
+                    let open = this.open.as_ref().map(|open| &open.thread.id);
+                    if open != Some(&parent)
+                        || this.panel != Panel::Chat
+                        || this.chat_covered(window)
+                    {
+                        return;
+                    }
+                    let moved = this.right.moved(&parent);
+                    let Some(tabs) = this.tabs_mut() else { return };
+                    if tabs.open && moved {
+                        if !tabs.all.contains(&Surface::Subagents) {
+                            tabs.all.push(Surface::Subagents);
+                        }
+                    } else {
+                        this.open_surface(Surface::Subagents, window, cx);
+                        this.right.note(&parent);
+                    }
+                    cx.notify();
+                })
+            });
+        });
+    }
+
     /// With the setting on, shows the changes of the turn `ordinal` that just finished in
     /// `thread_id`,
     /// unless the user is looking at something else.
@@ -103,6 +138,53 @@ mod tests {
     use super::super::right_panel::Surface;
     use super::super::shortcuts::tests::window_with_chats;
     use gpui_kit::{AppContext as _, TestAppContext};
+
+    #[gpui_kit::test]
+    fn a_new_subagent_opens_its_tab_again_after_it_was_closed(cx: &mut TestAppContext) {
+        let (owner, window, ids, _dirs) = window_with_chats(cx, &["One"]);
+        let shown = |cx: &mut TestAppContext| {
+            owner.update(cx, |view, _| {
+                view.tabs_mut()
+                    .is_some_and(|tabs| tabs.open && tabs.active == Some(Surface::Subagents))
+            })
+        };
+        let offer = |cx: &mut TestAppContext| {
+            owner.update(cx, |view, cx| view.offer_subagents(ids[0].clone(), cx));
+            cx.run_until_parked();
+        };
+        cx.update_window(window, |_, window, app| {
+            owner.update(app, |view, cx| view.open_thread(&ids[0], window, cx));
+        })
+        .unwrap();
+        offer(cx);
+        assert!(!shown(cx), "off by default");
+        owner.update(cx, |view, _| view.settings.open_changes_proactively = true);
+        offer(cx);
+        assert!(shown(cx));
+        cx.update_window(window, |_, window, app| {
+            owner.update(app, |view, cx| {
+                view.close_surface(Surface::Subagents, window, cx);
+            });
+        })
+        .unwrap();
+        assert!(!shown(cx));
+        offer(cx);
+        assert!(shown(cx));
+        // The user's own tab stays in front; the Subagents tab is only added.
+        cx.update_window(window, |_, window, app| {
+            owner.update(app, |view, cx| {
+                view.close_surface(Surface::Subagents, window, cx);
+                view.open_surface(Surface::Files, window, cx);
+            });
+        })
+        .unwrap();
+        offer(cx);
+        owner.update(cx, |view, _| {
+            let tabs = view.tabs_mut().unwrap();
+            assert_eq!(tabs.active, Some(Surface::Files));
+            assert!(tabs.all.contains(&Surface::Subagents));
+        });
+    }
 
     #[gpui_kit::test]
     fn a_new_linked_pull_request_opens_its_panel_once(cx: &mut TestAppContext) {

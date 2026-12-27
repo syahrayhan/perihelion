@@ -149,7 +149,7 @@ impl Surface {
 /// One chat's tabs.
 #[derive(Default)]
 pub(super) struct Tabs {
-    open: bool,
+    pub(super) open: bool,
     pub(super) all: Vec<Surface>,
     pub(super) active: Option<Surface>,
     maximized: bool,

@@ -853,6 +853,13 @@ impl Workspace {
         }
         // A new chat takes its title from the first prompt, on screen or not.
         let stored = self.engine.store().get_thread(&plan.thread_id);
+        if let Ok(Some(thread)) = &stored
+            && let Some(parent) = &thread.parent_thread_id
+            && thread.forked_from_item_id.is_none()
+            && self.offered_subagents.insert(thread.id.clone())
+        {
+            self.offer_subagents(parent.clone(), cx);
+        }
         if let Ok(Some(thread)) = stored
             && thread.title == UNTITLED
         {
@@ -1592,7 +1599,7 @@ impl Workspace {
             return;
         }
 
-        self.show_subagents(&event, subagents);
+        self.show_subagents(&event, subagents, cx);
         let mut approval_changed = false;
         for split in self.panes_of(&thread_id) {
             for change in &changes {

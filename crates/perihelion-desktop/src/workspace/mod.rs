@@ -749,6 +749,8 @@ pub struct Workspace {
     scripts_read: scripts::ScriptsRead,
     /// New worktree threads whose setup script waits for the user to allow it.
     setup_waiting: HashSet<ThreadId>,
+    /// Helper chats whose start was already offered in the Subagents tab.
+    offered_subagents: HashSet<ThreadId>,
     /// The open picker of an agent's earlier sessions.
     importer: Option<import::ImportPicker>,
     /// Threads whose latest turn finished while another was on screen.
@@ -1560,6 +1562,7 @@ impl Workspace {
             scripts_put_off: HashSet::new(),
             scripts_read: Default::default(),
             setup_waiting: HashSet::new(),
+            offered_subagents: HashSet::new(),
             importer: None,
             unseen_saved: unseen.clone(),
             unseen,
