@@ -7,10 +7,117 @@ use gpui::{
     App, FocusHandle, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput, Window,
     point, px,
 };
-use objc2::{MainThreadMarker, rc::Retained, runtime::AnyObject, runtime::Sel};
+use objc2::{
+    DefinedClass as _, MainThreadMarker, MainThreadOnly, define_class, msg_send,
+    rc::Retained, runtime::AnyObject, runtime::Sel,
+};
 use objc2_app_kit::{NSEvent, NSEventMask, NSEventModifierFlags, NSEventType, NSView};
-use objc2_foundation::NSObjectProtocol as _;
+use objc2_foundation::{NSObjectProtocol as _, NSPoint, NSRect, NSSize};
 use wry::WebViewExtMacOS as _;
+
+/// Perihelion: a view that clips a page to part of the window, as GPUI clips its
+/// own content, and takes no clicks until it is told to.
+pub(crate) struct Clip {
+    view: Retained<ClipView>,
+    /// Where the page was, and goes back to.
+    parent: Retained<NSView>,
+}
+
+define_class!(
+    // SAFETY: an NSView that only changes what `hitTest:` answers.
+    #[unsafe(super(NSView))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "PerihelionWebViewClip"]
+    #[ivars = Cell<bool>]
+    struct ClipView;
+
+    impl ClipView {
+        #[unsafe(method(hitTest:))]
+        fn hit_test(&self, point: NSPoint) -> *mut NSView {
+            if !self.ivars().get() {
+                return std::ptr::null_mut();
+            }
+            // SAFETY: NSView's own method, with its own argument.
+            let hit: *mut NSView = unsafe { msg_send![super(self), hitTest: point] };
+            // Where the page does not reach, the click is for what lies below.
+            if std::ptr::eq(hit.cast_const(), &**self as *const NSView) {
+                return std::ptr::null_mut();
+            }
+            hit
+        }
+    }
+);
+
+impl Clip {
+    /// Moves the page into a clipping view beside where it was.
+    pub(crate) fn new(webview: &wry::WebView) -> Option<Self> {
+        let mtm = MainThreadMarker::new()?;
+        let page = webview.webview();
+        // SAFETY: on the main thread, as the marker proves.
+        let parent = unsafe { page.superview() }?;
+        let view = ClipView::alloc(mtm).set_ivars(Cell::new(false));
+        // SAFETY: NSView's designated initializer.
+        let view: Retained<ClipView> =
+            unsafe { msg_send![super(view), initWithFrame: NSRect::ZERO] };
+        view.setClipsToBounds(true);
+        view.setHidden(true);
+        parent.addSubview(&view);
+        view.addSubview(&page);
+        Some(Self { view, parent })
+    }
+
+    /// `document` is where the whole page lies and `visible` the part of it to
+    /// show, both in points from the parent's top left.
+    pub(crate) fn place(&self, webview: &wry::WebView, document: [f64; 4], visible: [f64; 4]) {
+        let height = self.parent.bounds().size.height;
+        let (outer, inner) = clip_frames(document, visible, height, self.parent.isFlipped());
+        self.view.setFrame(outer);
+        webview.webview().setFrame(inner);
+    }
+
+    pub(crate) fn set_hidden(&self, hidden: bool) {
+        self.view.setHidden(hidden);
+    }
+
+    pub(crate) fn set_clickable(&self, clickable: bool) {
+        self.view.ivars().set(clickable);
+    }
+
+    /// Puts the page back where it was.
+    pub(crate) fn release(&self, webview: &wry::WebView) {
+        self.parent.addSubview(&webview.webview());
+    }
+}
+
+impl Drop for Clip {
+    fn drop(&mut self) {
+        self.view.removeFromSuperview();
+    }
+}
+
+/// The frames of the clipping view in its parent and of the page inside it, from
+/// rects of `x, y, width, height` measured from the parent's top left. AppKit
+/// measures from the bottom left unless a view is flipped; the clip view is not.
+fn clip_frames(
+    document: [f64; 4],
+    visible: [f64; 4],
+    parent_height: f64,
+    parent_flipped: bool,
+) -> (NSRect, NSRect) {
+    let [x, y, width, height] = visible;
+    let top = if parent_flipped {
+        y
+    } else {
+        parent_height - y - height
+    };
+    let outer = NSRect::new(NSPoint::new(x, top), NSSize::new(width, height));
+    let [page_x, page_y, page_width, page_height] = document;
+    let inner = NSRect::new(
+        NSPoint::new(page_x - x, height - (page_y - y) - page_height),
+        NSSize::new(page_width, page_height),
+    );
+    (outer, inner)
+}
 
 /// Watches clicks on the page, which AppKit sends straight to WebKit and never to GPUI.
 /// Dropping the value stops watching.
@@ -207,4 +314,23 @@ pub(crate) fn set_theme(webview: &wry::WebView, theme: wry::Theme) {
     };
     let appearance = name.and_then(NSAppearance::appearanceNamed);
     webview.webview().setAppearance(appearance.as_deref());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A page 100 by 80, 30 of it above a clip that starts 50 from the top.
+    #[test]
+    fn a_clipped_page_keeps_its_place_and_size() {
+        let (document, visible) = ([10., 20., 100., 80.], [10., 50., 100., 50.]);
+        let (outer, inner) = clip_frames(document, visible, 600., false);
+        assert_eq!((outer.origin.x, outer.origin.y), (10., 500.));
+        assert_eq!((outer.size.width, outer.size.height), (100., 50.));
+        // Its top is 30 above the clip's, which counts from the bottom.
+        assert_eq!((inner.origin.x, inner.origin.y), (0., 0.));
+        assert_eq!(inner.origin.y + inner.size.height, outer.size.height + 30.);
+        let (outer, _) = clip_frames(document, visible, 600., true);
+        assert_eq!(outer.origin.y, 50.);
+    }
 }

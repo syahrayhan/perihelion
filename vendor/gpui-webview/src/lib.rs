@@ -73,6 +73,9 @@ pub struct WebView {
     geometry_failed: Cell<bool>,
     #[cfg(target_os = "windows")]
     clip: windows::NativeClip,
+    /// Perihelion: set while the page is clipped with [`WebView::set_clipped_geometry`].
+    #[cfg(target_os = "macos")]
+    clip: std::cell::RefCell<Option<macos::Clip>>,
     #[cfg(all(feature = "gpui-fast", any(target_os = "macos", target_os = "linux")))]
     composition: Option<NativeWebViewSurface>,
     /// The GPUI scale factor the page zoom was last matched to.
@@ -172,6 +175,8 @@ impl WebView {
             geometry_failed: Cell::new(false),
             #[cfg(target_os = "windows")]
             clip: windows::NativeClip::default(),
+            #[cfg(target_os = "macos")]
+            clip: Default::default(),
             webview,
             #[cfg(all(feature = "gpui-fast", target_os = "macos"))]
             composition,
@@ -251,6 +256,19 @@ impl WebView {
         clip: Bounds<Pixels>,
     ) -> anyhow::Result<()> {
         let visible = document.intersect(&clip);
+        #[cfg(target_os = "macos")]
+        if let Some(container) = &*self.clip.borrow()
+            && !visible.is_empty()
+            && self.visible.get()
+        {
+            let zoom = f64::from(gpui_macos::content_zoom());
+            let points = |rect: Bounds<Pixels>| {
+                [rect.origin.x, rect.origin.y, rect.size.width, rect.size.height]
+                    .map(|length| f64::from(length) * zoom)
+            };
+            container.place(&self.webview, points(document), points(visible));
+            return Ok(self.set_native_visible(true)?);
+        }
         if visible.is_empty() || !self.visible.get() {
             self.set_native_visible(false)?;
             #[cfg(all(feature = "gpui-fast", any(target_os = "macos", target_os = "linux")))]
@@ -302,10 +320,50 @@ impl WebView {
         Ok(())
     }
 
+    /// Perihelion: as [`WebView::set_geometry`], but the page is really cut off
+    /// at `clip`: on macOS a view of its own holds it from the first call on. It
+    /// takes no clicks until [`WebView::set_clickable`] says so.
+    pub fn set_clipped_geometry(
+        &self,
+        document: Bounds<Pixels>,
+        clip: Bounds<Pixels>,
+    ) -> anyhow::Result<()> {
+        #[cfg(target_os = "macos")]
+        if self.clip.borrow().is_none() {
+            let made = macos::Clip::new(&self.webview);
+            anyhow::ensure!(made.is_some(), "the web view has no parent to clip in");
+            *self.clip.borrow_mut() = made;
+        }
+        self.set_geometry(document, clip)
+    }
+
+    /// Perihelion: takes the page out of its clipping view again.
+    pub fn unclip(&self) {
+        #[cfg(target_os = "macos")]
+        if let Some(container) = self.clip.borrow_mut().take() {
+            container.release(&self.webview);
+        }
+    }
+
+    /// Perihelion: whether a clipped page takes clicks and the wheel, or they go
+    /// to what lies below it.
+    pub fn set_clickable(&self, clickable: bool) {
+        #[cfg(target_os = "macos")]
+        if let Some(container) = &*self.clip.borrow() {
+            container.set_clickable(clickable);
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = clickable;
+    }
+
     // Geometry can temporarily hide the native view without changing the caller's
     // visibility preference, so prepaint can retry when the view becomes unclipped.
     fn set_native_visible(&self, visible: bool) -> wry::Result<()> {
         self.webview.set_visible(visible)?;
+        #[cfg(target_os = "macos")]
+        if let Some(container) = &*self.clip.borrow() {
+            container.set_hidden(!visible);
+        }
         #[cfg(all(feature = "gpui-fast", any(target_os = "macos", target_os = "linux")))]
         if let Some(surface) = &self.composition {
             surface
