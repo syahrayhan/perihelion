@@ -1742,9 +1742,10 @@ mod tests {
             let of = |provider: &str| choices.iter().find(|a| a.provider == provider).unwrap();
             assert!(of("claude-code").needs_account);
             assert!(!of("codex").needs_account);
-            let error = engine.connect(of("claude-code"), dir.path());
-            let error = error.err().expect("refused").to_string();
-            assert!(error.contains("unreadable"), "{error}");
+            let Err(error) = engine.connect(of("claude-code"), dir.path()) else {
+                panic!("not refused");
+            };
+            assert!(error.to_string().contains("unreadable"), "{error}");
         }
     }
 
