@@ -9,9 +9,10 @@ use gpui_kit::component::input::{Enter, IndentInline, OutdentInline, TextDecorat
 use gpui_kit::{FontStyle, FontWeight, HighlightStyle, StrikethroughStyle};
 use perihelion_engine::{ComposerEdit, ComposerStyle};
 
-/// shortcut: a longer message is left unstyled, as each change reads all of it;
-/// style the edited lines alone if that ever matters.
-const STYLED_BYTES: usize = 20_000;
+/// shortcut: a longer message is left unstyled, as each change and cursor move reads
+/// all of it; style the lines on screen alone if that ever matters. This is the length
+/// a message may have in ASCII: a key then took 14 ms here, 5 ms without styles.
+const STYLED_BYTES: usize = 120_000;
 
 /// The text and selection last styled, and the colour its marks were given.
 #[derive(Default)]
@@ -186,6 +187,34 @@ mod tests {
             owner.update(app, |view, _| view.settings.rich_text_composer = false);
             write("- one", w, app);
             assert_eq!(press("shift-enter", w, app), "- one\n");
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn marks_dim_away_from_the_cursor_up_to_the_longest_message(cx: &mut TestAppContext) {
+        let (owner, window, ids, _dirs) = window_with_chats(cx, &["One"]);
+        cx.update_window(window, |_, w, app| {
+            owner.update(app, |view, cx| view.open_thread(&ids[0], w, cx));
+            let styles = |text: String, cursor: usize, w: &mut Window, app: &mut App| {
+                owner.update(app, |view, cx| {
+                    view.composer.update(cx, |input, cx| {
+                        input.set_value(text, w, cx);
+                        input.set_selected_range(cursor..cursor, cx);
+                    });
+                    view.sync_composer_styles(cx);
+                    let input = view.composer.read(cx);
+                    (input.decorations().iter())
+                        .map(|d| (d.range.clone(), d.style.color))
+                        .collect::<Vec<_>>()
+                })
+            };
+            let near = styles("**a** **b**".into(), 8, w, app);
+            assert_eq!(near[3].1, near[5].1, "the marks around the cursor");
+            assert_ne!(near[0].1, near[3].1, "and those away from it");
+            let long = |len: usize| "**a** ".repeat(len / 6 + 1)[..len].to_owned();
+            assert!(!styles(long(STYLED_BYTES), 0, w, app).is_empty());
+            assert!(styles(long(STYLED_BYTES + 1), 0, w, app).is_empty());
         })
         .unwrap();
     }
