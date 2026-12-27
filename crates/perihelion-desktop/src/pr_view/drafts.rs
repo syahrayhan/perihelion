@@ -64,6 +64,13 @@ pub(super) struct Shared {
     pub owner: Option<EntityId>,
     /// Files marked viewed, with how their diff read then.
     pub viewed: HashMap<String, u64>,
+    /// Marks the host does not hold yet, by the press that made each: a read of the
+    /// host does not undo them.
+    pub viewed_here: HashMap<String, u64>,
+    /// How many presses went to the host.
+    pub viewed_presses: u64,
+    /// The writes to the host, one after another, so the last press wins.
+    pub viewed_write: Task<()>,
     save: Task<()>,
     /// Writes asked for that have not landed.
     writing: usize,
@@ -121,6 +128,9 @@ pub(super) fn shared(key: &str, engine: &Engine, cx: &mut App) -> Entity<Shared>
         reply_errors: HashMap::new(),
         owner: None,
         viewed: HashMap::new(),
+        viewed_here: HashMap::new(),
+        viewed_presses: 0,
+        viewed_write: Task::ready(()),
         save: Task::ready(()),
         writing: 0,
     });

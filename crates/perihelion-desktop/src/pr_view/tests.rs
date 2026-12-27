@@ -11,6 +11,7 @@ use gpui_kit::{
     size,
     test::{TestEventExt as _, TestWindowExt as _},
 };
+use perihelion_git::FileViewed;
 use perihelion_git::{
     CheckStatus, DetailCheck, DraftComment, PrDiff, PrNote, PrThread, RepoId, Verdict,
 };
@@ -1269,6 +1270,41 @@ fn a_viewed_file_reads_as_changed_once_its_diff_moves(cx: &mut TestAppContext) {
             let prepared = code::prepare(&pushed, false, false, &HashSet::new());
             view.install_diff(prepared, cx);
             assert!(view.changed_since_viewed(NUMBER, "src/a.rs", cx));
+        });
+    });
+}
+
+#[gpui_kit::test]
+fn github_viewed_boxes_are_taken_and_a_failed_write_is_kept_here(cx: &mut TestAppContext) {
+    let (view, window, _data) = open(cx);
+    let marked = |view: &PrView, app: &gpui_kit::App| {
+        let shared = &view.shared[&NUMBER].0;
+        shared.read(app).viewed.contains_key("src/a.rs")
+    };
+    let host = |state| vec![("src/a.rs".to_owned(), state)];
+    update(window, cx, |_, app| {
+        deliver(&view, loaded(Load::Ready(detail(NUMBER, "a")), None), app);
+        view.update(app, |view, cx| {
+            show_diff(view, false, cx);
+            view.apply_host_viewed(NUMBER, host(FileViewed::Viewed), cx);
+            assert!(marked(view, cx) && !view.changed_since_viewed(NUMBER, "src/a.rs", cx));
+            view.apply_host_viewed(NUMBER, host(FileViewed::Changed), cx);
+            assert!(view.changed_since_viewed(NUMBER, "src/a.rs", cx));
+            view.apply_host_viewed(NUMBER, host(FileViewed::Unviewed), cx);
+            assert!(!marked(view, cx));
+            // The worktree does not exist, so the write fails without reaching GitHub.
+            view.toggle_viewed("src/a.rs", cx);
+        });
+    });
+    cx.run_until_parked();
+    update(window, cx, |_, app| {
+        view.update(app, |view, cx| {
+            let Some((_, true, message)) = &view.status else {
+                panic!("the failed write is not said");
+            };
+            assert!(message.contains("kept here only"), "{message}");
+            view.apply_host_viewed(NUMBER, host(FileViewed::Unviewed), cx);
+            assert!(marked(view, cx));
         });
     });
 }

@@ -29,9 +29,9 @@ use gpui_kit::{
 };
 use perihelion_engine::chat_lines_prompt;
 use perihelion_git::{
-    ChangeKind, DraftComment, FileChange, OmittedPatch, PrDetail, PrDiff, PrThread,
-    changes_from_patch, is_test_path, line_draft, parse_patch, split_patch_sections,
-    without_whitespace_changes,
+    ChangeKind, DraftComment, FileChange, FileViewed, OmittedPatch, PrDetail, PrDiff, PrHost,
+    PrThread, RepoId, changes_from_patch, is_test_path, line_draft, parse_patch,
+    split_patch_sections, without_whitespace_changes,
 };
 
 use super::comments::Conversation;
@@ -269,6 +269,7 @@ impl PrView {
         let revision = self.code.revision;
         let dir = self.worktree.clone();
         let (hide_whitespace, hide_tests) = (self.code.hide_whitespace, self.code.hide_tests);
+        let whole = (!wanted.commit).then(|| wanted.clone());
         self.code.task = cx.spawn(async move |this, cx| {
             let result = cx
                 .background_spawn(async move {
@@ -286,6 +287,9 @@ impl PrView {
             let _ = this.update(cx, |this, cx| {
                 if this.code.revision == revision {
                     this.diff_landed((hide_whitespace, hide_tests), result, cx);
+                    if let Some(wanted) = whole {
+                        this.read_viewed(wanted, cx);
+                    }
                 }
             });
         });
@@ -442,7 +446,116 @@ impl PrView {
                 .diff
                 .update(cx, |state, cx| state.set_file_collapsed(path, true, cx));
         }
+        self.send_viewed(number, path, !viewed, cx);
         cx.notify();
+    }
+
+    /// The repository of the pull request on show, when its host keeps viewed files.
+    fn viewed_host(&self) -> Option<RepoId> {
+        match &self.detail {
+            Load::Ready(detail) if detail.repository.host == PrHost::GitHub => {
+                Some(detail.repository.clone())
+            }
+            _ => None,
+        }
+    }
+
+    /// Reads which files the host has as viewed, for the whole diff `wanted` asked for.
+    fn read_viewed(&mut self, wanted: Wanted, cx: &mut Context<Self>) {
+        let (Some(repository), Load::Ready(_)) = (self.viewed_host(), &self.code.load) else {
+            return;
+        };
+        let dir = self.worktree.clone();
+        cx.spawn(async move |this, cx| {
+            let number = wanted.number;
+            let files = cx
+                .background_spawn(
+                    async move { perihelion_git::viewed_files(&dir, &repository, number) },
+                )
+                .await;
+            let _ = this.update(cx, |this, cx| match files {
+                Ok(files) if this.code.asked.as_ref() == Some(&wanted) => {
+                    this.apply_host_viewed(number, files, cx);
+                }
+                Ok(_) => {}
+                Err(error) => log::warn!("couldn't read the viewed files of #{number}: {error}"),
+            });
+        })
+        .detach();
+    }
+
+    /// Takes the host's viewed boxes over the marks kept here.
+    pub(super) fn apply_host_viewed(
+        &mut self,
+        number: u64,
+        files: Vec<(String, FileViewed)>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((shared, _)) = self.shared.get(&number) else {
+            return;
+        };
+        let marks = &self.code.shown.marks;
+        shared.update(cx, |shared, cx| {
+            for (path, state) in files {
+                let Some(mark) = marks.get(&path) else {
+                    continue;
+                };
+                if shared.viewed_here.contains_key(&path) {
+                    continue;
+                }
+                match state {
+                    FileViewed::Viewed => shared.viewed.insert(path, *mark),
+                    // Any mark but this one reads as changed since.
+                    FileViewed::Changed => shared.viewed.insert(path, !*mark),
+                    FileViewed::Unviewed => shared.viewed.remove(&path),
+                };
+            }
+            cx.notify();
+        });
+        cx.notify();
+    }
+
+    fn send_viewed(&mut self, number: u64, path: &str, viewed: bool, cx: &mut Context<Self>) {
+        let (Some(repository), Some((shared, _))) = (self.viewed_host(), self.shared.get(&number))
+        else {
+            return;
+        };
+        let (dir, path, view) = (self.worktree.clone(), path.to_string(), cx.weak_entity());
+        shared.update(cx, |shared, cx| {
+            shared.viewed_presses += 1;
+            let press = shared.viewed_presses;
+            shared.viewed_here.insert(path.clone(), press);
+            let before = std::mem::replace(&mut shared.viewed_write, Task::ready(()));
+            shared.viewed_write = cx.spawn(async move |shared, cx| {
+                before.await;
+                let file = path.clone();
+                let sent = cx
+                    .background_spawn(async move {
+                        perihelion_git::set_file_viewed(&dir, &repository, number, &file, viewed)
+                    })
+                    .await;
+                match sent {
+                    Ok(()) => {
+                        let _ = shared.update(cx, |shared, _| {
+                            if shared.viewed_here.get(&path) == Some(&press) {
+                                shared.viewed_here.remove(&path);
+                            }
+                        });
+                    }
+                    Err(error) => {
+                        let message = format!(
+                            "GitHub did not take the viewed mark of {path}, so it is kept \
+                             here only. {}",
+                            error_text(error)
+                        );
+                        let _ = view.update(cx, |view, cx| {
+                            view.status = Some((Some(number), true, message.into()));
+                            cx.notify();
+                        });
+                    }
+                }
+            });
+        });
     }
 
     /// Opens the box on `range`. Text already typed moves with it.

@@ -50,6 +50,7 @@ mod pr_diff;
 mod pr_list;
 mod pr_review;
 mod pr_stack;
+mod pr_viewed;
 mod pr_workflows;
 mod publish;
 mod push_hooks;
@@ -153,6 +154,7 @@ pub use pr_stack::{
     LayerState, PrStack, StackLayer, StackMerge, StackPlace, merge_stack, pr_stack,
     pr_stack_places, rebase_stack,
 };
+pub use pr_viewed::{FileViewed, set_file_viewed, viewed_files};
 pub use publish::{
     Publication, PublishHost, PublishProtocol, Published, init_repository, publish,
     publish_repository, publish_server, scaffold_repository,
