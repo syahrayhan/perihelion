@@ -371,6 +371,11 @@ impl Engine {
                 ))
             })
             .flatten();
+        // The projects' switches go by name: a renamed global server takes them
+        // along.
+        let renamed = old
+            .filter(|m| m.project.is_none() && server.project.is_none() && m.name != server.name)
+            .map(|m| (m.name.clone(), server.name.clone()));
         // A sign-in is for one address.
         let left_behind =
             old.filter(|m| !m.url.is_empty() && (&m.url, &m.name) != (&server.url, &server.name));
@@ -392,6 +397,22 @@ impl Engine {
             && own.mcp_enabled.remove(&name).is_some()
         {
             self.save_project_defaults(&project, &own)?;
+        }
+        if let Some((was, name)) = renamed {
+            for project in self.store().list_projects()? {
+                // Under either name, the switch of a server of its own stays.
+                let theirs = settings.mcp_servers.iter().any(|m| {
+                    m.project.as_deref() == Some(project.id.as_str())
+                        && (m.name == was || m.name == name)
+                });
+                if !theirs
+                    && let Ok(mut own) = self.project_defaults(&project.id)
+                    && let Some(on) = own.mcp_enabled.remove(&was)
+                {
+                    own.mcp_enabled.insert(name.clone(), on);
+                    self.save_project_defaults(&project.id, &own)?;
+                }
+            }
         }
         self.drop_secrets(&env_scope, &old_env, &new_env);
         self.drop_secrets(&header_scope, &old_headers, &new_headers);
@@ -911,6 +932,38 @@ mod tests {
             assert!(engine.save_mcp_server(moved).is_err(), "name taken there");
         }
         assert_eq!(engine.settings().unwrap().mcp_servers, saved.mcp_servers);
+    }
+
+    #[test]
+    fn renaming_a_global_server_keeps_it_off_where_a_project_turned_it_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(&dir.path().join("data")).unwrap();
+        let project = |name: &str| {
+            engine
+                .create_demo_project(&dir.path().join(name))
+                .unwrap()
+                .id
+        };
+        let (off, theirs) = (project("off"), project("theirs"));
+        let mut search = server("search");
+        search.command = "run".into();
+        engine.save_mcp_server(search.clone()).unwrap();
+        let mut own = search.clone();
+        own.id.clear();
+        own.project = Some(theirs.to_string());
+        engine.save_mcp_server(own).unwrap();
+        for project in [&off, &theirs] {
+            let mut defaults = engine.project_defaults(project).unwrap();
+            defaults.mcp_enabled.insert("search".into(), false);
+            engine.save_project_defaults(project, &defaults).unwrap();
+        }
+
+        search.name = "find".into();
+        engine.save_mcp_server(search).unwrap();
+        let switches = |project| engine.project_defaults(project).unwrap().mcp_enabled;
+        assert_eq!(switches(&off), [("find".to_owned(), false)].into());
+        // That one is about the server the project has itself.
+        assert_eq!(switches(&theirs), [("search".to_owned(), false)].into());
     }
 
     #[test]
