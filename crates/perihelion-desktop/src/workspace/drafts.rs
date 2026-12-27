@@ -262,7 +262,11 @@ impl Workspace {
                 || path.starts_with(self.data_dir.join("screenshots")))
     }
 
-    fn saved_with_files(&self, id: &ThreadId, draft: &ComposerDraft) -> SavedComposerDraft {
+    pub(super) fn saved_with_files(
+        &self,
+        id: &ThreadId,
+        draft: &ComposerDraft,
+    ) -> SavedComposerDraft {
         let mut saved = saved_form(id, draft);
         if !draft.files.is_empty()
             && let Some(workdir) = self.draft_workdir(id)
@@ -284,7 +288,7 @@ impl Workspace {
     }
 
     /// A saved draft with its files back, those that have gone put back first.
-    fn revive_with_files(
+    pub(super) fn revive_with_files(
         &self,
         id: &ThreadId,
         mut saved: SavedComposerDraft,

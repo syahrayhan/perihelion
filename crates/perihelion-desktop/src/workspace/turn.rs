@@ -262,6 +262,8 @@ impl Workspace {
         let Some(item) = self.queue.pop_next(&thread_id) else {
             return;
         };
+        // Out of the store before it goes: a restart must not send it again.
+        self.save_queue(cx);
         let held = item.agent.as_ref().and_then(|agent| {
             self.engine
                 .agent_write_refusal(agent, &thread_id)
@@ -313,7 +315,9 @@ impl Workspace {
             }
             None => self.start_turn(message, images, window, cx),
         };
-        if !started {
+        if started {
+            self.queue.going(item);
+        } else {
             // Keep the words: the agent can't take them right now.
             self.queue.put_back(item);
         }
@@ -576,6 +580,7 @@ impl Workspace {
         let needs_connection = existing.is_none();
         let quota_revision = self.quota_profile_revision;
         let typed = message.is_typed();
+        let queued = matches!(message, TurnMessage::Queued(..));
         let (mut text, editable, follow_on_send) = message.into_parts();
         // Sharing may have been turned off since the chips were picked.
         if editable.is_some() && !self.settings.share_chats_with_agents {
@@ -804,6 +809,16 @@ impl Workspace {
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.preparing.remove(&thread_id);
+                // A queued message of a chat off screen that could not go
+                // waits in its queue again; on screen it is the composer's.
+                let waited = queued
+                    .then(|| this.queue.take_going(&thread_id))
+                    .flatten()
+                    .filter(|_| {
+                        this.open
+                            .as_ref()
+                            .is_none_or(|open| open.thread.id != thread_id)
+                    });
                 match outcome {
                     Ok((plan, connection, blocks, bound_quota, (mcp, own_server), held)) => {
                         // The engine forgot any cut-off turn when this one began.
@@ -843,7 +858,9 @@ impl Workspace {
                             if compaction.is_some() {
                                 this.dispatch_queued_soon(&thread_id, cx);
                             }
-                            if own {
+                            if let Some(item) = waited {
+                                this.queue_again(item);
+                            } else if own {
                                 this.resume_failed(&thread_id, cx);
                                 if let Some(draft) = editable {
                                     this.recover_draft(&thread_id, draft, window, cx);
@@ -885,6 +902,8 @@ impl Workspace {
                         );
                         if let Some(dispatch) = &task {
                             this.task_run_failed(dispatch, &reason, cx);
+                        } else if let Some(item) = waited {
+                            this.queue_again(item);
                         } else if !this.resume_failed(&thread_id, cx) {
                             // A resume that failed has its card, not a draft.
                             let draft = editable.unwrap_or(ComposerDraft {

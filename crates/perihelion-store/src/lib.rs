@@ -32,7 +32,7 @@ mod tool_images;
 #[cfg(test)]
 mod tests;
 
-pub use drafts::{SavedComposerDraft, SavedFile};
+pub use drafts::{QUEUE_PREFIX, SavedComposerDraft, SavedFile, SavedQueued};
 pub use error::{Result, StoreError};
 pub use html_renders::HTML_RENDER_DETAIL;
 pub use prune::{PruneChat, Pruned};

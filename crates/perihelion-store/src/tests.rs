@@ -1,4 +1,4 @@
-use crate::{Store, StoreError};
+use crate::{SavedComposerDraft, SavedQueued, Store, StoreError};
 use perihelion_core::*;
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -2030,4 +2030,36 @@ fn a_database_from_when_the_app_was_called_tempa_is_used_in_place() {
     assert_eq!(crate::database_path(dir.path()), old);
     std::fs::write(&now, "").unwrap();
     assert_eq!(crate::database_path(dir.path()), now);
+}
+
+#[test]
+fn queued_messages_are_kept_for_their_chat_alone() {
+    let store = store();
+    let project = project(&store);
+    let [a, b] = ["a", "b"].map(|title| thread_in(&store, &project, title, 1));
+    let queued = SavedQueued {
+        draft: SavedComposerDraft {
+            text: "next".into(),
+            ..SavedComposerDraft::default()
+        },
+        fresh: true,
+        ..SavedQueued::default()
+    };
+    for thread in [&a, &b] {
+        store
+            .save_queued_messages(&thread.id, std::slice::from_ref(&queued))
+            .unwrap();
+    }
+    assert_eq!(store.queued_messages(&a.id).unwrap(), [queued.clone()]);
+    assert_eq!(store.threads_with_queues().unwrap().len(), 2);
+    // Turning draft recovery off keeps what was sent.
+    store.save_settings_without_composer_drafts("{}").unwrap();
+    assert_eq!(store.queued_messages(&a.id).unwrap().len(), 1);
+    store.save_queued_messages(&a.id, &[]).unwrap();
+    assert!(store.queued_messages(&a.id).unwrap().is_empty());
+    store.delete_thread(&b.id).unwrap();
+    assert!(store.queued_messages(&b.id).unwrap().is_empty());
+    // A late write for a deleted chat brings nothing back.
+    store.save_queued_messages(&b.id, &[queued]).unwrap();
+    assert!(store.threads_with_queues().unwrap().is_empty());
 }

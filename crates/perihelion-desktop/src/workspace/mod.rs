@@ -971,6 +971,7 @@ mod publish_repository;
 mod pull_mentions;
 mod push_hooks;
 mod queue;
+mod queue_store;
 mod quit;
 mod read_aloud;
 mod read_chat_row;
@@ -1604,6 +1605,7 @@ impl Workspace {
         }
         this.reload_projects();
         this.load_saved_drafts();
+        this.load_saved_queues();
         if home {
             this.go_home(window, cx);
         } else if let Some(thread_id) = this.latest_thread_id() {
@@ -1622,6 +1624,7 @@ impl Workspace {
         this.start_agent_browser(window, cx);
         this.start_shortcuts(window, cx);
         cx.observe_self(Self::leave_theme_editor).detach();
+        cx.observe_self(Self::save_queue).detach();
         cx.observe_self(Self::leave_welcome).detach();
         this.watch_window_title(window, cx);
         this.start_snooze_watch(window, cx);

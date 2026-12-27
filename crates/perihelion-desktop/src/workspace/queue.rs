@@ -4,7 +4,7 @@
 //! Stopping a turn pauses that thread's queue so nothing leaves behind the
 //! user's back; steering stops the turn and sends one follow-up first.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use perihelion_core::ThreadId;
 use perihelion_engine::Steer;
@@ -51,6 +51,10 @@ pub(super) struct FollowUpQueue {
     paused: HashSet<ThreadId>,
     /// Threads whose long queue shows every row.
     unfolded: HashSet<ThreadId>,
+    /// Threads whose follow-ups changed since the store was last written.
+    dirty: HashSet<ThreadId>,
+    /// The follow-up of each thread on its way to the agent, until it went.
+    going: HashMap<ThreadId, QueuedPrompt>,
 }
 
 /// A longer queue shows its first two follow-ups and a button for the rest, as in T3 Code.
@@ -71,6 +75,7 @@ impl FollowUpQueue {
     pub fn push_draft(&mut self, thread_id: ThreadId, draft: ComposerDraft) -> u64 {
         self.next_id += 1;
         let id = self.next_id;
+        self.dirty.insert(thread_id.clone());
         self.items.push(QueuedPrompt {
             id,
             thread_id,
@@ -82,12 +87,28 @@ impl FollowUpQueue {
         id
     }
 
+    /// Puts back a follow-up an earlier run kept, at the end of its queue.
+    pub fn restore(
+        &mut self,
+        thread_id: ThreadId,
+        draft: ComposerDraft,
+        fresh: bool,
+        agent: Option<ThreadId>,
+        steer: Option<Steer>,
+    ) {
+        self.push_draft(thread_id, draft);
+        if let Some(item) = self.items.last_mut() {
+            (item.fresh, item.agent, item.steer) = (fresh, agent, steer);
+        }
+    }
+
     /// Gives the follow-up `id` the words an agent wrote. Its attachments stay.
     pub fn rewrite(&mut self, id: u64, text: String, agent: Option<ThreadId>) {
         if let Some(item) = self.items.iter_mut().find(|item| item.id == id) {
             item.draft.text = text;
             item.draft.references.clear();
             item.agent = agent;
+            self.dirty.insert(item.thread_id.clone());
         }
     }
 
@@ -99,6 +120,7 @@ impl FollowUpQueue {
             .iter()
             .position(|q| Some(q.id) == before && q.thread_id == item.thread_id)
             .unwrap_or(self.items.len());
+        self.dirty.insert(item.thread_id.clone());
         self.items.insert(ix, item);
     }
 
@@ -106,6 +128,7 @@ impl FollowUpQueue {
     pub fn mark_steer(&mut self, id: u64, how: Steer) {
         if let Some(item) = self.items.iter_mut().find(|item| item.id == id) {
             item.steer = Some(how);
+            self.dirty.insert(item.thread_id.clone());
         }
     }
 
@@ -113,6 +136,7 @@ impl FollowUpQueue {
     pub fn mark_fresh(&mut self, id: u64) {
         if let Some(item) = self.items.iter_mut().find(|item| item.id == id) {
             item.fresh = true;
+            self.dirty.insert(item.thread_id.clone());
         }
     }
 
@@ -151,6 +175,7 @@ impl FollowUpQueue {
             return None;
         }
         let ix = self.items.iter().position(|q| q.thread_id == *thread_id)?;
+        self.dirty.insert(thread_id.clone());
         Some(self.items.remove(ix))
     }
 
@@ -161,12 +186,30 @@ impl FollowUpQueue {
             .iter()
             .position(|q| q.thread_id == item.thread_id)
             .unwrap_or(self.items.len());
+        self.dirty.insert(item.thread_id.clone());
         self.items.insert(ix, item);
     }
 
     pub fn remove(&mut self, id: u64) -> Option<QueuedPrompt> {
         let ix = self.items.iter().position(|q| q.id == id)?;
-        Some(self.items.remove(ix))
+        let item = self.items.remove(ix);
+        self.dirty.insert(item.thread_id.clone());
+        Some(item)
+    }
+
+    /// Keeps `item`, taken out to be sent, until the agent has it.
+    pub fn going(&mut self, item: QueuedPrompt) {
+        self.going.insert(item.thread_id.clone(), item);
+    }
+
+    /// The follow-up of `thread_id` that was on its way.
+    pub fn take_going(&mut self, thread_id: &ThreadId) -> Option<QueuedPrompt> {
+        self.going.remove(thread_id)
+    }
+
+    /// The threads whose follow-ups changed since this was last asked.
+    pub fn take_dirty(&mut self) -> HashSet<ThreadId> {
+        std::mem::take(&mut self.dirty)
     }
 
     /// Swaps `id` with the follow-up before it in the same thread.
@@ -177,6 +220,7 @@ impl FollowUpQueue {
         let thread = self.items[ix].thread_id.clone();
         if let Some(prev) = self.items[..ix].iter().rposition(|q| q.thread_id == thread) {
             self.items.swap(prev, ix);
+            self.dirty.insert(thread);
         }
     }
 
@@ -191,6 +235,7 @@ impl FollowUpQueue {
             .position(|q| q.thread_id == thread)
         {
             self.items.swap(ix, ix + 1 + next);
+            self.dirty.insert(thread);
         }
     }
 
@@ -203,7 +248,10 @@ impl FollowUpQueue {
 
     /// Drops the follow-ups and pauses of chats that are gone.
     pub fn forget(&mut self, gone: impl Fn(&ThreadId) -> bool) {
+        let lost = self.items.iter().filter(|item| gone(&item.thread_id));
+        self.dirty.extend(lost.map(|item| item.thread_id.clone()));
         self.items.retain(|item| !gone(&item.thread_id));
+        self.going.retain(|id, _| !gone(id));
         self.paused.retain(|id| !gone(id));
         self.unfolded.retain(|id| !gone(id));
     }

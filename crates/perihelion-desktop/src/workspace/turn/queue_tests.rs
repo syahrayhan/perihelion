@@ -159,3 +159,36 @@ fn two_hidden_chats_that_end_at_once_both_send(cx: &mut TestAppContext) {
         assert_eq!(ws.open.as_ref().unwrap().thread.id, third);
     });
 }
+
+#[gpui_kit::test]
+fn a_message_leaves_the_store_before_it_goes_and_returns_when_it_cannot(cx: &mut TestAppContext) {
+    let fake = Fake::new(cx);
+    let other = other_chat(&fake, cx);
+    working_behind(&fake, cx, &other);
+    let kept = |ws: &Workspace| ws.engine.store().queued_messages(&fake.thread).unwrap();
+    fake.how("mute");
+    // The next message has to start the agent again, which fails.
+    fake.act(cx, |ws, _, cx| {
+        ws.queue.push(fake.thread.clone(), "second".into());
+        cx.notify();
+    });
+    fake.act(cx, |ws, w, cx| {
+        assert_eq!(kept(ws).len(), 1);
+        ws.live.remove(&fake.key).unwrap().connection.shutdown();
+        let ix = ws
+            .agents
+            .iter()
+            .position(|a| a.provider == fake.choice.provider)
+            .unwrap();
+        ws.agents[ix].launch.program = "/no/such/agent".into();
+        ws.dispatch_queued_in(&fake.thread, w, cx);
+        // Taken out already: quitting now must not send it again.
+        assert!(kept(ws).is_empty());
+    });
+    fake.wait(cx, |ws| ws.queue.has(&fake.thread));
+    fake.act(cx, |ws, _, _| {
+        assert!(ws.queue.is_paused(&fake.thread));
+        assert_eq!(kept(ws)[0].draft.text, "second");
+    });
+    assert_eq!(fake.prompts().len(), 1);
+}

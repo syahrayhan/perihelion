@@ -512,6 +512,10 @@ fn delete_rows(tx: &rusqlite::Transaction<'_>, id: &ThreadId) -> Result<bool> {
     )?;
     tx.execute(
         "DELETE FROM kv WHERE key = ?1",
+        [format!("{}{id}", crate::drafts::QUEUE_PREFIX)],
+    )?;
+    tx.execute(
+        "DELETE FROM kv WHERE key = ?1",
         [format!("thread_folder.{id}")],
     )?;
     tx.execute(
