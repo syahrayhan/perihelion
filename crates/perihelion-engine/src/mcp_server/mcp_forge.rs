@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use perihelion_core::ThreadId;
 use perihelion_git::{
     CheckStatus, DetailCheck, DraftComment, ItemRef, MergeMethod, PrAction, PrCheck, PrDetail,
-    PrState, RepoId, ReviewSubmission, Verdict,
+    PrStack, PrState, RepoId, ReviewSubmission, StackMerge, Verdict,
 };
 use serde_json::{Value, json};
 
@@ -223,6 +223,8 @@ pub(super) fn tools() -> Vec<Value> {
                 "expectedHeadSha": text,
                 "method": {"type": "string", "enum": ["merge", "squash", "rebase"]},
                 "auto": {"type": "boolean", "description": "Merge when required checks pass."},
+                "stack": {"type": "boolean",
+                    "description": "Merge this PR and every open stack layer below it at once."},
             })),
             &["expectedHeadSha"],
         ),
@@ -687,6 +689,12 @@ fn on_pull_request(
                 Some(_) => return Err("method is merge, squash or rebase".into()),
             };
             let head = detail.info.head_sha.clone();
+            if args.flag("stack").unwrap_or(false) {
+                if args.flag("auto").unwrap_or(false) {
+                    return Err("A stack merges at once; leave auto out.".into());
+                }
+                return merge_stack(dir, repo, number, method, &head);
+            }
             if args.flag("auto").unwrap_or(false) {
                 change(PrAction::EnableAutoMerge { method, head })?;
                 return Ok(format!(
@@ -698,6 +706,50 @@ fn on_pull_request(
         }
         other => Err(format!("unknown tool: {other}")),
     }
+}
+
+/// Merges `number` and the layers below it: `head` pins the one asked for, the stack read
+/// here pins the rest, and the host refuses if any of them moves.
+fn merge_stack(
+    dir: &Path,
+    repo: &RepoId,
+    number: u64,
+    method: MergeMethod,
+    head: &str,
+) -> Result<String, String> {
+    let stack = perihelion_git::pr_stack(dir, repo, number)
+        .map_err(shown)?
+        .filter(|stack| stack.position(number).is_some())
+        .ok_or_else(|| {
+            format!(
+                "PR #{number} has no open PR below it to stack with, or this host has no native \
+                 stacks. Merge it without stack."
+            )
+        })?;
+    let heads = stack_heads(&stack, number, head);
+    let done = perihelion_git::merge_stack(dir, repo, number, stack.number, method, &heads)
+        .map_err(shown)?;
+    let path = &repo.path;
+    Ok(match done {
+        StackMerge::Merged => {
+            format!("Merged pull request #{number} of {path} and the open layers below it.")
+        }
+        StackMerge::Queued => format!("The stack up to #{number} is in the merge queue."),
+        StackMerge::Started => {
+            format!("The host is still merging the stack up to #{number}. Do not merge it again.")
+        }
+    })
+}
+
+fn stack_heads(stack: &PrStack, number: u64, head: &str) -> Vec<(u64, String)> {
+    stack
+        .merge_layers(number)
+        .into_iter()
+        .map(|layer| match layer.number == number {
+            true => (number, head.to_owned()),
+            false => (layer.number, layer.head.clone()),
+        })
+        .collect()
 }
 
 /// Applies the fields of `pull_request_update` one by one, and on a failure says which of
@@ -966,6 +1018,33 @@ mod tests {
 
     fn repo() -> RepoId {
         perihelion_git::repo_of_remote("git@github.com:o/r.git").unwrap()
+    }
+
+    #[test]
+    fn a_stack_merge_pins_the_asked_head_and_skips_merged_layers() {
+        use perihelion_git::{LayerState, StackLayer};
+        let layer = |number, head: &str, state| StackLayer {
+            number,
+            title: String::new(),
+            branch: String::new(),
+            head: head.to_owned(),
+            state,
+            draft: false,
+        };
+        let stack = PrStack {
+            number: 1,
+            base: "main".into(),
+            layers: vec![
+                layer(5, "a", LayerState::Merged),
+                layer(6, "b", LayerState::Open),
+                layer(7, "read", LayerState::Open),
+                layer(8, "d", LayerState::Open),
+            ],
+        };
+        assert_eq!(
+            stack_heads(&stack, 7, "asked"),
+            [(6, "b".to_owned()), (7, "asked".to_owned())]
+        );
     }
 
     #[test]
