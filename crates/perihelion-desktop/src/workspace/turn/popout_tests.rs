@@ -796,3 +796,36 @@ fn a_queued_reply_to_what_is_gone_waits(cx: &mut TestAppContext) {
     });
     assert!(fake.prompts().is_empty());
 }
+
+#[gpui_kit::test]
+fn a_workflow_leaves_the_reply_and_comments_and_never_steers(cx: &mut TestAppContext) {
+    let (fake, window, _) = popped(cx, AGENT);
+    fake.act(cx, |ws, _, _| {
+        ws.settings.queue_follow_ups = false;
+        ws.settings
+            .workflows
+            .push(perihelion_engine::WorkflowConfig {
+                id: "w".into(),
+                name: "Deploy".into(),
+                trigger: "/shipit".into(),
+                prompt: "deploy it".into(),
+                enabled: true,
+                schedule: None,
+                project_id: None,
+            });
+        let comment = ReviewComment::on_file("a.rs", "one", 1, 1, "a finished comment");
+        let held = ws.drafts.entry(fake.thread.clone()).or_default();
+        held.comments.push(comment.unwrap());
+    });
+    fake.how("hang");
+    write(cx, window, "/shipit", "enter");
+    fake.wait(cx, |_| fake.prompts().len() == 1);
+    assert!(fake.prompts()[0].contains("deploy it"));
+    assert!(!fake.prompts()[0].contains("a finished comment"));
+    write(cx, window, "/shipit", "enter");
+    fake.wait(cx, |ws| ws.queue.has(&fake.thread));
+    assert_eq!(cancels(&fake, cx), 0);
+    fake.workspace.read_with(cx, |ws, _| {
+        assert_eq!(ws.drafts[&fake.thread].comments.len(), 1);
+    });
+}

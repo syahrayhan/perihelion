@@ -286,7 +286,11 @@ impl Workspace {
         let workflow = perihelion_engine::match_workflow(&self.settings.workflows, &typed)
             .map(|(workflow, args)| (workflow.expand(&args), workflow.name.clone()));
         let mut ran = None;
+        let (mut reply, mut comments) = (None, Vec::new());
         if let Some((prompt, name)) = workflow {
+            // A workflow is its own prompt: what waits to go with the user's
+            // next message stays.
+            (reply, comments) = (draft.reply.take(), std::mem::take(&mut draft.comments));
             draft.text = prompt;
             ran = Some(name);
         } else if slash_parse(&typed).is_some() {
@@ -296,7 +300,7 @@ impl Workspace {
             if self.preparing.contains(id) {
                 return self.refuse_popped(id, "This chat is busy. Try again in a moment.", cx);
             }
-            self.queue_popped(id, draft, other, window, cx);
+            self.queue_popped(id, draft, other, ran.is_none(), window, cx);
             true
         } else {
             self.launch_popped(&thread, workdir, TurnMessage::Composer(draft), window, cx)
@@ -313,6 +317,8 @@ impl Workspace {
             id.clone(),
             ComposerDraft {
                 boxes,
+                reply,
+                comments,
                 ..ComposerDraft::default()
             },
         );
@@ -359,10 +365,11 @@ impl Workspace {
         id: &ThreadId,
         draft: ComposerDraft,
         other: bool,
+        may_steer: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let allowed = send_keys::lets_steer(&draft.text, self.popped_items(id));
+        let allowed = may_steer && send_keys::lets_steer(&draft.text, self.popped_items(id));
         let fresh = self.fresh_session_due(id);
         let steer = self.settings.queue_follow_ups == other && allowed && !fresh;
         let queued = self.queue.push_draft(id.clone(), draft);
