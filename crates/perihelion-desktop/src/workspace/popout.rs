@@ -950,7 +950,15 @@ impl Render for PopoutView {
             .size_full()
             .key_context(KEY_CONTEXT)
             .track_focus(&self.focus)
-            .on_action(cx.listener(|this, _: &StopTurn, _, cx| {
+            .on_action(cx.listener(|this, _: &StopTurn, window, cx| {
+                // As in the main window: only while no text field but an empty
+                // message box has the focus.
+                let empty_box = this.composer.focus_handle(cx).is_focused(window)
+                    && this.composer.read(cx).value().is_empty();
+                let idle = this.focus.is_focused(window) || window.focused(cx).is_none();
+                if !empty_box && !idle {
+                    return cx.propagate();
+                }
                 let chat = this.thread.clone();
                 let _ = this
                     .owner

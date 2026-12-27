@@ -643,3 +643,23 @@ fn the_window_says_that_a_reply_keeps_full_access(cx: &mut TestAppContext) {
         assert!(said.contains("keeps Full access"), "{said}");
     });
 }
+
+fn cancels_after_escape(fake: &Fake, window: AnyWindowHandle, cx: &mut TestAppContext) -> usize {
+    write(cx, window, "", "escape");
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    cx.run_until_parked();
+    fake.requests("session/cancel").len()
+}
+
+#[gpui_kit::test]
+fn escape_leaves_the_turn_alone_while_the_box_has_text(cx: &mut TestAppContext) {
+    let (fake, window, _) = popped(cx, AGENT);
+    fake.how("hang");
+    write(cx, window, "first", "enter");
+    fake.wait(cx, |_| fake.prompts().len() == 1);
+    write(cx, window, "x", "");
+    assert_eq!(cancels_after_escape(&fake, window, cx), 0);
+    write(cx, window, "", "backspace");
+    write(cx, window, "", "escape");
+    fake.wait(cx, |_| fake.requests("session/cancel").len() == 1);
+}
