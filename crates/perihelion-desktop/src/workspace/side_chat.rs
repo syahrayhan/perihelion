@@ -785,13 +785,11 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let Some(open) = &self.open else { return };
-        let found = open.items.iter().find(|item| item.id == *source);
-        let Some(source) = found.and_then(ReplyContext::from_source) else {
+        let Some(target) = self.source_destination(&open.thread.id, source) else {
             self.notice = Some("That message is no longer in the thread.".into());
             return cx.notify();
         };
-        let thread = open.thread.id.clone();
-        self.smooth_scroll_to(scroll::Destination::Message { thread, source }, window, cx);
+        self.smooth_scroll_to(target, window, cx);
     }
 
     /// The side chat panel for the open thread.

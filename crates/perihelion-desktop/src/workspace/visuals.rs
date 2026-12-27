@@ -10,8 +10,8 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{WindowExt as _, h_flex};
 use gpui_kit::{ClipboardItem, FocusHandle, RenderImage, Task, canvas, img};
 use perihelion_engine::{
-    HTML_RENDER_MIN_HEIGHT, HtmlRender, MCP_APP_HEIGHT, McpApp, html_render_of, mcp_app_document,
-    mcp_app_of, visual_document,
+    HTML_RENDER_MIN_HEIGHT, HtmlRender, MAX_SELECTION, MCP_APP_HEIGHT, McpApp, html_render_of,
+    mcp_app_document, mcp_app_of, visual_document,
 };
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::sync::Arc;
@@ -117,6 +117,8 @@ pub(super) struct FullScreen {
     pub(super) calls: HashMap<u64, Task<()>>,
     /// A request of the page's app, waiting for the user.
     pub(super) ask: Option<mcp_apps::AppAsk>,
+    /// The text the page says is selected, for "Cite".
+    selected: String,
     /// A link the page asked to open, waiting for the user, and since when.
     link: Option<(url::Url, Instant)>,
     stopped: Option<&'static str>,
@@ -482,6 +484,14 @@ pub(super) mod native {
                 Some(Ok(VisualMessage::Page(event))) => {
                     heard_at = std::time::Instant::now();
                     match event {
+                        PageEvent::Selection(selected) => {
+                            let _ = workspace.update(cx, |this, cx| {
+                                if let Some(full) = &mut this.visuals.full {
+                                    full.selected = selected;
+                                    cx.notify();
+                                }
+                            });
+                        }
                         PageEvent::Link(link) => {
                             let _ = workspace.update(cx, |this, cx| {
                                 if let Some(full) = &mut this.visuals.full {
@@ -846,6 +856,7 @@ impl Workspace {
             page: None,
             calls: HashMap::new(),
             ask: None,
+            selected: String::new(),
             link: None,
             stopped: None,
             focus,
@@ -947,6 +958,9 @@ impl Workspace {
                     .truncate()
                     .child(full.title.clone()),
             )
+            .when(page && !full.selected.trim().is_empty(), |header| {
+                header.children(self.visual_selection_actions(full, cx))
+            })
             .when(page, |header| {
                 header
                     .child(
@@ -1087,6 +1101,51 @@ impl Workspace {
                 .focus_trap("visual-trap", &full.focus)
                 .into_any_element(),
         )
+    }
+
+    /// "Cite" and "Ask in side chat" for what is selected on the full screen
+    /// page. Only a click here does anything with the page's text.
+    fn visual_selection_actions(&self, full: &FullScreen, cx: &mut Context<Self>) -> Vec<Button> {
+        let too_long = full.selected.chars().count() > MAX_SELECTION;
+        let action = |id: &'static str, icon: IconName, label: &'static str, aside: bool| {
+            Button::new(id)
+                .outline()
+                .xsmall()
+                .icon(icon)
+                .label(label)
+                .accessibility_label(label)
+                .disabled(too_long)
+                .when(too_long, |this| {
+                    this.tooltip("The selection is too long to quote")
+                })
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.quote_visual_selection(aside, window, cx)
+                }))
+        };
+        vec![
+            action("visual-cite", IconName::MessageSquareQuote, "Cite", false),
+            action(
+                "visual-ask-side",
+                IconName::MessagesSquare,
+                "Ask in side chat",
+                true,
+            ),
+        ]
+    }
+
+    fn quote_visual_selection(&mut self, aside: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(full) = &self.visuals.full else {
+            return;
+        };
+        let (chat, item, selected) = (full.chat.clone(), full.item.clone(), full.selected.clone());
+        self.close_full_visual(window, cx);
+        if !aside {
+            return self.cite(&item, &selected, window, cx);
+        }
+        if !self.side_chats.contains_key(&chat) {
+            self.side_sources.insert(chat.clone(), item);
+        }
+        self.ask_in_side_chat(&chat, &selected, window, cx);
     }
 
     /// Writes the page to a file of the user's own and hands it to the system.
@@ -1267,6 +1326,7 @@ mod tests {
             page: None,
             calls: HashMap::new(),
             ask: None,
+            selected: String::new(),
             link: None,
             stopped: None,
             focus: cx.focus_handle(),
@@ -1581,5 +1641,63 @@ mod tests {
         .unwrap();
         draw(cx);
         assert_eq!(width(cx), Some((true, asked)));
+    }
+
+    #[gpui_kit::test]
+    fn text_selected_on_a_page_is_cited_or_asked_aside_only_by_a_click(cx: &mut TestAppContext) {
+        let (owner, window, ids, _dirs) = window_with_chats(cx, &["One"]);
+        let chat = ids[0].clone();
+        let item = Item {
+            id: ItemId::generate(),
+            thread_id: chat.clone(),
+            run_id: None,
+            run_ordinal: 0,
+            session_id: None,
+            kind: ItemKind::HandoffMarker,
+            text: "Page: sales".into(),
+            detail: Some(serde_json::json!({"html_render": {"title": "Sales", "height": 100}})),
+            status: ItemStatus::Completed,
+            run_status: None,
+            created_at: 0,
+        };
+        let select = |cx: &mut TestAppContext| {
+            cx.update_window(window, |_, window, app| {
+                owner.update(app, |view, cx| {
+                    let chat = chat.clone();
+                    view.open_full_visual(chat, item.id.clone(), "Sales".into(), window, cx);
+                    view.visuals.full.as_mut().unwrap().selected = "up 3%".into();
+                });
+                window.render_frame(app);
+            })
+            .unwrap();
+        };
+        let click = |cx: &mut TestAppContext, id: &'static str| {
+            cx.update_window(window, |_, window, app| window.click(id, app))
+                .unwrap();
+            cx.run_until_parked();
+        };
+        cx.update(|app| {
+            owner.update(app, |view, _| {
+                view.open.as_mut().unwrap().items.push(item.clone())
+            })
+        });
+        select(cx);
+        // The page's word alone attaches nothing.
+        cx.update(|app| assert!(owner.read(app).attached_references.is_empty()));
+        click(cx, "visual-cite");
+        cx.update(|app| {
+            let view = owner.read(app);
+            assert!(view.visuals.full.is_none());
+            let quote = view.attached_references[0].quote.as_ref().unwrap();
+            assert_eq!((quote.text.as_str(), &quote.message), ("up 3%", &item.id));
+            assert!(view.source_destination(&chat, &item.id).is_some());
+        });
+        select(cx);
+        click(cx, "visual-ask-side");
+        cx.update(|app| {
+            let view = owner.read(app);
+            assert_eq!(view.side_quotes.get(&chat).unwrap(), "up 3%");
+            assert_eq!(view.side_sources.get(&chat), Some(&item.id));
+        });
     }
 }

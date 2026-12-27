@@ -898,6 +898,7 @@ impl Workspace {
                         submitted_draft: None,
                         pending_images: Vec::new(),
                         answered: HashSet::new(),
+                        background: Default::default(),
                         provider,
                         mcp: Default::default(),
                         tool_changes: HashMap::new(),
@@ -1115,6 +1116,7 @@ impl Workspace {
         {
             return;
         }
+        live.follow_background(&event);
         if let AgentEvent::SessionStarted { session_id } = &event {
             live.native = Some(session_id.clone());
             // The session's config arrives before this event, so the mode and

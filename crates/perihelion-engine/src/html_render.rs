@@ -18,7 +18,8 @@ mod sandbox;
 
 pub use proxy::public_proxy_port;
 pub use sandbox::{
-    PageEvent, browser_document, content_rules, page_event, preview_document, visual_document,
+    MAX_SELECTION, PageEvent, browser_document, content_rules, page_event, preview_document,
+    visual_document,
 };
 
 /// The tool agents publish with.

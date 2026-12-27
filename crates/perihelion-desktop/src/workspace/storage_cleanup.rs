@@ -3,7 +3,7 @@
 
 use super::*;
 use perihelion_core::now_ms;
-use perihelion_engine::{CleanupPlan, CleanupScope, RemovalClaim};
+use perihelion_engine::{CleanupPlan, CleanupScope, CleanupShown, RemovalClaim};
 use std::path::Path;
 
 const EVERY: Duration = Duration::from_secs(60 * 60);
@@ -49,11 +49,12 @@ impl Workspace {
         .detach();
     }
 
-    /// Runs the cleanup. `only` are the worktrees the user agreed to, by hand.
+    /// Runs the cleanup. By hand, `shown` is what the user agreed to and nothing
+    /// else goes; the hourly run has no preview and follows the rules.
     pub(super) fn run_cleanup(
         &mut self,
         scope: CleanupScope,
-        only: Option<std::collections::HashSet<PathBuf>>,
+        shown: Option<CleanupShown>,
         cx: &mut Context<Self>,
     ) {
         let engine = self.engine.clone();
@@ -72,9 +73,19 @@ impl Workspace {
                     candidates,
                 }) => {
                     let mut failed = None;
-                    let agreed =
-                        |dirs: &[PathBuf]| only.as_ref().is_none_or(|only| only.contains(&dirs[0]));
-                    for candidate in candidates.into_iter().filter(|c| agreed(&c.dirs)) {
+                    for planned in candidates {
+                        let candidate = match &shown {
+                            None => planned,
+                            Some(shown) => match planned.clone().within(shown) {
+                                Some(candidate) => candidate,
+                                None => {
+                                    if planned.was_shown(shown) {
+                                        engine.keep_changed(&planned, &mut report);
+                                    }
+                                    continue;
+                                }
+                            },
+                        };
                         // The folders' use is read again and the folders are
                         // taken in one step, so nothing starts in between.
                         let Ok(hold) =
@@ -123,7 +134,8 @@ impl Workspace {
                         Some(error) => Err(error),
                         None => {
                             cx.background_spawn(async move {
-                                engine.finish_cleanup(report, &in_use, only.as_ref(), now_ms())
+                                let files = shown.as_ref().map(|shown| &shown.files);
+                                engine.finish_cleanup(report, &in_use, files, now_ms())
                             })
                             .await
                         }
