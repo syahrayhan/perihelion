@@ -285,7 +285,8 @@ impl Workspace {
             model,
             options: Vec::new(),
         };
-        self.launch_turn(target, choice, prompt, Vec::new(), window, cx)
+        let message = TurnMessage::App(prompt);
+        self.launch_turn(target, choice, message, Vec::new(), window, cx)
     }
 
     pub(super) fn thread_title(&self, thread_id: &ThreadId) -> String {

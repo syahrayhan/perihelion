@@ -105,9 +105,11 @@ impl SettingsView {
             cx,
         );
         let note = match rules.keep_when {
-            KeepWhen::AnyLocalFiles => "Includes ignored files, except node_modules.",
+            KeepWhen::AnyLocalFiles => {
+                "Includes ignored files, except node_modules. Kept worktrees lose only node_modules."
+            }
             KeepWhen::UncommittedChanges => {
-                "Keeps edits and untracked files. Deletes ignored files, including .env."
+                "Keeps edits and untracked files. Deletes ignored files, including .env. Kept worktrees lose only installed packages and build caches."
             }
         };
         rows.push(setting_row(

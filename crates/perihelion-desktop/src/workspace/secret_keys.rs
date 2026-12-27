@@ -97,6 +97,11 @@ impl Workspace {
         }
     }
 
+    /// Whether keys wait beside the message of `thread`.
+    pub(super) fn has_pending_keys(&self, thread: &ThreadId) -> bool {
+        self.key_chips.chats.contains_key(thread)
+    }
+
     pub(super) fn pending_key_names(&self) -> impl Iterator<Item = String> + '_ {
         self.chips().iter().map(|chip| chip.key.name.clone())
     }

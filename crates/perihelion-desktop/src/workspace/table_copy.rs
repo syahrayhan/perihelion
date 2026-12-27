@@ -1,5 +1,4 @@
 //! The button under a table of a reply: copy it as T3 Code does.
-// shortcut: no "Copy as PNG", which needs a way to draw one block into an image.
 
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::time::Duration;
@@ -239,22 +238,37 @@ fn for_chat(table: &TableData) -> (String, String) {
     )
 }
 
+/// Shows on the button, for a moment, whether the copy happened.
+fn mark(copied: &Entity<Option<(bool, Task<()>)>>, done: bool, cx: &mut App) {
+    copied.update(cx, |copied, cx| {
+        let clear = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(COPIED).await;
+            this.update(cx, |copied, cx| {
+                *copied = None;
+                cx.notify();
+            })
+            .ok();
+        });
+        *copied = Some((done, clear));
+        cx.notify();
+    });
+}
+
 /// The row under a table. The kit keeps its ids apart for each table.
 pub(super) fn actions(table: &TableData, window: &mut Window, cx: &mut App) -> gpui_kit::Div {
     // The kit's ids for the table are not set yet here, so the text tells tables apart.
     let mut hasher = DefaultHasher::new();
     table.markdown.hash(&mut hasher);
     let key = SharedString::from(format!("table-copied-{}", hasher.finish()));
-    let copied = window.use_keyed_state(key, cx, |_, _| None::<Task<()>>);
-    let shows = copied.read(cx).is_some();
-    let label = if shows { "Copied" } else { "Copy table" };
+    let copied = window.use_keyed_state(key, cx, |_, _| None::<(bool, Task<()>)>);
+    let (label, icon) = match copied.read(cx) {
+        Some((true, _)) => ("Copied", IconName::Check),
+        Some((false, _)) => ("Couldn't copy the picture", IconName::CircleX),
+        None => ("Copy table", IconName::Copy),
+    };
     let table = table.clone();
     let button = Button::new("copy-table")
-        .icon(if shows {
-            IconName::Check
-        } else {
-            IconName::Copy
-        })
+        .icon(icon)
         .ghost()
         .xsmall()
         .tooltip(label)
@@ -267,29 +281,35 @@ pub(super) fn actions(table: &TableData, window: &mut Window, cx: &mut App) -> g
                         Some(html) => crate::file_clipboard::copy_rich(&text, html, cx),
                         None => cx.write_to_clipboard(ClipboardItem::new_string(text.clone())),
                     }
-                    copied.update(cx, |copied, cx| {
-                        *copied = Some(cx.spawn(async move |this, cx| {
-                            cx.background_executor().timer(COPIED).await;
-                            this.update(cx, |copied, cx| {
-                                *copied = None;
-                                cx.notify();
-                            })
-                            .ok();
-                        }));
-                        cx.notify();
-                    });
+                    mark(&copied, true, cx);
                 })
             };
             let markup = html(&table);
             // Plain targets get the markup, rich ones a real table.
             let rich = format!("<meta charset=\"utf-8\">{markup}");
             let (chat, chat_html) = for_chat(&table);
-            let entries = [
+            #[cfg_attr(not(target_os = "macos"), expect(unused_mut))]
+            let mut entries = vec![
                 entry("Copy as Markdown", markdown(&table), None),
                 entry("Copy as CSV", csv(&table), None),
                 entry("Copy as HTML", markup, Some(rich)),
                 entry("Copy for chat apps", chat, Some(chat_html)),
             ];
+            #[cfg(target_os = "macos")]
+            {
+                let (table, copied) = (html(&table), copied.clone());
+                entries.push(Entry::new("Copy as PNG").run(move |window, cx| {
+                    let dark = cx.theme().is_dark();
+                    let css = visuals::root_css(dark, cx);
+                    let (table, copied) = (table.clone(), copied.clone());
+                    window
+                        .spawn(cx, async move |cx| {
+                            let done = table_png::copy(table, css, dark, cx).await;
+                            let _ = cx.update(|_, cx| mark(&copied, done, cx));
+                        })
+                        .detach();
+                }));
+            }
             menus::fill(menu, &entries, window, cx)
         });
     h_flex().justify_end().child(button)

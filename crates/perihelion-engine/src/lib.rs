@@ -144,6 +144,7 @@ mod provider_auto_update;
 mod provider_instance;
 mod provider_usage;
 mod questions;
+mod rebuildable;
 mod recent_threads;
 mod recorder;
 mod references;
@@ -212,6 +213,8 @@ mod workspace_choice;
 mod workspace_folder;
 mod worktree_setup;
 mod worktree_tools;
+mod wrapped;
+mod wrapped_story;
 
 pub use agent_browser::{
     BrowserCommand, BrowserRequest, EVALUATE_BYTES, HIDDEN, MAX_AGENT_TABS, Mask, SCREENSHOT_WIDTH,
@@ -326,7 +329,8 @@ pub use check::{
 pub use ci_fix::{CiFix, CiWatch, MAX_CI_FIX_ATTEMPTS, ci_fix_prompt, issue_prompt};
 pub use cleanup::{
     CleanupCandidate, CleanupEntry, CleanupOutcome, CleanupPlan, CleanupReport, CleanupRules,
-    CleanupScope, FolderUse, KeepWhen, LocalCommits, PrOf, ProjectCleanup, RemovalClaim,
+    CleanupScope, CleanupShown, FolderUse, KeepWhen, LocalCommits, PrOf, ProjectCleanup,
+    RemovalClaim,
 };
 pub use cli_path::{CliCommand, CliPath};
 pub use clock::{format_time, set_system_twelve_hour, set_time_format, time_of_day, twelve_hour};
@@ -379,8 +383,8 @@ pub use host_pressure::{
 };
 pub use html_render::{
     HTML_PREVIEW_TOOL, HTML_RENDER_MAX_HEIGHT, HTML_RENDER_MIN_HEIGHT, HTML_RENDER_TOOL,
-    HtmlPreview, HtmlRender, PageEvent, browser_document, content_rules, html_render_of,
-    page_event, preview_document, public_proxy_port, visual_document,
+    HtmlPreview, HtmlRender, MAX_SELECTION, PageEvent, browser_document, content_rules,
+    html_render_of, page_event, preview_document, public_proxy_port, visual_document,
 };
 pub use idle_compaction::{
     COMPACT_COMMAND, IDLE_COMPACTION_DETAIL_KEY, IDLE_COMPACTION_MIN_TOKENS, IdleCheck,
@@ -388,6 +392,7 @@ pub use idle_compaction::{
 };
 pub use import::{ImportableSession, LIST_TIMEOUT};
 pub use interrupted::{InterruptedTurn, continue_prompt};
+pub use jiff::civil::Date as WrappedDate;
 pub use keep_awake::KeepAwake;
 pub use keybindings::{
     KEYBINDINGS_FILE, KeyRule, KeybindingsFile, MAX_KEY_RULES, When, WhenEdit, change_keybindings,
@@ -542,6 +547,14 @@ pub use worktree_setup::{
     copy_into_worktree,
 };
 pub use worktree_tools::MovedChat;
+pub use wrapped::{
+    Away, Family, Hours, LongestThread, Machine, MainModel, Model, Spend, Title, Trend, Unit,
+    WRAPPED_MIN_PROMPTS, WRAPPED_YEAR, Workday, WrappedReport,
+};
+pub use wrapped_story::{
+    Bar as WrappedBar, Chart as WrappedChart, Column as WrappedColumn, Slide as WrappedSlide,
+    SlideId as WrappedSlideId, grouped, hour_label, short_day, title_name, wrapped_slides,
+};
 
 /// Offline, text-only history archive operations used by the desktop CLI.
 pub use perihelion_store::{database_path, health_read_only, history_backup, is_there};

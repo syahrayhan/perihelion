@@ -43,6 +43,7 @@ gpui_kit::actions!(
 /// What reopening a closed tab needs besides its surface.
 pub(super) enum Reopen {
     File(PathBuf),
+    Item(super::item_tabs::Item),
     Page {
         url: Option<String>,
         profile: String,
@@ -324,10 +325,11 @@ impl Workspace {
         let composer = self.composer.focus_handle(cx).is_focused(window)
             && self.composer.read(cx).value().is_empty();
         let idle_focus = composer || self.idle_focus(window);
+        // A chat in its own window is stopped from there.
         let running = self
             .open
             .as_ref()
-            .is_some_and(|open| open.running.is_some());
+            .is_some_and(|open| open.running.is_some() && !self.popped(&open.thread.id));
         if running
             && idle_focus
             && self.panel == Panel::Chat
@@ -380,6 +382,9 @@ impl Workspace {
     fn pull_request_on_screen(&self, cx: &App) -> Option<(u64, String)> {
         if let Some(page) = self.shown_page() {
             return page.read(cx).shown_pull_request();
+        }
+        if let Some(Surface::Item(slot)) = self.surface().filter(|_| self.panel == Panel::Chat) {
+            return self.item_pull_link(slot);
         }
         if !self.chat_panel_shows(Surface::PullRequest) {
             return None;
@@ -488,7 +493,7 @@ impl Workspace {
         }
     }
 
-    fn reopen_closed_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn reopen_closed_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.covered(cx) || self.panel != Panel::Chat {
             return;
         }
@@ -500,6 +505,7 @@ impl Workspace {
                 (Surface::Browser(slot), Some(Reopen::Page { url, profile })) => {
                     self.reopen_browser_tab(slot, url, profile, window, cx)
                 }
+                (_, Some(Reopen::Item(item))) => self.open_item(item, window, cx),
                 // Already on screen again; try the one closed before it.
                 (tab, _) if self.surface() == Some(tab) => continue,
                 (_, Some(Reopen::File(file))) => self.open_file_tab(&file, true, window, cx),

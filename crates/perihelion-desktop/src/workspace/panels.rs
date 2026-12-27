@@ -3,6 +3,7 @@
 use super::*;
 use crate::writer::Writer;
 use perihelion_engine::{ChatWidth, HtmlPreviewWidth};
+use perihelion_git::ItemRef;
 
 impl Workspace {
     pub(super) fn open_review(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -110,6 +111,7 @@ impl Workspace {
         self.write_draft_text(text, window, cx);
         self.composer
             .update(cx, |state, cx| state.focus(window, cx));
+        self.stow_composer(window, cx);
     }
 
     /// Toggles the page with the pull requests of every project.
@@ -160,46 +162,60 @@ impl Workspace {
             view.set_writer(Writer::new(&self.engine, &open.thread.id), cx);
             view.set_project(open.project.id.clone());
         });
-        let subscription =
-            cx.subscribe_in(&view, window, |this, _, event: &PrViewEvent, window, cx| {
-                match event {
-                    PrViewEvent::Close => this.close_surface(Surface::PullRequest, window, cx),
-                    PrViewEvent::CheckedOut(_) => {
-                        this.reload_open_thread();
-                        this.refresh_side_data(cx);
-                    }
-                    PrViewEvent::OpenThread(thread) => {
-                        this.reload_projects();
-                        this.open_thread(thread, window, cx);
-                    }
-                    PrViewEvent::SetAutoFix(enabled) => this.set_auto_fix(*enabled, cx),
-                    PrViewEvent::FixChecks => this.fix_checks_now(window, cx),
-                    PrViewEvent::SetAutoSendReview(enabled) => this.set_auto_send(*enabled, cx),
-                    PrViewEvent::SendReview => this.send_review_now(window, cx),
-                    PrViewEvent::UpdateBranch => this.update_from_base(window, cx),
-                    PrViewEvent::Ship(true) => this.confirm_ship(window, cx),
-                    PrViewEvent::Ship(false) => this.stop_shipping(cx),
-                    PrViewEvent::StartFromIssue(issue) => {
-                        this.start_from_issue(issue.clone(), window, cx)
-                    }
-                    PrViewEvent::StartFromTrackerIssue { account, key } => {
-                        this.start_from_tracker_issue(account.clone(), key.clone(), window, cx)
-                    }
-                    PrViewEvent::AddToChat(text) => this.add_to_composer(text, window, cx),
-                    PrViewEvent::OpenPage if this.panel != Panel::Prs => this.open_prs(window, cx),
-                    PrViewEvent::OpenPage | PrViewEvent::IssueFiled(_) => {}
-                    PrViewEvent::Changed(_) | PrViewEvent::IssuesChanged => {
-                        this.refresh_side_data(cx)
-                    }
-                    PrViewEvent::LinkToThread { url, title } => {
-                        if let Some(id) = this.open.as_ref().map(|open| open.thread.id.clone()) {
-                            this.link_item(id, url.clone(), title.clone(), cx);
-                        }
-                    }
-                }
-                cx.notify();
-            });
+        let subscription = cx.subscribe_in(&view, window, |this, _, event, window, cx| {
+            this.pr_event(Surface::PullRequest, event, window, cx)
+        });
         self.pr_view = Some((view, subscription));
+    }
+
+    /// What a pull request view beside the chat asks for; `of` is its tab.
+    pub(super) fn pr_event(
+        &mut self,
+        of: Surface,
+        event: &PrViewEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            PrViewEvent::Close => self.close_surface(of, window, cx),
+            PrViewEvent::CheckedOut(_) => {
+                self.reload_open_thread();
+                self.refresh_side_data(cx);
+            }
+            PrViewEvent::OpenPull(repo, number) => {
+                let item = ItemRef {
+                    repo: repo.clone(),
+                    number: *number,
+                    issue: false,
+                };
+                self.show_pr(item, window, cx)
+            }
+            PrViewEvent::OpenThread(thread) => {
+                self.reload_projects();
+                self.open_thread(thread, window, cx);
+            }
+            PrViewEvent::SetAutoFix(enabled) => self.set_auto_fix(*enabled, cx),
+            PrViewEvent::FixChecks => self.fix_checks_now(window, cx),
+            PrViewEvent::SetAutoSendReview(enabled) => self.set_auto_send(*enabled, cx),
+            PrViewEvent::SendReview => self.send_review_now(window, cx),
+            PrViewEvent::UpdateBranch => self.update_from_base(window, cx),
+            PrViewEvent::Ship(true) => self.confirm_ship(window, cx),
+            PrViewEvent::Ship(false) => self.stop_shipping(cx),
+            PrViewEvent::StartFromIssue(issue) => self.start_from_issue(issue.clone(), window, cx),
+            PrViewEvent::StartFromTrackerIssue { account, key } => {
+                self.start_from_tracker_issue(account.clone(), key.clone(), window, cx)
+            }
+            PrViewEvent::AddToChat(text) => self.add_to_composer(text, window, cx),
+            PrViewEvent::OpenPage if self.panel != Panel::Prs => self.open_prs(window, cx),
+            PrViewEvent::OpenPage | PrViewEvent::IssueFiled(_) => {}
+            PrViewEvent::Changed(_) | PrViewEvent::IssuesChanged => self.refresh_side_data(cx),
+            PrViewEvent::LinkToThread { url, title } => {
+                if let Some(id) = self.open.as_ref().map(|open| open.thread.id.clone()) {
+                    self.link_item(id, url.clone(), title.clone(), cx);
+                }
+            }
+        }
+        cx.notify();
     }
 
     /// Where the terminal for the current screen runs.
@@ -755,7 +771,10 @@ impl Workspace {
         self.show_chat_modes();
         if plan_changed {
             self.interaction_mode = self.settings.interaction_mode;
-            self.push_mode_to_live();
+            if let Some(chat) = self.open.as_ref().map(|open| open.thread.id.clone()) {
+                self.window_modes.remove(&chat);
+                self.push_mode_to_live(&chat);
+            }
         }
         if perihelion_engine::Background::of(&self.settings).git_fetch_secs != fetched_every {
             self.start_auto_fetch(true, cx);
@@ -1149,7 +1168,7 @@ impl Workspace {
             PaletteEvent::OpenWorkflows => self.open_runs(window, cx),
             PaletteEvent::RunAction(id) => self.run_action(id, window, cx),
             PaletteEvent::MoveTo(thread, target) => {
-                self.open_move_thread(thread, Some(target.clone()), window, cx)
+                self.move_chat(thread, target.clone(), window, cx)
             }
             PaletteEvent::RegenerateTitle(id) => {
                 if open.as_ref() == Some(id) {
@@ -1212,6 +1231,9 @@ impl Workspace {
                 }
             }
             PaletteEvent::OpenUsage => self.open_usage(window, cx),
+            PaletteEvent::OpenWrapped => {
+                self.open_wrapped(window, cx);
+            }
             PaletteEvent::FocusArea(forward) => {
                 self.cycle_area(*forward, window, cx);
             }

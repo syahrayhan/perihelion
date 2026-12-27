@@ -23,6 +23,8 @@ pub(super) struct QueuedPrompt {
     pub agent: Option<ThreadId>,
     /// Set once the running turn was stopped to send this one.
     pub steer: Option<Steer>,
+    /// The app or an agent wrote it, not the user.
+    pub by_app: bool,
 }
 
 impl QueuedPrompt {
@@ -68,6 +70,14 @@ impl FollowUpQueue {
         )
     }
 
+    /// Adds what the app or an agent's app page wrote.
+    pub fn push_by_app(&mut self, thread_id: ThreadId, text: String) {
+        let id = self.push(thread_id, text);
+        if let Some(item) = self.items.iter_mut().find(|item| item.id == id) {
+            item.by_app = true;
+        }
+    }
+
     pub fn push_draft(&mut self, thread_id: ThreadId, draft: ComposerDraft) -> u64 {
         self.next_id += 1;
         let id = self.next_id;
@@ -78,6 +88,7 @@ impl FollowUpQueue {
             fresh: false,
             agent: None,
             steer: None,
+            by_app: false,
         });
         id
     }
@@ -260,19 +271,33 @@ impl Workspace {
     }
 
     fn send_now(&mut self, id: u64, how: Steer, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(open) = &self.open else { return };
-        let thread_id = open.thread.id.clone();
-        let running = open.running.clone();
+        let Some(chat) = self.open.as_ref().map(|open| open.thread.id.clone()) else {
+            return;
+        };
+        self.send_now_in(&chat, id, how, window, cx);
+    }
+
+    /// [`Self::send_now`] for the follow-up `id` of `chat`, on screen or not.
+    pub(super) fn send_now_in(
+        &mut self,
+        chat: &ThreadId,
+        id: u64,
+        how: Steer,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let running = self.running_key(chat);
         self.queue.move_to_front(id);
-        self.queue.resume(&thread_id);
+        self.queue.resume(chat);
         if let Some(key) = running {
-            self.stop_turn(cx);
+            self.cancel_chat_turn(chat, cx);
             // A turn the agent refused to stop was not steered.
             if (self.live.get(&key)).is_none_or(|live| live.stop_requested) {
                 self.queue.mark_steer(id, how);
             }
         } else {
-            self.dispatch_queued(window, cx);
+            // Also sends what waits in the open chat.
+            self.dispatch_popped(chat, window, cx);
         }
         cx.notify();
     }
@@ -650,6 +675,7 @@ mod tests {
             fresh: false,
             agent: None,
             steer: None,
+            by_app: false,
             draft: ComposerDraft {
                 comments: vec![comment],
                 ..ComposerDraft::default()
@@ -668,6 +694,7 @@ mod tests {
             fresh: false,
             agent: None,
             steer: None,
+            by_app: false,
             draft: ComposerDraft {
                 text: "\n\n  fix the test  \nmore".into(),
                 ..ComposerDraft::default()

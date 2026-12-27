@@ -19,19 +19,13 @@ impl Workspace {
         })
     }
 
-    /// Stop, while the open chat's worktree is being made. `false` when none is.
-    pub(super) fn stop_making(&mut self) -> bool {
-        if let Some(open) = &self.open
-            && let Some(wait) = self.actions.waiting.get(&open.thread.id)
-        {
+    /// Stop, while the worktree of `id` is being made. `false` when none is.
+    pub(super) fn stop_making_of(&mut self, id: &ThreadId) -> bool {
+        if let Some(wait) = self.actions.waiting.get(id) {
             wait.stop.store(true, Ordering::Relaxed);
             return true;
         }
-        let Some((stop, _)) = self
-            .open
-            .as_ref()
-            .and_then(|open| self.strip.making.get(&open.thread.id))
-        else {
+        let Some((stop, _)) = self.strip.making.get(id) else {
             return false;
         };
         stop.store(true, Ordering::Relaxed);
@@ -372,6 +366,7 @@ pub(super) fn draft_of(message: &TurnMessage) -> ComposerDraft {
         TurnMessage::Composer(draft) | TurnMessage::Queued(draft, ..) => draft.clone(),
         TurnMessage::Text(text)
         | TurnMessage::Typed(text)
+        | TurnMessage::App(text)
         | TurnMessage::CarryOn(text)
         | TurnMessage::Request { text, .. } => ComposerDraft {
             text: text.clone(),

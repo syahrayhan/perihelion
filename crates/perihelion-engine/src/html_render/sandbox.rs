@@ -5,6 +5,9 @@ use serde_json::{Value, json};
 
 use super::markup::{Part, parts};
 
+/// Longest selection a page may name; one more tells that it is longer.
+pub const MAX_SELECTION: usize = 8_000;
+
 /// T3 Code's base sheet for visual replies.
 const BASE_CSS: &str = "html{box-sizing:border-box;padding:8px;background:var(--background);\
     color:var(--foreground);font-family:var(--font-sans);font-size:14px;line-height:1.5;\
@@ -14,8 +17,8 @@ const BASE_CSS: &str = "html{box-sizing:border-box;padding:8px;background:var(--
     :where(:focus-visible){outline:2px solid var(--ring)}\
     :focus-visible{outline-width:2px!important;outline-offset:-2px!important}";
 
-/// Tells the app the page's height, its links and Escape. Nothing it sends can
-/// do more than ask.
+/// Tells the app the page's height, its links, the selected text and Escape.
+/// Nothing it sends can do more than ask.
 const BOOTSTRAP: &str = r#"(() => {
   const send = (message) => { try { window.ipc.postMessage(JSON.stringify(message)); } catch (_) {} };
   let last = 0;
@@ -48,6 +51,16 @@ const BOOTSTRAP: &str = r#"(() => {
     if (event.isTrusted && !event.isComposing && !event.defaultPrevented && event.key === "Escape") {
       send({ kind: "escape" });
     }
+  });
+  let pending = 0;
+  document.addEventListener("selectionchange", () => {
+    clearTimeout(pending);
+    pending = setTimeout(() => {
+      const field = document.activeElement;
+      const typing = field?.matches?.("input,textarea") || field?.isContentEditable;
+      const text = typing ? "" : String(document.getSelection() ?? "").trim();
+      send({ kind: "selection", text: text.slice(0, 8001) });
+    }, 100);
   });
 })();"#;
 
@@ -175,6 +188,8 @@ pub enum PageEvent {
     /// Loaded and settled, this tall.
     Ready(u32),
     Size(u32),
+    /// The text now selected, empty once nothing is. Only the page's word.
+    Selection(String),
     /// The user clicked a web link; ask before opening it.
     Link(String),
     Escape,
@@ -197,8 +212,14 @@ pub fn page_event(message: &str) -> Option<PageEvent> {
     if message.starts_with("{\"kind\":\"app\"") {
         return (message.len() <= MAX_APP_MESSAGE).then(|| PageEvent::App(message.to_owned()));
     }
-    // 500 characters of console text, however they are escaped, fit.
-    if message.len() > 4096 {
+    // 500 characters of console text, or a selection one past the longest
+    // quote, however they are escaped, fit.
+    let limit = if message.starts_with("{\"kind\":\"selection\"") {
+        64 * 1024
+    } else {
+        4096
+    };
+    if message.len() > limit {
         return None;
     }
     let message: Value = serde_json::from_str(message).ok()?;
@@ -210,6 +231,17 @@ pub fn page_event(message: &str) -> Option<PageEvent> {
         "ready" => height().map(PageEvent::Ready),
         "size" => height().map(PageEvent::Size),
         "escape" => Some(PageEvent::Escape),
+        "selection" => {
+            let text = message["text"].as_str()?.chars();
+            // Plain text: no controls, and nothing that reorders what is shown.
+            let plain = text.filter(|c| {
+                matches!(c, '\n' | '\t')
+                    || !(c.is_control()
+                        || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
+            });
+            let text = plain.take(MAX_SELECTION + 1).collect();
+            Some(PageEvent::Selection(text))
+        }
         "console" => {
             let level = ["log", "info", "warning", "error"]
                 .into_iter()
@@ -294,5 +326,24 @@ mod tests {
         for rules in [content_rules(true), content_rules(false)] {
             assert!(serde_json::from_str::<Value>(&rules).unwrap().is_array());
         }
+    }
+
+    #[test]
+    fn a_selection_is_bounded_plain_text() {
+        let told = |text: &str| {
+            page_event(&format!(
+                "{{\"kind\":\"selection\",\"text\":{}}}",
+                Value::from(text)
+            ))
+        };
+        let plain = Some(PageEvent::Selection("a\n\tb".into()));
+        assert_eq!(told("a\n\tb\u{7}\u{202e}"), plain);
+        assert_eq!(told(""), Some(PageEvent::Selection(String::new())));
+        let Some(PageEvent::Selection(long)) = told(&"é".repeat(MAX_SELECTION + 5)) else {
+            panic!("not read");
+        };
+        assert_eq!(long.chars().count(), MAX_SELECTION + 1);
+        assert_eq!(told(&"a".repeat(70_000)), None);
+        assert!(visual_document("<p>x</p>", "").contains("slice(0, 8001)"));
     }
 }

@@ -8,6 +8,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- A chat in its own window (Labs) can be worked in: write, attach, pick model, effort and permissions, send, queue, steer and stop, and answer approvals, questions, secrets and plans.
+- Each pull request and issue opened beside a chat has a tab of its own in the right panel, up to 12 per chat.
+- Cite text selected on a page open full screen, or ask about it in the side chat.
+- Copy a reply's table as a PNG (macOS).
+- Command line: `thread start --local` and `project add --track`.
+- Perihelion Wrapped 2026: a short story about your year with your agents, counted on this computer.
+- Open it from the gift in the sidebar, the command palette or `/wrapped`, and copy or save the last card as a picture.
 - GitHub alerts and Claude's Insight blocks in a reply show as callouts.
 - A Markdown block in a reply can be shown rendered or as source.
 - A changed file's link menu has Open diff.
@@ -385,6 +392,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `/side`, "Ask in side chat" for text selected in a reply, "Add to chat" on a side chat answer, and "Fork from this response".
 
 ### Changed
+- The main window says when a chat is in its own window, with Bring back here and Show window.
+- Issue links in a chat open beside the chat instead of on the Issues page.
+- Move to project is a list you can search.
+- `thread start` on the command line follows the project's default for new chats, so it can make a worktree.
+- The computer stays awake while a background agent works.
+- Storage cleanup deletes ignored installed packages and tagged caches from the worktrees it keeps.
 - Codex's marks for follow-ups and artifacts show as words.
 - Pointing at a pinned chat's pin turns it into Unpin.
 - Closing a browser tab returns to the tab that opened it, and opening it again keeps its address and profile.
@@ -475,6 +488,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - CI runs `cargo clippy` and `cargo test` with `--locked`.
 
 ### Fixed
+- Switching agents keeps review comments when captured diffs or terminal output are too long.
 - A device tab that was being renamed keeps its new name when you change the chat.
 - A check, layout command or gate script that prints without end no longer fills the memory, and running ones end when the app quits.
 - Cookies imported from another browser are no longer lost now and then on a busy Mac.
