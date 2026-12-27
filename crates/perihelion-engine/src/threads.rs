@@ -11,6 +11,7 @@ use perihelion_core::{
 
 use crate::engine::{Engine, is_git_repo};
 use crate::error::{Error, Result};
+use crate::folder_worktree::{RepoStart, is_plain_folder, untracking_parent};
 
 /// How a new thread gets its working directory.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -252,8 +253,20 @@ impl Engine {
             return Ok((None, None, 0));
         }
         let root = Path::new(&project.root_path);
-        let repo = perihelion_git::Repo::discover(root)?;
         let (dir, branch) = self.worktree_place(project, id, title)?;
+        if is_plain_folder(root) && self.has_repo_to_branch(project)? {
+            let start = RepoStart {
+                // A part of a chat's work starts from that chat's branch.
+                branch: match parent {
+                    Some(parent) => self.thread_of(parent)?.branch,
+                    None => None,
+                },
+                from_origin: parent.is_none() && self.start_from_remote(&project.id)?,
+            };
+            let path = self.build_folder_worktree(project, id, (&dir, &branch), &start)?;
+            return Ok((Some(path), Some(branch), 0));
+        }
+        let repo = perihelion_git::Repo::discover(root)?;
         let dir = self.laid_out_dir(project, dir);
         // Carried changes are relative to the checkout's HEAD, so the
         // worktree starts there rather than from the remote branch.
@@ -297,6 +310,7 @@ impl Engine {
         carry: bool,
     ) -> Result<(PathBuf, usize)> {
         let root = Path::new(&project.root_path);
+        refuse_untracked_folder(root)?;
         // With a layout, the project's command makes every checkout.
         let laid =
             crate::layout::layout_root(dir).is_some() && self.project_layout(project).is_some();
@@ -322,7 +336,11 @@ impl Engine {
         self.prepare_new_worktree(root, &path);
         if !laid {
             self.leave_out_many_repos(project, id)?;
-            self.create_linked_worktrees(project, id, &path, branch);
+            let start = RepoStart {
+                branch: base.and_then(branch_of),
+                from_origin: base.is_some_and(|base| base.starts_with("refs/remotes/")),
+            };
+            self.create_linked_worktrees(project, id, &path, branch, &start);
             self.init_worktree_submodules(&project.id, &path);
         }
         Ok((path, carried))
@@ -603,6 +621,9 @@ impl Engine {
     /// Removes `thread`'s worktree `main`, or fails when it holds something
     /// that exists only there.
     pub(crate) fn remove_main_worktree(&self, thread: &Thread, main: &Path) -> Result<()> {
+        if self.folder_worktree_of(main).is_some() {
+            return self.remove_folder_worktree(&thread.project_id, main);
+        }
         self.run_layout_remove(main)?;
         if !main.exists() {
             return Ok(());
@@ -773,6 +794,30 @@ fn remove_worktree_quietly(project: &Project, path: &Path) {
         && let Err(error) = repo.remove_worktree(path, true)
     {
         log::warn!("could not clean up worktree {}: {error}", path.display());
+    }
+}
+
+/// The branch a base ref names; `None` for a commit.
+fn branch_of(base: &str) -> Option<String> {
+    if let Some(branch) = base.strip_prefix("refs/heads/") {
+        return Some(branch.to_owned());
+    }
+    let remote = base.strip_prefix("refs/remotes/")?;
+    Some(remote.split_once('/')?.1.to_owned())
+}
+
+/// A worktree of a folder that a repository around it does not track would check out that
+/// whole repository, and none of the folder.
+pub(crate) fn refuse_untracked_folder(root: &Path) -> Result<()> {
+    match untracking_parent(root) {
+        Some(parent) => Err(Error::Invalid(format!(
+            "{} is inside the repository at {} without being committed to it, so it can't have \
+             a worktree. Add {} as the project, or run git init in the folder and commit.",
+            root.display(),
+            parent.display(),
+            parent.display()
+        ))),
+        None => Ok(()),
     }
 }
 

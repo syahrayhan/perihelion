@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::engine::Engine;
 use crate::error::{Error, Result};
+use crate::folder_worktree::RepoStart;
 
 /// A repository linked to a project.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -43,6 +44,11 @@ const ALL_BY_DEFAULT: usize = 8;
 
 fn left_out_key(thread_id: &ThreadId) -> String {
     format!("thread_repos_left_out.{}", thread_id.as_str())
+}
+
+/// The branch the chat's worktrees start from, for a repository added later.
+fn base_key(thread_id: &ThreadId) -> String {
+    format!("thread_repos_base.{}", thread_id.as_str())
 }
 
 fn settings_key(project_id: &ProjectId) -> String {
@@ -168,11 +174,9 @@ impl Engine {
             .into_iter()
             .filter(|repo| !left_out.contains(&repo.root_path))
             .filter_map(|repo| {
-                let own = thread
-                    .worktree_path
-                    .as_deref()
-                    .map(|main| linked_worktree_dir(Path::new(main), &repo.name))
-                    .filter(|dir| dir.is_dir());
+                let own = thread.worktree_path.as_deref().and_then(|main| {
+                    self.repo_checkout(&thread.project_id, Path::new(main), &repo)
+                });
                 if own.is_none() && repo.discovered && thread.worktree_path.is_some() {
                     return None;
                 }
@@ -241,10 +245,34 @@ impl Engine {
         if included {
             if let (Some(main), Some(branch)) = (main, thread.branch.as_deref()) {
                 let _use = self.use_folder(main)?;
-                let dir = linked_worktree_dir(main, &repo.name);
-                if !dir.exists() {
-                    let git = perihelion_git::Repo::discover(&repo.root_path)?;
-                    git.create_worktree(&dir, branch, None)?;
+                let dir = self.repo_dir(&thread.project_id, main, &repo);
+                if self
+                    .repo_checkout(&thread.project_id, main, &repo)
+                    .is_none()
+                {
+                    // In a folder of several repositories a link may stand where it goes.
+                    let taken = match dir.strip_prefix(main) {
+                        Ok(relative) => {
+                            let project = self.project_of(&thread.project_id)?;
+                            self.open_linked_path(&project, main, relative)?
+                        }
+                        Err(_) => None,
+                    };
+                    let base = self.inner.store.get_setting(&base_key(thread_id))?;
+                    let start = RepoStart {
+                        branch: base,
+                        from_origin: self.start_from_remote(&thread.project_id)?,
+                    };
+                    let made = perihelion_git::Repo::discover(&repo.root_path).and_then(|git| {
+                        let base = repo_start(git.root(), &start);
+                        git.create_worktree(&dir, branch, base.as_deref())
+                    });
+                    if let Err(error) = made {
+                        if let Some(taken) = taken {
+                            self.relink(taken);
+                        }
+                        return Err(error.into());
+                    }
                     self.remember_worktree(&dir);
                     self.init_worktree_submodules(&thread.project_id, &dir);
                     warning = self.take_worktree_warning(&dir);
@@ -259,7 +287,8 @@ impl Engine {
                 ));
             }
             // A folder Perihelion did not make is only left out, never removed.
-            if let Some(dir) = main.map(|main| linked_worktree_dir(main, &repo.name))
+            if let Some(dir) =
+                main.and_then(|main| self.repo_checkout(&thread.project_id, main, &repo))
                 && self.is_made_worktree(&dir)
             {
                 if !perihelion_git::is_removable(&dir)? {
@@ -291,17 +320,19 @@ impl Engine {
         Ok(warning)
     }
 
-    /// Makes a worktree of the chat's linked repositories next to `main`, on
-    /// `branch`. A repository that can't have one (missing, no commits, the
-    /// branch taken) is skipped with a log line; the chat then works in its
-    /// main checkout.
+    /// Makes a worktree of the chat's linked repositories, each at its place
+    /// beside or inside `main`, on `branch`. A repository that can't have one
+    /// (missing, no commits, the branch taken) is skipped and returned with
+    /// why; the chat then works in its main checkout.
     pub(crate) fn create_linked_worktrees(
         &self,
         project: &Project,
         thread_id: &ThreadId,
         main: &Path,
         branch: &str,
-    ) {
+        start: &RepoStart,
+    ) -> Vec<String> {
+        let mut failed = Vec::new();
         let repos = self
             .linked_repos(&project.id)
             .and_then(|repos| Ok((repos, self.repos_left_out(thread_id)?)));
@@ -309,19 +340,25 @@ impl Engine {
             Ok(found) => found,
             Err(error) => {
                 log::warn!("couldn't read the linked repositories: {error}");
-                return;
+                return vec![error.to_string()];
             }
         };
+        if let Some(base) = &start.branch
+            && let Err(error) = self.inner.store.set_setting(&base_key(thread_id), base)
+        {
+            log::warn!("couldn't note the base branch: {error}");
+        }
         for repo in repos {
             if left_out.contains(&repo.root_path) {
                 continue;
             }
-            let dir = linked_worktree_dir(main, &repo.name);
+            let dir = self.repo_dir(&project.id, main, &repo);
             let made = perihelion_git::Repo::discover(&repo.root_path).and_then(|git| {
                 if git.head_commit()?.is_none() {
                     return Ok(false);
                 }
-                git.create_worktree(&dir, branch, None)?;
+                let base = repo_start(git.root(), start);
+                git.create_worktree(&dir, branch, base.as_deref())?;
                 Ok(true)
             });
             match made {
@@ -331,9 +368,13 @@ impl Engine {
                     log::info!("made worktree {} of {}", dir.display(), repo.name);
                 }
                 Ok(false) => log::info!("{} has no commits; no worktree made", repo.name),
-                Err(error) => log::warn!("no worktree of {}: {error}", repo.name),
+                Err(error) => {
+                    log::warn!("no worktree of {}: {error}", repo.name);
+                    failed.push(format!("No worktree of {}: {error}", repo.name));
+                }
             }
         }
+        failed
     }
 
     /// Leaves every linked repository out of a new chat when there are too
@@ -344,7 +385,9 @@ impl Engine {
         thread_id: &ThreadId,
     ) -> Result<()> {
         let repos = self.linked_repos(&project.id)?;
-        if repos.len() <= ALL_BY_DEFAULT {
+        // What the user already picked stays.
+        let picked = self.inner.store.get_setting(&left_out_key(thread_id))?;
+        if repos.len() <= ALL_BY_DEFAULT || picked.is_some() {
             return Ok(());
         }
         let all = repos.into_iter().map(|repo| repo.root_path).collect();
@@ -361,7 +404,7 @@ impl Engine {
         let linked = self.linked_repos(&thread.project_id)?;
         let mut dirs: Vec<PathBuf> = linked
             .iter()
-            .map(|repo| linked_worktree_dir(&main, &repo.name))
+            .filter_map(|repo| self.repo_checkout(&thread.project_id, &main, repo))
             .collect();
         dirs.insert(0, main);
         dirs.retain(|dir| dir.exists());
@@ -375,7 +418,9 @@ impl Engine {
             return;
         };
         for repo in repos {
-            let dir = linked_worktree_dir(main, &repo.name);
+            let Some(dir) = self.repo_checkout(project_id, main, &repo) else {
+                continue;
+            };
             // One the user put there is not Perihelion's to remove.
             if !self.is_made_worktree(&dir) {
                 continue;
@@ -394,6 +439,38 @@ impl Engine {
     }
 }
 
+/// The ref a new worktree of the repository at `root` starts from: the chat's base branch if
+/// it has it, else its default branch. `None` for `HEAD`, when it has neither.
+fn repo_start(root: &Path, start: &RepoStart) -> Option<String> {
+    let default = perihelion_git::Repo::discover(root)
+        .and_then(|repo| repo.default_branch())
+        .ok();
+    let wanted = start.branch.iter().chain(&default);
+    for name in wanted {
+        let local = perihelion_git::branch_exists(root, name).unwrap_or(false);
+        let remote = format!("origin/{name}");
+        let has_remote = || perihelion_git::remote_branch_exists(root, &remote).unwrap_or(false);
+        if !local && !has_remote() {
+            continue;
+        }
+        if start.from_origin {
+            if let Err(error) = perihelion_git::fetch_origin(root) {
+                log::warn!("couldn't fetch before starting from {remote}: {error}");
+            }
+            if has_remote() {
+                return Some(format!("refs/remotes/{remote}"));
+            }
+        }
+        // Full, because a tag may have the branch's name.
+        return Some(if local {
+            format!("refs/heads/{name}")
+        } else {
+            format!("refs/remotes/{remote}")
+        });
+    }
+    None
+}
+
 /// Where the worktree of linked repository `name` goes for a chat whose main
 /// worktree is `main`: beside it, as `<main>+<name>`.
 pub(crate) fn linked_worktree_dir(main: &Path, name: &str) -> PathBuf {
@@ -408,7 +485,10 @@ pub(crate) fn linked_worktree_dir(main: &Path, name: &str) -> PathBuf {
 /// with the user and other chats.
 pub(crate) fn is_own_worktree(thread: &Thread, repo: &ThreadRepo) -> bool {
     let main = thread.worktree_path.as_deref().map(Path::new);
-    main.is_some_and(|main| repo.path == linked_worktree_dir(main, &repo.name))
+    // Inside a folder of several repositories only its own worktrees are under it.
+    main.is_some_and(|main| {
+        repo.path == linked_worktree_dir(main, &repo.name) || repo.path.starts_with(main)
+    })
 }
 
 /// The names of the worktrees made for `thread` that `repos` no longer has: a

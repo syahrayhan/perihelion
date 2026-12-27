@@ -91,6 +91,7 @@ mod layout;
 pub use kept_files::remove_recording;
 mod find;
 mod folder_browse;
+mod folder_worktree;
 mod licenses;
 mod limit_sources;
 mod limits;
