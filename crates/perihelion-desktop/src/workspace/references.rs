@@ -119,6 +119,11 @@ impl ChatReference {
     pub(super) fn title(&self) -> &str {
         &self.title
     }
+
+    /// A mentioned chat, not a pull request, cited words or terminal lines.
+    pub(super) fn is_chat(&self) -> bool {
+        self.pull.is_none() && self.quote.is_none() && self.terminal.is_none()
+    }
 }
 
 /// What `with_references` writes about one attachment, read back.

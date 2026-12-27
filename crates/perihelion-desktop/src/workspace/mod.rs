@@ -739,6 +739,8 @@ pub struct Workspace {
     rich_text: composer_rich::RichText,
     /// The sent message the up arrow brought back into the composer.
     recalled_prompt: Option<prompt_history::Recalled>,
+    /// The chats that came back with it.
+    recalled_mentions: Vec<references::ChatReference>,
     /// Threads waiting to continue after a usage limit.
     resumes: HashMap<ThreadId, resume::PendingResume>,
     /// Chats whose last turn Perihelion's closing cut off, until it is continued
@@ -1550,6 +1552,7 @@ impl Workspace {
             mention_loading: None,
             suggestion_menu: Default::default(),
             recalled_prompt: None,
+            recalled_mentions: Vec::new(),
             stash,
             dictation: Default::default(),
             read_aloud: Default::default(),
