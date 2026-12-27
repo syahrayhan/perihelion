@@ -1,7 +1,6 @@
 //! What a page in the user's browser pane may only do once the user said yes.
 
-use std::rc::Rc;
-
+use gpui_kit::TaskExt as _;
 use gpui_kit::component::{WindowExt as _, h_flex};
 
 use super::*;
@@ -25,22 +24,30 @@ fn ask(
     title: SharedString,
     lines: Vec<SharedString>,
     choice: Choice,
-    answer: impl Fn(bool, &mut Window, &mut App) + 'static,
+    answer: impl FnOnce(bool, &mut Window, &mut App) + 'static,
 ) -> bool {
     if window.has_active_dialog(cx) {
         return false;
     }
-    let answer = Rc::new(answer);
+    // The first word counts. A dialog that something else closes drops every sender,
+    // which says no: whoever waits for the answer is never left waiting.
+    let (give, given) = async_channel::bounded::<bool>(1);
+    window
+        .spawn(cx, async move |cx| {
+            let yes = given.recv().await.unwrap_or(false);
+            cx.update(|window, cx| answer(yes, window, cx))
+        })
+        .detach_and_log_err(cx);
     let Choice { no, yes, enter } = choice;
     crate::dialogs::alert(window, cx, move |alert, _, _| {
         let button = |id: &'static str, label: &'static str, yes: bool| {
-            let answer = answer.clone();
+            let give = give.clone();
             Button::new(id).label(label).on_click(move |_, window, cx| {
+                let _ = give.try_send(yes);
                 window.close_dialog(cx);
-                answer(yes, window, cx);
             })
         };
-        let [confirm, escape] = [answer.clone(), answer.clone()];
+        let [confirm, escape] = [give.clone(), give.clone()];
         let mut alert = alert.title(title.clone());
         for (index, line) in lines.iter().enumerate() {
             // A long address scrolls; it is never cut.
@@ -60,12 +67,12 @@ fn ask(
                     .child(button("browser-ask-no", no, false).outline())
                     .child(button("browser-ask-yes", yes, true).primary()),
             )
-            .on_ok(move |_, window, cx| {
-                confirm(enter, window, cx);
+            .on_ok(move |_, _, _| {
+                let _ = confirm.try_send(enter);
                 true
             })
-            .on_cancel(move |_, window, cx| {
-                escape(false, window, cx);
+            .on_cancel(move |_, _, _| {
+                let _ = escape.try_send(false);
                 true
             })
     });
@@ -355,6 +362,52 @@ mod tests {
         wish(cx);
         press(cx, "browser-ask-yes");
         assert_eq!(cx.opened_url().as_deref(), Some(url));
+    }
+
+    #[gpui_kit::test]
+    fn a_question_closed_by_something_else_is_answered_no(cx: &mut TestAppContext) {
+        let (_owner, window, _ids, _dirs) = window_with_chats(cx, &["One"]);
+        let given = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let question = |cx: &mut TestAppContext| {
+            let given = given.clone();
+            cx.update_window(window, |_, window, app| {
+                let choice = Choice {
+                    no: "Stay",
+                    yes: "Leave",
+                    enter: true,
+                };
+                let asked = ask(window, app, "Leave?".into(), Vec::new(), choice, {
+                    move |yes, _, _| given.borrow_mut().push(yes)
+                });
+                assert!(asked);
+                window.render_frame(app);
+            })
+            .unwrap();
+            cx.run_until_parked();
+        };
+        question(cx);
+        cx.update_window(window, |_, window, app| window.close_all_dialogs(app))
+            .unwrap();
+        // Two frames: the one on screen still holds the buttons.
+        for _ in 0..2 {
+            cx.update_window(window, |_, window, app| window.render_frame(app))
+                .unwrap();
+            cx.run_until_parked();
+        }
+        assert_eq!(*given.borrow(), [false]);
+        // A button answers once, and the dialog's end adds nothing.
+        question(cx);
+        cx.update_window(window, |_, window, app| {
+            window.click("browser-ask-yes", app)
+        })
+        .unwrap();
+        cx.run_until_parked();
+        for _ in 0..2 {
+            cx.update_window(window, |_, window, app| window.render_frame(app))
+                .unwrap();
+            cx.run_until_parked();
+        }
+        assert_eq!(*given.borrow(), [false, true]);
     }
 
     #[gpui_kit::test]
