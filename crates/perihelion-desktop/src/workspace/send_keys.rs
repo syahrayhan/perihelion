@@ -126,15 +126,18 @@ impl Workspace {
         }
         let source = open.thread.id.clone();
         let project = open.project.id.clone();
-        let isolation = if open.workspace == WorkspaceChoice::Current {
-            Isolation::ProjectRoot
-        } else {
-            Isolation::Worktree
+        // The next one starts where this one was going to: its base branch and
+        // origin, or its worktree.
+        let choice = open.workspace.clone();
+        let isolation = match choice {
+            WorkspaceChoice::NewWorktree { .. } => Isolation::Worktree,
+            _ => Isolation::ProjectRoot,
         };
         let pick = self.composer_pick();
         if self.send(window, cx) {
             self.save_chat_pick();
             self.carried_pick = Some(pick);
+            self.carried_workspace = (choice != WorkspaceChoice::Current).then_some(choice);
             self.new_chat_isolated(&project, isolation, window, cx);
             // What is typed until it opens goes with it.
             self.moving_draft = Some(source);

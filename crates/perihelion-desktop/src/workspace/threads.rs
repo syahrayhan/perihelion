@@ -57,6 +57,8 @@ impl Workspace {
             .as_ref()
             .map(|open| (open.thread.id.clone(), open.project.id.clone()));
         let engine = self.engine.clone();
+        let workspace = self.carried_workspace.take();
+        let in_use = self.terminal_folders();
         cx.spawn_in(window, async move |this, cx| {
             let result = cx
                 .background_spawn(async move {
@@ -75,7 +77,13 @@ impl Workspace {
                         carry,
                         from,
                     )?;
-                    let defaults_error = engine.snapshot_new_chat_project_default(&thread).err();
+                    let mut defaults_error =
+                        engine.snapshot_new_chat_project_default(&thread).err();
+                    // Runs git, so here.
+                    if let Some(choice) = workspace {
+                        let kept = engine.set_workspace_choice(&thread.id, choice, &in_use);
+                        defaults_error = defaults_error.or(kept.err());
+                    }
                     Ok::<_, perihelion_engine::Error>((thread, defaults_error))
                 })
                 .await;
