@@ -46,17 +46,24 @@ impl Workspace {
                         Some(item) => this.show_in_pull_tab(item, window, cx),
                         None => this.open_surface(Surface::PullRequest, window, cx),
                     }
-                    // Its own opening is not the user's.
-                    this.right.note(&id);
+                    this.note_offered(&id);
                     cx.notify();
                 })
             });
         });
     }
 
+    /// What a proactive panel opened is not the user's choice, and may be replaced by the next.
+    fn note_offered(&mut self, thread: &ThreadId) {
+        if let Some(tabs) = self.right.tabs.get_mut(thread) {
+            tabs.offered = tabs.active;
+        }
+        self.right.note(thread);
+    }
+
     /// With the setting on, opens the Subagents tab for a subagent that just started in the open
-    /// chat `parent`, also after it was closed. A user looking at another tab keeps it, and
-    /// finds the tab added.
+    /// chat `parent`, also after it was closed. In an open panel, a tab the user put on show
+    /// stays in front, and finds the Subagents tab added.
     pub(super) fn offer_subagents(&mut self, parent: ThreadId, cx: &mut Context<Self>) {
         if !self.settings.open_changes_proactively {
             return;
@@ -73,15 +80,15 @@ impl Workspace {
                     {
                         return;
                     }
-                    let moved = this.right.moved(&parent);
                     let Some(tabs) = this.tabs_mut() else { return };
-                    if tabs.open && moved {
+                    // Not by what moved: a turn that begins forgets the user's own opening.
+                    if tabs.open && tabs.active.is_some() && tabs.active != tabs.offered {
                         if !tabs.all.contains(&Surface::Subagents) {
                             tabs.all.push(Surface::Subagents);
                         }
                     } else {
                         this.open_surface(Surface::Subagents, window, cx);
-                        this.right.note(&parent);
+                        this.note_offered(&parent);
                     }
                     cx.notify();
                 })
@@ -123,7 +130,7 @@ impl Workspace {
                     let open = this.open.as_ref().map(|open| &open.thread.id);
                     if open == Some(&thread_id) && this.panel == Panel::Chat {
                         this.open_review(window, cx);
-                        this.right.note(&thread_id);
+                        this.note_offered(&thread_id);
                         cx.notify();
                     }
                 })
@@ -137,7 +144,7 @@ impl Workspace {
 mod tests {
     use super::super::right_panel::Surface;
     use super::super::shortcuts::tests::window_with_chats;
-    use gpui_kit::{AppContext as _, TestAppContext};
+    use gpui_kit::{AppContext as _, Context, Focusable as _, TestAppContext, Window};
 
     #[gpui_kit::test]
     fn a_new_subagent_opens_its_tab_again_after_it_was_closed(cx: &mut TestAppContext) {
@@ -183,6 +190,56 @@ mod tests {
             let tabs = view.tabs_mut().unwrap();
             assert_eq!(tabs.active, Some(Surface::Files));
             assert!(tabs.all.contains(&Surface::Subagents));
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_subagent_leaves_the_side_chat_opened_before_the_turn(cx: &mut TestAppContext) {
+        let (owner, window, ids, _dirs) = window_with_chats(cx, &["One"]);
+        let offer = |cx: &mut TestAppContext| {
+            owner.update(cx, |view, cx| view.offer_subagents(ids[0].clone(), cx));
+            cx.run_until_parked();
+        };
+        let act = |cx: &mut TestAppContext,
+                       f: fn(
+            &mut super::Workspace,
+            &mut Window,
+            &mut Context<super::Workspace>,
+        )| {
+            cx.update_window(window, |_, window, app| {
+                owner.update(app, |view, cx| f(view, window, cx));
+            })
+            .unwrap();
+            cx.run_until_parked();
+        };
+        cx.update_window(window, |_, window, app| {
+            owner.update(app, |view, cx| {
+                view.settings.open_changes_proactively = true;
+                view.open_thread(&ids[0], window, cx);
+                view.open_surface(Surface::SideChat, window, cx);
+                // As a turn that begins does.
+                view.right.note(&ids[0]);
+            });
+        })
+        .unwrap();
+        offer(cx);
+        owner.update(cx, |view, _| {
+            let tabs = view.tabs_mut().unwrap();
+            assert_eq!(tabs.active, Some(Surface::SideChat));
+            assert!(tabs.all.contains(&Surface::Subagents));
+        });
+        // With the panel closed it opens, and the message box keeps the keys.
+        act(cx, |view, window, cx| {
+            view.close_surface(Surface::Subagents, window, cx);
+            view.close_surface(Surface::SideChat, window, cx);
+            view.composer
+                .update(cx, |state, cx| state.focus(window, cx));
+        });
+        offer(cx);
+        act(cx, |view, window, cx| {
+            let tabs = view.tabs_mut().unwrap();
+            assert!(tabs.open && tabs.active == Some(Surface::Subagents));
+            assert!(view.composer.focus_handle(cx).is_focused(window));
         });
     }
 

@@ -164,6 +164,8 @@ pub(super) struct Tabs {
     pub(super) next_item: u32,
     /// The name the user gave a Device tab, by its slot, with the device it was given for.
     pub(super) device_names: HashMap<u8, (String, SharedString)>,
+    /// The tab proactive panels last put on show.
+    pub(super) offered: Option<Surface>,
     /// What was on show when the chat was opened or its turn began.
     seen: (bool, Option<Surface>),
     /// The user changed the panel since then, and the agent after them.
