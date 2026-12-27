@@ -79,12 +79,9 @@ impl Workspace {
         pr: PullRequestInfo,
         cx: &mut Context<Self>,
     ) {
-        let busy = self.preparing.contains(&thread_id)
-            || self
-                .live
-                .values()
-                .any(|live| live.thread_id == thread_id && live.recorder.is_some());
-        if busy {
+        // Its side chats work in the same folder.
+        let chats = self.with_side_chats(&thread_id);
+        if chats.iter().any(|chat| self.thread_busy(chat)) {
             self.notice = merged_notice(pr.number, "", &MergedCleanup::Busy).map(Into::into);
             cx.notify();
             return;

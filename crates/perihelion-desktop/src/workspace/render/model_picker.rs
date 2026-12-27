@@ -811,14 +811,14 @@ impl Workspace {
                     .child(
                         div()
                             .text_sm()
-                            .child(format!("Permissions: {}", self.runtime_mode.label())),
+                            .child(format!("Permissions: {}", self.shown_mode().label())),
                     )
                     .child(
                         div()
                             .truncate()
                             .text_xs()
                             .text_color(cx.theme().muted_foreground)
-                            .child(self.runtime_mode.description()),
+                            .child(self.shown_mode().description()),
                     ),
             )
             .child(
@@ -827,8 +827,8 @@ impl Workspace {
                     .p_0p5()
                     .rounded(px(10.))
                     .bg(input.opacity(0.4))
-                    .children(RuntimeMode::ALL.iter().map(|&mode| {
-                        let checked = mode == self.runtime_mode;
+                    .children(self.offered_modes().into_iter().map(|mode| {
+                        let checked = mode == self.shown_mode();
                         Button::new(SharedString::from(format!("runtime-mode-{}", mode.id())))
                             .custom(timeline::quiet(cx))
                             .small()

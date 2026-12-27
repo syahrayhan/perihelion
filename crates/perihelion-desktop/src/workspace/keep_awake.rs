@@ -27,9 +27,7 @@ impl Workspace {
 
     /// A chat waiting for an approval or an answer counts: its turn is open.
     fn chats_at_work(&self) -> bool {
-        !self.preparing.is_empty()
-            || self.live.values().any(|live| live.recorder.is_some())
-            || self.side_chats.values().any(side_chat::SideChat::busy)
+        !self.preparing.is_empty() || self.live.values().any(|live| live.recorder.is_some())
     }
 
     /// An agent runs for this window, or a chat's check does.

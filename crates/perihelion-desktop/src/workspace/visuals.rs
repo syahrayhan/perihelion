@@ -1439,9 +1439,6 @@ impl Workspace {
         if !aside {
             return self.cite(&item, &selected, window, cx);
         }
-        if !self.side_chats.contains_key(&chat) {
-            self.side_sources.insert(chat.clone(), item);
-        }
         self.ask_in_side_chat(&chat, &selected, window, cx);
     }
 
@@ -1975,6 +1972,8 @@ pub(super) mod tests {
         };
         cx.update(|app| {
             owner.update(app, |view, _| {
+                // A side chat starts after the first message.
+                view.engine.store().insert_item(&item).unwrap();
                 view.open.as_mut().unwrap().items.push(item.clone())
             })
         });
@@ -1993,8 +1992,9 @@ pub(super) mod tests {
         click(cx, "visual-ask-side");
         cx.update(|app| {
             let view = owner.read(app);
-            assert_eq!(view.side_quotes.get(&chat).unwrap(), "up 3%");
-            assert_eq!(view.side_sources.get(&chat), Some(&item.id));
+            let side = view.side_chats[&chat][0].id.clone();
+            let said = view.side_boxes[&side].input.read(app).value();
+            assert_eq!(said, "> up 3%\n\n");
         });
     }
 }

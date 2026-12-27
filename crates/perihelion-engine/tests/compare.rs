@@ -74,6 +74,17 @@ fn picking_a_winner_archives_the_others_and_keeps_their_work() {
             .is_err()
     );
     fx.engine.store().update_thread(&loser_thread).unwrap();
+    // So does a side chat of one that would be archived.
+    fx.driver().turn(&loser_thread, &fx.b, "hello");
+    let side = fx.engine.create_side_chat(&loser, "Side").unwrap();
+    let set = |status| {
+        let store = fx.engine.store();
+        store.modify_thread(&side.id, |side| side.status = status)
+    };
+    set(ThreadStatus::Running).unwrap();
+    let error = fx.engine.pick_comparison_winner(&comparison.id, &winner);
+    assert!(error.unwrap_err().to_string().contains("still working"));
+    set(ThreadStatus::Idle).unwrap();
 
     // A thread from outside the comparison can't win it.
     let outsider = fx.thread("Outsider", perihelion_engine::Isolation::ProjectRoot);

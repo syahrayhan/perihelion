@@ -364,6 +364,11 @@ fn config_files(
             Format::Codex,
         ),
         ("Cursor", home.join(".cursor/mcp.json"), Format::McpServers),
+        (
+            "GitHub Copilot",
+            dir("COPILOT_HOME", ".copilot").join("mcp-config.json"),
+            Format::McpServers,
+        ),
         ("OpenCode", opencode.join("opencode.json"), Format::OpenCode),
         (
             "OpenCode",
@@ -505,9 +510,19 @@ mod tests {
             "// mine\n{\"mcp\":{\"oc\":{\"type\":\"local\",\"command\":[\"npx\",\"x\"],\n\
              \"environment\":{\"K\":\"{env:K}\"},\"enabled\":false,},},}\n",
         );
-        let found = found_in(&config_files(home, &|_| None), home);
+        // Grok Build's servers are in Cursor's file above; Copilot has its own.
+        write(
+            home,
+            "copilot/mcp-config.json",
+            r#"{"mcpServers":{"cop":{"type":"local","command":"c","tools":["*"]}}}"#,
+        );
+        let moved = |name: &str| {
+            (name == "COPILOT_HOME").then(|| home.join("copilot").display().to_string())
+        };
+        let found = found_in(&config_files(home, &moved), home);
         let by_name = |name: &str| found.iter().find(|f| f.server.name == name).unwrap();
-        assert_eq!(found.len(), 5);
+        assert_eq!(found.len(), 6);
+        assert!(by_name("cop").sources[0].starts_with("GitHub Copilot"));
         let passed: Vec<_> = by_name("pass")
             .server
             .env

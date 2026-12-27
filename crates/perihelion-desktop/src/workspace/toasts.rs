@@ -470,7 +470,7 @@ impl Workspace {
             kind: Kind::Error,
             parts: Some((context.to_owned().into(), error.into())),
             stays,
-            thread,
+            thread: thread.map(|id| self.told_in(&id)),
         });
         self.notice = Some(said);
     }
@@ -571,9 +571,18 @@ impl Workspace {
             kind: kind.unwrap_or_else(|| kind_of(&said)),
             parts: None,
             stays: false,
-            thread: Some(thread.clone()),
+            thread: Some(self.told_in(thread)),
         });
         self.notice = Some(said);
+    }
+
+    /// The chat whose page tells what is said about `thread`: its parent for a
+    /// side chat that is only a tab.
+    fn told_in(&self, thread: &ThreadId) -> ThreadId {
+        self.side_chat(thread)
+            .filter(|_| !self.chats_on_screen().contains(thread))
+            .and_then(|side| side.parent_thread_id.clone())
+            .unwrap_or_else(|| thread.clone())
     }
 
     /// The open chat and the one in the split view. The side chat is its
@@ -585,6 +594,14 @@ impl Workspace {
         std::iter::once(&open.thread)
             .chain(self.split.as_ref().map(|split| &split.thread))
             .map(|thread| thread.id.clone())
+            .collect()
+    }
+
+    #[cfg(test)]
+    pub(super) fn toasts_on_screen(&self) -> Vec<String> {
+        (self.toasts.shown(&self.chats_on_screen()).into_iter().rev())
+            .filter(|(_, _, status)| *status != ToastTransitionStatus::Ending)
+            .map(|(_, toast, _)| toast.said.to_string())
             .collect()
     }
 
@@ -678,7 +695,9 @@ impl Workspace {
         let on_screen = self.chats_on_screen();
         let listed = |chat: &ThreadId| {
             let mut threads = self.projects.iter().flat_map(|entry| &entry.threads);
-            on_screen.contains(chat) || threads.any(|thread| thread.id == *chat)
+            on_screen.contains(chat)
+                || self.side_chat(chat).is_some()
+                || threads.any(|thread| thread.id == *chat)
         };
         // Out of time, or about a chat that was deleted or archived.
         let mut over = Vec::new();

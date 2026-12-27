@@ -22,13 +22,30 @@ pub(in crate::workspace) fn init(cx: &mut App) {
 }
 
 /// The mode `step` places from `shown`, stopping at both ends.
-fn neighbour(shown: RuntimeMode, step: isize) -> RuntimeMode {
-    let all = RuntimeMode::ALL;
+fn neighbour(all: &[RuntimeMode], shown: RuntimeMode, step: isize) -> RuntimeMode {
     let at = all.iter().position(|mode| *mode == shown).unwrap_or(0);
     all[at.saturating_add_signed(step).min(all.len() - 1)]
 }
 
 impl Workspace {
+    /// The composer's agent, as the provider that limits the modes.
+    fn mode_provider(&self) -> &str {
+        self.agents
+            .get(self.agent_ix)
+            .map_or("", |choice| choice.provider.as_str())
+    }
+
+    /// The modes the composer's agent offers: Codex's requirements may take some away.
+    pub(in crate::workspace) fn offered_modes(&self) -> Vec<RuntimeMode> {
+        self.engine.allowed_runtime_modes(self.mode_provider())
+    }
+
+    /// The mode the composer's agent would run in.
+    pub(in crate::workspace) fn shown_mode(&self) -> RuntimeMode {
+        self.engine
+            .provider_runtime_mode(self.mode_provider(), self.runtime_mode)
+    }
+
     /// The permissions show beside the picker while they differ from the
     /// default of the settings. The picker's bottom edge always has them.
     fn shows_permission_chip(&self) -> bool {
@@ -105,7 +122,7 @@ impl Workspace {
     }
 
     pub(super) fn permission_chip(&self, labelled: bool, cx: &mut Context<Self>) -> AnyElement {
-        let mode = self.runtime_mode;
+        let mode = self.shown_mode();
         // On the line under the composer it looks like its neighbours.
         let strip = self.strip_has_permissions();
         let (foreground, icon) = if strip {
@@ -160,8 +177,10 @@ impl Workspace {
     /// One row of modes with the shown one named below it. Pointing at a mode,
     /// or the arrow keys, show what it does before it is picked.
     fn render_permission_menu(&self, cx: &mut Context<Self>) -> AnyElement {
-        let current = self.runtime_mode;
+        let current = self.shown_mode();
         let shown = self.permission_preview.unwrap_or(current);
+        let offered = self.offered_modes();
+        let modes = offered.clone();
         let muted = cx.theme().muted_foreground;
         let foreground = cx.theme().foreground;
         let input = cx.theme().input;
@@ -180,10 +199,10 @@ impl Workspace {
             .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
                 let back = event.keystroke.modifiers.shift;
                 match event.keystroke.key.as_str() {
-                    "tab" if back => this.permission_preview = Some(neighbour(shown, -1)),
-                    "tab" => this.permission_preview = Some(neighbour(shown, 1)),
-                    "left" | "up" => this.permission_preview = Some(neighbour(shown, -1)),
-                    "right" | "down" => this.permission_preview = Some(neighbour(shown, 1)),
+                    "tab" if back => this.permission_preview = Some(neighbour(&modes, shown, -1)),
+                    "tab" => this.permission_preview = Some(neighbour(&modes, shown, 1)),
+                    "left" | "up" => this.permission_preview = Some(neighbour(&modes, shown, -1)),
+                    "right" | "down" => this.permission_preview = Some(neighbour(&modes, shown, 1)),
                     "enter" | "space" => this.pick_permission(shown, window, cx),
                     _ => return,
                 }
@@ -202,7 +221,7 @@ impl Workspace {
                     .p_0p5()
                     .rounded(px(10.))
                     .bg(input.opacity(0.4))
-                    .children(RuntimeMode::ALL.iter().map(|&mode| {
+                    .children(offered.into_iter().map(|mode| {
                         let checked = mode == current;
                         h_flex()
                             .id(SharedString::from(format!("permission-{}", mode.id())))
@@ -560,6 +579,29 @@ mod tests {
             view.update(app, |ws, cx| ws.toggle_panel_size(w, cx));
             w.render_frame(app);
             assert!(!view.read(app).permission_menu_open);
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn a_mode_codex_is_not_allowed_is_not_offered(cx: &mut TestAppContext) {
+        let (view, frame, _, _dirs) =
+            crate::workspace::shortcuts::tests::window_with_chats(cx, &["One"]);
+        cx.update_window(frame, |_, w, app| {
+            view.update(app, |ws, cx| {
+                sign_in(ws, cx);
+                ws.engine
+                    .set_codex_modes(vec![RuntimeMode::ApprovalRequired, RuntimeMode::Auto]);
+                ws.agents[0].provider = "codex".into();
+                ws.composer_scopes = HashSet::from([ws.agents[0].provider_scope()]);
+                ws.set_runtime_mode(RuntimeMode::FullAccess, cx);
+                ws.open_permissions(w, cx);
+            });
+            w.render_frame(app);
+            w.render_frame(app);
+            assert_eq!(view.read(app).shown_mode(), RuntimeMode::ApprovalRequired);
+            assert!(w.try_find("permission-auto").is_some());
+            assert!(w.try_find("permission-full-access").is_none());
         })
         .unwrap();
     }
