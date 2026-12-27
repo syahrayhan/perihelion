@@ -711,12 +711,16 @@ impl Call<'_> {
         .into_iter()
         .find(|remote| !remote.is_empty())
         .unwrap_or_else(|| "origin".to_owned());
-        let url = Git::new(self.dir, ["remote", "get-url", "--push", "--"])
-            .arg(remote)
+        let named = Git::new(self.dir, ["remote", "get-url", "--push", "--"])
+            .arg(&remote)
             .run()
-            .ok()?
-            .text();
-        let (_, path) = crate::items::web_address(&url)?;
+            .ok()
+            .map(|out| out.text());
+        let (host, path) = crate::items::web_address(named.as_deref().unwrap_or(&remote))?;
+        // An address in place of a remote's name counts only if it is of this host.
+        if named.is_none() && !host.eq_ignore_ascii_case(&self.client.host) {
+            return None;
+        }
         path.split_once('/').map(|(owner, _)| owner.to_owned())
     }
 
@@ -921,14 +925,18 @@ impl Call<'_> {
             domain: self.client.host.clone(),
             path: format!("{owner}/{name}"),
         };
-        Ok(crate::pr_checkout::switch_to(
-            self.dir,
-            &repo,
-            number,
-            &branch,
-            !own,
-            || Ok((None, format!("refs/pull/{number}/head"))),
-        )?)
+        let local = format!("pulls/{number}");
+        let unset = !own && self.config(&local, "merge").is_empty();
+        let done = crate::pr_checkout::switch_to(self.dir, &repo, number, &branch, !own, || {
+            Ok((None, format!("refs/pull/{number}/head")))
+        })?;
+        if unset
+            && pull["maintainer_can_modify"] == true
+            && let Some(fork) = pull["head"]["repo"]["full_name"].as_str()
+        {
+            crate::pr_checkout::push_to_fork(self.dir, &repo, &local, fork, &branch)?;
+        }
+        Ok(done)
     }
 
     fn comment(&self, flags: &Flags<'_>) -> Step<String> {

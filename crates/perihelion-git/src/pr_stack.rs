@@ -489,11 +489,16 @@ fn may_rewrite(dir: &Path, repo: &RepoId, base: &str, layers: &[&StackLayer]) ->
 /// rebased below it, and pushes once all of them rebased. It works in a repository of its own,
 /// so the checkout is not touched.
 ///
-/// Blocking.
+/// Blocking. `false` when the host has only started to.
 ///
 /// # Errors
 /// [`Error::InvalidInput`], naming how many layers were already rewritten: those stay.
-pub fn rebase_stack(dir: &Path, repo: &RepoId, stack: u64, shown: &[(u64, String)]) -> Result<()> {
+pub fn rebase_stack(
+    dir: &Path,
+    repo: &RepoId,
+    stack: u64,
+    shown: &[(u64, String)],
+) -> Result<bool> {
     const NOTHING: &str = "Nothing was rebased.";
     let top = shown.last().map_or(0, |(number, _)| *number);
     // GitCafe moves the branches itself.
@@ -503,7 +508,7 @@ pub fn rebase_stack(dir: &Path, repo: &RepoId, stack: u64, shown: &[(u64, String
         if now.layers.last().is_none_or(|last| last.number != top) {
             return Err(Error::InvalidInput(format!("{CHANGED} {NOTHING}")));
         }
-        return crate::gitcafe::stack_action(repo, stack, &revision, None).map(drop);
+        return crate::gitcafe::stack_action(repo, stack, &revision, None);
     }
     let dir = absolute(dir)?;
     let now = still_there(&dir, repo, top, stack, NOTHING)?;
@@ -522,7 +527,7 @@ pub fn rebase_stack(dir: &Path, repo: &RepoId, stack: u64, shown: &[(u64, String
         .map(|layer| layer.head.clone())
         .filter(|head| !head.is_empty());
     let remote = format!("https://{}/{}.git", repo.domain, repo.path);
-    cascade(&remote, &now.base, &layers, merged.as_deref())
+    cascade(&remote, &now.base, &layers, merged.as_deref()).map(|()| true)
 }
 
 /// A commit that only one of two branches has.

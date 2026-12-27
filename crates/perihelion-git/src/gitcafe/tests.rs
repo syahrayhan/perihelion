@@ -280,6 +280,24 @@ fn a_stack_is_read_landed_and_restacked_only_at_the_heads_shown() {
 }
 
 #[test]
+fn a_restack_gitcafe_only_started_is_not_said_to_be_done() {
+    let name = "gitcafe::tests::a_restack_gitcafe_only_started_is_not_said_to_be_done";
+    let Some(_) = in_child(name, &[("cafe", CAFE)]) else {
+        return;
+    };
+    let (at, _) = serve(|line| match line.split_once(' ') {
+        Some(("POST", path)) if path.ends_with("/restack") => {
+            (200, String::new(), r#"{"state":"running"}"#.to_owned())
+        }
+        _ => answer(line),
+    });
+    hosts(&at, false);
+    let shown = [(7, "abc".to_owned()), (8, "def".to_owned())];
+    let done = crate::rebase_stack(Path::new("/"), &repo(), 3, &shown).unwrap();
+    assert!(!done);
+}
+
+#[test]
 fn what_gitcafe_cannot_do_sends_nothing_and_a_lost_write_is_not_sent_again() {
     let name =
         "gitcafe::tests::what_gitcafe_cannot_do_sends_nothing_and_a_lost_write_is_not_sent_again";

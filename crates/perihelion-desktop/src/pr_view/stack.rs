@@ -507,8 +507,12 @@ impl PrView {
                             StackMerge::Started => "The host is merging the stack.",
                         }),
                         Act::Rebase => {
-                            perihelion_git::rebase_stack(&dir, &repository, stack, &heads)
-                                .map(|()| "Stack rebased.")
+                            perihelion_git::rebase_stack(&dir, &repository, stack, &heads).map(
+                                |done| match done {
+                                    true => "Stack rebased.",
+                                    false => "The host is rebasing the stack.",
+                                },
+                            )
                         }
                     }
                 })

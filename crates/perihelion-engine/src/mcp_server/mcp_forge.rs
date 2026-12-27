@@ -225,6 +225,8 @@ pub(super) fn tools() -> Vec<Value> {
                 "auto": {"type": "boolean", "description": "Merge when required checks pass."},
                 "stack": {"type": "boolean",
                     "description": "Merge this PR and every open stack layer below it at once."},
+                "stackLayers": {"type": "array", "items": {"type": "integer"},
+                    "description": "With stack: the number of every PR that merges, this one and each open layer below it, so the approval names them. Left out or wrong, nothing merges and the refusal lists them."},
             })),
             &["expectedHeadSha"],
         ),
@@ -693,7 +695,13 @@ fn on_pull_request(
                 if args.flag("auto").unwrap_or(false) {
                     return Err("A stack merges at once; leave auto out.".into());
                 }
-                return merge_stack(dir, repo, number, method, &head);
+                let named: Vec<u64> = args.0["stackLayers"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_u64)
+                    .collect();
+                return merge_stack(dir, repo, number, method, &head, &named);
             }
             if args.flag("auto").unwrap_or(false) {
                 change(PrAction::EnableAutoMerge { method, head })?;
@@ -709,13 +717,15 @@ fn on_pull_request(
 }
 
 /// Merges `number` and the layers below it: `head` pins the one asked for, the stack read
-/// here pins the rest, and the host refuses if any of them moves.
+/// here pins the rest, and the host refuses if any of them moves. `named` is what the call,
+/// and so its approval, says will merge: it has to be all of them.
 fn merge_stack(
     dir: &Path,
     repo: &RepoId,
     number: u64,
     method: MergeMethod,
     head: &str,
+    named: &[u64],
 ) -> Result<String, String> {
     let stack = perihelion_git::pr_stack(dir, repo, number)
         .map_err(shown)?
@@ -727,18 +737,37 @@ fn merge_stack(
             )
         })?;
     let heads = stack_heads(&stack, number, head);
+    let all = named_in_full(&heads, named)?;
     let done = perihelion_git::merge_stack(dir, repo, number, stack.number, method, &heads)
         .map_err(shown)?;
-    let path = &repo.path;
-    Ok(match done {
-        StackMerge::Merged => {
-            format!("Merged pull request #{number} of {path} and the open layers below it.")
-        }
-        StackMerge::Queued => format!("The stack up to #{number} is in the merge queue."),
+    Ok(stack_merged(done, &all, &repo.path))
+}
+
+/// The pull requests of `heads` as text, when `named` is exactly those.
+fn named_in_full(heads: &[(u64, String)], named: &[u64]) -> Result<String, String> {
+    let mut merges: Vec<u64> = heads.iter().map(|(number, _)| *number).collect();
+    let all: Vec<String> = merges.iter().map(|number| format!("#{number}")).collect();
+    let all = all.join(", ");
+    let mut named = named.to_vec();
+    named.sort_unstable();
+    merges.sort_unstable();
+    if named != merges {
+        return Err(format!(
+            "Nothing was merged. This merges {all}. To go ahead, call again with stack and \
+             stackLayers {merges:?}."
+        ));
+    }
+    Ok(all)
+}
+
+fn stack_merged(done: StackMerge, all: &str, path: &str) -> String {
+    match done {
+        StackMerge::Merged => format!("Merged {all} of {path}."),
+        StackMerge::Queued => format!("{all} of {path}: in the merge queue."),
         StackMerge::Started => {
-            format!("The host is still merging the stack up to #{number}. Do not merge it again.")
+            format!("The host is still merging {all} of {path}. Do not merge them again.")
         }
-    })
+    }
 }
 
 fn stack_heads(stack: &PrStack, number: u64, head: &str) -> Vec<(u64, String)> {
@@ -1041,9 +1070,17 @@ mod tests {
                 layer(8, "d", LayerState::Open),
             ],
         };
+        let heads = stack_heads(&stack, 7, "asked");
+        assert_eq!(heads, [(6, "b".to_owned()), (7, "asked".to_owned())]);
+        // The call has to name all that merges, and the result names them too.
+        for short in [&[][..], &[7], &[6, 7, 8]] {
+            let refused = named_in_full(&heads, short).unwrap_err();
+            assert!(refused.contains("#6, #7"), "{refused}");
+        }
+        let all = named_in_full(&heads, &[7, 6]).unwrap();
         assert_eq!(
-            stack_heads(&stack, 7, "asked"),
-            [(6, "b".to_owned()), (7, "asked".to_owned())]
+            stack_merged(StackMerge::Merged, &all, "o/r"),
+            "Merged #6, #7 of o/r."
         );
     }
 

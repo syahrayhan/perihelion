@@ -577,3 +577,84 @@ fn without_gh_a_write_follows_a_moved_repository_on_the_same_server_only() {
     assert_eq!(posts[0], posts[1]);
     assert!(!lines(&got).contains(&"PATCH /repositories/1/pulls/3"));
 }
+
+#[test]
+fn without_gh_checkout_sets_a_fork_that_allows_edits_up_to_push_to_it() {
+    let name = "gh_api::tests::without_gh_checkout_sets_a_fork_that_allows_edits_up_to_push_to_it";
+    let ssh = ("fake-ssh", r#"exec git-upload-pack "$HOME/origin.git""#);
+    let Some(home) = in_child(name, &[ssh]) else {
+        return;
+    };
+    let pull = |number: u64, owner: &str, edits: bool| {
+        ok(json!({"number": number, "maintainer_can_modify": edits,
+            "head": {"ref": "topic", "repo": {"full_name": format!("{owner}/r")}}}))
+    };
+    let mut node = pull_node();
+    node["isCrossRepository"] = json!(true);
+    node["headRefName"] = json!("topic");
+    node["ownedBy"] = json!({"login": "ana"});
+    let branch = ok(json!({"data": {"repository": {"pullRequests": {"nodes": [node]}}}}));
+    let (api, _) = serve(move |line| match line {
+        "GET /repos/o/r/pulls/4" => pull(4, "o", false),
+        "GET /repos/o/r/pulls/5" => pull(5, "ana", true),
+        "GET /repos/o/r/pulls/6" => pull(6, "bo", false),
+        "POST /graphql" => branch.clone(),
+        _ => (404, String::new(), r#"{"message":"Not Found"}"#.to_owned()),
+    });
+    let work = signed_in(&home, &api);
+    // The repository itself, on disk, reached over an ssh that leads there.
+    let origin = home.join("origin.git");
+    let git = |args: &[&str]| {
+        Git::new(&work, args.iter().copied())
+            .allow_exit(1)
+            .run()
+            .unwrap()
+            .text()
+    };
+    git(&["init", "-q", "--bare", origin.to_str().unwrap()]);
+    let at = origin.to_str().unwrap();
+    git(&["push", "-q", at, "HEAD:refs/heads/topic"]);
+    for number in [4, 5, 6] {
+        git(&["push", "-q", at, &format!("HEAD:refs/pull/{number}/head")]);
+    }
+    git(&["remote", "set-url", "origin", "git@github.com:o/r.git"]);
+    git(&["config", "core.sshCommand", "fake-ssh"]);
+    git(&["config", "ssh.variant", "simple"]);
+    let checkout = |number: &str| {
+        git(&["switch", "-q", "feat"]);
+        let out = run(&work, &args(&["pr", "checkout", number]), None, None);
+        let out = out.unwrap().unwrap();
+        assert_eq!(out.code, Some(0), "{}", out.stderr);
+    };
+    let set = |branch: &str, key: &str| {
+        let key = format!("branch.{branch}.{key}");
+        git(&["config", "--get", &key])
+    };
+
+    // The repository's own branch keeps its name and tracks itself.
+    checkout("4");
+    assert_eq!(git(&["branch", "--show-current"]), "topic");
+    assert_eq!(set("topic", "remote"), "origin");
+    assert_eq!(set("topic", "merge"), "refs/heads/topic");
+
+    checkout("6");
+    assert_eq!(set("pulls/6", "remote"), "origin");
+    assert_eq!(set("pulls/6", "pushRemote"), "");
+    assert_eq!(set("pulls/6", "merge"), "refs/pull/6/head");
+
+    checkout("5");
+    let fork = "git@github.com:ana/r.git";
+    assert_eq!(set("pulls/5", "remote"), fork);
+    assert_eq!(set("pulls/5", "pushRemote"), fork);
+    assert_eq!(set("pulls/5", "merge"), "refs/heads/topic");
+
+    // Its pull request is still found, by the fork's owner in the address.
+    let view = run(
+        &work,
+        &args(&["pr", "view", "--json", "number"]),
+        None,
+        None,
+    );
+    let view = view.unwrap().unwrap();
+    assert_eq!(view.stdout, r#"{"number":7}"#, "{}", view.stderr);
+}

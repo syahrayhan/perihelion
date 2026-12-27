@@ -237,6 +237,41 @@ pub(crate) fn switch_to(
     Ok(format!("Checked out {local}"))
 }
 
+/// Sets `local` up to pull from and push to `branch` of `fork`, as `gh pr checkout` does
+/// where the fork's author lets maintainers edit.
+pub(crate) fn push_to_fork(
+    dir: &Path,
+    repo: &RepoId,
+    local: &str,
+    fork: &str,
+    branch: &str,
+) -> Result<()> {
+    let name = |part: &str| {
+        !part.is_empty()
+            && !part.starts_with(['-', '.'])
+            && part
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    };
+    if !fork
+        .split_once('/')
+        .is_some_and(|(owner, repo)| name(owner) && name(repo))
+    {
+        return Err(Error::InvalidInput(
+            "The fork's name is not a repository's.".into(),
+        ));
+    }
+    let (url, _) = fork_url(dir, &remote_of(dir, repo)?, repo, fork)?;
+    let head = format!("refs/heads/{branch}");
+    for (key, value) in [("remote", &url), ("pushRemote", &url), ("merge", &head)] {
+        Git::new(dir, ["config"])
+            .arg(format!("branch.{local}.{key}"))
+            .arg(value)
+            .run()?;
+    }
+    Ok(())
+}
+
 /// Writes the files of the head `sha` of pull request `number` of `repo` into `into`,
 /// fetching it from the matching remote of `dir` first when it is not there.
 ///
