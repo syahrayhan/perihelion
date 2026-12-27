@@ -353,6 +353,26 @@ fn an_installed_agent_goes_on_to_its_sign_in_once(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn installs_run_at_the_same_time(cx: &mut TestAppContext) {
+    let data = tempfile::tempdir().unwrap();
+    let engine = Engine::in_memory(data.path()).unwrap();
+    cx.update(gpui_kit::init);
+    let (_, view, _) = open_setup(cx, &engine);
+    let ran = fake_agents(cx, &view, vec![]);
+    cx.update(|app| {
+        view.update(app, |view, cx| {
+            view.start_install("claude-code", cx);
+            view.start_install("codex", cx);
+            // A second press does not install twice.
+            view.start_install("codex", cx);
+            assert_eq!(view.setup.running.len(), 2);
+        })
+    });
+    cx.run_until_parked();
+    assert_eq!(ran.lock().unwrap().len(), 2);
+}
+
+#[gpui_kit::test]
 fn set_up_all_lists_what_it_will_do_before_it_does_it(cx: &mut TestAppContext) {
     let data = tempfile::tempdir().unwrap();
     let engine = Engine::in_memory(data.path()).unwrap();
@@ -488,7 +508,7 @@ fn quitting_stops_a_running_install(cx: &mut TestAppContext) {
                 *seen.lock().unwrap() = Some(cancel.cancelled());
                 Ok(())
             });
-            view.queue_install("codex", cx);
+            view.start_install("codex", cx);
         });
         // Before the installer gets to run.
         app.shutdown();

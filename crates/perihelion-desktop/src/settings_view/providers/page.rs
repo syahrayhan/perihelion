@@ -514,7 +514,10 @@ impl SettingsView {
                 (Tone::Ready, text)
             }
             Some(AuthStatus::SignedOut) => say(Tone::Warning, "Not authenticated"),
-            _ if facts.managed => say(Tone::Warning, "Not authenticated"),
+            // An account of Claude Code is nothing until it has signed in.
+            _ if facts.managed || (agent.id == "claude-code" && row.account.is_some()) => {
+                say(Tone::Warning, "Not authenticated")
+            }
             Some(AuthStatus::Unknown { .. }) if agent.id == "antigravity" => {
                 say(Tone::Neutral, "Installed · Sign-in not checked")
             }
@@ -976,11 +979,18 @@ impl SettingsView {
     ) -> Option<AnyElement> {
         let missing = self.auth.get(&facts.key).is_some_and(|p| p.cli.is_none());
         let vendor = Vendor::installer(&agent.id).filter(|_| missing && !agent.offline)?;
+        let install = self.updates.read(cx).installs.get(&vendor);
+        let failed = install.and_then(|i| i.failed.clone());
+        let line = install
+            .filter(|i| i.failed.is_none())
+            .map(|i| i.line.clone());
+        let running = line.is_some();
+        let muted = |text: String| div().text_xs().text_color(look.muted).child(text);
         Some(
             v_flex()
                 .gap_1p5()
-                .child(div().text_xs().text_color(look.muted).child(
-                    "Not installed. The Welcome page installs it with the vendor's own installer:",
+                .child(muted(
+                    "Not installed. Install runs the vendor's own installer:".into(),
                 ))
                 .child(
                     div()
@@ -988,16 +998,45 @@ impl SettingsView {
                         .font_family(look.mono.clone())
                         .child(vendor.install_script()),
                 )
+                .when_some(line, |this, line| {
+                    this.child(muted("Installing…".into()))
+                        .when(!line.is_empty(), |this| this.child(muted(line).truncate()))
+                })
+                .when_some(failed.clone(), |this, said| {
+                    this.child(
+                        div()
+                            .text_xs()
+                            .text_color(look.accent)
+                            .child("Could not install."),
+                    )
+                    .child(muted(said))
+                })
                 .child(
-                    h_flex().child(
-                        Button::new("provider-install")
-                            .small()
-                            .outline()
-                            .label("Install on the Welcome page")
-                            .on_click(
-                                cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::OpenOnboarding)),
-                            ),
-                    ),
+                    h_flex()
+                        .gap_2()
+                        .child(
+                            Button::new("provider-install")
+                                .small()
+                                .outline()
+                                .label(if failed.is_some() { "Retry" } else { "Install" })
+                                .disabled(running)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.updates
+                                        .update(cx, |updates, cx| updates.install(vendor, cx))
+                                })),
+                        )
+                        .when(running, |this| {
+                            this.child(
+                                Button::new("provider-install-cancel")
+                                    .small()
+                                    .ghost()
+                                    .label("Cancel")
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.updates
+                                            .update(cx, |updates, _| updates.cancel_install(vendor))
+                                    })),
+                            )
+                        }),
                 )
                 .into_any_element(),
         )
@@ -1076,7 +1115,12 @@ impl SettingsView {
             }
         }
         let locked = self.locked_by(&["provider_overrides"]);
-        let field = |input, label: &'static str| {
+        let (path_pinned, args_pinned) = self.settings.pinned_launch(&agent.id);
+        let organization = (self.engine.managed_policy()).map(|p| p.organization().to_owned());
+        let field = |input, label: &'static str, pinned: bool| {
+            let locked = locked
+                .clone()
+                .or_else(|| organization.clone().filter(|_| pinned));
             let field = div().id(label).test_support().w(px(240.)).child(
                 Input::new(input)
                     .aria_label(label)
@@ -1084,20 +1128,45 @@ impl SettingsView {
                     .h(theme::layout::input_h())
                     .disabled(locked.is_some()),
             );
-            managed_note(locked.clone(), field)
+            managed_note(locked, field)
         };
         if self.is_builtin(agent) {
             rows.push(setting_row(
                 look,
                 "Binary path",
-                Some("Path to the agent's program. Leave empty to use the one on PATH.".into()),
-                field(&self.instance.override_path, "Binary path"),
+                Some(match agent.id.as_str() {
+                    "claude-code" | "codex" => {
+                        "Path to your own install. Left empty, chats run the one that comes with \
+                         the adapter."
+                            .into()
+                    }
+                    _ => "Path to the agent's program. Leave empty to use the one on PATH.".into(),
+                }),
+                field(&self.instance.override_path, "Binary path", path_pinned),
             ));
+            let scope = self.instance.override_provider.as_deref();
+            let scope = scope.unwrap_or(&agent.id);
+            let skipped = self.settings.launch_of(scope).and_then(|saved| {
+                let provider = perihelion_engine::scope_provider(scope);
+                perihelion_engine::args_not_passed(provider, &saved.extra_args)
+            });
+            let about = match agent.id.as_str() {
+                "claude-code" => "Flags for Claude Code, such as --flag or --flag value.",
+                "codex" => "Codex takes -c key=value, --enable name and --disable name here.",
+                _ => "Extra arguments the agent starts with.",
+            };
             rows.push(setting_row(
                 look,
                 "Launch arguments",
-                Some("Extra arguments the agent starts with.".into()),
-                field(&self.instance.override_args, "Launch arguments"),
+                Some(match skipped {
+                    Some(skipped) => format!("{about} {skipped}").into(),
+                    None => about.into(),
+                }),
+                field(
+                    &self.instance.override_args,
+                    "Launch arguments",
+                    args_pinned,
+                ),
             ));
         } else if let Some(provider) = self.custom_providers.iter().find(|c| c.id == agent.id) {
             let id = provider.id.clone();
@@ -1459,12 +1528,12 @@ mod tests {
         frame(window, cx, |w, app| {
             view.update(app, |this, _| {
                 // T3 Code's order, whether or not they are installed. Claude
-                // Code only runs on accounts, so its row is the account's.
+                // Code's own sign-in comes before its account.
                 let order: Vec<String> = this.listed().iter().map(|i| i.id()).collect();
-                assert_eq!(order.len(), 4);
-                assert_eq!(order[0], "codex");
-                assert!(order[1].starts_with("claude-code@"));
-                assert_eq!(order[2..], ["opencode", "mine"]);
+                assert_eq!(order.len(), 5);
+                assert_eq!(order[..2], ["codex", "claude-code"]);
+                assert!(order[2].starts_with("claude-code@"));
+                assert_eq!(order[3..], ["opencode", "mine"]);
                 let status = |id: &str| {
                     let row = this
                         .listed()
@@ -1478,7 +1547,16 @@ mod tests {
                     (Tone::Ready, "Authenticated as me@x.dev".into())
                 );
                 assert_eq!(status("opencode"), (Tone::Neutral, "Not found".into()));
-                assert_eq!(status("claude-code").1, "Not authenticated");
+                // The own login is only read once it is asked about; an
+                // account that was not is not signed in.
+                assert_eq!(status("claude-code").1, "Available");
+                let account = this.listed().into_iter().find(|i| i.account.is_some());
+                let account = account.unwrap();
+                assert_eq!(
+                    this.row_status(&account, &this.agent_facts(account.agent))
+                        .1,
+                    "Not authenticated"
+                );
             });
             assert!(w.find("provider-row-opencode").visible());
             assert!(w.find(ADD).visible());
@@ -1486,7 +1564,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn a_missing_agent_shows_its_installer_and_the_way_to_run_it(cx: &mut TestAppContext) {
+    fn a_missing_agent_is_installed_from_settings(cx: &mut TestAppContext) {
         let (_data, view, window) = page(1200., cx);
         cx.update(|app| {
             view.update(app, |this, cx| {
@@ -1502,22 +1580,41 @@ mod tests {
                 this.show_provider("claude-code", cx);
             })
         });
-        let opened = std::rc::Rc::new(std::cell::Cell::new(false));
-        let _subscription = cx.update(|app| {
-            let opened = opened.clone();
-            app.subscribe(&view, move |_, event: &SettingsEvent, _| {
-                if matches!(event, SettingsEvent::OpenOnboarding) {
-                    opened.set(true);
-                }
-            })
+        let ran = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        cx.update(|app| {
+            let ran = ran.clone();
+            let updates = view.read(app).updates.clone();
+            updates.update(app, |updates, _| {
+                updates.tools.install = std::sync::Arc::new(move |command, _, _, _| {
+                    let mut ran = ran.lock().unwrap();
+                    ran.push(command.args.join(" "));
+                    if ran.len() == 1 {
+                        return Err(perihelion_acp::provider_release::UpdateFailure {
+                            message: "failed".into(),
+                            output: "no network".into(),
+                        });
+                    }
+                    Ok(())
+                });
+            });
         });
-        cx.update_window(window, |_, window, app| {
-            window.render_frame(app);
-            window.click("provider-install", app);
-        })
-        .unwrap();
+        let failed = |cx: &mut TestAppContext| {
+            cx.update(|app| {
+                let updates = view.read(app).updates.read(app);
+                let install = updates.installs.get(&Vendor::Claude);
+                install.and_then(|install| install.failed.clone())
+            })
+        };
+        frame(window, cx, |w, app| w.click("provider-install", app));
         cx.run_until_parked();
-        assert!(opened.get());
+        assert_eq!(failed(cx).as_deref(), Some("no network"));
+        // The same button tries again.
+        frame(window, cx, |w, app| w.click("provider-install", app));
+        cx.run_until_parked();
+        assert_eq!(failed(cx), None);
+        let ran = ran.lock().unwrap();
+        assert_eq!(ran.len(), 2);
+        assert!(ran[1].contains("claude.ai/install"));
     }
 
     #[gpui_kit::test]
@@ -1740,7 +1837,7 @@ mod tests {
         });
         frame(window, cx, |_, _| {});
         let first = cx.update(|app| view.read(app).shown_id());
-        assert!(first.starts_with("claude-code@"), "{first}");
+        assert_eq!(first, "claude-code");
         type_args(&view, "--typed", window, cx);
         // Codex turns up late and leads the list.
         cx.update(|app| {
@@ -1776,7 +1873,8 @@ mod tests {
         });
         frame(window, cx, |w, app| {
             assert_eq!(view.read(app).shown_id(), "mine");
-            assert!(w.find("provider-row-mine").visible());
+            // Listed, though below the fold once every agent is back.
+            assert!(w.try_find("provider-row-mine").is_some());
             view.update(app, |this, cx| {
                 this.instance.env = VarRows::default();
                 cx.notify();
@@ -1952,6 +2050,17 @@ mod tests {
                     .override_args
                     .update(cx, |s, cx| s.set_value("-a   -b", w, cx));
                 assert!(!this.unfinished(cx), "spacing is not an edit");
+                this.instance
+                    .override_args
+                    .update(cx, |s, cx| s.set_value("'-a -b'", w, cx));
+                assert!(this.unfinished(cx), "one argument is not two");
+                this.instance
+                    .override_args
+                    .update(cx, |s, cx| s.set_value(r#"-c "a=b c""#, w, cx));
+                this.save_override(w, cx);
+                let saved = this.settings.override_of("codex").unwrap();
+                assert_eq!(saved.extra_args, ["-c", "a=b c"], "{:?}", this.notice);
+                assert_eq!(this.saved_override("codex").1, "-c 'a=b c'");
                 this.instance
                     .override_path
                     .update(cx, |s, cx| s.set_value("/opt/codex", w, cx));

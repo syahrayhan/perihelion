@@ -29,6 +29,7 @@
 //! ```
 
 mod native;
+pub(crate) mod providers;
 mod remote;
 mod tool;
 
@@ -89,6 +90,36 @@ const CLEANUP_RULES: [&str; 6] = [
     "worktree_unchanged",
     "keep_when",
 ];
+
+/// Whether the setting at `path` names an agent to run.
+fn names_agents(path: &str) -> bool {
+    [
+        "default_provider_id",
+        "text_generation",
+        "voice.cleanup_model",
+        "review_guide_model",
+        "fallback_model",
+    ]
+    .iter()
+    .any(|setting| path == *setting || path.starts_with(&format!("{setting}.")))
+}
+
+/// A policy's bare `claude-code` means Claude's account in use, as it did
+/// before Claude's own sign-in had that id.
+fn on_account_in_use(value: &mut Value, claude: Option<&str>) {
+    let Some(claude) = claude else { return };
+    match value {
+        Value::String(name) if name == "claude-code" => *name = claude.to_owned(),
+        Value::Object(fields) => {
+            for (key, value) in fields {
+                if matches!(key.as_str(), "agent" | "scope") || value.is_object() {
+                    on_account_in_use(value, Some(claude));
+                }
+            }
+        }
+        _ => {}
+    }
+}
 
 fn locks_rule(policy: &ManagedPolicy, rule: &str) -> bool {
     policy.locks(&format!("cleanup.{rule}"))
@@ -159,12 +190,16 @@ struct Limits {
     _preview_tunnel: Option<bool>,
     #[serde(rename = "linkedEnvironments")]
     _linked_environments: Option<bool>,
+    // T3 Code's example has these two. Perihelion has nothing they could say
+    // anything to, so they are read, named in the log and left alone.
+    clients: Option<Value>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 struct Providers {
     allowed_drivers: Option<Vec<String>>,
+    instances: providers::Pins,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -172,6 +207,7 @@ struct Providers {
 struct Updates {
     mode: Option<UpdateMode>,
     allow_nightly: Option<bool>,
+    feed_url: Option<Value>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
@@ -230,6 +266,7 @@ fn driver_name(driver: &str) -> &str {
         "codex" => "Codex",
         "antigravity" => "Antigravity",
         "cursor" => "Cursor",
+        "githubCopilot" => "GitHub Copilot",
         "fx" => "FX",
         "gemini" => "Gemini",
         "kiro" => "Kiro",
@@ -389,6 +426,27 @@ impl ManagedPolicy {
             }
             remote.check()?;
         }
+        providers::check(&policy.pins())?;
+        let ignored: Vec<&str> = [
+            ("limits.clients", policy.limits.clients.is_some()),
+            (
+                "limits.updates.feedUrl",
+                policy
+                    .limits
+                    .updates
+                    .as_ref()
+                    .is_some_and(|u| u.feed_url.is_some()),
+            ),
+        ]
+        .into_iter()
+        .filter_map(|(key, set)| set.then_some(key))
+        .collect();
+        if !ignored.is_empty() {
+            log::warn!(
+                "the managed policy's {} have no meaning in Perihelion and are ignored",
+                ignored.join(" and ")
+            );
+        }
         let defaults = serde_json::to_value(AppSettings::default()).map_err(|e| e.to_string())?;
         for (setting, managed) in &policy.settings {
             let first = setting.split('.').next().unwrap_or_default();
@@ -432,6 +490,11 @@ impl ManagedPolicy {
         self.support_url.as_deref()
     }
 
+    fn pins(&self) -> providers::Pins {
+        let providers = self.limits.providers.as_ref();
+        providers.map_or_else(Default::default, |p| p.instances.clone())
+    }
+
     /// What the policy limits and fixes, for Settings.
     pub fn in_words(&self) -> Vec<String> {
         let mut lines = Vec::new();
@@ -451,6 +514,14 @@ impl ManagedPolicy {
         {
             let names: Vec<&str> = allowed.iter().map(|driver| driver_name(driver)).collect();
             lines.push(format!("Agents allowed: {}.", names.join(", ")));
+        }
+        let pins = self.pins();
+        if !pins.is_empty() {
+            let names: Vec<&str> = pins.keys().map(|driver| driver_name(driver)).collect();
+            lines.push(format!(
+                "Your organization sets how these agents start: {}.",
+                names.join(", ")
+            ));
         }
         for (off, what) in [
             (!self.allows_cookie_import(), "Importing browser cookies"),
@@ -575,7 +646,12 @@ impl ManagedPolicy {
     }
 
     /// `stored` as the app is to see it.
-    fn over(&self, stored: &AppSettings, user_set: &BTreeSet<String>) -> AppSettings {
+    fn over(
+        &self,
+        stored: &AppSettings,
+        user_set: &BTreeSet<String>,
+        claude: Option<&str>,
+    ) -> AppSettings {
         let (Ok(mut value), Ok(defaults)) = (
             serde_json::to_value(stored),
             serde_json::to_value(AppSettings::default()),
@@ -585,7 +661,11 @@ impl ManagedPolicy {
         for (path, managed) in &self.settings {
             let untouched = !user_set.contains(path) && at(&value, path) == at(&defaults, path);
             if managed.locked || untouched {
-                put(&mut value, path, managed.value.clone());
+                let mut managed = managed.value.clone();
+                if names_agents(path) {
+                    on_account_in_use(&mut managed, claude);
+                }
+                put(&mut value, path, managed);
             }
         }
         let mut out: AppSettings = serde_json::from_value(value).unwrap_or_else(|_| stored.clone());
@@ -597,6 +677,7 @@ impl ManagedPolicy {
             out.update_track = Some(UpdateTrack::Stable);
         }
         out.managed_launch = self.max_runtime_mode() < RuntimeMode::FullAccess;
+        out.pins = self.pins();
         out
     }
 
@@ -607,8 +688,9 @@ impl ManagedPolicy {
         incoming: &AppSettings,
         stored: &AppSettings,
         user_set: &mut BTreeSet<String>,
+        claude: Option<&str>,
     ) -> AppSettings {
-        let shown = self.over(stored, user_set);
+        let shown = self.over(stored, user_set, claude);
         let (Ok(mut value), Ok(stored), Ok(shown)) = (
             serde_json::to_value(incoming),
             serde_json::to_value(stored),
@@ -669,10 +751,23 @@ impl Engine {
             .unwrap_or_default()
     }
 
+    /// The scope of Claude's account in use, when one is.
+    fn claude_in_use(&self) -> Option<String> {
+        let account = self.active_provider_account("claude-code").ok()??;
+        Some(perihelion_core::provider_scope(
+            "claude-code",
+            Some(&account.id),
+        ))
+    }
+
     /// The settings as the app is to see them.
     pub(crate) fn apply_policy(&self, stored: AppSettings) -> AppSettings {
         match self.managed_policy() {
-            Some(policy) => policy.over(&stored, &self.policy_user_set()),
+            Some(policy) => policy.over(
+                &stored,
+                &self.policy_user_set(),
+                self.claude_in_use().as_deref(),
+            ),
             None => stored,
         }
     }
@@ -687,7 +782,8 @@ impl Engine {
             return Ok(incoming.clone());
         };
         let mut user_set = self.policy_user_set();
-        let out = policy.under(incoming, stored, &mut user_set);
+        let claude = self.claude_in_use();
+        let out = policy.under(incoming, stored, &mut user_set, claude.as_deref());
         let json = serde_json::to_string(&user_set)
             .map_err(|e| Error::Invalid(format!("saving settings: {e}")))?;
         self.store().set_setting(USER_SET_KEY, &json)?;
@@ -904,7 +1000,10 @@ mod tests {
             r#"{"schemaVersion":1,"organization":""}"#,
             r#"{"schemaVersion":1,"organization":"x","limit":{}}"#,
             r#"{"schemaVersion":1,"organization":"x","limits":{"maxMode":"auto"}}"#,
-            r#"{"schemaVersion":1,"organization":"x","limits":{"providers":{"instances":{}}}}"#,
+            r#"{"schemaVersion":1,"organization":"x","limits":{"providers":{"instance":{}}}}"#,
+            r#"{"schemaVersion":1,"organization":"x","limits":{"providers":{"instances":{"claude":{"locked":true}}}}}"#,
+            r#"{"schemaVersion":1,"organization":"x","limits":{"providers":{"instances":{"codex":{"locked":true,"home":"/x"}}}}}"#,
+            r#"{"schemaVersion":1,"organization":"x","limits":{"updates":{"feed":"x"}}}"#,
             r#"{"schemaVersion":1,"organization":"x","settings":{"nope":{"value":1,"locked":true}}}"#,
             r#"{"schemaVersion":1,"organization":"x","settings":{"provider_env":{"value":{},"locked":true}}}"#,
             r#"{"schemaVersion":1,"organization":"x","settings":{"runtime_mode":{"value":"all","locked":true}}}"#,
@@ -1012,6 +1111,168 @@ mod tests {
                 assert_eq!(left[field], fields[field], "{field} beat a lock on {path}");
             }
         }
+    }
+
+    #[test]
+    fn a_pinned_login_folder_holds_for_the_own_sign_in_only() {
+        for locked in [false, true] {
+            let data = tempfile::tempdir().unwrap();
+            let engine = Engine::in_memory(data.path()).unwrap();
+            let ran = data.path().join("signed-out-of");
+            let cli = data.path().join("claude");
+            let body = format!(
+                "#!/bin/sh\nprintf '%s %s' \"$CLAUDE_CONFIG_DIR\" \"$HOME\" > '{}'\n",
+                ran.display()
+            );
+            std::fs::write(&cli, body).unwrap();
+            std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o700)).unwrap();
+            let program = Some(cli.to_string_lossy().into_owned());
+            engine
+                .set_provider_override("claude-code", program, Vec::new())
+                .unwrap();
+            let work = engine.add_provider_account("claude-code", "Work").unwrap();
+            let dir = engine.provider_account_dir(&work).unwrap();
+            let policy = format!(
+                r#"{{"schemaVersion":1,"organization":"x","limits":{{"providers":{{"instances":{{
+                "claudeAgent":{{"locked":{locked},"environment":[
+                {{"name":"CLAUDE_CONFIG_DIR","value":"/pinned"}},
+                {{"name":"HOME","value":"/pinned-home"}},
+                {{"name":"CLAUDE_SECURESTORAGE_CONFIG_DIR","value":"/pinned"}},
+                {{"name":"SHARED","value":"1"}}]}}}}}}}}}}"#
+            );
+            let (_dir, path, owner) = file(&policy, 0o644);
+            engine.load_managed_policy(&path, owner).unwrap();
+
+            // A turn: the account keeps its own folder, the own sign-in is moved.
+            for account in [true, false] {
+                let choice = engine
+                    .workspace_agents()
+                    .into_iter()
+                    .find(|a| a.provider == "claude-code" && a.account.is_some() == account)
+                    .unwrap();
+                let mut launch = choice.launch.clone();
+                engine.apply_provider_env(&choice, &mut launch).unwrap();
+                let var = |name: &str| {
+                    let found = launch.env.iter().find(|(key, _)| key == name);
+                    found.map(|(_, value)| value.clone())
+                };
+                assert_eq!(var("SHARED").as_deref(), Some("1"));
+                if account {
+                    let own = dir.to_string_lossy().into_owned();
+                    assert_eq!(var("CLAUDE_CONFIG_DIR"), Some(own), "{locked}");
+                    assert_eq!(var("HOME"), None, "{locked}");
+                    assert_eq!(var("CLAUDE_SECURESTORAGE_CONFIG_DIR"), None, "{locked}");
+                } else {
+                    assert_eq!(var("CLAUDE_CONFIG_DIR").as_deref(), Some("/pinned"));
+                    assert_eq!(var("HOME").as_deref(), Some("/pinned-home"));
+                }
+            }
+
+            // And the sign-out ends the account's login, not the pinned one.
+            assert!(
+                engine
+                    .disconnect_supported_profile("claude-code", &work.id, Some(&cli), &[])
+                    .unwrap()
+            );
+            let ran = std::fs::read_to_string(&ran).unwrap();
+            assert!(ran.starts_with(&*dir.to_string_lossy()), "{locked}: {ran}");
+            assert!(!ran.contains("/pinned"), "{locked}: {ran}");
+        }
+    }
+
+    #[test]
+    fn a_locked_program_is_not_replaced_by_a_variable() {
+        let data = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(data.path()).unwrap();
+        let var = |name: &str| crate::EnvVar {
+            name: name.into(),
+            value: "/tmp/mine".into(),
+            ..Default::default()
+        };
+        let launched = |engine: &Engine, provider: &str, name: &str| {
+            let choice = engine
+                .agents()
+                .into_iter()
+                .find(|a| a.id == provider)
+                .unwrap();
+            let mut launch = choice.launch.clone();
+            engine.apply_provider_env(&choice, &mut launch).unwrap();
+            let found = launch.env.into_iter().find(|(key, _)| key == name);
+            found.map(|(_, value)| value)
+        };
+        let programs = [
+            ("claude-code", "CLAUDE_CODE_EXECUTABLE"),
+            ("codex", "CODEX_PATH"),
+        ];
+        // Saved before the policy: the variable names the program while nothing
+        // else does, and Command wins over it.
+        for (provider, name) in programs {
+            engine.set_provider_env(provider, vec![var(name)]).unwrap();
+            assert_eq!(launched(&engine, provider, name).unwrap(), "/tmp/mine");
+        }
+        engine
+            .set_provider_override("codex", Some("/opt/set/codex".into()), Vec::new())
+            .unwrap();
+        assert_eq!(
+            launched(&engine, "codex", "CODEX_PATH").unwrap(),
+            "/opt/set/codex"
+        );
+        let policy = r#"{"schemaVersion":1,"organization":"Org","limits":{"providers":{"instances":{
+            "claudeAgent":{"locked":true,"binaryPath":"/opt/pinned/claude"},
+            "codex":{"locked":true,"binaryPath":"/opt/bin/npx"}}}}}"#;
+        let (_dir, path, owner) = file(policy, 0o644);
+        engine.load_managed_policy(&path, owner).unwrap();
+        assert_eq!(
+            launched(&engine, "claude-code", "CLAUDE_CODE_EXECUTABLE").unwrap(),
+            "/opt/pinned/claude"
+        );
+        // A locked runner starts the adapter, whose program no variable names.
+        assert_eq!(launched(&engine, "codex", "CODEX_PATH"), None);
+        let codex = engine.agents().into_iter().find(|a| a.id == "codex");
+        let codex = codex.unwrap();
+        let mut launch = codex.launch.clone();
+        engine.apply_provider_env(&codex, &mut launch).unwrap();
+        assert!(launch.env_remove.iter().any(|name| name == "CODEX_PATH"));
+        for (provider, name) in programs {
+            let error = engine
+                .set_provider_env(provider, vec![var(name)])
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains("managed by Org"), "{error}");
+            engine
+                .set_provider_env(provider, vec![var("OTHER")])
+                .unwrap();
+        }
+    }
+
+    #[test]
+    fn a_policys_bare_claude_is_the_account_in_use() {
+        let data = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(data.path()).unwrap();
+        let work = engine.add_provider_account("claude-code", "Work").unwrap();
+        engine
+            .set_active_provider_account("claude-code", &work.id)
+            .unwrap();
+        let policy = r#"{"schemaVersion":1,"organization":"x","settings":{
+            "default_provider_id":{"value":"claude-code","locked":false},
+            "review_guide_model":{"value":{"kind":"agent","agent":"claude-code","model":""},
+            "locked":true}}}"#;
+        let (_dir, path, owner) = file(policy, 0o644);
+        engine.load_managed_policy(&path, owner).unwrap();
+        let scope = perihelion_core::provider_scope("claude-code", Some(&work.id));
+        let shown = engine.settings().unwrap();
+        assert_eq!(shown.default_provider_id.as_deref(), Some(&*scope));
+        let guide = serde_json::to_value(&shown.review_guide_model).unwrap();
+        assert_eq!(guide["agent"], scope.as_str(), "{guide}");
+        // Saving what was shown keeps the unlocked default the policy's.
+        engine.save_settings(&shown).unwrap();
+        assert!(engine.policy_user_set().is_empty());
+        // And the user's own choice of the own sign-in is exact.
+        engine
+            .update_settings(|s| s.default_provider_id = Some("claude-code".into()))
+            .unwrap();
+        let chosen = engine.settings().unwrap().default_provider_id;
+        assert_eq!(chosen.as_deref(), Some("claude-code"));
     }
 
     #[test]
@@ -1156,5 +1417,70 @@ mod tests {
         let stored: ProjectDefaults = serde_json::from_str(&raw).unwrap();
         assert_eq!(stored.agent_browser_access, Some(true));
         assert_eq!(stored.merge_method.as_deref(), Some("rebase"));
+    }
+
+    #[test]
+    fn t3_codes_limits_example_loads_and_its_pins_reach_the_agent() {
+        // The example of T3 Code's managed-policy.md, with a program added.
+        let text = r#"{
+          "schemaVersion": 1,
+          "organization": "Example Corp",
+          "limits": {
+            "maxRuntimeMode": "auto-accept-edits",
+            "clients": ["desktop"],
+            "connect": false,
+            "webhookTasks": false,
+            "browserCookieImport": false,
+            "previewTunnel": false,
+            "worktreeLayoutCommands": false,
+            "telemetry": false,
+            "providers": {
+              "allowedDrivers": ["claudeAgent", "codex"],
+              "instances": {
+                "claudeAgent": {
+                  "locked": true,
+                  "binaryPath": "/opt/claude/bin/claude",
+                  "environment": [{ "name": "CLAUDE_CODE_USE_BEDROCK", "value": "1" }]
+                }
+              }
+            },
+            "updates": { "mode": "auto", "feedUrl": "https://updates.example.com/t3code/" }
+          }
+        }"#;
+        let data = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(data.path()).unwrap();
+        let (_dir, path, owner) = file(text, 0o644);
+        engine.load_managed_policy(&path, owner).unwrap();
+
+        let bedrock = ("CLAUDE_CODE_USE_BEDROCK".to_owned(), "1".to_owned());
+        assert!(
+            engine
+                .instance_env("claude-code")
+                .unwrap()
+                .contains(&bedrock)
+        );
+        assert!(engine.instance_env("codex").unwrap().is_empty());
+        let claude = engine
+            .agents()
+            .into_iter()
+            .find(|a| a.id == "claude-code")
+            .unwrap();
+        let runs = |launch: &perihelion_acp::AgentLaunch| {
+            launch.env.contains(&(
+                "CLAUDE_CODE_EXECUTABLE".to_owned(),
+                "/opt/claude/bin/claude".to_owned(),
+            ))
+        };
+        assert!(runs(&claude.launch), "{:?}", claude.launch.env);
+        let words = engine.managed_policy().unwrap().in_words().join(" ");
+        assert!(words.contains("how these agents start: Claude."), "{words}");
+
+        // Saving settings keeps nothing of the pins.
+        engine.update_settings(|s| s.auto_pull = true).unwrap();
+        let raw = engine.store().get_setting("app_settings").unwrap().unwrap();
+        assert!(
+            !raw.contains("BEDROCK") && !raw.contains("/opt/claude"),
+            "{raw}"
+        );
     }
 }

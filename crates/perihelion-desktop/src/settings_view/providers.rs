@@ -56,6 +56,8 @@ const QUICK_AUTH: [(&str, &str); 2] = [
     ("glab auth login", "glab auth login"),
 ];
 
+const SIGNS_OUT_TERMINAL: &str = "This also signs Claude Code out in your terminal.";
+
 const CODEX_SETUP_URL: &str = "https://developers.openai.com/codex/cli/";
 
 /// How long a status probe may run before it reports "unknown".
@@ -106,12 +108,16 @@ fn emit_acted(provider: Option<&str>, cx: &mut Context<SettingsView>) {
     )));
 }
 
-/// The program to resolve for `preset`'s vendor CLI. A binary override replaces
-/// it, except for adapter presets (`npx`): the override then replaces the
-/// adapter, not the CLI.
+/// The program to resolve for `preset`'s vendor CLI: the instance's Command
+/// where one is set.
 fn cli_program<'a>(preset: &'a AgentPreset, binary_override: Option<&'a str>) -> &'a str {
     match binary_override {
-        Some(binary) if preset.launch.program != "npx" => binary,
+        // A package runner starts the adapter, not the agent.
+        Some(binary)
+            if preset.launch.program != "npx" || !perihelion_engine::runs_packages(binary) =>
+        {
+            binary
+        }
         _ => &preset.cli,
     }
 }
@@ -504,7 +510,9 @@ impl SettingsView {
             saved
                 .and_then(|o| o.binary_path.clone())
                 .unwrap_or_default(),
-            saved.map(|o| o.extra_args.join(" ")).unwrap_or_default(),
+            saved
+                .map(|o| perihelion_engine::join_cli_args(&o.extra_args))
+                .unwrap_or_default(),
         )
     }
 
@@ -534,7 +542,7 @@ impl SettingsView {
         let typed_path = read_text(&self.instance.override_path, cx);
         let typed_args = read_text(&self.instance.override_args, cx);
         let path = (!typed_path.is_empty()).then_some(typed_path);
-        let extra_args: Vec<String> = typed_args.split_whitespace().map(str::to_owned).collect();
+        let extra_args = perihelion_engine::split_cli_args(&typed_args);
         // The settings here change only once it is saved: what failed stays
         // typed, and unsaved.
         match self.engine.set_provider_override(&id, path, extra_args) {
@@ -563,11 +571,10 @@ impl SettingsView {
     /// The saved binary override of an instance, if any.
     pub(super) fn binary_override(&self, scope: &str) -> Option<String> {
         self.settings
-            .override_of(scope)
-            .and_then(|o| o.binary_path.as_deref())
-            .map(str::trim)
+            .launch_of(scope)
+            .and_then(|o| o.binary_path.clone())
+            .map(|path| path.trim().to_owned())
             .filter(|path| !path.is_empty())
-            .map(str::to_owned)
     }
 
     /// Re-reads every built-in provider's account status off the UI thread:
@@ -669,7 +676,6 @@ impl SettingsView {
         let scope = target.scope();
         let supported_named =
             probed_account.is_some() && supported_named_provider(&target.provider);
-        let override_set = supported_named && self.named_override(&target.scope());
         let engine = self.engine.clone();
         let task = cx.spawn(async move |this, cx| {
             let result = cx
@@ -684,24 +690,16 @@ impl SettingsView {
                     } else if let Some(account) =
                         target.account.as_ref().filter(|_| supported_named)
                     {
-                        if override_set {
-                            return AuthProbe {
-                                cli: resolve_program(cli_program(&preset, None)),
-                                status: AuthStatus::Unknown {
-                                    reason: "Named accounts require the built-in launcher.".into(),
-                                },
-                            };
-                        }
                         let Ok(_lease) = engine.use_provider_profile(&target.provider, &account.id)
                         else {
                             return AuthProbe {
-                                cli: resolve_program(cli_program(&preset, None)),
+                                cli: resolve_program(cli_program(&preset, binary.as_deref())),
                                 status: AuthStatus::Unknown {
                                     reason: "Named account is being removed.".into(),
                                 },
                             };
                         };
-                        let result = probe(&engine, &preset, None, &target);
+                        let result = probe(&engine, &preset, binary.as_deref(), &target);
                         let _ = engine.record_supported_account_status(
                             &account.provider_id,
                             &account.id,
@@ -920,11 +918,13 @@ impl SettingsView {
             self.auth_terminal_target = None;
             self.end_sign_in_status();
         }
-        let was_signed_in = matches!(
-            self.auth.get(&key).map(|p| &p.status),
-            Some(AuthStatus::SignedIn { .. }) | Some(AuthStatus::Unknown { .. })
-        );
-        let cli = self.known_cli(&account.provider_id);
+        // A folder of the user's own keeps its sign-in.
+        let was_signed_in = !account.has_own_folders()
+            && matches!(
+                self.auth.get(&key).map(|p| &p.status),
+                Some(AuthStatus::SignedIn { .. }) | Some(AuthStatus::Unknown { .. })
+            );
+        let cli = self.account_cli(&account.provider_id, &account.id);
         let remove_key = key.clone();
         self.signing_out.insert(key.clone());
         let key_sign_in = self.cancel_key_sign_in(&account.id);
@@ -1396,6 +1396,16 @@ impl SettingsView {
         }
         if facts.can_logout && facts.confirming && idle {
             let target = facts.target.clone();
+            if agent.id == "claude-code" {
+                buttons.push(
+                    div()
+                        .id("signout-terminal-warning")
+                        .test_support()
+                        .text_xs()
+                        .child(SIGNS_OUT_TERMINAL)
+                        .into_any_element(),
+                );
+            }
             buttons.push(
                 Button::new(SharedString::from(format!("signout-confirm-{}", agent.id)))
                     .danger()
@@ -2204,7 +2214,7 @@ mod tests {
             .expect("preset exists")
     }
 
-    // Claude Code is managed, so only its command is looked up.
+    // Antigravity is managed, so only its command is looked up.
     #[gpui_kit::test]
     fn a_probe_says_whether_the_user_asked_for_it(cx: &mut gpui_kit::TestAppContext) {
         use std::{cell::RefCell, rc::Rc};
@@ -2231,7 +2241,7 @@ mod tests {
         for by_user in [false, true, false] {
             cx.update(|app| {
                 settings.update(app, |this, cx| {
-                    this.probe_provider("claude-code", cx);
+                    this.probe_provider("antigravity", cx);
                     if by_user {
                         this.mark_asked(|_| true);
                     }
@@ -2393,6 +2403,50 @@ mod tests {
         let result = sign_out_job(&engine, &target, &cli, &shown);
         assert!(matches!(result, SignOut::Done));
         assert_eq!(std::fs::read_to_string(&told).unwrap(), "work logout");
+    }
+
+    #[gpui_kit::test]
+    fn signing_out_claudes_own_login_says_the_terminal_is_signed_out_too(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use gpui_kit::{base::Root, size, test::TestWindowExt as _};
+
+        let data = tempfile::tempdir().unwrap();
+        let engine = perihelion_engine::Engine::in_memory(data.path()).unwrap();
+        cx.update(gpui_kit::init);
+        let mut view = None;
+        let frame = cx.open_window(size(px(1280.), px(800.)), |window, app| {
+            let entity = app.new(|cx| {
+                let mut this = SettingsView::new_unprobed(engine.clone(), None, window, cx);
+                this.tab = super::super::SettingsTab::Providers;
+                this.agents = this.engine.agents();
+                this.agents.retain(|agent| agent.id == "claude-code");
+                this.agents[0].available = true;
+                let status = AuthStatus::SignedIn { detail: None };
+                let cli = Some(data.path().join("claude"));
+                this.auth
+                    .insert("claude-code".into(), AuthProbe { cli, status });
+                this
+            });
+            view = Some(entity.clone());
+            Root::new(entity, window, app)
+        });
+        let warned = cx
+            .update_window(frame.into(), |_, window, app| {
+                window.render_frame(app);
+                let before = window.try_find("signout-terminal-warning").is_some();
+                window.click("signout-claude-code", app);
+                window.render_frame(app);
+                (
+                    before,
+                    window.try_find("signout-terminal-warning").is_some(),
+                )
+            })
+            .unwrap();
+        // It asks first, and says what else it signs out.
+        assert_eq!(warned, (false, true));
+        let view = view.unwrap();
+        cx.update(|app| assert!(view.read(app).signing_out.is_empty()));
     }
 
     #[gpui_kit::test]
@@ -2662,7 +2716,8 @@ mod tests {
         assert_eq!(cli_program(&agy, Some("/opt/agy")), "/opt/agy");
         let claude = preset("claude-code");
         assert_eq!(claude.launch.program, "npx");
-        assert_eq!(cli_program(&claude, Some("/opt/adapter")), "claude");
+        assert_eq!(cli_program(&claude, Some("/opt/npx")), "claude");
+        assert_eq!(cli_program(&claude, Some("/opt/claude")), "/opt/claude");
     }
 
     #[test]

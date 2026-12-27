@@ -183,16 +183,34 @@ pub(crate) fn apply_override(
     over: Option<&crate::ProviderOverride>,
 ) {
     let Some(over) = over else { return };
-    if let Some(bin) = over.binary_path.as_deref().map(str::trim)
-        && !bin.is_empty()
+    let variable = crate::agent_args::program_variable(preset);
+    if let Some(typed) = over.binary_path.as_deref().map(str::trim)
+        && !typed.is_empty()
     {
-        // For an agent behind Perihelion's own adapter, the chosen program is
-        // the agent's, not the adapter's.
-        if !perihelion_acp::muse::set_program(&mut preset.launch, bin) {
-            preset.launch.program = bin.to_owned();
+        if variable.is_some() && crate::agent_args::runs_packages(typed) {
+            preset.launch.program = typed.to_owned();
+        } else {
+            // The chosen program is the agent's own, whatever speaks for it.
+            let mut bin = crate::projects::expand_home(typed)
+                .to_string_lossy()
+                .into_owned();
+            if let Some(variable) = variable {
+                // The adapter starts it as given, so say where it is.
+                if let Some(found) = perihelion_acp::resolve_program_nowait(&bin) {
+                    bin = found.to_string_lossy().into_owned();
+                }
+                preset.launch.env.retain(|(key, _)| key != variable);
+                preset.launch.env.push((variable.to_owned(), bin.clone()));
+            } else if !perihelion_acp::muse::set_program(&mut preset.launch, &bin) {
+                preset.launch.program = bin.clone();
+            }
+            preset.cli = bin;
         }
     }
-    preset.launch.args.extend(over.extra_args.iter().cloned());
+    // An adapter takes none on its command line: see `agent_args::apply`.
+    if variable.is_none() {
+        preset.launch.args.extend(over.extra_args.iter().cloned());
+    }
 }
 
 /// What a chat on a switched-off provider is told.
@@ -229,6 +247,12 @@ impl Engine {
             log::warn!("couldn't settle the messages that never started: {error}");
         }
         engine.write_chat_modes()?;
+        if let Err(error) = engine.keep_claude_account() {
+            log::warn!("couldn't keep the Claude account in use: {error}");
+        }
+        if let Err(error) = engine.note_old_commands() {
+            log::warn!("couldn't look at the saved commands: {error}");
+        }
         if let Err(error) = engine.move_workflow_schedules(&crate::local_now()) {
             log::warn!("couldn't move the workflow schedules to tasks: {error}");
         }
@@ -638,17 +662,17 @@ impl Engine {
                 .first()
                 .map(|m| m.id.clone())
                 .unwrap_or_else(|| "default".to_owned());
-            // Claude Code and Antigravity run on Perihelion's own account, never on
-            // the one signed in to in the user's terminal.
+            // The account in use, else the user's own sign-in; Antigravity
+            // never runs on the latter.
             let managed = crate::is_managed_provider(&preset.id);
-            let account = managed
+            let account = crate::accounts::runs_on_account_in_use(&preset.id)
                 .then(|| self.active_provider_account(&preset.id).ok().flatten())
                 .flatten();
             let instance = perihelion_core::provider_scope(
                 &preset.id,
                 account.as_ref().map(|a| a.id.as_str()),
             );
-            apply_override(&mut preset, settings.override_of(&instance));
+            apply_override(&mut preset, settings.launch_of(&instance).as_deref());
             let account_dir = account
                 .as_ref()
                 .and_then(|a| crate::accounts::account_dir_in(&self.inner.data_dir, a));
@@ -657,9 +681,13 @@ impl Engine {
                 mode: perihelion_acp::AuthMode::OfficialCli,
             };
             perihelion_acp::isolate(&preset.id, &mut preset.launch, &profile);
+            if let Some(account) = &account {
+                account.folder_env(&mut preset.launch);
+            }
             let enabled = !settings.is_off(&instance);
             AgentChoice {
-                needs_account: managed && account_dir.is_none(),
+                needs_account: self.account_list_unread(&preset.id)
+                    || (managed && account_dir.is_none()),
                 account,
                 enabled,
                 available: enabled && perihelion_acp::is_preset_available(&preset),
@@ -712,7 +740,7 @@ impl Engine {
     /// Managed providers with 2+ accounts emit one choice per account (with
     /// the default account first). Other providers that support isolated
     /// accounts emit their default terminal login plus one choice per added
-    /// Perihelion account.
+    /// Perihelion account; Claude Code's account in use comes before its login.
     pub fn workspace_agents(&self) -> Vec<AgentChoice> {
         let demo = |id: &str, label: &str, model: &str| {
             let launch = perihelion_acp::mock_launch();
@@ -774,6 +802,7 @@ impl Engine {
                     })
                 });
             }
+            let unread = self.account_list_unread(&preset.id);
             let build_choice = |account: Option<crate::ProviderAccount>, qualified: bool| {
                 let mut own = preset.clone();
                 let instance = perihelion_core::provider_scope(
@@ -792,6 +821,9 @@ impl Engine {
                     mode: perihelion_acp::AuthMode::OfficialCli,
                 };
                 perihelion_acp::isolate(&preset.id, &mut launch, &profile);
+                if let Some(account) = &account {
+                    account.folder_env(&mut launch);
+                }
                 let (id, label) = match (&account, qualified) {
                     (Some(acct), true) => (
                         format!("{}@{}", preset.id, acct.id),
@@ -801,7 +833,7 @@ impl Engine {
                 };
                 let label = settings.name_of(&instance).map_or(label, str::to_owned);
                 AgentChoice {
-                    needs_account: managed && account_dir.is_none(),
+                    needs_account: unread || (managed && account_dir.is_none()),
                     account,
                     available,
                     enabled,
@@ -816,14 +848,20 @@ impl Engine {
                 }
             };
 
-            // An agent that runs on accounts offers the active one first.
-            if managed
+            // The account in use is offered first, ahead of the own sign-in.
+            let mut in_use = false;
+            if crate::accounts::runs_on_account_in_use(&preset.id)
                 && let Ok(Some(active)) = self.active_provider_account(&preset.id)
                 && let Some(pos) = accounts.iter().position(|a| a.id == active.id)
             {
                 accounts[..=pos].rotate_right(1);
+                in_use = true;
             }
-            for account in crate::instances(&preset.id, &accounts) {
+            let mut listed: Vec<_> = crate::instances(&preset.id, &accounts).collect();
+            if in_use && !managed {
+                listed.rotate_left(1);
+            }
+            for account in listed {
                 let qualified = account.is_some() && (!managed || accounts.len() > 1);
                 choices.push(build_choice(account.cloned(), qualified));
             }
@@ -896,6 +934,10 @@ impl Engine {
             if off || !choice.enabled {
                 return Err(Error::Invalid(disabled_message(&choice.label)));
             }
+            if crate::accounts::runs_on_account_in_use(&choice.provider) {
+                // Says why, when the list can't be read.
+                self.provider_accounts(&choice.provider)?;
+            }
             if choice.needs_account {
                 return Err(Error::Invalid(format!(
                     "{} runs on its own Perihelion account. Add and sign in to one in Settings → Providers.",
@@ -915,6 +957,11 @@ impl Engine {
             // After the rules for asking, which would not know these.
             let off = self.disabled_skills(project);
             crate::skills::switch_off(&choice.provider, &off, &mut launch, &mut options);
+            // After the skills, which start the session's settings anew.
+            if let Some(over) = self.settings()?.launch_of(&choice.provider_scope()) {
+                let args = &over.extra_args;
+                crate::agent_args::apply(&choice.provider, args, &mut launch, &mut options);
+            }
             let github = match for_chat {
                 true => self.hand_github_token(&choice.provider, &mut launch, workdir)?,
                 false => None,

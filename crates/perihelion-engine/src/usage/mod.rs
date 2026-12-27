@@ -407,7 +407,7 @@ impl Engine {
                     && folders.contains(&row.name.as_str())
                     && overridden != Some(row.name.as_str())
             };
-            sources.push(scan::Sources {
+            let mut found = scan::Sources {
                 hidden: rows.iter().any(hides),
                 ..scan::sources(
                     provider,
@@ -415,7 +415,14 @@ impl Engine {
                     &env,
                     &self.data_dir().join("accounts").join(provider.id()),
                 )
-            });
+            };
+            // Folders the user gave an account lie outside the account folders.
+            for folder in self.chosen_config_folders(provider.id()) {
+                if !found.roots.contains(&folder) {
+                    found.roots.push(folder);
+                }
+            }
+            sources.push(found);
         }
         let cutoff = match settings.retention_days {
             0 => i64::MIN,
@@ -761,7 +768,10 @@ mod tests {
                 .unwrap()
                 .contains(&UsageProvider::Claude)
         );
-        // The account is the only row Claude Code has.
+        // Its own login, switched off here, leaves the account as the only one.
+        engine
+            .set_instance("claude-code", |own| own.usage_off = true)
+            .unwrap();
         let scope = perihelion_core::provider_scope("claude-code", Some(&account.id));
         engine.set_instance_usage_access(&scope, false).unwrap();
         assert!(

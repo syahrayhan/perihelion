@@ -46,7 +46,9 @@ const CREDENTIAL_VARS: [&str; 9] = [
 
 /// What would sign Claude in as someone else, move its traffic to another
 /// backend, or redirect it.
-const CLAUDE_DENIED: [&str; 17] = [
+const CLAUDE_DENIED: [&str; 18] = [
+    // Claude Code names its Keychain item after this folder, before its own.
+    "CLAUDE_SECURESTORAGE_CONFIG_DIR",
     "CLAUDE_CODE_OAUTH_TOKEN",
     "CLAUDE_CODE_OAUTH_REFRESH_TOKEN",
     "ANTHROPIC_BASE_URL",
@@ -731,6 +733,28 @@ fn parse_opencode(stdout: &str) -> AuthStatus {
     }
 }
 
+/// How long a check of `provider` may take: `default`, or what
+/// `PERIHELION_<PROVIDER>_PROBE_TIMEOUT_MS` says in Perihelion's environment,
+/// for a program that works but answers slowly.
+pub(crate) fn probe_timeout(provider: &str, default: Duration) -> Duration {
+    timeout_from(provider, default, |name| std::env::var(name).ok())
+}
+
+fn timeout_from(
+    provider: &str,
+    default: Duration,
+    var: impl Fn(&str) -> Option<String>,
+) -> Duration {
+    let name = match provider {
+        "claude-code" => "CLAUDE".to_owned(),
+        other => other.to_ascii_uppercase().replace('-', "_"),
+    };
+    var(&format!("PERIHELION_{name}_PROBE_TIMEOUT_MS"))
+        .and_then(|ms| ms.trim().parse().ok())
+        .filter(|ms| *ms > 0)
+        .map_or(default, Duration::from_millis)
+}
+
 /// Ask the vendor CLI who is signed in. Runs at most `timeout`.
 ///
 /// An isolated Antigravity profile is judged by its token file, or by the key
@@ -745,6 +769,7 @@ pub fn status(
     vars: &[(String, String)],
     timeout: Duration,
 ) -> AuthStatus {
+    let timeout = probe_timeout(provider, timeout);
     if let ("antigravity", Some(dir)) = (provider, profile.dir) {
         let sign_in = antigravity_sign_in(dir);
         let signed_in = |detail: &str| AuthStatus::SignedIn {
@@ -1622,5 +1647,21 @@ fi"#,
         let error = set_antigravity_sign_in(dir.path(), &sign_in).unwrap_err();
         assert!(error.to_string().contains("settings.json"), "{error}");
         assert_eq!(std::fs::read_to_string(&real).unwrap(), comments);
+    }
+
+    #[test]
+    fn a_slow_check_can_be_given_longer() {
+        let default = Duration::from_secs(15);
+        let set = |name: &str| match name {
+            "PERIHELION_CLAUDE_PROBE_TIMEOUT_MS" => Some("60000".to_owned()),
+            "PERIHELION_CODEX_PROBE_TIMEOUT_MS" => Some("soon".to_owned()),
+            "PERIHELION_KIRO_PROBE_TIMEOUT_MS" => Some("0".to_owned()),
+            _ => None,
+        };
+        let of = |provider| timeout_from(provider, default, set);
+        assert_eq!(of("claude-code"), Duration::from_secs(60));
+        assert_eq!(of("codex"), default);
+        assert_eq!(of("kiro"), default);
+        assert_eq!(of("opencode"), default);
     }
 }

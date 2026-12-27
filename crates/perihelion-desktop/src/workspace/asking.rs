@@ -19,6 +19,8 @@ pub(super) struct Card {
     pub(super) asker: Asker,
     pub(super) request: String,
     pub(super) view: Entity<QuestionCard>,
+    /// A link that came after its turn: no recorder holds it.
+    after_turn: bool,
     _events: Subscription,
 }
 
@@ -53,6 +55,7 @@ impl Workspace {
             asker,
             request,
             view,
+            after_turn: false,
             _events: events,
         }
     }
@@ -72,7 +75,8 @@ impl Workspace {
             .into_iter()
             .partition(|card| {
                 !matches!(&card.asker, Asker::Turn(other, _) if other == key)
-                    || card.asker == asker && open.iter().any(|q| q.request_id == card.request)
+                    || card.asker == asker
+                        && (card.after_turn || open.iter().any(|q| q.request_id == card.request))
             });
         self.cards = kept;
         // However a question went away, the agent gets a reply. One already
@@ -94,6 +98,32 @@ impl Workspace {
             }
         }
         asked
+    }
+
+    /// A sign-in link can follow the turn that asked for it, as after Claude's
+    /// `/mcp reconnect`. Its card stays until it is answered or withdrawn.
+    pub(super) fn ask_after_turn(
+        &mut self,
+        key: &str,
+        question: PendingQuestion,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(live) = self.live.get(key) else {
+            return;
+        };
+        let asker = Asker::Turn(key.to_owned(), live.generation);
+        let thread = live.thread_id.clone();
+        let mut card = self.new_card(asker, &thread, question, cx);
+        card.after_turn = true;
+        self.cards.push(card);
+    }
+
+    pub(super) fn withdraw_after_turn(&mut self, key: &str, request: &str) {
+        self.cards.retain(|card| {
+            !(card.after_turn
+                && card.request == request
+                && matches!(&card.asker, Asker::Turn(other, _) if other == key))
+        });
     }
 
     /// The agent says a link's flow is finished. That accepts it only when the
@@ -276,6 +306,7 @@ impl Workspace {
                 };
                 let thread = live.thread_id.clone();
                 let Some(recorder) = live.recorder.as_mut() else {
+                    cx.notify();
                     return;
                 };
                 let outcome = match &reply {

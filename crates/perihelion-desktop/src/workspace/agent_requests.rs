@@ -176,11 +176,15 @@ impl Workspace {
         let Ok(workdir) = self.engine.workdir(&thread) else {
             return;
         };
-        let named = request
-            .agent
-            .as_deref()
-            .and_then(|name| self.agent_named(&thread.project_id, name))
-            .map(|agent| Some((agent.provider_scope(), String::new())));
+        // An instance's id is binding; a name is looked up.
+        let named = request.agent.as_deref().and_then(|name| {
+            let scope = if request.exact {
+                name.to_owned()
+            } else {
+                self.agent_named(&thread.project_id, name)?.provider_scope()
+            };
+            Some(Some((scope, String::new())))
+        });
         let Some((choice, model)) = self.agent_for(&thread.project_id, named.unwrap_or(hint))
         else {
             self.notice = Some(
@@ -323,14 +327,16 @@ impl Workspace {
         let name = name.trim().to_lowercase();
         let usable = |agent: &&AgentChoice| agent.available && !agent.needs_account;
         let agents = self.agents_for(project);
-        let mut own = agents.iter().filter(usable);
-        if let Some(agent) = own.find(|agent| agent.provider_scope().to_lowercase() == name) {
-            return Some(agent.clone());
-        }
         let mut agents = agents.iter().filter(usable);
+        // A provider's bare name is its first instance, the account in use,
+        // though the own sign-in's id reads the same.
         agents
             .clone()
             .find(|agent| agent.provider.eq_ignore_ascii_case(&name))
+            .or_else(|| {
+                let mut own = agents.clone();
+                own.find(|agent| agent.provider_scope().to_lowercase() == name)
+            })
             .or_else(|| {
                 agents.find(|agent| {
                     agent.provider.to_lowercase().starts_with(&name)
@@ -390,6 +396,62 @@ mod tests {
         })
         .unwrap();
         assert!(engine.pending_agent_requests().unwrap().is_empty());
+    }
+
+    #[gpui_kit::test]
+    fn a_bare_provider_name_is_the_account_in_use(cx: &mut gpui_kit::TestAppContext) {
+        let (owner, _, _, _dirs) = super::super::shortcuts::tests::window_with_chats(cx, &["One"]);
+        cx.update(|app| {
+            owner.update(app, |ws, _| {
+                let demo = ws.agents.iter().find(|a| a.offline && a.available);
+                let mut own = demo.unwrap().clone();
+                own.provider = "claude-code".into();
+                own.id = "claude-code".into();
+                let mut work = own.clone();
+                work.account = Some(perihelion_engine::ProviderAccount {
+                    id: "work".into(),
+                    provider_id: "claude-code".into(),
+                    ..Default::default()
+                });
+                // As the app lists them.
+                ws.agents = vec![work, own];
+                let project = ws.projects[0].project.id.clone();
+                let named = ws.agent_named(&project, "claude-code").unwrap();
+                assert_eq!(named.provider_scope(), "claude-code@work");
+            });
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_command_saved_before_the_update_is_told_of(cx: &mut gpui_kit::TestAppContext) {
+        let data = tempfile::tempdir().unwrap();
+        // As a version before the update left it: a Command, never looked at.
+        let engine = Engine::open(data.path()).unwrap();
+        engine
+            .set_provider_override("claude-code", Some("/opt/mine/claude".into()), Vec::new())
+            .unwrap();
+        engine
+            .store()
+            .delete_setting("command_names_agent")
+            .unwrap();
+        drop(engine);
+        let engine = Engine::open(data.path()).unwrap();
+        cx.update(gpui_kit::init);
+        let mut owner = None;
+        cx.open_window(gpui_kit::size(px(1000.), px(700.)), |w, app| {
+            let ws = app.new(|cx| Workspace::new(engine.clone(), data.path().into(), w, cx));
+            owner = Some(ws.clone());
+            Root::new(ws, w, app)
+        });
+        owner.unwrap().update(cx, |ws, _| {
+            let notice = ws.notice.clone().unwrap();
+            assert!(
+                notice.contains("Binary path of Claude Code now names"),
+                "{notice}"
+            );
+            assert_eq!(ws.old_command.as_deref(), Some("claude-code"));
+        });
+        assert!(engine.take_old_commands().unwrap().is_empty());
     }
 
     #[gpui_kit::test]
