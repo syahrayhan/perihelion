@@ -39,14 +39,25 @@ impl Engine {
     pub fn run_app_command(&self, command: &AppCommand) -> Option<Answer> {
         Some(match command {
             AppCommand::Activate
+            | AppCommand::UsageLimits
+            | AppCommand::ThemeSet { .. }
+            | AppCommand::BrowserOpen { .. }
             | AppCommand::Open { .. }
             | AppCommand::App { .. }
             | AppCommand::ThreadSettle { .. }
             | AppCommand::ThreadUnsettle { .. }
             | AppCommand::ThreadConfigure { .. } => return None,
-            // The window knows what options the agent has.
-            AppCommand::ThreadStart { options, .. } if !options.is_empty() => return None,
+            // The window knows what options the agent has, and shows a title
+            // once it is written.
+            AppCommand::ThreadStart {
+                options,
+                generate_title,
+                ..
+            } if !options.is_empty() || *generate_title => return None,
             AppCommand::Policy => Ok(self.loaded_policy()),
+            AppCommand::Usage { cost, since, until } => self
+                .usage_days(since.as_deref(), until.as_deref(), *cost)
+                .map_err(|error| error.to_string()),
             AppCommand::ProjectAdd { path, track } => self.add_named_folder(path, track),
             AppCommand::ThreadStart { .. } => self.start_command(command),
             AppCommand::ThreadSend { id, prompt, fresh } => {
@@ -76,7 +87,11 @@ impl Engine {
         })
     }
 
-    fn start_command(&self, command: &AppCommand) -> Answer {
+    /// `perihelion thread start`, its options already checked.
+    ///
+    /// # Errors
+    /// Why the chat can't be started so.
+    pub fn start_command(&self, command: &AppCommand) -> Answer {
         let AppCommand::ThreadStart {
             path,
             prompt,
@@ -87,6 +102,7 @@ impl Engine {
             local,
             base,
             options,
+            generate_title: _,
         } = command
         else {
             return Err("That is not a chat to start.".into());
@@ -348,6 +364,7 @@ mod tests {
             local: false,
             base: None,
             options: Vec::new(),
+            generate_title: false,
         }
     }
 

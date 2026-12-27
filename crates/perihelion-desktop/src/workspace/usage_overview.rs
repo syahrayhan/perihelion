@@ -12,6 +12,8 @@ const STALE_AFTER: i64 = 300;
 const MAX_METERS: usize = 16;
 const WORKERS: usize = 3;
 
+#[path = "usage_limits_json.rs"]
+mod limits_json;
 #[path = "usage_reset.rs"]
 mod reset;
 #[path = "usage_sources.rs"]

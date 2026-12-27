@@ -142,6 +142,13 @@ impl Workspace {
     ) -> Result<Value, String> {
         match command {
             AppCommand::Activate => {}
+            AppCommand::UsageLimits => return Ok(self.limits_report()),
+            AppCommand::ThemeSet { theme, id } => {
+                return self.cli_theme(&theme, id.as_deref(), window, cx);
+            }
+            AppCommand::BrowserOpen { url, chat } => {
+                return self.cli_browser(&url, &chat, window, cx);
+            }
             AppCommand::Open { link } => self.open_deep_link(&link, window, cx),
             // The user named the folder in a terminal, as in the Add project dialog.
             AppCommand::App { path } => {
@@ -150,10 +157,7 @@ impl Workspace {
                 }
                 self.add_linked_folder(path, LinkAsk::default(), window, cx);
             }
-            command @ AppCommand::ThreadStart { .. } => {
-                let catalog = self.every_agent();
-                return self.engine.start_with_options(&command, &catalog);
-            }
+            command @ AppCommand::ThreadStart { .. } => return self.cli_start(&command, cx),
             AppCommand::ThreadSettle { id } => return self.cli_settle(id, true, cx),
             AppCommand::ThreadUnsettle { id } => return self.cli_settle(id, false, cx),
             AppCommand::ThreadSend { id, prompt, fresh } => {
@@ -657,6 +661,7 @@ mod tests {
             local: false,
             base: None,
             options: vec![(option.into(), "high".into())],
+            generate_title: false,
         };
         let mut run = |command| {
             cx.update_window(fixture.window, |_, window, app| {
@@ -669,6 +674,18 @@ mod tests {
         let refused = run(start("mode")).unwrap_err();
         assert!(refused.contains("can't be set"), "{refused}");
         assert!(run(start("thought_level")).unwrap()["id"].is_string());
+        // `--generate-title` alone comes here too, to have the title written.
+        let mut titled = start("thought_level");
+        if let AppCommand::ThreadStart {
+            options,
+            generate_title,
+            ..
+        } = &mut titled
+        {
+            options.clear();
+            *generate_title = true;
+        }
+        assert!(run(titled).unwrap()["id"].is_string());
     }
 
     #[gpui_kit::test]

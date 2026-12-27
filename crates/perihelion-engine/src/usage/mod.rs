@@ -5,6 +5,7 @@
 //! ([`UsageSettings::access`]). What is read and kept are counts, model names,
 //! session ids and times, never message text.
 
+mod cli;
 mod databases;
 mod pricing;
 mod report;

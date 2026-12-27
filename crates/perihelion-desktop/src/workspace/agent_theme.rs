@@ -33,6 +33,35 @@ fn current(settings: &AppSettings) -> Value {
 }
 
 impl Workspace {
+    /// Saves the theme choice of `next` and shows it: all of it or nothing.
+    pub(super) fn show_new_look(
+        &mut self,
+        before: &AppSettings,
+        next: AppSettings,
+        themes: &[perihelion_engine::CustomTheme],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let failed = |e: perihelion_engine::Error| e.to_string();
+        self.engine.save_settings(&next).map_err(failed)?;
+        // A managed policy keeps what it locks.
+        let saved = self.engine.settings().map_err(failed)?;
+        if saved != next {
+            self.engine.save_settings(before).map_err(failed)?;
+            return Err("A policy of this machine locks a setting this would change.".into());
+        }
+        let mode = if saved.dark_mode {
+            ThemeMode::Dark
+        } else {
+            ThemeMode::Light
+        };
+        self.apply_settings(saved, cx);
+        crate::theme::apply_settings(&self.settings, themes, mode, Some(window), cx);
+        self.save_appearance(cx);
+        cx.notify();
+        Ok(())
+    }
+
     pub(super) fn agent_theme(
         &mut self,
         tool: &str,
@@ -138,27 +167,11 @@ impl Workspace {
         if let Some(layout) = layout {
             next.sidebar_row_layout = layout;
         }
-        self.engine.save_settings(&next).map_err(failed)?;
-        // A managed policy keeps what it locks.
-        let saved = self.engine.settings().map_err(failed)?;
-        if saved != next {
-            // All of it or nothing.
-            self.engine.save_settings(&settings).map_err(failed)?;
-            return Err("A policy of this machine locks a setting this would change.".into());
-        }
-        let mode = if saved.dark_mode {
-            ThemeMode::Dark
-        } else {
-            ThemeMode::Light
-        };
-        self.apply_settings(saved, cx);
-        crate::theme::apply_settings(&self.settings, &themes, mode, Some(window), cx);
-        self.save_appearance(cx);
+        self.show_new_look(&settings, next, &themes, window, cx)?;
         self.keep_line(
             super::toasts::Kind::Info,
             "An agent changed how Perihelion looks. Settings, Appearance changes it back.",
         );
-        cx.notify();
         let mut said = json!({"published": file.is_some(), "previous": previous});
         if let Some(id) = theme_id {
             said["themeId"] = json!(id);
