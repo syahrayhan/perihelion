@@ -244,6 +244,31 @@ fn a_chip_opens_its_thread_and_one_past_the_limit_writes_nothing(cx: &mut TestAp
     });
 }
 
+fn cited(source: &ThreadId, comment: &str) -> ChatReference {
+    ChatReference::cite(
+        source.clone(),
+        crate::workspace::cite::Citation {
+            id: "assistant-quote-1a2b3c4d".into(),
+            message: ItemId::generate(),
+            text: "use a cache".into(),
+            comment: comment.into(),
+        },
+    )
+}
+
+#[gpui_kit::test]
+fn a_quote_marker_brings_its_quote_to_another_chat(cx: &mut TestAppContext) {
+    let (view, window, ids, _dirs) = open(cx, &["One", "Two"]);
+    act(cx, window, &view, |view, w, cx| {
+        view.keep_made(cited(&ids[0], ""));
+        view.open_thread(&ids[1], w, cx);
+        view.composer.update(cx, |state, cx| {
+            state.replace("[assistant-quote-1a2b3c4d]", w, cx)
+        });
+    });
+    assert_eq!(state(cx, &view).2, std::slice::from_ref(&ids[0]));
+}
+
 fn thread_ref(source: &ThreadId, mark: &str) -> ChatReference {
     serde_json::from_value(serde_json::json!({
         "source": source, "title": "Fix", "messages": [], "mark": mark,

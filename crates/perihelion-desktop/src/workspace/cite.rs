@@ -208,10 +208,12 @@ impl Workspace {
     }
 
     /// What was made in the open chat's composer: only there does its mark bring it
-    /// back, so equal words elsewhere attach nothing.
+    /// back, so equal words elsewhere attach nothing. A quote's marker holds a random
+    /// id, so no words are equal to it by chance and it comes back in any chat.
     pub(super) fn made_here(&self) -> impl DoubleEndedIterator<Item = &ChatReference> {
         let id = self.open.as_ref().map(|open| &open.thread.id);
-        (self.cites_made.iter()).filter_map(move |(at, r)| (Some(at) == id).then_some(r))
+        (self.cites_made.iter())
+            .filter_map(move |(at, r)| (Some(at) == id || r.quote.is_some()).then_some(r))
     }
 
     /// Remembers `reference` for the open chat, as the newest one made there.
