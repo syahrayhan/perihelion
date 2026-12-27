@@ -605,15 +605,18 @@ pub fn push_for_pull_request(
     // A submodule's push would run hooks nobody was asked about. Where Git's configuration
     // wants submodules pushed or checked, one that is not up yet stops the push instead.
     let mut recurse = "--no-recurse-submodules";
-    for key in ["push.recurseSubmodules", "submodule.recurse"] {
-        let set = Git::new(&dir, ["config", "--get", key])
+    for key in [
+        &["push.recurseSubmodules"][..],
+        &["--type=bool", "submodule.recurse"],
+    ] {
+        let set = Git::new(&dir, ["config", "--get"])
+            .args(key)
             .allow_exit(1)
             .run()?
-            .raw_text()
+            .text()
             .to_ascii_lowercase();
-        // A key without a value is an empty line, and means yes.
         if !set.is_empty() {
-            if !["no", "false", "off", "0"].contains(&set.trim()) {
+            if !["no", "false", "off", "0"].contains(&set.as_str()) {
                 recurse = "--recurse-submodules=check";
             }
             break;
