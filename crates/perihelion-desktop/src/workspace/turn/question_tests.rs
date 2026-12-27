@@ -6,7 +6,7 @@ use gpui_kit::TestAppContext;
 use gpui_kit::test::TestWindowExt as _;
 
 /// Asks on its first prompt and ends the turn once it is answered.
-const ASKS: &str = r#"while IFS= read -r line; do
+pub(super) const ASKS: &str = r#"while IFS= read -r line; do
 printf '%s\n' "$line" >> "$0"
 id=${line#*\"id\":}; id=${id%%[!0-9]*}
 reply() { printf '{"jsonrpc":"2.0","id":%s,%s}\n' "$id" "$1"; }

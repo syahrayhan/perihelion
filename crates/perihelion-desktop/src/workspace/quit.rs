@@ -20,7 +20,7 @@ pub(super) struct QuitKeys {
     /// The last press that was not a key repeat.
     pressed: Option<Instant>,
     /// What the hint on screen says.
-    hint: Option<QuitShortcut>,
+    pub(super) hint: Option<QuitShortcut>,
     /// The keys of a Hold are still down.
     held: bool,
     /// Held long enough: when the last repeat came.
@@ -32,7 +32,17 @@ pub(super) struct QuitKeys {
 impl Workspace {
     /// "Quit Perihelion" from the menu bar, or its key when the menu took it.
     pub(super) fn quit_pressed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        match key_press() {
+        self.quit_asked(key_press(), window, cx);
+    }
+
+    /// `press` as [`key_press`] gives it.
+    pub(super) fn quit_asked(
+        &mut self,
+        press: Option<bool>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match press {
             Some(repeat) => self.quit_key_down(repeat, window, cx),
             None => self.quit_when_safe(window, cx),
         }
@@ -166,7 +176,7 @@ impl Workspace {
     }
 }
 
-fn is_quit_key(key: &gpui_kit::Keystroke, cx: &App) -> bool {
+pub(super) fn is_quit_key(key: &gpui_kit::Keystroke, cx: &App) -> bool {
     let mods = key.modifiers;
     key.key == "q" && mods.secondary(cx) && mods.number_of_modifiers() == 1
 }
@@ -182,7 +192,7 @@ fn hint_text(mode: QuitShortcut) -> &'static str {
 
 /// Whether the quit key, rather than a click on the menu, is what asked: `Some(repeat)`.
 #[cfg(target_os = "macos")]
-fn key_press() -> Option<bool> {
+pub(super) fn key_press() -> Option<bool> {
     use objc2_app_kit::{NSApplication, NSEventModifierFlags, NSEventType};
 
     let mtm = objc2::MainThreadMarker::new()?;
@@ -202,7 +212,7 @@ fn key_press() -> Option<bool> {
 
 /// There is no menu bar to ask elsewhere: its key is read by the window.
 #[cfg(not(target_os = "macos"))]
-fn key_press() -> Option<bool> {
+pub(super) fn key_press() -> Option<bool> {
     None
 }
 

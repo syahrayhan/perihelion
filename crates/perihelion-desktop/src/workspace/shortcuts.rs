@@ -325,10 +325,11 @@ impl Workspace {
         let composer = self.composer.focus_handle(cx).is_focused(window)
             && self.composer.read(cx).value().is_empty();
         let idle_focus = composer || self.idle_focus(window);
+        // A chat in its own window is stopped from there.
         let running = self
             .open
             .as_ref()
-            .is_some_and(|open| open.running.is_some());
+            .is_some_and(|open| open.running.is_some() && !self.popped(&open.thread.id));
         if running
             && idle_focus
             && self.panel == Panel::Chat

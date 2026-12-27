@@ -1,23 +1,36 @@
-//! A chat followed in a window of its own (beta, off until switched on in Labs).
-//! The window shows the transcript as it grows. The composer stays in the main
-//! window, so one chat never has two of them.
-// shortcut: turns and the background loops belong to the one Workspace. Give the
-// window a composer, terminal and side panel once turns live outside it.
+//! A chat in a window of its own (beta, off until switched on in Labs): its
+//! transcript, its message box, and the agent's questions. The main window shows
+//! a note in its place, so one chat never has two boxes.
+// shortcut: turns and the background loops belong to the one Workspace, which
+// this window calls by the chat's id.
 
 use super::*;
-use gpui_kit::{AnyWindowHandle, TaskExt as _, TitlebarOptions, WindowBounds, WindowOptions, size};
+use gpui_kit::base::TestSupportExt as _;
+use gpui_kit::component::input::{Textarea, TextareaState};
+use gpui_kit::{
+    AnyWindowHandle, FocusHandle, KeyDownEvent, TaskExt as _, TitlebarOptions, WindowBounds,
+    WindowOptions, size,
+};
 
 /// A chat with a window of its own.
 pub(super) struct Popout {
-    pane: split::SplitPane,
+    pub(super) pane: split::SplitPane,
     window: Option<AnyWindowHandle>,
+    /// Plan mode as this window has it.
+    pub(super) interaction: InteractionMode,
+    /// Why the last message did not go.
+    pub(super) error: Option<SharedString>,
 }
 
 struct PopoutView {
     // Weak, so that closing the main window ends the workspace and this one.
     owner: WeakEntity<Workspace>,
     thread: ThreadId,
-    _subscriptions: [gpui_kit::Subscription; 3],
+    composer: Entity<TextareaState>,
+    /// The draft's words as the box last had them.
+    shown: String,
+    focus: FocusHandle,
+    _subscriptions: [gpui_kit::Subscription; 4],
 }
 
 impl Workspace {
@@ -49,9 +62,26 @@ impl Workspace {
     pub(super) fn drop_popouts(
         &mut self,
         gone: impl Fn(&ThreadId) -> bool,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.popouts.retain(|thread_id, _| !gone(thread_id));
+        let ids: Vec<ThreadId> = (self.popouts.keys().filter(|id| gone(id)))
+            .cloned()
+            .collect();
+        for id in ids {
+            let draft = self.popped_draft(&id, cx);
+            if let Some(popout) = self.popouts.remove(&id) {
+                // An archive can be undone.
+                self.window_modes.insert(id.clone(), popout.interaction);
+            }
+            if self.open.as_ref().is_some_and(|open| open.thread.id == id) {
+                // The composer has it all again, to be left like any chat's.
+                self.drafts.remove(&id);
+                self.apply_composer_draft(draft, false, window, cx);
+            } else if self.drafts.contains_key(&id) {
+                self.persist_composer_draft(&id, &draft);
+            }
+        }
         cx.notify();
     }
 
@@ -66,11 +96,8 @@ impl Workspace {
             self.notice = Some("Turn on Thread pop-out windows in Settings, Labs.".into());
             return cx.notify();
         }
-        if let Some(popout) = self.popouts.get(thread_id) {
-            if let Some(window) = popout.window {
-                let _ = window.update(cx, |_, window, _| window.activate_window());
-            }
-            return;
+        if self.popouts.contains_key(thread_id) {
+            return self.raise_popout(thread_id, cx);
         }
         let pane = match self.engine.thread_view(thread_id) {
             Ok(view) => split::SplitPane::new(view),
@@ -80,13 +107,67 @@ impl Workspace {
             }
         };
         let title = SharedString::from(pane.thread.title.clone());
+        let interaction = self.interaction_for(thread_id);
+        let open = self
+            .open
+            .as_ref()
+            .is_some_and(|open| open.thread.id == *thread_id);
+        if open && !self.holding_send() {
+            // The window starts from what the composer shows.
+            match self.blocked_named_scope.clone() {
+                Some(agent_id) => self.keep_chat_pick(
+                    thread_id.clone(),
+                    ChatModelChoice {
+                        agent_id,
+                        model: None,
+                        options: Default::default(),
+                    },
+                ),
+                None => self.save_chat_pick(),
+            }
+        }
+        for agent in 0..self.agents.len() {
+            self.load_kept_models(agent);
+        }
         self.unseen.remove(thread_id);
-        self.popouts
-            .insert(thread_id.clone(), Popout { pane, window: None });
+        self.popouts.insert(
+            thread_id.clone(),
+            Popout {
+                pane,
+                window: None,
+                interaction,
+                error: None,
+            },
+        );
         cx.notify();
         let (owner, thread_id) = (cx.entity(), thread_id.clone());
+        let (main, weak) = (self.window_handle, cx.weak_entity());
         // Opening a window draws it, which reads this view: not while it is being updated.
-        cx.defer(move |cx| open_popout(owner, thread_id, title, cx));
+        cx.defer(move |cx| {
+            let _ = main.update(cx, |_, window, cx| {
+                let _ = weak.update(cx, |this, cx| {
+                    // What is typed moves with the chat.
+                    if open {
+                        this.stow_composer(window, cx);
+                        this.focus_handle.focus(window, cx);
+                    }
+                    this.parked_draft(&thread_id);
+                    this.flush_composer_draft(cx);
+                });
+            });
+            open_popout(owner, thread_id, title, cx);
+        });
+    }
+
+    /// Brings the window of `thread_id` to the front.
+    pub(super) fn raise_popout(&self, thread_id: &ThreadId, cx: &mut Context<Self>) {
+        let window = self.popouts.get(thread_id).and_then(|popout| popout.window);
+        if let Some(window) = window {
+            // After whatever brought the main window forward.
+            cx.defer(move |cx| {
+                let _ = window.update(cx, |_, window, _| window.activate_window());
+            });
+        }
     }
 
     /// Whether the chat is read in a window of its own right now.
@@ -95,40 +176,125 @@ impl Workspace {
         window.is_some_and(|window| cx.active_window() == Some(window))
     }
 
+    /// Takes the chat back from its window: the main one has its box again.
+    fn take_back(&mut self, thread_id: &ThreadId, cx: &mut Context<Self>) {
+        if !self.popouts.contains_key(thread_id) {
+            return;
+        }
+        // A save still waiting will not look at this chat again.
+        self.persist_popped_draft(thread_id, cx);
+        let Some(popout) = self.popouts.remove(thread_id) else {
+            return;
+        };
+        cx.notify();
+        self.window_modes
+            .insert(thread_id.clone(), popout.interaction);
+        let shown = self
+            .open
+            .as_ref()
+            .is_some_and(|open| open.thread.id == *thread_id);
+        if !shown {
+            return;
+        }
+        self.interaction_mode = popout.interaction;
+        let thread_id = thread_id.clone();
+        self.in_main(cx, move |this, window, cx| {
+            let shown = this
+                .open
+                .as_ref()
+                .is_some_and(|open| open.thread.id == thread_id);
+            if !shown || this.popped(&thread_id) {
+                return;
+            }
+            this.move_secret_cards(&thread_id, window, cx);
+            // With what the main window added while the chat was away.
+            let mut draft = this.drafts.remove(&thread_id).unwrap_or_default();
+            draft.merge(this.current_draft(cx));
+            this.apply_composer_draft(draft, true, window, cx);
+        });
+    }
+
     /// Closes the window and shows its chat in the main one.
     pub(super) fn return_popout(&mut self, thread_id: &ThreadId, cx: &mut Context<Self>) {
-        self.popouts.remove(thread_id);
-        cx.notify();
-        let (main, thread_id) = (self.window_handle, thread_id.clone());
-        let owner = cx.weak_entity();
-        cx.defer(move |cx| {
-            let _ = main.update(cx, |_, window, cx| {
-                window.activate_window();
-                let _ = owner.update(cx, |this, cx| {
-                    this.open_thread_inner(&thread_id, false, window, cx)
-                });
-            });
+        self.take_back(thread_id, cx);
+        let thread_id = thread_id.clone();
+        self.in_main(cx, move |this, window, cx| {
+            window.activate_window();
+            this.open_thread_inner(&thread_id, false, window, cx);
         });
+    }
+
+    /// What the main window shows of a chat that is in its own window.
+    pub(super) fn render_popped_away(
+        &self,
+        thread_id: &ThreadId,
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::Div {
+        let (back, show) = (thread_id.clone(), thread_id.clone());
+        v_flex()
+            .flex_1()
+            .min_h_0()
+            .items_center()
+            .justify_center()
+            .gap_3()
+            .p_4()
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child("This chat is in its own window"),
+            )
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(
+                        Button::new("popped-bring-back")
+                            .primary()
+                            .small()
+                            .label("Bring back here")
+                            .on_click(
+                                cx.listener(move |this, _, _, cx| this.return_popout(&back, cx)),
+                            ),
+                    )
+                    .child(
+                        Button::new("popped-show-window")
+                            .outline()
+                            .small()
+                            .label("Show window")
+                            .on_click(
+                                cx.listener(move |this, _, _, cx| this.raise_popout(&show, cx)),
+                            ),
+                    ),
+            )
     }
 
     fn render_popout(
         &mut self,
         thread_id: &ThreadId,
+        composer: &Entity<TextareaState>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let pane = &self.popouts.get(thread_id)?.pane;
+        self.move_secret_cards(thread_id, window, cx);
+        let popout = self.popouts.get(thread_id)?;
+        let pane = &popout.pane;
         // The main window's copy is the fresher one while the chat is open there.
         let items = match &self.open {
             Some(open) if open.thread.id == *thread_id => &open.items,
             _ => &pane.items,
         };
+        // As the main window does, for broadcast mode.
+        for item in items {
+            crate::broadcast::note(item.id.as_str(), &item.text, cx);
+        }
         let (running, waiting) = self.split_state(thread_id);
+        let busy = running || self.preparing.contains(thread_id);
         let status = if waiting {
-            "Needs your answer in the main window"
-        } else if running {
+            "Needs your answer"
+        } else if busy {
             "Working"
         } else {
-            "You type in the main window"
+            ""
         };
         let back = thread_id.clone();
         let header = h_flex()
@@ -158,17 +324,476 @@ impl Workspace {
                     .on_click(cx.listener(move |this, _, _, cx| this.return_popout(&back, cx))),
             );
         let body = self.pane_body(pane, items, running, true, cx);
+        let cards = self.popped_cards(thread_id, items, cx);
+        let question = self.question_card_of(thread_id);
+        let composer = match question {
+            // The question's card stands where the box does, as in the main window.
+            Some(card) => {
+                let stop = thread_id.clone();
+                v_flex()
+                    .gap_1()
+                    .child(card)
+                    .child(
+                        h_flex().justify_end().child(
+                            Button::new("question-stop")
+                                .ghost()
+                                .small()
+                                .icon(IconName::CircleStop)
+                                .label("Stop")
+                                .tooltip("Stop the turn that asks")
+                                .on_click(
+                                    cx.listener(move |this, _, _, cx| this.stop_popped(&stop, cx)),
+                                ),
+                        ),
+                    )
+                    .into_any_element()
+            }
+            None => self.render_popped_composer(thread_id, composer, busy, cx),
+        };
+        let drop_on = thread_id.clone();
         Some(
             v_flex()
+                .id("popout-chat")
                 .size_full()
                 .min_w_0()
                 .bg(cx.theme().background)
                 .text_color(cx.theme().foreground)
+                .on_drop(
+                    cx.listener(move |this, paths: &gpui_kit::ExternalPaths, _, cx| {
+                        this.drop_on_popped(&drop_on, paths, cx)
+                    }),
+                )
                 .child(header)
                 .child(body)
-                .children(self.pane_question(&pane.thread.id))
+                .child(
+                    v_flex()
+                        .flex_none()
+                        .min_w_0()
+                        .px_3()
+                        .pb_3()
+                        .pt_2()
+                        .gap_2()
+                        .children(cards)
+                        .child(composer),
+                )
                 .into_any_element(),
         )
+    }
+
+    /// What the chat waits on the user for, and what waits to be sent.
+    fn popped_cards(
+        &self,
+        thread_id: &ThreadId,
+        items: &[Item],
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let palette = theme::palette(cx);
+        let mut out = Vec::new();
+        let permission = self
+            .live
+            .values()
+            .filter(|live| live.thread_id == *thread_id)
+            .find_map(Live::permission);
+        if let Some(permission) = permission {
+            out.push(self.render_permission(&permission, Some(thread_id), cx));
+        }
+        out.extend(self.render_secret_cards(thread_id, cx));
+        if let Some(plan) = self.popped_plan(thread_id, items) {
+            let chat = thread_id.clone();
+            out.push(
+                h_flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .items_center()
+                    .px_3()
+                    .py_2()
+                    .rounded(cx.theme().radius)
+                    .bg(palette.inset)
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_xs()
+                            .font_medium()
+                            .text_color(palette.text_secondary)
+                            .child("The agent proposed a plan"),
+                    )
+                    .child(
+                        Button::new("plan-build")
+                            .primary()
+                            .xsmall()
+                            .label("Build it")
+                            .tooltip("Leave Plan mode and have this agent build the plan")
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                let chat = chat.clone();
+                                this.in_main(cx, move |this, window, cx| {
+                                    this.build_popped_plan(&chat, window, cx)
+                                });
+                            })),
+                    )
+                    .child(
+                        Button::new("plan-keep")
+                            .ghost()
+                            .xsmall()
+                            .label("Keep planning")
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.plans_dismissed.insert(plan.clone());
+                                cx.notify();
+                            })),
+                    )
+                    .into_any_element(),
+            );
+        }
+        let paused = self.queue.is_paused(thread_id);
+        for item in self.queue.for_thread(thread_id) {
+            let (id, chat) = (item.id, thread_id.clone());
+            out.push(
+                h_flex()
+                    .min_w_0()
+                    .gap_2()
+                    .text_xs()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(palette.text_secondary)
+                            .child(format!(
+                                "{}: {}",
+                                if paused { "Paused" } else { "Queued" },
+                                item.preview()
+                            )),
+                    )
+                    .child(
+                        Button::new(("popout-send-queued", id))
+                            .ghost()
+                            .xsmall()
+                            .label("Send now")
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                let chat = chat.clone();
+                                this.in_main(cx, move |this, window, cx| {
+                                    let how = perihelion_engine::Steer::Queued;
+                                    this.send_now_in(&chat, id, how, window, cx)
+                                });
+                            })),
+                    )
+                    .child(
+                        Button::new(("popout-drop-queued", id))
+                            .ghost()
+                            .xsmall()
+                            .icon(IconName::X)
+                            .accessibility_label("Remove queued message")
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.queue.remove(id);
+                                cx.notify();
+                            })),
+                    )
+                    .into_any_element(),
+            );
+        }
+        out
+    }
+
+    fn render_popped_composer(
+        &self,
+        thread_id: &ThreadId,
+        composer: &Entity<TextareaState>,
+        busy: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let palette = theme::palette(cx);
+        let draft = self.drafts.get(thread_id);
+        let files = draft.map_or(&[][..], |draft| &draft.files);
+        let quotes = draft.map_or(0, |draft| {
+            draft.references.len() + draft.comments.len() + usize::from(draft.reply.is_some())
+        });
+        let chips =
+            h_flex()
+                .flex_wrap()
+                .gap_1()
+                .px_3()
+                .pt_2()
+                .children(files.iter().enumerate().map(|(ix, file)| {
+                    let (chat, file) = (thread_id.clone(), file.clone());
+                    let name = composer_attachments::file_name(&file);
+                    Button::new(("popout-file", ix))
+                        .outline()
+                        .xsmall()
+                        .icon(IconName::X)
+                        .label(name.clone())
+                        .accessibility_label(format!("Remove {name}"))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.remove_popped_file(&chat, &file, cx)
+                        }))
+                }))
+                .when(quotes > 0, |row| {
+                    let chat = thread_id.clone();
+                    row.child(
+                        Button::new("popout-quotes")
+                            .outline()
+                            .xsmall()
+                            .icon(IconName::X)
+                            .label(format!("{quotes} quoted"))
+                            .accessibility_label("Remove quotes and comments")
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.remove_popped_quotes(&chat, cx)
+                            })),
+                    )
+                });
+        let paste = {
+            let (owner, chat) = (cx.entity().downgrade(), thread_id.clone());
+            let composer = composer.clone();
+            move |item: &gpui_kit::ClipboardItem, _: &mut Window, cx: &mut App| {
+                let selected = composer.read(cx).selected_value();
+                owner
+                    .update(cx, |this, cx| this.paste_popped(&chat, item, &selected, cx))
+                    .unwrap_or(false)
+            }
+        };
+        let (attach, send, stop) = (thread_id.clone(), thread_id.clone(), thread_id.clone());
+        let has_draft = draft.is_some_and(ComposerDraft::says_something);
+        let row = h_flex()
+            .w_full()
+            .min_w_0()
+            .flex_wrap()
+            .gap_1()
+            .px_2()
+            .pb_2()
+            .child(
+                Button::new("popout-attach")
+                    .ghost()
+                    .small()
+                    .icon(IconName::Paperclip)
+                    .accessibility_label("Attach")
+                    .tooltip("Attach, or paste a file or image into the message")
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.attach_popped(&attach, false, window, cx)
+                    })),
+            )
+            .children(self.popped_controls(thread_id, cx))
+            .child(div().flex_1())
+            .when(busy, |row| {
+                row.child(
+                    Button::new("popout-stop")
+                        .danger()
+                        .small()
+                        .icon(IconName::Square)
+                        .label("Stop")
+                        .tooltip("Stop the current turn and hold queued messages")
+                        .on_click(cx.listener(move |this, _, _, cx| this.stop_popped(&stop, cx))),
+                )
+            })
+            .child(
+                Button::new("popout-send")
+                    .primary()
+                    .small()
+                    .icon(IconName::ArrowUp)
+                    .accessibility_label("Send")
+                    .disabled(!has_draft)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let chat = send.clone();
+                        this.in_main(cx, move |this, window, cx| {
+                            this.send_popped(&chat, false, window, cx)
+                        });
+                    })),
+            );
+        let error = self
+            .popouts
+            .get(thread_id)
+            .and_then(|popout| popout.error.clone());
+        v_flex()
+            .id("popout-composer")
+            .test_support()
+            .gap_1()
+            .child(
+                v_flex()
+                    .rounded(px(16.))
+                    .border_1()
+                    .border_color(palette.outline)
+                    .bg(palette.surface)
+                    .child(chips)
+                    .child(
+                        div()
+                            .key_context("PerihelionComposer")
+                            .px_1()
+                            .pt_1()
+                            .font_family(theme::prompt_font(cx))
+                            .child(
+                                Textarea::new(composer)
+                                    .appearance(false)
+                                    .when_some(theme::prompt_font_size(), |input, size| {
+                                        input.text_size(size)
+                                    })
+                                    .on_paste(paste),
+                            ),
+                    )
+                    .child(row),
+            )
+            .children(error.map(|error| {
+                div()
+                    .px_3()
+                    .text_xs()
+                    .text_color(cx.theme().danger)
+                    .child(error)
+            }))
+            .into_any_element()
+    }
+
+    /// The model, effort, permissions and plan mode of the window's chat.
+    fn popped_controls(&self, thread_id: &ThreadId, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let mut out = Vec::new();
+        let thread = self
+            .popouts
+            .get(thread_id)
+            .map(|popout| &popout.pane.thread);
+        let picked = thread.and_then(|thread| self.popped_pick(thread));
+        if let Some((choice, pick)) = picked {
+            let models = self.known_models(&choice);
+            let current = (pick.model.clone())
+                .or_else(|| Some(choice.model.clone()).filter(|model| !model.is_empty()));
+            let named = current.as_ref().filter(|model| *model != "default");
+            let label = named.map_or_else(
+                || "Default model".to_owned(),
+                |model| {
+                    let known = models.iter().find(|(id, _)| id == model);
+                    known.map_or_else(|| model.clone(), |(_, name)| name.clone())
+                },
+            );
+            out.push(self.popped_menu(
+                "popout-model",
+                format!("{} · {label}", choice.label),
+                models,
+                current.unwrap_or_default(),
+                thread_id,
+                |this, id, model, cx| this.popped_model(id, model, cx),
+                cx,
+            ));
+            for spec in self.popped_specs(thread_id, &choice, &pick) {
+                let option = spec.id.clone();
+                let label = (spec.values.iter())
+                    .find(|(value, _)| *value == spec.current)
+                    .map_or_else(|| spec.current.clone(), |(_, name)| name.clone());
+                out.push(self.popped_menu(
+                    SharedString::from(format!("popout-option-{option}")),
+                    format!("{}: {label}", spec.label),
+                    spec.values,
+                    spec.current,
+                    thread_id,
+                    move |this, id, value, cx| this.popped_option(id, option.clone(), value, cx),
+                    cx,
+                ));
+            }
+        }
+        let mode = self.engine.chat_runtime_mode(thread_id);
+        out.push(
+            self.popped_menu(
+                "popout-permissions",
+                mode.label().to_owned(),
+                (RuntimeMode::ALL.iter())
+                    .map(|mode| (mode.id().to_owned(), mode.label().to_owned()))
+                    .collect(),
+                mode.id().to_owned(),
+                thread_id,
+                |this, id, picked, cx| {
+                    if let Some(mode) = RuntimeMode::ALL.iter().find(|mode| mode.id() == picked) {
+                        this.popped_permissions(id, *mode, cx);
+                    }
+                },
+                cx,
+            ),
+        );
+        let planning = self.interaction_for(thread_id) == InteractionMode::Plan;
+        let chat = thread_id.clone();
+        out.push(
+            Button::new("popout-plan")
+                .ghost()
+                .small()
+                .icon(IconName::ListTodo)
+                .label("Plan")
+                .selected(planning)
+                .toggled(planning)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let mode = if planning {
+                        InteractionMode::Default
+                    } else {
+                        InteractionMode::Plan
+                    };
+                    this.popped_plan_mode(&chat, mode, cx);
+                }))
+                .into_any_element(),
+        );
+        out
+    }
+
+    fn popped_specs(
+        &self,
+        thread_id: &ThreadId,
+        choice: &AgentChoice,
+        pick: &ChatModelChoice,
+    ) -> Vec<OptionSpec> {
+        // The open chat's session says what it has.
+        if self
+            .open
+            .as_ref()
+            .is_some_and(|open| open.thread.id == *thread_id)
+        {
+            return self.option_specs();
+        }
+        // shortcut: options declared for a custom model show only while the
+        // chat is open in the main window.
+        let kept = self
+            .kept_options(&turn::catalog_scope(choice))
+            .unwrap_or_default();
+        kept.iter()
+            .filter(|option| is_tuning_option(&option.id, option.category.as_deref()))
+            .map(|option| {
+                in_t3_words(OptionSpec {
+                    id: option.id.clone(),
+                    label: option.name.clone(),
+                    current: (pick.options.get(&option.id))
+                        .filter(|value| offers(option, value))
+                        .unwrap_or(&option.current_value)
+                        .clone(),
+                    values: (option.options.iter())
+                        .map(|value| (value.value.clone(), value.name.clone()))
+                        .collect(),
+                })
+            })
+            .collect()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn popped_menu(
+        &self,
+        id: impl Into<gpui_kit::ElementId>,
+        label: String,
+        values: Vec<(String, String)>,
+        current: String,
+        thread_id: &ThreadId,
+        pick: impl Fn(&mut Self, &ThreadId, String, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let (owner, chat) = (cx.entity().downgrade(), thread_id.clone());
+        let pick = std::rc::Rc::new(pick);
+        Button::new(id)
+            .ghost()
+            .small()
+            .label(label)
+            .dropdown_menu(move |mut menu, _, _| {
+                for (value, name) in &values {
+                    let (owner, chat, pick) = (owner.clone(), chat.clone(), pick.clone());
+                    let (value, checked) = (value.clone(), *value == current);
+                    menu = menu.item(
+                        gpui_kit::component::menu::PopupMenuItem::new(name.clone())
+                            .checked(checked)
+                            .on_click(move |_, _, cx| {
+                                let _ = owner
+                                    .update(cx, |this, cx| pick(this, &chat, value.clone(), cx));
+                            }),
+                    );
+                }
+                menu
+            })
+            .into_any_element()
     }
 }
 
@@ -208,83 +833,166 @@ impl PopoutView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let sends_on_enter = owner.read(cx).settings.send_shortcut == SendShortcut::Enter;
+        let composer = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .auto_grow(1, 8)
+                .submit_on_enter(sends_on_enter)
+                .placeholder("Ask for changes, or describe what to do next")
+        });
+        composer.update(cx, |state, cx| state.focus(window, cx));
         let subscriptions = [
             cx.observe_in(&owner, window, |this, owner, window, cx| {
                 // Returned, deleted or archived.
                 if !owner.read(cx).popouts.contains_key(&this.thread) {
                     window.remove_window();
                 }
+                let enter_sends = owner.read(cx).settings.send_shortcut == SendShortcut::Enter;
+                this.composer
+                    .update(cx, |state, cx| state.set_submit_on_enter(enter_sends, cx));
                 cx.notify();
             }),
             // It closes with the main window.
             cx.observe_release_in(&owner, window, |_, _, window, _| window.remove_window()),
+            cx.subscribe_in(
+                &composer,
+                window,
+                |this, state, event: &InputEvent, _, cx| match event {
+                    InputEvent::Change => {
+                        let text = state.read(cx).value().to_string();
+                        if text != this.shown {
+                            this.shown = text.clone();
+                            let _ = this
+                                .owner
+                                .update(cx, |owner, cx| owner.popout_typed(&this.thread, text, cx));
+                        }
+                    }
+                    InputEvent::PressEnter { secondary, shift } => {
+                        let (chat, secondary, shift) = (this.thread.clone(), *secondary, *shift);
+                        let _ = this.owner.update(cx, |owner, cx| {
+                            let setting = owner.settings.send_shortcut;
+                            if let Some(other) = send_keys::enter_press(setting, secondary, shift) {
+                                owner.in_main(cx, move |owner, window, cx| {
+                                    owner.send_popped(&chat, other, window, cx)
+                                });
+                            }
+                        });
+                    }
+                    _ => {}
+                },
+            ),
             // Closing it gives the chat up.
             cx.on_release(|this, cx| {
                 let _ = this.owner.update(cx, |owner, cx| {
-                    owner.popouts.remove(&this.thread);
-                    cx.notify();
+                    owner.take_back(&this.thread, cx);
                 });
             }),
         ];
         Self {
             owner: owner.downgrade(),
             thread,
+            composer,
+            shown: String::new(),
+            focus: cx.focus_handle(),
             _subscriptions: subscriptions,
         }
+    }
+
+    /// Quits as the main window does, which comes forward for its hint or question.
+    fn quit(&self, press: Option<bool>, cx: &mut Context<Self>) {
+        let _ = self.owner.update(cx, |owner, cx| {
+            owner.in_main(cx, move |this, window, cx| {
+                window.activate_window();
+                this.quit_asked(press, window, cx);
+            });
+        });
+    }
+
+    /// Runs an app-wide command in the main window, as T3 does.
+    fn forward(&self, action: &dyn gpui_kit::Action, cx: &mut Context<Self>) {
+        let action = action.boxed_clone();
+        let _ = self.owner.update(cx, |owner, cx| {
+            owner.in_main(cx, move |_, window, cx| {
+                window.activate_window();
+                window.dispatch_action(action, cx);
+            });
+        });
     }
 }
 
 impl Render for PopoutView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let thread = self.thread.clone();
-        let body = self
+        // The draft can change from outside: the main window, or a failed send.
+        let draft = self
             .owner
-            .update(cx, |owner, cx| owner.render_popout(&thread, cx));
-        div().size_full().children(body.ok().flatten())
+            .read_with(cx, |owner, _| {
+                owner
+                    .drafts
+                    .get(&thread)
+                    .map_or_else(String::new, |draft| draft.text.clone())
+            })
+            .unwrap_or_default();
+        if draft != self.shown {
+            self.shown = draft.clone();
+            let end = draft.len();
+            self.composer.update(cx, |state, cx| {
+                state.set_value(draft, window, cx);
+                state.set_selected_range(end..end, cx);
+            });
+        }
+        let composer = self.composer.clone();
+        let body = self.owner.update(cx, |owner, cx| {
+            owner.render_popout(&thread, &composer, window, cx)
+        });
+        macro_rules! forwards {
+            ($root:expr, $($action:ident),*) => {
+                $root$(.on_action(cx.listener(|this, action: &$action, _, cx| {
+                    this.forward(action, cx)
+                })))*
+            };
+        }
+        let root = div()
+            .size_full()
+            .key_context(KEY_CONTEXT)
+            .track_focus(&self.focus)
+            .on_action(cx.listener(|this, _: &StopTurn, window, cx| {
+                // As in the main window: only while no text field but an empty
+                // message box has the focus.
+                let empty_box = this.composer.focus_handle(cx).is_focused(window)
+                    && this.composer.read(cx).value().is_empty();
+                let idle = this.focus.is_focused(window) || window.focused(cx).is_none();
+                if !empty_box && !idle {
+                    return cx.propagate();
+                }
+                let chat = this.thread.clone();
+                let _ = this
+                    .owner
+                    .update(cx, |owner, cx| owner.stop_popped(&chat, cx));
+            }))
+            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                if quit::is_quit_key(&event.keystroke, cx) {
+                    cx.stop_propagation();
+                    this.quit(Some(event.is_held), cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &QuitApp, _, cx| this.quit(quit::key_press(), cx)))
+            .on_action(|_: &CloseTab, window, _| window.remove_window())
+            .on_action(|_: &MinimizeWindow, window, _| window.minimize_window());
+        forwards!(
+            root,
+            OpenCommandPalette,
+            OpenFilePicker,
+            OpenProjectSearch,
+            NewChat,
+            NewLocalChat,
+            NewScratchChat,
+            OpenUsage,
+            OpenSettings
+        )
+        .children(body.ok().flatten())
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::super::shortcuts::tests::window_with_chats;
-    use gpui_kit::{AppContext as _, TestAppContext};
-
-    #[gpui_kit::test]
-    fn a_chat_pops_out_once_and_returning_or_closing_gives_it_back(cx: &mut TestAppContext) {
-        let (view, window, ids, _folders) = window_with_chats(cx, &["One", "Two"]);
-        let before = cx.windows().len();
-        let pop = |cx: &mut TestAppContext| {
-            view.update(cx, |view, cx| view.pop_out(&ids[0], cx));
-            cx.run_until_parked();
-        };
-        pop(cx);
-        assert_eq!(cx.windows().len(), before, "off until switched on");
-        view.update(cx, |view, _| view.settings.thread_popout_windows = true);
-        pop(cx);
-        pop(cx);
-        assert_eq!(cx.windows().len(), before + 1);
-        cx.update_window(window, |_, _, app| {
-            view.update(app, |view, cx| view.return_popout(&ids[0], cx));
-        })
-        .unwrap();
-        cx.run_until_parked();
-        assert_eq!(cx.windows().len(), before);
-        view.read_with(cx, |view, _| {
-            assert_eq!(view.open.as_ref().unwrap().thread.id, ids[0]);
-        });
-        // Closing the window gives it up too.
-        pop(cx);
-        let popped = view.read_with(cx, |view, _| view.popouts[&ids[0]].window.unwrap());
-        cx.update_window(popped, |_, window, _| window.remove_window())
-            .unwrap();
-        cx.run_until_parked();
-        assert!(view.read_with(cx, |view, _| view.popouts.is_empty()));
-        // It goes with the main window.
-        pop(cx);
-        drop(view);
-        cx.update_window(window, |_, window, _| window.remove_window())
-            .unwrap();
-        cx.run_until_parked();
-        assert_eq!(cx.windows().len(), 0);
-    }
-}
+mod tests;

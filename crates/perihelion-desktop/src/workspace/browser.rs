@@ -162,6 +162,7 @@ impl Workspace {
         self.composer
             .update(cx, |state, cx| state.focus(window, cx));
         self.schedule_composer_draft_save(cx);
+        self.stow_composer(window, cx);
     }
 
     /// The worktree's own app: the address its Run tab printed, else
