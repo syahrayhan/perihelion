@@ -447,6 +447,13 @@ impl Engine {
         Ok(tasks)
     }
 
+    /// The tasks that removing the project deletes: those of all of its chats.
+    pub fn scheduled_tasks_of_project(&self, project: &ProjectId) -> Result<Vec<ScheduledTask>> {
+        let chats = self.store().list_threads(project)?;
+        let chats: Vec<_> = chats.into_iter().map(|chat| chat.id).collect();
+        self.scheduled_tasks_bound_to(&chats)
+    }
+
     pub fn delete_scheduled_task(&self, id: &str) -> Result<()> {
         self.store().delete_scheduled_task(id)?;
         Ok(())

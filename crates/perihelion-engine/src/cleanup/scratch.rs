@@ -68,10 +68,8 @@ impl Engine {
             let real = canonical(&dir);
             // Nothing works in it, holds it or lies in it, and git lists
             // nothing there.
-            let known = facts.threads.keys().any(|path| path.starts_with(&real))
-                || real
-                    .ancestors()
-                    .any(|path| facts.threads.contains_key(path))
+            let mut chats = facts.threads.keys().chain(facts.sides.keys());
+            let known = chats.any(|path| path.starts_with(&real) || real.starts_with(path))
                 || facts.owners.keys().any(|path| path.starts_with(&real))
                 || (facts.roots.iter())
                     .filter(|root| **root != scratch)
