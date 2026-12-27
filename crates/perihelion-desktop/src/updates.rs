@@ -939,6 +939,7 @@ pub(crate) mod tests {
                 args: vec!["upgrade".into()],
                 env: vec![],
             }),
+            held: None,
         }
     }
 

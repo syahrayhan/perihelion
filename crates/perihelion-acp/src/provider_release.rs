@@ -725,6 +725,8 @@ pub struct ReleaseCheck {
     pub command: Option<String>,
     /// The same command, when Perihelion can run it.
     pub update: Option<UpdateCommand>,
+    /// Why this Mac gets neither, whatever the install.
+    pub held: Option<&'static str>,
 }
 impl ReleaseCheck {
     pub fn is_newer(&self) -> bool {
@@ -750,8 +752,9 @@ impl ReleaseCheck {
             ""
         };
         format!(
-            "Installed: {installed} · {}: {latest}{suffix}",
-            vendor.channel(self.latest_channel)
+            "Installed: {installed} · {}: {latest}{suffix}{}",
+            vendor.channel(self.latest_channel),
+            self.held.map(|why| format!(" · {why}")).unwrap_or_default()
         )
     }
 }
@@ -807,6 +810,21 @@ fn parse_brew(cask: bool, bytes: &[u8]) -> Option<Version> {
         val.get("versions")?.get("stable")?.as_str()?
     };
     version(found.split(',').next()?).filter(|v| v.pre.is_empty())
+}
+
+/// T3 Code's reason: fx after 0.0.13 needs Darwin 24, and `fx upgrade` does not
+/// check the version of the Mac it runs on.
+fn held_back(vendor: Vendor, darwin: Option<u32>) -> Option<&'static str> {
+    (vendor == Vendor::Fx && darwin.is_some_and(|major| major < 24)).then_some(
+        "Update by hand: fx after 0.0.13 needs macOS 15, and fx upgrade does not check for it",
+    )
+}
+
+/// The major version of the Darwin kernel, on a Mac.
+fn darwin() -> Option<u32> {
+    let uname = cfg!(target_os = "macos").then_some(Path::new("/usr/bin/uname"));
+    let release = String::from_utf8(probe(uname, "-r")?).ok()?;
+    release.split('.').next()?.parse().ok()
 }
 
 /// The newest release of the channel this install follows.
@@ -939,14 +957,23 @@ pub fn check(vendor: Vendor, cli: &Path) -> ReleaseCheck {
     let package = vendor.package_at(&text(
         &trusted.canonicalize().unwrap_or_else(|_| trusted.clone()),
     ));
-    let release = latest(vendor, &found, latest_channel, package);
-    let (command, update) = plan(vendor, &trusted, &found, release.as_ref());
+    // Held back, it is offered nothing, so nothing is looked up either.
+    let held = held_back(vendor, (vendor == Vendor::Fx).then(darwin).flatten());
+    let release = match held {
+        Some(_) => None,
+        None => latest(vendor, &found, latest_channel, package),
+    };
+    let (command, update) = match held {
+        Some(_) => (None, None),
+        None => plan(vendor, &trusted, &found, release.as_ref()),
+    };
     ReleaseCheck {
         latest_channel,
         installed,
         release,
         command,
         update,
+        held,
     }
 }
 
@@ -975,6 +1002,22 @@ mod tests {
             check.label(Vendor::Muse),
             "Installed: 1.2.3-R9 · vendor latest: 1.2.3-R10.1 · New release"
         );
+    }
+
+    #[test]
+    fn fx_is_updated_by_hand_below_darwin_24() {
+        let why = held_back(Vendor::Fx, Some(23)).expect("macOS 14");
+        assert!(held_back(Vendor::Fx, Some(22)).is_some());
+        assert!(held_back(Vendor::Fx, Some(24)).is_none());
+        assert!(held_back(Vendor::Pi, Some(23)).is_none());
+        assert!(held_back(Vendor::Fx, None).is_none(), "not a Mac");
+        let check = ReleaseCheck {
+            installed: version("0.0.13"),
+            held: Some(why),
+            ..Default::default()
+        };
+        assert!(check.label(Vendor::Fx).ends_with(why));
+        assert!(darwin().is_none_or(|major| major >= 20));
     }
 
     #[test]
