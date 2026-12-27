@@ -329,3 +329,43 @@ fn a_prompt_link_says_the_name_a_mark_stood_for(cx: &mut TestAppContext) {
         "{copied}"
     );
 }
+
+#[gpui_kit::test]
+fn a_recalled_message_brings_back_what_its_marks_stand_for(cx: &mut TestAppContext) {
+    let (view, window, ids, _dirs) = open(cx, &["One", "Fix"]);
+    act(cx, window, &view, |view, w, cx| {
+        assert!(view.reference_chat(&ids[1], w, cx));
+        let text = view.current_draft(cx).prompt();
+        view.clear_composer(w, cx);
+        let sent = |text: String| Item {
+            id: ItemId::generate(),
+            thread_id: ids[0].clone(),
+            run_id: None,
+            run_ordinal: 1,
+            session_id: None,
+            kind: ItemKind::UserMessage,
+            text,
+            detail: None,
+            status: ItemStatus::Completed,
+            run_status: None,
+            created_at: 0,
+        };
+        view.open.as_mut().unwrap().items = vec![sent("older".into()), sent(text)];
+    });
+    let mark = "[Thread: Fix]".to_owned();
+    let back = (mark.clone(), vec![mark.clone()], vec![ids[1].clone()]);
+    press(cx, window, &["up"]);
+    assert_eq!(state(cx, &view), back);
+    // It steps on with its message, and back again.
+    press(cx, window, &["up"]);
+    assert_eq!(state(cx, &view), ("older".into(), vec![], vec![]));
+    press(cx, window, &["down"]);
+    assert_eq!(state(cx, &view), back);
+    press(cx, window, &["down"]);
+    assert_eq!(state(cx, &view), (String::new(), vec![], vec![]));
+    // The chat is gone: its name comes back, not a mark that sends nothing.
+    cx.update(|app| view.read(app).engine.delete_thread(&ids[1], true))
+        .unwrap();
+    press(cx, window, &["up"]);
+    assert_eq!(state(cx, &view), ("Fix".into(), vec![], vec![]));
+}
