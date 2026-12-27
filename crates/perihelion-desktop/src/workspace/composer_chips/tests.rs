@@ -243,3 +243,59 @@ fn a_chip_opens_its_thread_and_one_past_the_limit_writes_nothing(cx: &mut TestAp
         assert_eq!(open.as_ref(), Some(&ids[1]));
     });
 }
+
+fn thread_ref(source: &ThreadId, mark: &str) -> ChatReference {
+    serde_json::from_value(serde_json::json!({
+        "source": source, "title": "Fix", "messages": [], "mark": mark,
+    }))
+    .unwrap()
+}
+
+#[gpui_kit::test]
+fn equal_words_bring_back_only_what_was_made_in_that_chat(cx: &mut TestAppContext) {
+    let (view, window, ids, _dirs) = open(cx, &["A", "B", "Fix", "Fix"]);
+    let (a, b, x, y) = (&ids[0], &ids[1], &ids[2], &ids[3]);
+    let mark = "[Thread: Fix]";
+    act(cx, window, &view, |view, w, cx| {
+        view.open_thread(a, w, cx);
+        assert!(view.reference_chat(x, w, cx));
+    });
+    act(cx, window, &view, |view, w, cx| {
+        // A restart keeps the saved draft and forgets what was made.
+        view.cites_made.clear();
+        view.open_thread(b, w, cx);
+        assert!(view.reference_chat(y, w, cx));
+    });
+    assert_eq!(state(cx, &view).1, [mark]);
+    act(cx, window, &view, |view, w, cx| view.open_thread(a, w, cx));
+    press(cx, window, &["z"]);
+    assert_eq!(state(cx, &view).2, std::slice::from_ref(x));
+    // The words alone, in a chat that made nothing, attach nothing.
+    act(cx, window, &view, |view, w, cx| {
+        view.open_thread(x, w, cx);
+        view.composer
+            .update(cx, |state, cx| state.replace(mark, w, cx));
+    });
+    assert!(state(cx, &view).2.is_empty());
+}
+
+#[gpui_kit::test]
+fn one_mark_never_brings_back_two_references(cx: &mut TestAppContext) {
+    let (view, window, ids, _dirs) = open(cx, &["A", "Fix", "Fix"]);
+    let (a, x, y) = (&ids[0], &ids[1], &ids[2]);
+    let mark = "[Thread: Fix]";
+    act(cx, window, &view, |view, w, cx| {
+        view.open_thread(a, w, cx);
+        view.keep_made(thread_ref(x, mark));
+        view.keep_made(thread_ref(y, mark));
+        view.composer
+            .update(cx, |state, cx| state.replace(mark, w, cx));
+    });
+    assert_eq!(state(cx, &view).2, std::slice::from_ref(y));
+    // One that is attached keeps the mark, whatever else was made with it.
+    act(cx, window, &view, |view, _, _| {
+        view.keep_made(thread_ref(x, mark))
+    });
+    press(cx, window, &["z"]);
+    assert_eq!(state(cx, &view).2, std::slice::from_ref(y));
+}

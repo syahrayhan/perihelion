@@ -150,7 +150,7 @@ impl Workspace {
             Some(mark) => mark.into_owned(),
             None => {
                 let taken: Vec<_> = (self.attached_references.iter())
-                    .chain(&self.cites_made)
+                    .chain(self.made_here())
                     .collect();
                 new_mark(&reference, &taken, &text)
             }
@@ -162,8 +162,7 @@ impl Workspace {
         if let Some(held) = (self.attached_references.iter_mut()).find(|r| r.same(&reference)) {
             held.mark = Some(mark.clone());
         }
-        self.cites_made.retain(|r| !r.same(&reference));
-        self.cites_made.push(reference);
+        self.keep_made(reference);
         self.write_mark(&mark, window, cx);
         true
     }

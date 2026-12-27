@@ -198,13 +198,28 @@ impl Workspace {
         if !self.attach_pointer(reference.clone(), cx) {
             return;
         }
-        self.cites_made.push(reference);
+        self.keep_made(reference);
         TextSelection::clear(window, cx);
         *self.citable.borrow_mut() = None;
         self.composer.update(cx, |state, cx| {
             state.replace(format!("{mark} "), window, cx);
             state.focus(window, cx);
         });
+    }
+
+    /// What was made in the open chat's composer: only there does its mark bring it
+    /// back, so equal words elsewhere attach nothing.
+    pub(super) fn made_here(&self) -> impl DoubleEndedIterator<Item = &ChatReference> {
+        let id = self.open.as_ref().map(|open| &open.thread.id);
+        (self.cites_made.iter()).filter_map(move |(at, r)| (Some(at) == id).then_some(r))
+    }
+
+    /// Remembers `reference` for the open chat, as the newest one made there.
+    pub(super) fn keep_made(&mut self, reference: ChatReference) {
+        let Some(open) = &self.open else { return };
+        let id = open.thread.id.clone();
+        (self.cites_made).retain(|(at, r)| *at != id || !r.same(&reference));
+        self.cites_made.push((id, reference));
     }
 
     /// The chips follow their marks, as T3's follow its inline links: a mark deleted
@@ -218,21 +233,27 @@ impl Workspace {
         self.attached_references = kept;
         // A draft brought its references along, so this may be the only copy.
         for reference in dropped {
-            self.cites_made.retain(|r| !r.same(&reference));
-            self.cites_made.push(reference);
+            self.keep_made(reference);
         }
-        let back: Vec<_> = (self.cites_made.iter())
-            .filter(|r| r.mark().is_some() && marked(r))
-            .filter(|r| !self.attached_references.iter().any(|a| a.same(r)))
-            .cloned()
-            .collect();
+        // One mark takes one reference: the one held now, or else the newest made.
+        let mut back: Vec<ChatReference> = Vec::new();
+        for reference in self.made_here().rev() {
+            let Some(mark) = reference.mark() else {
+                continue;
+            };
+            let held = (self.attached_references.iter().chain(&back))
+                .any(|r| r.same(reference) || r.mark().as_deref() == Some(&*mark));
+            if !held && text.contains(&*mark) {
+                back.push(reference.clone());
+            }
+        }
         if back.is_empty() {
             return;
         }
-        for reference in back {
+        for reference in back.into_iter().rev() {
             self.attach_pointer(reference, cx);
         }
-        // A mark copied from another chat may name one this chat cannot.
+        // What it names may be gone since, or shared no longer.
         self.drop_unusable_references(cx);
     }
 
@@ -375,11 +396,8 @@ impl Workspace {
     }
 
     fn comment_cite(&mut self, id: &str, comment: String, cx: &mut Context<Self>) {
-        for reference in self
-            .attached_references
-            .iter_mut()
-            .chain(&mut self.cites_made)
-        {
+        let made = self.cites_made.iter_mut().map(|(_, r)| r);
+        for reference in self.attached_references.iter_mut().chain(made) {
             reference.set_comment(id, &comment);
         }
         self.schedule_composer_draft_save(cx);
