@@ -41,6 +41,8 @@ mod account_tests;
 #[cfg(test)]
 mod force_stop_tests;
 #[cfg(test)]
+mod goal_tests;
+#[cfg(test)]
 mod option_tests;
 #[cfg(test)]
 mod prompt_tests;
@@ -1855,9 +1857,8 @@ impl Workspace {
             && open.running.is_some()
         {
             self.queue.pause(open.thread.id.clone());
-            // Stopping the agent also pauses its goal.
             if let Some(goal) = self.goals.get_mut(&open.thread.id) {
-                goal.paused = true;
+                goal.on_stop();
             }
         }
         // Stop also ends the chat's watches and what it delegated.

@@ -14,14 +14,32 @@ pub(super) enum CheckView {
     Done(CheckOutcome),
 }
 
-/// A goal the open thread works toward until its check passes.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// A goal a thread works toward: until its check passes, or as its agent's own.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(super) struct Goal {
     pub(super) text: String,
     /// Fix rounds sent so far.
     pub(super) round: u32,
     /// Set aside until `/goal resume`: no check runs for it.
     pub(super) paused: bool,
+    /// The provider that holds the goal itself. Without one it is Perihelion's,
+    /// with the project's check.
+    #[serde(default)]
+    pub(super) agent: Option<String>,
+}
+
+impl Goal {
+    /// Stop pauses Perihelion's own goal and a Codex one; Claude keeps its own.
+    pub(super) fn on_stop(&mut self) {
+        if self.agent.as_deref().is_none_or(|agent| agent == "codex") {
+            self.paused = true;
+        }
+    }
+
+    /// Whether Perihelion's check drives it now.
+    fn checked(&self) -> bool {
+        !self.paused && self.agent.is_none()
+    }
 }
 
 /// What goal mode does with a finished check.
@@ -62,6 +80,15 @@ impl Workspace {
         let Some(open) = &self.open else { return };
         let thread_id = open.thread.id.clone();
         let text = text.trim();
+        if let Some(provider) = self.goal_agent() {
+            return self.agent_goal(provider, text, window, cx);
+        }
+        let held = (self.goals.get(&thread_id)).is_some_and(|goal| goal.agent.is_some());
+        if held && matches!(text, "pause" | "resume") {
+            self.notice = Some("Pick the agent that holds the goal first.".into());
+            cx.notify();
+            return;
+        }
         // Whether the running turn is one the goal asked for.
         let working =
             open.running.is_some() && self.goals.get(&thread_id).is_some_and(|goal| !goal.paused);
@@ -152,6 +179,7 @@ impl Workspace {
                 text,
                 round: 0,
                 paused: false,
+                agent: None,
             },
         );
         self.checks.remove(&thread_id);
@@ -171,7 +199,7 @@ impl Workspace {
     /// After a finished turn: runs the check when goal mode or the setting
     /// asks for it, then acts on the result.
     pub(super) fn after_turn(&mut self, thread_id: &ThreadId, cx: &mut Context<Self>) {
-        let goal = self.goals.get(thread_id).is_some_and(|goal| !goal.paused);
+        let goal = self.goals.get(thread_id).is_some_and(Goal::checked);
         if !goal && !self.settings.check_after_turn {
             return;
         }
@@ -243,7 +271,7 @@ impl Workspace {
         };
         self.checks
             .insert(thread_id.clone(), CheckView::Done(outcome.clone()));
-        if let Some(goal) = self.goals.get_mut(thread_id).filter(|goal| !goal.paused) {
+        if let Some(goal) = self.goals.get_mut(thread_id).filter(|goal| goal.checked()) {
             match goal_step(outcome.passed, goal.round) {
                 GoalStep::Reached => {
                     self.goals.remove(thread_id);
@@ -377,6 +405,8 @@ impl Workspace {
                     )
                     .child(div().text_color(muted).child(if goal.paused {
                         "paused".to_owned()
+                    } else if goal.agent.is_some() {
+                        "held by the agent".to_owned()
                     } else {
                         format!("fix round {} of {GOAL_ROUNDS}", goal.round)
                     }))
@@ -385,9 +415,15 @@ impl Workspace {
                             .ghost()
                             .xsmall()
                             .label("Stop goal")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                if let Some(open) = &this.open {
-                                    let id = open.thread.id.clone();
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                let Some(open) = &this.open else { return };
+                                let id = open.thread.id.clone();
+                                // The agent is told to drop a goal it holds.
+                                if this.goals.get(&id).is_some_and(|g| g.agent.is_some())
+                                    && this.goal_agent().is_some()
+                                {
+                                    this.start_goal("clear", window, cx);
+                                } else {
                                     this.stop_goal(&id, cx);
                                 }
                             })),
@@ -754,6 +790,7 @@ mod tests {
                         text: "ship it".into(),
                         round: 0,
                         paused: false,
+                        agent: None,
                     },
                 );
                 ws.start_goal("", w, cx);

@@ -13,6 +13,8 @@ const APP_SETTINGS_KEY: &str = "app_settings";
 /// The follow-ups waiting in a chat's queue. Not under [`DRAFT_PREFIX`]: they
 /// were sent, so turning draft recovery off keeps them.
 pub const QUEUE_PREFIX: &str = "queued:v1:";
+/// Key prefix of each chat's goal.
+pub const GOAL_PREFIX: &str = "goal:v1:";
 
 /// A file attached to a saved or stashed message.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

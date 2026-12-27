@@ -793,7 +793,7 @@ pub struct Workspace {
     /// The latest check of each thread that ran one.
     checks: HashMap<ThreadId, checks::CheckView>,
     /// Threads in goal mode.
-    goals: HashMap<ThreadId, checks::Goal>,
+    goals: goals::Goals,
     rename_input: Entity<InputState>,
     branch_notice: branch_notice::BranchNotice,
     /// Chats whose worktree was not made, with why; `None` after Stop.
@@ -959,6 +959,7 @@ pub(crate) use app_menu::{
     About, BringAllToFront, CheckForUpdates, Hide, HideOthers, ShowAll, ToggleFullScreen,
 };
 pub use opened_pages::opened_page;
+mod goals;
 mod processes;
 mod project_actions;
 mod project_defaults;
@@ -1572,7 +1573,7 @@ impl Workspace {
             plans_dismissed: HashSet::new(),
             splits_handled: HashSet::new(),
             checks: HashMap::new(),
-            goals: HashMap::new(),
+            goals: Default::default(),
             rename_input,
             branch_notice: Default::default(),
             setup_failed: HashMap::new(),
@@ -1607,6 +1608,7 @@ impl Workspace {
         this.reload_projects();
         this.load_saved_drafts();
         this.load_saved_queues();
+        this.load_goals();
         if home {
             this.go_home(window, cx);
         } else if let Some(thread_id) = this.latest_thread_id() {
@@ -1626,6 +1628,7 @@ impl Workspace {
         this.start_shortcuts(window, cx);
         cx.observe_self(Self::leave_theme_editor).detach();
         cx.observe_self(Self::save_queue).detach();
+        cx.observe_self(Self::save_goals).detach();
         cx.observe_self(Self::leave_welcome).detach();
         this.watch_window_title(window, cx);
         this.start_snooze_watch(window, cx);
