@@ -499,13 +499,15 @@ impl Engine {
     /// Watches the pull request at `url` for `thread_id`. It must be linked to the chat.
     pub fn watch_item(&self, thread_id: &ThreadId, url: &str) -> Result<()> {
         self.refuse_subagent(thread_id)?;
-        if !self
-            .linked_items(thread_id)?
-            .iter()
-            .any(|item| item.url == url && !item.issue)
-        {
+        let linked = self.linked_items(thread_id)?;
+        let Some(item) = linked.iter().find(|item| item.url == url && !item.issue) else {
             return Err(Error::Invalid(
                 "link the pull request to the chat first".into(),
+            ));
+        };
+        if item.plain {
+            return Err(Error::Invalid(
+                "Perihelion does not read pull requests of that host".into(),
             ));
         }
         if !self.watching(thread_id, url) {

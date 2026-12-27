@@ -34,7 +34,7 @@ pub(super) fn line_entries(
     owner: &WeakEntity<Workspace>,
     thread_id: &ThreadId,
     url: &str,
-    issue: bool,
+    unwatchable: bool,
     watched: bool,
 ) -> Vec<Entry> {
     type Act = fn(&mut Workspace, &ThreadId, &str, &mut Context<Workspace>);
@@ -45,7 +45,7 @@ pub(super) fn line_entries(
         })
     };
     let mut entries = crate::pr_view::link_entries(url);
-    if !issue {
+    if !unwatchable {
         let label = if watched { "Stop watching" } else { "Watch" };
         entries.push(act(label, Workspace::toggle_watch));
     }
@@ -335,7 +335,8 @@ impl Workspace {
             .on_click(
                 cx.listener(move |this, _, window, cx| this.open_link(&url, false, window, cx)),
             );
-        let watch = (!item.issue).then(|| {
+        let unwatchable = item.issue || item.plain;
+        let watch = (!unwatchable).then(|| {
             let (url, id) = (item.url.clone(), id.clone());
             let name = if watched {
                 format!("Stop watching #{}", item.number)
@@ -358,14 +359,13 @@ impl Workspace {
         });
         let owner = cx.entity().downgrade();
         let url = item.url.clone();
-        let is_issue = item.issue;
         h_flex()
             .id(("linked-line", ix))
             .w_full()
             .child(open_row)
             .children(watch)
             .context_menu(move |menu, window, cx| {
-                let entries = line_entries(&owner, &id, &url, is_issue, watched);
+                let entries = line_entries(&owner, &id, &url, unwatchable, watched);
                 menus::fill(menu, &entries, window, cx)
             })
             .into_any_element()

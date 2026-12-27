@@ -24,6 +24,10 @@ pub struct LinkedItem {
     /// As the host named it when it was linked; empty when not read.
     #[serde(default)]
     pub title: String,
+    /// On another host than the chat's repository: kept as its address only,
+    /// and nothing is asked of that host.
+    #[serde(default)]
+    pub plain: bool,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -128,7 +132,7 @@ pub(crate) fn same_server(a: &McpServerSpec, b: &McpServerSpec) -> bool {
         && a.url == b.url
 }
 
-/// What `input` (a web address, or `12` / `#12`) names, on the host of `origin`.
+/// What `input` (a web address, or `12` / `#12` on the host of `origin`) names.
 fn resolve(origin: &RepoId, input: &str) -> Result<ItemRef> {
     let input = input.trim();
     let item = match input.trim_start_matches('#').parse::<u64>() {
@@ -141,12 +145,6 @@ fn resolve(origin: &RepoId, input: &str) -> Result<ItemRef> {
             Error::Invalid("enter a pull request or issue number, or its web address".into())
         })?,
     };
-    if !item.repo.domain.eq_ignore_ascii_case(&origin.domain) {
-        return Err(Error::Invalid(format!(
-            "this chat's repository is on {}; link pull requests and issues of that host",
-            origin.domain
-        )));
-    }
     Ok(item)
 }
 
@@ -274,8 +272,10 @@ impl Engine {
         if let Some(linked) = self.link_tracker_issue(thread_id, input, title) {
             return linked;
         }
-        let item = resolve(&self.origin_of(thread_id)?, input)?;
-        self.add_link(thread_id, &item, title, true)
+        let origin = self.origin_of(thread_id)?;
+        let item = resolve(&origin, input)?;
+        let plain = !item.repo.domain.eq_ignore_ascii_case(&origin.domain);
+        self.add_link_as(thread_id, &item, title, true, plain)
     }
 
     /// Links the pull request at `url`, made for `thread_id` in any of its repositories,
@@ -298,11 +298,23 @@ impl Engine {
         title: &str,
         asked: bool,
     ) -> Result<LinkedItem> {
+        self.add_link_as(thread_id, item, title, asked, false)
+    }
+
+    fn add_link_as(
+        &self,
+        thread_id: &ThreadId,
+        item: &ItemRef,
+        title: &str,
+        asked: bool,
+        plain: bool,
+    ) -> Result<LinkedItem> {
         let linked = LinkedItem {
             url: ItemRef::url(&item.repo, item.number, item.issue),
             number: item.number,
             issue: item.issue,
             title: title.trim().to_owned(),
+            plain,
         };
         self.add_item(thread_id, linked, asked)
     }
@@ -331,7 +343,7 @@ impl Engine {
         }
         record.removed.retain(|removed| *removed != url);
         record.items.push(linked.clone());
-        if !linked.issue {
+        if !linked.issue && !linked.plain {
             let link = record.pulls.entry(url.clone()).or_default();
             link.linked_at = perihelion_core::now_ms();
             record.unoffered.push(url);
@@ -371,10 +383,11 @@ impl Engine {
         }
     }
 
-    /// The pull requests linked to `thread_id`, with what was last read of each.
+    /// The pull requests linked to `thread_id` that its host can be asked about,
+    /// with what was last read of each.
     pub(crate) fn pull_links(&self, thread_id: &ThreadId) -> Result<Vec<(LinkedItem, PullLink)>> {
         let mut links = self.linked_with_links(thread_id)?;
-        links.retain(|(item, _)| !item.issue);
+        links.retain(|(item, _)| !item.issue && !item.plain);
         Ok(links)
     }
 
@@ -451,7 +464,7 @@ impl Engine {
         }
         record.unoffered.clear();
         self.save_link_record(thread_id, &record)?;
-        record.items.retain(|item| !item.issue);
+        record.items.retain(|item| !item.issue && !item.plain);
         Ok(record.items)
     }
 
@@ -490,12 +503,43 @@ mod tests {
     }
 
     #[test]
-    fn links_stay_on_the_chats_host() {
+    fn a_link_of_another_host_is_kept_without_being_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        for args in [
+            vec!["init", "-q"],
+            vec!["remote", "add", "origin", "git@github.com:o/r.git"],
+        ] {
+            let done = std::process::Command::new("git")
+                .args(args)
+                .current_dir(folder.path())
+                .status()
+                .unwrap();
+            assert!(done.success());
+        }
+        let engine = Engine::open(dir.path()).unwrap();
+        let project = engine.add_project(folder.path()).unwrap();
+        let chat = engine
+            .create_thread(&project.id, "t", crate::Isolation::ProjectRoot)
+            .unwrap()
+            .id;
+        let url = "https://gitlab.com/a/b/-/merge_requests/9";
+        let linked = engine.link_item(&chat, url, "").unwrap();
+        assert!(linked.plain && linked.url == url);
+        assert_eq!(engine.linked_items(&chat).unwrap().len(), 1);
+        assert!(engine.pull_links(&chat).unwrap().is_empty());
+        assert!(engine.take_new_pulls(&chat).unwrap().is_empty());
+        assert!(engine.watch_item(&chat, url).is_err());
+        engine.unlink_item(&chat, url).unwrap();
+        assert!(engine.linked_items(&chat).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_number_names_the_chats_own_repository() {
         let origin = repo_of_remote("git@github.com:o/r.git").unwrap();
         assert_eq!(resolve(&origin, "#4").unwrap().repo.path, "o/r");
         let other = resolve(&origin, "https://github.com/a/b/issues/9").unwrap();
         assert!(other.issue && other.repo.path == "a/b");
-        assert!(resolve(&origin, "https://gitlab.com/a/b/-/issues/9").is_err());
         assert!(resolve(&origin, "--repo").is_err());
     }
 

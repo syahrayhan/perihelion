@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 
 use super::{Args, answer, origin, repository, shown};
 use crate::engine::{Engine, is_git_repo};
-use crate::linked::LinkedItem;
+use crate::linked::{LinkedItem, PullLink};
 
 pub(super) const PULL_READS: [&str; 1] = ["list_thread_pull_requests"];
 pub(super) const PULL_WRITES: [&str; 6] = [
@@ -160,6 +160,13 @@ fn named(
     Ok(Some(ItemRef { issue, ..item }))
 }
 
+/// Every linked pull request, those of other hosts too.
+fn linked_pulls(engine: &Engine, chat: &ThreadId) -> Result<Vec<(LinkedItem, PullLink)>, String> {
+    let mut links = engine.linked_with_links(chat).map_err(shown)?;
+    links.retain(|(item, _)| !item.issue);
+    Ok(links)
+}
+
 /// Whether `repo` is that of the chat's folder or of one of its other repositories.
 fn own_repo(engine: &Engine, chat: &ThreadId, repo: &RepoId) -> bool {
     let Ok(thread) = engine.thread_of(chat) else {
@@ -261,7 +268,7 @@ pub(super) fn call(
             if states.is_empty() {
                 return Err("states takes open, closed or merged".into());
             }
-            let all = engine.pull_links(chat).map_err(shown)?;
+            let all = linked_pulls(engine, chat)?;
             let total = all.len();
             let mut unlinked = Vec::new();
             for (item, link) in all {
@@ -278,9 +285,7 @@ pub(super) fn call(
         }
         "list_thread_pull_requests" => {
             let states = args.list("states");
-            let pulls: Vec<Value> = engine
-                .pull_links(chat)
-                .map_err(shown)?
+            let pulls: Vec<Value> = linked_pulls(engine, chat)?
                 .into_iter()
                 .filter(|(_, link)| {
                     // As T3: one not read yet counts as open.
