@@ -752,8 +752,8 @@ mod tests {
             assert_eq!(browser_tabs(this).len(), 8, "a page adds none past it")
         });
         // Deleting the chat takes its views along.
-        on(cx, at, |this, _, _| {
-            this.drop_right_panels(|chat| *chat == ids[0]);
+        on(cx, at, |this, _, cx| {
+            this.drop_right_panels(|chat| *chat == ids[0], cx);
             assert!(this.browsers.pages.is_empty());
         });
     }

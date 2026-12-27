@@ -367,6 +367,10 @@ impl Adapter {
         if !belongs && !seen.shown {
             return;
         }
+        // So does a workflow: after its turn only its agents are news.
+        if kind == "workflow" && self.subagents && !belongs {
+            return self.workflow(&id, &item);
+        }
         match kind {
             "userMessage" | "reminderChild" => {}
             "agentMessage" | "reasoning" => self.text(&id, &items::body(&item), kind, completed),
@@ -538,14 +542,19 @@ impl Adapter {
         self.flush();
         self.end_retry(if completed { "completed" } else { "failed" });
         self.feed.message = None;
-        self.feed
-            .items
-            .retain(|_, seen| seen.item["kind"] == "subagent");
+        self.feed.items.retain(|_, seen| {
+            let running = seen.item["kind"] == "workflow" && seen.item["status"] == "inProgress";
+            seen.item["kind"] == "subagent" || running
+        });
     }
 
     // ---- subagents -----------------------------------------------------------
 
     fn agent(&mut self, child: &str, title: &str, about: Option<&str>, stop: Option<&str>) {
+        match stop {
+            Some(_) => self.running.remove(child),
+            None => self.running.insert(child.to_owned()),
+        };
         let state = match stop {
             Some(stop) => json!({"state": "idle", "stopReason": stop}),
             None => json!({"state": "running"}),

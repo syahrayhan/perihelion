@@ -57,7 +57,7 @@ fn describe(page: &url::Url, [x, y, width, height]: [f64; 4]) -> String {
 }
 
 #[cfg(target_os = "macos")]
-fn png(tiff: &[u8]) -> Option<Vec<u8>> {
+pub(crate) fn png(tiff: &[u8]) -> Option<Vec<u8>> {
     let image = image::load_from_memory_with_format(tiff, image::ImageFormat::Tiff).ok()?;
     let mut png = Vec::new();
     image

@@ -3,9 +3,9 @@
 //! folder is added only by `project add` or `app`, a chat is named by its id,
 //! and a message goes through the queue the app runs turns from.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use perihelion_core::{ItemKind, Project, Thread, ThreadId, ThreadStatus};
+use perihelion_core::{ItemKind, Thread, ThreadId, ThreadStatus};
 use serde_json::{Value, json};
 
 use crate::agent_requests::{ChatProgress, RequestExtras};
@@ -29,6 +29,7 @@ struct NewChat<'a> {
     provider: Option<&'a str>,
     model: Option<&'a str>,
     worktree: bool,
+    local: bool,
     base: Option<&'a str>,
     options: &'a [(String, String)],
 }
@@ -46,9 +47,7 @@ impl Engine {
             // The window knows what options the agent has.
             AppCommand::ThreadStart { options, .. } if !options.is_empty() => return None,
             AppCommand::Policy => Ok(self.loaded_policy()),
-            AppCommand::ProjectAdd { path } => self
-                .add_named_folder(path)
-                .map(|project| json!({"id": project.id.to_string(), "path": project.root_path})),
+            AppCommand::ProjectAdd { path, track } => self.add_named_folder(path, track),
             AppCommand::ThreadStart { .. } => self.start_command(command),
             AppCommand::ThreadSend { id, prompt, fresh } => {
                 // A question only the window can answer.
@@ -85,6 +84,7 @@ impl Engine {
             provider,
             model,
             worktree,
+            local,
             base,
             options,
         } = command
@@ -98,6 +98,7 @@ impl Engine {
             provider: provider.as_deref(),
             model: model.as_deref(),
             worktree: *worktree,
+            local: *local,
             base: base.as_deref(),
             options,
         })
@@ -142,11 +143,36 @@ impl Engine {
         Ok(json!({"id": thread.id.to_string()}))
     }
 
-    fn add_named_folder(&self, path: &Path) -> Result<Project, String> {
-        if !path.is_absolute() {
+    fn add_named_folder(&self, path: &Path, track: &[PathBuf]) -> Answer {
+        if !path.is_absolute() || !track.iter().all(|folder| folder.is_absolute()) {
             return Err("The folder must be a full path.".into());
         }
-        self.add_project(path).map_err(|error| error.to_string())
+        // All of them looked at first, so a wrong one adds nothing.
+        let own = perihelion_git::Repo::discover(path).ok();
+        for folder in track {
+            let Ok(repo) = perihelion_git::Repo::discover(folder) else {
+                return Err(format!("{} is not a git repository", folder.display()));
+            };
+            if own.as_ref().is_some_and(|own| own.root() == repo.root()) {
+                return Err(format!(
+                    "{} is this project's own repository",
+                    folder.display()
+                ));
+            }
+        }
+        let project = self.add_project(path).map_err(|error| error.to_string())?;
+        let tracked: Vec<String> = (track.iter())
+            .map(|folder| {
+                self.link_repo(&project.id, folder)
+                    .map(|repo| repo.root_path)
+            })
+            .collect::<crate::Result<_>>()
+            .map_err(|error| error.to_string())?;
+        let mut added = json!({"id": project.id.to_string(), "path": project.root_path});
+        if !tracked.is_empty() {
+            added["tracked"] = json!(tracked);
+        }
+        Ok(added)
     }
 
     fn named_thread(&self, id: &str) -> Result<Thread, String> {
@@ -164,6 +190,7 @@ impl Engine {
             provider,
             model,
             worktree,
+            local,
             base,
             options,
         } = new;
@@ -193,6 +220,13 @@ impl Engine {
             .chars()
             .take(TITLE_CHARS)
             .collect::<String>();
+        // Without either word, where the project's new chats start.
+        let worktree = worktree
+            || !local
+                && self.default_isolation(&project.id) == Isolation::Worktree
+                && self
+                    .can_have_worktree(&project)
+                    .map_err(|error| error.to_string())?;
         let isolation = if worktree {
             Isolation::Worktree
         } else {
@@ -311,6 +345,7 @@ mod tests {
             provider: None,
             model: None,
             worktree: false,
+            local: false,
             base: None,
             options: Vec::new(),
         }
@@ -322,10 +357,14 @@ mod tests {
         assert!(run(&engine, start(folder.path(), "hi")).is_err());
         assert_eq!(engine.projects().unwrap().len(), 0, "nothing was added");
 
-        let relative = AppCommand::ProjectAdd { path: ".".into() };
+        let relative = AppCommand::ProjectAdd {
+            path: ".".into(),
+            track: vec![],
+        };
         assert!(run(&engine, relative).is_err());
         let add = AppCommand::ProjectAdd {
             path: folder.path().to_path_buf(),
+            track: vec![],
         };
         run(&engine, add).unwrap();
 
@@ -370,6 +409,7 @@ mod tests {
         git(&["commit", "-q", "--allow-empty", "-m", "two"]);
         let add = AppCommand::ProjectAdd {
             path: root.to_path_buf(),
+            track: vec![],
         };
         run(&engine, add).unwrap();
         let at = |base: &str| {
@@ -391,9 +431,58 @@ mod tests {
             perihelion_git::commit_of(root, "v1").unwrap(),
         );
 
+        // Without a flag the project's default holds; --local overrides it.
+        let started = |local: bool| {
+            let mut command = start(root, "hi");
+            if let AppCommand::ThreadStart { local: named, .. } = &mut command {
+                *named = local;
+            }
+            let id = run(&engine, command).unwrap()["id"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            engine.named_thread(&id).unwrap().worktree_path
+        };
+        assert!(started(false).is_some());
+        assert_eq!(started(true), None);
+
+        // A tracked folder that is no repository adds nothing.
+        let extra = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let add = |track: &Path| AppCommand::ProjectAdd {
+            path: other.path().canonicalize().unwrap(),
+            track: vec![track.to_path_buf()],
+        };
+        let count = engine.projects().unwrap().len();
+        assert!(run(&engine, add(extra.path())).is_err());
+        assert_eq!(engine.projects().unwrap().len(), count);
+        let added = run(&engine, add(root)).unwrap();
+        assert_eq!(added["tracked"].as_array().unwrap().len(), 1);
+
         engine.send_named_thread(&id, "again", true).unwrap();
         let queued = engine.pending_agent_requests().unwrap();
         assert!(queued.iter().any(|request| request.fresh && request.user));
+
+        // Nor does one inside the project's own repository.
+        let outer = tempfile::tempdir().unwrap();
+        let root = outer.path().canonicalize().unwrap();
+        std::fs::create_dir(root.join("sub")).unwrap();
+        assert!(
+            std::process::Command::new("git")
+                .args(["init", "-q"])
+                .current_dir(&root)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let before = engine.projects().unwrap().len();
+        let inside = AppCommand::ProjectAdd {
+            path: root.clone(),
+            track: vec![root.join("sub")],
+        };
+        let refused = run(&engine, inside).unwrap_err();
+        assert!(refused.contains("own repository"), "{refused}");
+        assert_eq!(engine.projects().unwrap().len(), before);
     }
 
     #[test]
@@ -403,6 +492,7 @@ mod tests {
             &engine,
             AppCommand::ProjectAdd {
                 path: folder.path().to_path_buf(),
+                track: vec![],
             },
         )
         .unwrap();
@@ -544,6 +634,7 @@ mod tests {
             &engine,
             AppCommand::ProjectAdd {
                 path: folder.path().into(),
+                track: vec![],
             },
         )
         .unwrap();

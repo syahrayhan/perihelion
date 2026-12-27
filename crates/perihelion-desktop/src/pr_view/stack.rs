@@ -17,7 +17,7 @@ use perihelion_git::{
 
 use super::actions::Row;
 use super::header::state_look;
-use super::{Load, PrView, error_text};
+use super::{Load, PrView, PrViewEvent, error_text};
 use crate::motion::Button;
 use crate::theme;
 
@@ -139,6 +139,18 @@ fn layer_line(layer: &StackLayer, cx: &gpui_kit::App) -> gpui_kit::Div {
 }
 
 impl PrView {
+    /// A row of the stack. A tab beside a chat keeps its pull request, so the layer gets
+    /// its own.
+    pub(crate) fn open_layer(&mut self, repository: RepoId, number: u64, cx: &mut Context<Self>) {
+        self.stack.menu_open = false;
+        if self.detached.is_some() {
+            cx.emit(PrViewEvent::OpenPull(repository, number));
+            cx.notify();
+        } else {
+            self.show_of(Some(repository), number, cx);
+        }
+    }
+
     /// The layers, top first, then the base. A press shows that pull request.
     fn layer_rows(
         &self,
@@ -166,8 +178,7 @@ impl PrView {
                         line.child(Icon::new(IconName::Check).xsmall())
                     }))
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.stack.menu_open = false;
-                        this.show_of(Some(repository.clone()), number, cx);
+                        this.open_layer(repository.clone(), number, cx);
                     }))
                     .into_any_element()
             })

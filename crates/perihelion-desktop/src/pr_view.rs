@@ -19,6 +19,7 @@ mod guide;
 mod header;
 mod issue;
 mod issue_pickers;
+mod item;
 mod list;
 mod new_issue;
 mod page;
@@ -33,8 +34,10 @@ mod timeline;
 mod tracker;
 mod writing;
 
+pub(crate) use item::ItemState;
 pub(crate) use page::{IssueKey, PanelState, link_entries};
 pub use page::{ListPage, PageEvent, PageKind};
+pub(crate) use summary::avatar;
 
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
@@ -87,6 +90,8 @@ pub enum PrViewEvent {
     CheckedOut(u64),
     /// A pull request was checked out in a worktree of this new chat.
     OpenThread(ThreadId),
+    /// A tab beside a chat asked for another pull request, which gets a tab of its own.
+    OpenPull(RepoId, u64),
     /// The user turned auto-fix for the thread's PR on or off.
     SetAutoFix(bool),
     /// The user asked to send the failing checks to the thread's agent now.
@@ -292,6 +297,11 @@ pub struct PrView {
     /// The project's Linear and Jira issues.
     tracked: tracker::Tracked,
     new_issue: Option<new_issue::Form>,
+
+    /// Set in a tab of its own, off the chat's branch: the project's own folder.
+    detached: Option<PathBuf>,
+    /// Its tab is not on show, so nothing is read.
+    paused: bool,
 
     /// PR number being checked out.
     checking_out: Option<u64>,
@@ -512,6 +522,8 @@ impl PrView {
             parked_issues: Vec::new(),
             tracked: tracker::Tracked::default(),
             new_issue: None,
+            detached: None,
+            paused: false,
             checking_out: None,
             form_open: false,
             form_repo: None,
@@ -763,6 +775,9 @@ impl PrView {
     /// Whether what is on screen belongs to the checked-out branch: its pull request, or the
     /// lack of one. Ship it, Auto-fix, Auto-send and Update branch act on that branch.
     fn is_branch_pr(&self) -> bool {
+        if self.detached.is_some() {
+            return false;
+        }
         match self.shown_number() {
             Some(number) => self.branch.as_ref().is_some_and(|pr| pr.number == number),
             None => self.target == PrTarget::Branch,
@@ -827,6 +842,9 @@ impl PrView {
     }
 
     fn load(&mut self, cx: &mut Context<Self>) {
+        if self.paused {
+            return;
+        }
         self.revision += 1;
         let revision = self.revision;
         self.loading = true;
@@ -1004,6 +1022,11 @@ impl PrView {
 
     /// Reads the conversation after the detail, so that the header never waits for it.
     fn load_activity(&mut self, cx: &mut Context<Self>) {
+        if self.paused {
+            // Read when the tab is back.
+            self.force_activity = true;
+            return;
+        }
         self.load_artifacts(self.artifacts.page, cx);
         let Load::Ready(detail) = &self.detail else {
             return;
@@ -1331,7 +1354,7 @@ impl PrView {
     }
 
     /// `own` is the title and address of a pull request that gets a worktree and chat of its own.
-    fn checkout(
+    pub(crate) fn checkout(
         &mut self,
         repository: RepoId,
         number: u64,
@@ -1342,7 +1365,9 @@ impl PrView {
             return;
         }
         let busy = git_busy(cx);
-        let worktree = self.worktree.clone();
+        // A worktree of its own is made from the project's folder, wherever the chat works.
+        let root = own.as_ref().and(self.detached.as_ref());
+        let worktree = root.unwrap_or(&self.worktree).clone();
         let claimed = worktree.clone();
         if !busy.update(cx, |busy, cx| {
             cx.notify();

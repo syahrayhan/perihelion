@@ -1109,7 +1109,7 @@ mod tests {
             }
             let full = this.new_agent_tab(&chat, window, cx);
             assert!(full.unwrap_err().contains("Too many browser tabs"));
-            this.drop_right_panels(|thread| *thread == chat);
+            this.drop_right_panels(|thread| *thread == chat, cx);
             assert!(this.agent_browsers.tabs.is_empty());
         });
     }

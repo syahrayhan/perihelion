@@ -43,7 +43,7 @@ impl Workspace {
                         return;
                     }
                     match only {
-                        Some(item) => this.show_pr(item, window, cx),
+                        Some(item) => this.show_in_pull_tab(item, window, cx),
                         None => this.open_surface(Surface::PullRequest, window, cx),
                     }
                     // Its own opening is not the user's.
