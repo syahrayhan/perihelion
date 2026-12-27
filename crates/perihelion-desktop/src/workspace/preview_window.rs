@@ -425,7 +425,7 @@ mod tests {
         toggle(cx, &ids[1]);
         assert_eq!(cx.windows().len(), before + 1);
         owner.update(cx, |this, cx| {
-            this.drop_right_panels(|chat| *chat == ids[1]);
+            this.drop_right_panels(|chat| *chat == ids[1], cx);
             cx.notify();
         });
         cx.run_until_parked();
