@@ -907,10 +907,14 @@ fn a_message_too_big_keeps_the_comments_and_shortens_what_was_captured() {
     }
 
     // An opening that leads to no block does not stop the rest being shortened.
-    let quoted = format!("<review_comment sectionId=\"q\">\n</review_comment>\n\n{commented}");
+    let opening = "<review_comment sectionId=\"q\" rangeLabel=\"+1\">";
+    let quoted = format!("{opening}\n</review_comment>\n\n{commented}");
     let words = format!("Output from the terminal (see below)\n\n{commented}");
-    let around = format!("<review_comment \n\n{pasted}\n\n</review_comment>");
-    for message in [quoted, words, around] {
+    let around = format!("{opening}\n\n{pasted}\n\n</review_comment>");
+    // Nor do words about one, with a comment behind what they stand before.
+    let about = format!("why does <review_comment show?\n\n{pasted}\n\n{commented}");
+    let first = format!("<review_comment is what?\n\n{pasted}\n\n{commented}");
+    for message in [quoted, words, around, about, first] {
         let picked = pick(&[user("big", 1, &message)], 5_000);
         assert_eq!(ids(&picked), ["big"], "{}", &message[..40]);
         assert!(picked.cost_bytes <= 5_000);
@@ -926,7 +930,12 @@ fn a_message_too_big_keeps_the_comments_and_shortens_what_was_captured() {
 
 #[test]
 fn many_openings_that_lead_nowhere_take_no_quadratic_time() {
-    for opening in ["<review_comment ", "Output from the terminal (\n"] {
+    for opening in [
+        "<review_comment ",
+        "<review_comment rangeLabel=\"\">\n",
+        "Output from the terminal (\n",
+        "Output from the terminal (1):\n\n````\n",
+    ] {
         // With a closing at the very end, so that each could look that far.
         let message = format!("{}\n```\n</review_comment>", opening.repeat(30_000));
         let started = std::time::Instant::now();

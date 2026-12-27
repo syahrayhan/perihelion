@@ -462,10 +462,16 @@ fn shorten_captured(text: &str, mut room: usize) -> Option<String> {
     let openings = |opening: &'static str, closing: &str| {
         (text[..text.rfind(closing).unwrap_or(0)].match_indices(opening))
             .map(|(at, _)| at)
-            .peekable()
+            // Captured blocks start a line; words the user typed about them seldom do.
+            .filter(|&at| at == 0 || text.as_bytes()[at - 1] == b'\n')
     };
-    let mut reviews = openings(REVIEW_OPENING, REVIEW_CLOSING);
-    let mut terminals = openings(TERMINAL_OPENING, "\n```");
+    let mut reviews = openings(REVIEW_OPENING, REVIEW_CLOSING)
+        .filter(|&at| {
+            let line = text[at..].lines().next().unwrap_or_default();
+            line.ends_with("\">") && line.contains(" rangeLabel=\"")
+        })
+        .peekable();
+    let mut terminals = openings(TERMINAL_OPENING, "\n```").peekable();
     let mut out = String::new();
     // How far `text` is in `out`, and where an opening may next count: a review comment
     // that leads nowhere holds back only others of its kind.
