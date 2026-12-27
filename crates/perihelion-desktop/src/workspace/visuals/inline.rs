@@ -1037,6 +1037,46 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn an_answered_question_moves_the_rows(cx: &mut TestAppContext) {
+        let (owner, mut cx, items, _dirs) = chat(cx, 1);
+        cx.update(|window, app| {
+            owner.update(app, |view, cx| {
+                view.run_visual(items[0].clone(), true, window, cx);
+                view.ask_for_link(&items[0], "https://example.com/", cx);
+            })
+        });
+        draw(&mut cx);
+        cx.executor().advance_clock(super::super::UNREAD);
+        cx.update(|window, app| {
+            assert!(!owner.update(app, |view, cx| view.rows_just_moved(cx)));
+            window.click("visual-link-cancel", app);
+            assert!(owner.update(app, |view, cx| view.rows_just_moved(cx)));
+        });
+    }
+
+    /// The wait begins again between a frame and the click on what it drew.
+    #[gpui_kit::test]
+    fn a_link_button_drawn_before_the_rows_moved_waits_too(cx: &mut TestAppContext) {
+        let (owner, mut cx, items, _dirs) = chat(cx, 1);
+        cx.update(|window, app| {
+            owner.update(app, |view, cx| {
+                view.run_visual(items[0].clone(), true, window, cx);
+                view.ask_for_link(&items[0], "https://example.com/", cx);
+            })
+        });
+        draw(&mut cx);
+        cx.executor().advance_clock(super::super::UNREAD);
+        cx.update(|window, app| {
+            owner.update(app, |view, cx| {
+                let now = cx.background_executor().now();
+                view.visuals.inline.pages[0].run.link.as_mut().unwrap().1 = now;
+            });
+            window.click("visual-link-open", app);
+            assert!(owner.read(app).visuals.inline.pages[0].run.link.is_some());
+        });
+    }
+
+    #[gpui_kit::test]
     fn a_wheel_a_page_left_over_holds_off_the_permission_card(cx: &mut TestAppContext) {
         holds_off_the_permission_card(cx, |view, item, _, cx| view.wheeled(item, true, -4., cx));
     }
@@ -1067,7 +1107,15 @@ mod tests {
                     options: Vec::new(),
                     hook: Vec::new(),
                 });
-                moves(view, &items[0], window, cx);
+            })
+        });
+        draw(&mut cx);
+        // Only what `moves` does may hold the card off.
+        cx.executor().advance_clock(super::super::UNREAD);
+        cx.update(|window, app| {
+            owner.update(app, |view, cx| {
+                assert!(!view.rows_just_moved(cx));
+                moves(view, &items[0], window, cx)
             })
         });
         draw(&mut cx);

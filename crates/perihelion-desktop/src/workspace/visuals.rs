@@ -1325,7 +1325,7 @@ impl Workspace {
         let palette = theme::palette(cx);
         run.link
             .clone()
-            .map(|(link, asked)| {
+            .map(|(link, _)| {
                 let address = SharedString::from(link.to_string());
                 let item = run.item.clone();
                 let answered = {
@@ -1334,6 +1334,8 @@ impl Workspace {
                         if let Some(run) = this.visuals.running_mut(&item) {
                             run.link = None;
                         }
+                        // The page chose the height of what goes away.
+                        this.page_moved_rows(cx);
                         this.remeasure_visual(&item);
                         cx.notify();
                     }
@@ -1363,10 +1365,15 @@ impl Workspace {
                                     .label("Open link")
                                     .on_click(cx.listener({
                                         let address = address.clone();
+                                        let item = run.item.clone();
                                         move |this, _, _, cx| {
                                             cx.stop_propagation();
                                             // Meant for the page, or for the link before.
-                                            if cx.background_executor().now() - asked < UNREAD {
+                                            // The wait may have begun again since this was drawn.
+                                            let asked = (this.visuals.running(&item))
+                                                .and_then(|run| Some(run.link.as_ref()?.1));
+                                            let now = cx.background_executor().now();
+                                            if asked.is_none_or(|asked| now - asked < UNREAD) {
                                                 return;
                                             }
                                             if let Err(why) = crate::links::open_url(&address, cx) {

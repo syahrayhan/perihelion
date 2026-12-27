@@ -185,6 +185,8 @@ impl Workspace {
         } else {
             self.post_to_app(item, ask.request.declined(), cx);
         }
+        // The page chose the height of what goes away.
+        self.page_moved_rows(cx);
         self.remeasure_visual(item);
         cx.notify();
     }
