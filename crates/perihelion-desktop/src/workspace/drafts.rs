@@ -342,6 +342,10 @@ impl Workspace {
         draft: &ComposerDraft,
     ) -> SavedComposerDraft {
         let mut saved = saved_form(id, draft);
+        // Picked quotes are not written down: their marks are saved as names.
+        let mut unsaved = draft.references.clone();
+        unsaved.retain(|r| !r.is_pointer());
+        saved.text = composer_chips::named(&saved.text, &unsaved);
         if !draft.files.is_empty()
             && let Some(workdir) = self.draft_workdir(id)
         {

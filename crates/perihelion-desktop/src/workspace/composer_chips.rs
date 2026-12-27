@@ -208,20 +208,30 @@ impl Workspace {
         self.schedule_composer_draft_save(cx);
     }
 
-    /// Lays the tokens over the marks again: `set_value` drops them.
-    pub(super) fn sync_chip_tokens(&mut self, cx: &mut Context<Self>) {
+    /// Lays the tokens over the marks again: `set_value` drops them. False when
+    /// there was nothing to lay.
+    pub(super) fn sync_chip_tokens(&mut self, cx: &mut Context<Self>) -> bool {
         let composer = self.composer.read(cx);
-        if composer.tokens().is_empty()
-            && self.attached_references.iter().all(|r| r.mark().is_none())
-        {
-            return;
+        let marks: Vec<String> = (self.attached_references.iter())
+            .filter_map(|r| r.mark().map(|mark| mark.into_owned()))
+            .collect();
+        if composer.tokens().is_empty() && marks.is_empty() {
+            return false;
         }
-        let content = tokenised(composer.value(), &self.attached_references);
-        self.composer.update(cx, |state, cx| {
+        let text = composer.value();
+        let laid = (text.clone(), marks.clone(), composer.tokens().len());
+        if self.rich_text.chips.as_ref() == Some(&laid) {
+            return false;
+        }
+        let content = tokenised(text.clone(), &self.attached_references);
+        let count = self.composer.update(cx, |state, cx| {
             // Refused while an input method composes, or with the cursor inside a mark
             // typed by hand; the next frame tries again.
-            let _ = state.set_tokens(content, cx);
+            state.set_tokens(content, cx).ok()?;
+            Some(state.tokens().len())
         });
+        self.rich_text.chips = count.map(|count| (text, marks, count));
+        true
     }
 
     /// Lets go of the marks in `text`, which went elsewhere without its references: they

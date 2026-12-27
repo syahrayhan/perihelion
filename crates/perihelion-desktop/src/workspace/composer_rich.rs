@@ -14,10 +14,13 @@ use perihelion_engine::{ComposerEdit, ComposerStyle};
 /// a message may have in ASCII: a key then took 14 ms here, 5 ms without styles.
 const STYLED_BYTES: usize = 120_000;
 
-/// The text and selection last styled, and the colour its marks were given.
+/// What was last drawn over the message, to draw it again only when that changes.
 #[derive(Default)]
 pub(super) struct RichText {
+    /// The text and selection styled, and the colour its marks were given.
     styled: Option<(SharedString, std::ops::Range<usize>, gpui_kit::Hsla)>,
+    /// The text and marks the chips were laid over, and how many there were.
+    pub(super) chips: Option<(SharedString, Vec<String>, usize)>,
 }
 
 impl Workspace {
@@ -37,16 +40,15 @@ impl Workspace {
         }
         self.rich_text.styled = key;
         let palette = theme::palette(cx);
-        // Opaque: a see-through colour is laid over the text's own and comes out brighter.
-        let faint = cx.theme().background.blend(muted.opacity(0.5));
         let decorations = perihelion_engine::composer_styles(&text)
             .into_iter()
             .map(|(range, style)| {
                 let mut look = HighlightStyle::default();
                 match style {
                     ComposerStyle::Mark(from, to) => {
-                        let inside = cursor.start <= to && cursor.end >= from;
-                        look.color = Some(if inside { muted } else { faint });
+                        // A list or quote mark has no piece to be inside: always quiet.
+                        let inside = to != usize::MAX && cursor.start <= to && cursor.end >= from;
+                        look.color = (!inside).then_some(muted);
                     }
                     ComposerStyle::Heading | ComposerStyle::Strong => {
                         look.font_weight = Some(FontWeight::BOLD)
@@ -212,6 +214,8 @@ mod tests {
             let near = styles("**a** **b**".into(), 8, w, app);
             assert_eq!(near[3].1, near[5].1, "the marks around the cursor");
             assert_ne!(near[0].1, near[3].1, "and those away from it");
+            let muted = Some(app.theme().muted_foreground);
+            assert_eq!(near[0].1, muted, "quiet, and still legible");
             let long = |len: usize| "**a** ".repeat(len / 6 + 1)[..len].to_owned();
             assert!(!styles(long(STYLED_BYTES), 0, w, app).is_empty());
             assert!(styles(long(STYLED_BYTES + 1), 0, w, app).is_empty());

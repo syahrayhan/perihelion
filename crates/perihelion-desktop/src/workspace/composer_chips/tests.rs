@@ -369,3 +369,41 @@ fn a_recalled_message_brings_back_what_its_marks_stand_for(cx: &mut TestAppConte
     press(cx, window, &["up"]);
     assert_eq!(state(cx, &view), ("Fix".into(), vec![], vec![]));
 }
+
+#[gpui_kit::test]
+fn chips_are_laid_again_only_when_something_changed(cx: &mut TestAppContext) {
+    let (view, window, ids, _dirs) = open(cx, &["One", "Fix"]);
+    act(cx, window, &view, |view, w, cx| {
+        assert!(view.reference_chat(&ids[1], w, cx));
+    });
+    act(cx, window, &view, |view, w, cx| {
+        assert!(!view.sync_chip_tokens(cx), "nothing changed");
+        let text = view.composer.read(cx).value();
+        // `set_value` drops them.
+        view.composer
+            .update(cx, |state, cx| state.set_value(text, w, cx));
+        assert!(view.sync_chip_tokens(cx));
+        assert_eq!(view.composer.read(cx).tokens().len(), 1);
+    });
+}
+
+#[gpui_kit::test]
+fn a_saved_draft_names_a_chat_whose_quotes_it_leaves_out(cx: &mut TestAppContext) {
+    let (view, window, ids, _dirs) = open(cx, &["One", "Fix"]);
+    act(cx, window, &view, |view, w, cx| {
+        view.settings.recover_composer_drafts = true;
+        view.engine
+            .update_settings(|s| s.recover_composer_drafts = true)
+            .unwrap();
+        assert!(view.reference_chat(&ids[1], w, cx));
+        view.attached_references[0] = serde_json::from_value(serde_json::json!({
+            "source": ids[1], "title": "Fix", "mark": "[Thread: Fix]",
+            "messages": [{"kind": "user_message", "text": "secret quote", "truncated": false}],
+        }))
+        .unwrap();
+        view.flush_composer_draft(cx);
+        let saved = view.restore_composer_draft(&ids[0], &[]);
+        assert_eq!(saved.text, "Fix ");
+        assert!(saved.references.is_empty());
+    });
+}
