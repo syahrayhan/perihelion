@@ -273,7 +273,7 @@ fn with_policy(html: &str, csp: &Value) -> String {
 pub fn mcp_app_document(page: &str) -> String {
     // Added here, not as the page is kept, so apps kept before have it too.
     let wheel = format!(
-        "{ESCAPE}<script>{WHEEL}((dy)=>parent.postMessage(\"perihelion:wheel:\"+dy,\"*\"))</script>"
+        "{ESCAPE}<script>{WHEEL}((free)=>parent.postMessage(\"perihelion:wheel:\"+free,\"*\"))</script>"
     );
     let page = page.replacen(ESCAPE, &wheel, 1);
     let page = page.replace('&', "&amp;").replace('"', "&quot;");
@@ -289,7 +289,7 @@ pub fn mcp_app_document(page: &str) -> String {
          if (event.source !== frame.contentWindow) return;\
          if (event.data === \"perihelion:escape\") send({{ kind: \"escape\" }});\
          else if (String(event.data).startsWith(\"perihelion:wheel:\"))\
-         send({{ kind: \"wheel\", dy: Number(event.data.slice(17)) }});\
+         send({{ kind: \"wheel\", free: event.data.slice(17) === \"true\" }});\
          else send({{ kind: \"app\", message: event.data }});\
          }});\
          window.addEventListener(\"load\", () => send({{ kind: \"ready\", height: {MCP_APP_HEIGHT} }}));\

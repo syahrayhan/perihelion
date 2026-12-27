@@ -94,7 +94,7 @@ pub struct WebView {
     _release_keyboard: gpui::Subscription,
     /// Moves GPUI focus to the page when the page is clicked.
     #[cfg(target_os = "macos")]
-    _page_clicks: Option<macos::PageClicks>,
+    _page_clicks: Option<macos::EventMonitor>,
 }
 
 impl Drop for WebView {
@@ -343,6 +343,17 @@ impl WebView {
         if let Some(container) = self.clip.borrow_mut().take() {
             container.release(&self.webview);
         }
+    }
+
+    /// Perihelion: how far the user turned the wheel over a clipped page that
+    /// took it, toward the end, in GPUI's pixels. It is spent once, and only
+    /// shortly after. Always 0 where nothing watches the wheel.
+    pub fn take_wheel(&self) -> f32 {
+        #[cfg(target_os = "macos")]
+        if let Some(container) = &*self.clip.borrow() {
+            return container.take_wheel();
+        }
+        0.
     }
 
     /// Perihelion: whether a clipped page takes clicks and the wheel, or they go

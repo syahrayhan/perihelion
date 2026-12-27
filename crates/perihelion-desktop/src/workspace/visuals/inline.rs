@@ -256,17 +256,25 @@ impl Workspace {
         cx.notify();
     }
 
-    /// The wheel over a running page: what the page can't use scrolls the
-    /// chat. Only a page the pointer rests on is heard.
-    pub(super) fn wheel_visual(&mut self, item: &ItemId, dy: i32, cx: &mut Context<Self>) {
-        let Some(live) = self.visuals.inline.get_mut(item).filter(|live| live.armed) else {
+    /// A running page used a wheel over it, or left it over. What is left over
+    /// scrolls the chat, by as much as the host saw and never on the page's word.
+    pub(super) fn wheel_visual(&mut self, item: &ItemId, free: bool, cx: &mut Context<Self>) {
+        let seen = (self.visuals.inline.get(item))
+            .and_then(|live| live.run.page.as_ref())
+            .map_or(0., |page| page.view.read(cx).take_wheel());
+        self.wheeled(item, free, seen, cx);
+    }
+
+    /// `seen` is what the user turned the wheel, toward the chat's end.
+    fn wheeled(&mut self, item: &ItemId, free: bool, seen: f32, cx: &mut Context<Self>) {
+        if seen == 0. {
             return;
-        };
-        if dy == 0 {
-            live.kept = true;
-        } else {
-            self.transcript_scroll.scroll_by(px(dy as f32));
+        }
+        if free {
+            self.transcript_scroll.scroll_by(px(seen));
             cx.notify();
+        } else if let Some(live) = self.visuals.inline.get_mut(item) {
+            live.kept = true;
         }
     }
 
@@ -506,6 +514,8 @@ impl Workspace {
             if live.placed != Some(at) {
                 live.placed = Some(at);
                 live.disarm(cx);
+                // Whatever moved them, its questions came here just now.
+                live.run.moved(cx.background_executor().now());
             }
             // Also for a pointer at rest, as after a cover over the page closed.
             if live.shown
@@ -775,7 +785,7 @@ mod tests {
         wait(&mut cx, ARM);
         assert!(armed(&mut cx));
         // A page that scrolled itself was worked in.
-        cx.update(|_, app| owner.update(app, |view, cx| view.wheel_visual(&items[0], 0, cx)));
+        cx.update(|_, app| owner.update(app, |view, cx| view.wheeled(&items[0], false, 8., cx)));
         cx.update(|_, app| assert!(owner.read(app).visuals.inline.pages[0].kept));
         // It lies elsewhere now: under the pointer only just.
         cx.update(|_, app| {
@@ -852,5 +862,91 @@ mod tests {
         });
         draw(&mut cx);
         assert!(live(&mut cx, &owner).is_empty());
+    }
+
+    #[gpui_kit::test]
+    fn only_a_wheel_the_host_saw_scrolls_the_chat(cx: &mut TestAppContext) {
+        let (owner, mut cx, items, _dirs) = chat(cx, 20);
+        let last = items[19].clone();
+        cx.update(|window, app| {
+            owner.update(app, |view, cx| {
+                view.run_visual(last.clone(), false, window, cx)
+            })
+        });
+        draw(&mut cx);
+        let at = |cx: &mut VisualTestContext| {
+            cx.update(|_, app| {
+                let list = &owner.read(app).transcript_scroll;
+                list.scroll_px_offset_for_scrollbar().y
+            })
+        };
+        let start = at(&mut cx);
+        // What the page says, with no wheel the host saw.
+        cx.update(|_, app| owner.update(app, |view, cx| view.wheel_visual(&last, true, cx)));
+        draw(&mut cx);
+        assert_eq!(at(&mut cx), start);
+        cx.update(|_, app| owner.update(app, |view, cx| view.wheeled(&last, true, -40., cx)));
+        draw(&mut cx);
+        assert_ne!(at(&mut cx), start);
+    }
+
+    #[gpui_kit::test]
+    fn a_question_that_moved_has_to_be_read_again(cx: &mut TestAppContext) {
+        let (owner, mut cx, items, _dirs) = chat(cx, 20);
+        let last = items[19].clone();
+        cx.update(|window, app| {
+            owner.update(app, |view, cx| {
+                view.run_visual(last.clone(), true, window, cx);
+                view.ask_for_link(&last, "https://example.com/", cx);
+            })
+        });
+        draw(&mut cx);
+        cx.executor().advance_clock(super::super::UNREAD);
+        cx.update(|_, app| {
+            owner.update(app, |view, cx| {
+                view.transcript_scroll.scroll_by(px(-30.));
+                cx.notify();
+            })
+        });
+        draw(&mut cx);
+        cx.update(|window, app| {
+            window.click("visual-link-open", app);
+            assert!(owner.read(app).visuals.inline.pages[0].run.link.is_some());
+        });
+        cx.executor().advance_clock(super::super::UNREAD);
+        cx.update(|window, app| {
+            window.click("visual-link-open", app);
+            assert!(owner.read(app).visuals.inline.pages[0].run.link.is_none());
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_page_that_moved_the_rows_holds_off_the_permission_card(cx: &mut TestAppContext) {
+        let (owner, mut cx, items, _dirs) = chat(cx, 1);
+        cx.update(|window, app| {
+            owner.update(app, |view, cx| {
+                view.run_visual(items[0].clone(), true, window, cx);
+                let open = view.open.as_mut().unwrap();
+                open.running = Some("key".into());
+                open.permission = Some(Permission {
+                    request_id: "1".into(),
+                    title: "Run it".into(),
+                    options: Vec::new(),
+                    hook: Vec::new(),
+                });
+                view.ask_for_link(&items[0], "https://example.com/", cx);
+            })
+        });
+        draw(&mut cx);
+        let waits = |app: &App| owner.read(app).open.as_ref().unwrap().permission.is_some();
+        cx.update(|window, app| {
+            window.click("permission-cancel", app);
+            assert!(waits(app));
+        });
+        cx.executor().advance_clock(super::super::UNREAD);
+        cx.update(|window, app| {
+            window.click("permission-cancel", app);
+            assert!(!waits(app));
+        });
     }
 }

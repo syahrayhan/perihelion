@@ -36,6 +36,8 @@ pub(super) struct Visuals {
     pub(super) previews: super::html_preview::Previews,
     pub(super) full: Option<Running>,
     inline: inline::Inline,
+    /// When a page's doing last moved the transcript's rows.
+    moved: Option<std::time::Instant>,
     clock: Cell<u64>,
 }
 
@@ -174,12 +176,31 @@ impl Running {
 
     /// The first link stays until it is answered, so the page cannot swap it
     /// while it is read.
-    fn ask(&mut self, link: &str, now: Instant) {
-        if self.link.is_none() {
-            self.link = url::Url::parse(link)
-                .ok()
-                .filter(|link| link.host_str().is_some())
-                .map(|link| (link, now));
+    pub(super) fn asks_link(&self) -> bool {
+        self.link.is_some()
+    }
+
+    /// Whether it now asks to open `link`.
+    fn ask(&mut self, link: &str, now: Instant) -> bool {
+        if self.link.is_some() {
+            return false;
+        }
+        let parsed = url::Url::parse(link).ok();
+        let Some(link) = parsed.filter(|link| link.host_str().is_some()) else {
+            return false;
+        };
+        self.link = Some((link, now));
+        self.moved(now);
+        true
+    }
+
+    /// Its questions lie elsewhere now: a click on one has only just come to it.
+    pub(super) fn moved(&mut self, now: Instant) {
+        if let Some((_, asked)) = &mut self.link {
+            *asked = now;
+        }
+        if let Some(ask) = &mut self.ask {
+            ask.restart(now);
         }
     }
 }
@@ -579,14 +600,8 @@ pub(super) mod native {
                             });
                         }
                         PageEvent::Link(link) => {
-                            let _ = workspace.update(cx, |this, cx| {
-                                let now = cx.background_executor().now();
-                                if let Some(run) = this.visuals.running_mut(&item) {
-                                    run.ask(&link, now);
-                                    this.remeasure_visual(&item);
-                                    cx.notify();
-                                }
-                            });
+                            let _ = workspace
+                                .update(cx, |this, cx| this.ask_for_link(&item, &link, cx));
                         }
                         PageEvent::Escape => {
                             let _ = workspace.update_in(cx, |this, window, cx| match in_place {
@@ -597,10 +612,10 @@ pub(super) mod native {
                                 return;
                             }
                         }
-                        PageEvent::Wheel(dy) => {
+                        PageEvent::Wheel(free) => {
                             if in_place.is_some() {
                                 let _ = workspace
-                                    .update(cx, |this, cx| this.wheel_visual(&item, dy, cx));
+                                    .update(cx, |this, cx| this.wheel_visual(&item, free, cx));
                             }
                         }
                         PageEvent::App(message) => {
@@ -1037,6 +1052,28 @@ impl Workspace {
         self.draw_next_visual(window, cx);
     }
 
+    /// A running page asked to open a link.
+    fn ask_for_link(&mut self, item: &ItemId, link: &str, cx: &mut Context<Self>) {
+        let now = cx.background_executor().now();
+        if (self.visuals.running_mut(item)).is_some_and(|run| run.ask(link, now)) {
+            self.page_moved_rows(cx);
+            self.remeasure_visual(item);
+            cx.notify();
+        }
+    }
+
+    /// Something a page did changed the height of its row, so what lies around
+    /// it moved.
+    pub(super) fn page_moved_rows(&mut self, cx: &App) {
+        self.visuals.moved = Some(cx.background_executor().now());
+    }
+
+    /// Whether a page moved the rows too lately for a click on them to be meant.
+    pub(super) fn rows_just_moved(&self, cx: &App) -> bool {
+        let now = cx.background_executor().now();
+        (self.visuals.moved).is_some_and(|moved| now - moved < UNREAD)
+    }
+
     /// The page can't go on: says why in its place.
     fn stop_visual(
         &mut self,
@@ -1070,6 +1107,9 @@ impl Workspace {
         if let Some(run) = self.visuals.running_mut(item) {
             run.page = None;
             run.stopped = Some(why);
+        }
+        if !full {
+            self.page_moved_rows(cx);
         }
         self.remeasure_visual(item);
         cx.notify();

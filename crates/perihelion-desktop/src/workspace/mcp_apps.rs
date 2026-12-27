@@ -45,6 +45,12 @@ pub(super) struct AppAsk {
     scroll: gpui_kit::ScrollHandle,
 }
 
+impl AppAsk {
+    pub(super) fn restart(&mut self, now: std::time::Instant) {
+        self.asked = now;
+    }
+}
+
 impl Workspace {
     pub(super) fn app_of(&self, item: &ItemId) -> Option<McpApp> {
         let items = &self.open.as_ref()?.items;
@@ -90,6 +96,8 @@ impl Workspace {
                             asked: now,
                             scroll: gpui_kit::ScrollHandle::new(),
                         });
+                        run.moved(now);
+                        self.page_moved_rows(cx);
                         self.remeasure_visual(item);
                         cx.notify();
                     }
@@ -100,6 +108,11 @@ impl Workspace {
                 if (self.visuals.full.as_ref()).is_some_and(|full| full.item == *item) {
                     self.close_full_visual(window, cx)
                 } else {
+                    let asked = (self.visuals.running(item))
+                        .is_some_and(|run| run.ask.is_some() || run.asks_link());
+                    if asked {
+                        self.page_moved_rows(cx);
+                    }
                     self.retire_visual(item, window, cx)
                 }
             }

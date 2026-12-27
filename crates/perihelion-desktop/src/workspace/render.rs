@@ -380,6 +380,8 @@ impl Workspace {
             let request = permission.request_id.clone();
             move |this: &mut Self, cx: &mut Context<Self>| match &chat {
                 Some(chat) => this.answer_popped(chat, &request, option.clone(), cx),
+                // A page just moved the card here: the click was for something else.
+                None if this.rows_just_moved(cx) => {}
                 None => this.answer_permission(option.clone(), cx),
             }
         };

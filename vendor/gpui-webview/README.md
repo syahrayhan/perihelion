@@ -11,5 +11,6 @@ and clicks forwarded from the page are given in GPUI's pixels.
 
 For pages that run inside the chat: `set_clipped_geometry` (with `unclip` and `set_clickable`) holds
 the native view in a clipping view on macOS, which takes no clicks until it is told to. The element then places nothing and takes no hitbox,
-so the wheel reaches what lies below. Its test:
+so the wheel reaches what lies below. `take_wheel` says how far the user turned the wheel over
+such a page, seen by the host and not by the page. Its tests:
 `cargo test -p gpui-webview`.
