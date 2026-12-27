@@ -115,19 +115,22 @@ pub(super) fn claude_skill_call(skills: &[perihelion_engine::Skill], text: &str)
     })
 }
 
-/// [`claude_skill_call`] with the skills of `choice` in `dir`.
+/// [`claude_skill_call`] with the skills of `choice` in `dir` that are switched on.
 /// Reads files, so call it off the UI thread.
 pub(super) fn skill_call(
     engine: &Engine,
     choice: &AgentChoice,
-    _project: Option<&ProjectId>,
+    project: Option<&ProjectId>,
     dir: &std::path::Path,
     typed: &str,
 ) -> Option<String> {
     if choice.provider != "claude-code" || !typed.contains('$') {
         return None;
     }
-    claude_skill_call(&engine.skills(choice, dir), typed)
+    let off = engine.disabled_skills(project);
+    let mut skills = engine.skills(choice, dir);
+    skills.retain(|skill| !off.contains(&skill.name));
+    claude_skill_call(&skills, typed)
 }
 
 /// Whether plan mode holds a message back until the session says it is planning:
@@ -474,6 +477,31 @@ mod tests {
         assert_eq!(called(&queued(false)).as_deref(), Some("/deploy"));
         assert_eq!(called(&queued(true)), None);
         assert_eq!(called(&TurnMessage::Text("then $deploy".into())), None);
+    }
+
+    #[test]
+    fn a_skill_that_is_off_does_not_take_the_place_of_one_that_is_on() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["zz-on", "zz-off"] {
+            let folder = dir.path().join(".claude/skills").join(name);
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(folder.join("SKILL.md"), format!("---\nname: {name}\n---\n")).unwrap();
+        }
+        let engine = Engine::in_memory(&dir.path().join("data")).unwrap();
+        let mut settings = engine.settings().unwrap();
+        settings.disabled_skills = vec!["zz-off".into()];
+        engine.save_settings(&settings).unwrap();
+        let claude = (engine.workspace_agents().into_iter())
+            .find(|agent| agent.provider == "claude-code")
+            .unwrap();
+        let call = skill_call(
+            &engine,
+            &claude,
+            None,
+            dir.path(),
+            "run $zz-on then $zz-off",
+        );
+        assert_eq!(call.as_deref(), Some("/zz-on then $zz-off"));
     }
 
     #[test]
