@@ -774,6 +774,7 @@ mod tests {
     use super::*;
     use crate::schedule::WorkflowSchedule;
     use crate::scheduled_tasks::tests::{Fixture, at, fixture, task};
+    use perihelion_core::{Item, ItemId, ItemKind, ItemStatus};
 
     fn saved(f: &Fixture, task: ScheduledTask) -> ScheduledTask {
         f.engine.save_scheduled_task(task, &at(9, 0)).unwrap()
@@ -993,6 +994,44 @@ mod tests {
         f.engine.delete_thread(&thread, false).unwrap();
         assert!(f.engine.scheduled_task(&bound.id).unwrap().is_none());
         assert!(f.engine.scheduled_task(&plain.id).unwrap().is_some());
+    }
+
+    #[test]
+    fn an_archived_side_chats_task_goes_with_the_chat_it_is_beside() {
+        let f = fixture();
+        let parent = f
+            .engine
+            .create_thread(&f.project, "Parent", Isolation::ProjectRoot)
+            .unwrap()
+            .id;
+        let message = Item {
+            id: ItemId::generate(),
+            thread_id: parent.clone(),
+            run_id: None,
+            run_ordinal: 0,
+            session_id: None,
+            kind: ItemKind::UserMessage,
+            text: "Hello".into(),
+            detail: None,
+            status: ItemStatus::Completed,
+            run_status: None,
+            created_at: 1,
+        };
+        f.engine.store().insert_item(&message).unwrap();
+        let side = f.engine.create_side_chat(&parent, "Side").unwrap().id;
+        let task = saved(
+            &f,
+            ScheduledTask {
+                destination: TaskDestination::Continue,
+                thread_id: Some(side.clone()),
+                ..task(&f.project)
+            },
+        );
+        f.engine.archive_thread(&side, false).unwrap();
+        let ids = std::slice::from_ref(&parent);
+        assert_eq!(f.engine.scheduled_tasks_bound_to(ids).unwrap().len(), 1);
+        f.engine.delete_thread(&parent, false).unwrap();
+        assert!(f.engine.scheduled_task(&task.id).unwrap().is_none());
     }
 
     #[test]

@@ -430,8 +430,18 @@ impl Engine {
     }
 
     /// The tasks that run in one of `chats`. Deleting that chat deletes them,
-    /// as in T3 Code; one that only started a chat there is none of them.
+    /// as in T3 Code; one that only started a chat there is none of them. The
+    /// side chats, archived ones too, and subagents of `chats` go with them.
     pub fn scheduled_tasks_bound_to(&self, chats: &[ThreadId]) -> Result<Vec<ScheduledTask>> {
+        let mut chats = chats.to_vec();
+        let mut next = 0;
+        while let Some(id) = chats.get(next).cloned() {
+            let sides = self.store().side_chats_of(&id)?;
+            chats.extend(sides.into_iter().map(|side| side.id));
+            let subagents = self.store().subagents_of(&id)?;
+            chats.extend(subagents.into_iter().map(|subagent| subagent.thread_id));
+            next += 1;
+        }
         let mut tasks = self.scheduled_tasks()?;
         tasks.retain(|task| task.bound_thread().is_some_and(|id| chats.contains(id)));
         Ok(tasks)
