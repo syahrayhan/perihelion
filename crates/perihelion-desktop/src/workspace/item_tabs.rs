@@ -83,7 +83,8 @@ impl ItemTab {
 pub(super) struct KeptItem {
     chat: ThreadId,
     item: Item,
-    view: Entity<PrView>,
+    // Still subscribed: a checkout that ends now has a chat to list.
+    of: ItemView,
 }
 
 impl Workspace {
@@ -147,7 +148,7 @@ impl Workspace {
             }
         }
         for kept in &self.right.kept {
-            kept.view.update(cx, |view, _| {
+            kept.of.view.update(cx, |view, _| {
                 view.set_paused(true);
             });
         }
@@ -174,7 +175,7 @@ impl Workspace {
             .kept
             .iter()
             .position(|kept| kept.chat == chat && kept.item.is(&item));
-        let kept = kept.map(|at| self.right.kept.remove(at).view);
+        let kept = kept.map(|at| self.right.kept.remove(at).of.view);
         let fresh = kept.is_none();
         let view = kept.unwrap_or_else(|| {
             let engine = self.engine.clone();
@@ -202,13 +203,20 @@ impl Workspace {
             }
         });
         let events = cx.subscribe_in(&view, window, move |this, _, event, window, cx| {
-            // A late answer about another chat's tab changes nothing on screen.
-            if this
+            let here = this
                 .open
                 .as_ref()
-                .is_some_and(|open| open.thread.id == chat)
-            {
-                this.pr_event(Surface::Item(slot), event, window, cx);
+                .is_some_and(|open| open.thread.id == chat);
+            match event {
+                // The chat a checkout made is listed wherever the reader is by now, and
+                // shown only to one who is still where they asked for it.
+                PrViewEvent::OpenThread(_) if !here || this.page() != Panel::Chat => {
+                    this.reload_projects();
+                    cx.notify();
+                }
+                // Any other late answer about another chat's tab changes nothing on screen.
+                _ if here => this.pr_event(Surface::Item(slot), event, window, cx),
+                _ => {}
             }
         });
         if let Some(tab) = self.tabs_mut().and_then(|tabs| tabs.items.get_mut(&slot)) {
@@ -230,7 +238,7 @@ impl Workspace {
         let held = tabs.flat_map(|tabs| tabs.items.values());
         let held = held.filter_map(|tab| tab.view.as_ref());
         let kept = self.right.kept.iter();
-        held.map(|of| &of.view).chain(kept.map(|kept| &kept.view))
+        held.chain(kept.map(|kept| &kept.of)).map(|of| &of.view)
     }
 
     /// `#12 Title`, once the title is read.
@@ -383,14 +391,14 @@ impl Workspace {
         cx: &App,
     ) -> Item {
         let item = tab.current(cx);
-        kept.retain(|kept| kept.view.read(cx).is_writing(cx));
+        kept.retain(|kept| kept.of.view.read(cx).is_writing(cx));
         if let Some(of) = tab.view
             && of.view.read(cx).is_writing(cx)
         {
             kept.push(KeptItem {
                 chat: chat.clone(),
                 item: item.clone(),
-                view: of.view,
+                of,
             });
         }
         item
@@ -658,25 +666,7 @@ mod tests {
             return;
         };
         let (owner, window, ids, dirs) = window_with_chats(cx, &["One"]);
-        git(dirs[1].path(), &["init", "-q"]);
-        git(
-            dirs[1].path(),
-            &["remote", "add", "origin", "https://github.com/o/r.git"],
-        );
-        git(
-            dirs[1].path(),
-            &[
-                "-c",
-                "user.name=T",
-                "-c",
-                "user.email=t@example.com",
-                "commit",
-                "-q",
-                "--allow-empty",
-                "-m",
-                "one",
-            ],
-        );
+        committed(dirs[1].path());
         let own = tempfile::tempdir().unwrap();
         update(&owner, window, cx, |view, window, cx| {
             view.open_thread(&ids[0], window, cx);
@@ -725,5 +715,64 @@ mod tests {
         std::fs::write(fake.join("calls"), "").unwrap();
         update(&owner, window, cx, |_, _, cx| cx.notify());
         assert_eq!(calls(), "");
+    }
+
+    /// A repository of o/r with a commit, which a worktree needs.
+    fn committed(dir: &std::path::Path) {
+        git(dir, &["init", "-q"]);
+        git(
+            dir,
+            &["remote", "add", "origin", "https://github.com/o/r.git"],
+        );
+        git(
+            dir,
+            &[
+                "-c",
+                "user.name=T",
+                "-c",
+                "user.email=t@example.com",
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                "one",
+            ],
+        );
+    }
+
+    #[cfg(unix)]
+    #[gpui_kit::test]
+    fn a_worktree_that_is_ready_after_the_tab_and_chat_are_left_is_listed(cx: &mut TestAppContext) {
+        let name = "workspace::item_tabs::tests::\
+                    a_worktree_that_is_ready_after_the_tab_and_chat_are_left_is_listed";
+        if crate::pr_view::tests::fork_clone(name).is_none() {
+            return;
+        }
+        let (owner, window, ids, dirs) = window_with_chats(cx, &["One", "Two"]);
+        committed(dirs[1].path());
+        let listed = |view: &Workspace| {
+            view.projects
+                .iter()
+                .map(|entry| entry.threads.len())
+                .sum::<usize>()
+        };
+        update(&owner, window, cx, |view, window, cx| {
+            view.open_thread(&ids[0], window, cx);
+            view.open_item(pull(7), window, cx);
+        });
+        update(&owner, window, cx, |view, window, cx| {
+            let made = Some((
+                "Fix".to_string(),
+                "https://github.com/o/r/pull/7".to_string(),
+            ));
+            view_of(view, &pull(7), cx).update(cx, |tab, cx| tab.checkout(repo(), 7, made, cx));
+            // Closed and left before the worktree is made.
+            view.close_surfaces_now(|_| false, window, cx);
+            view.open_thread(&ids[1], window, cx);
+        });
+        update(&owner, window, cx, |view, _, _| {
+            assert_eq!(listed(view), 3);
+            assert_eq!(view.open.as_ref().unwrap().thread.id, ids[1]);
+        });
     }
 }
