@@ -3,7 +3,7 @@
 //! with what its chat has been told, so a restart carries on. An event wakes one chat once,
 //! whichever watch (or the CI auto-fix and review auto-send) sees it first.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::path::Path;
 
 use perihelion_core::{ThreadId, ThreadStatus, TimestampMs, now_ms};
@@ -38,6 +38,8 @@ struct WatchState {
     head: String,
     failed: Vec<String>,
     passed: bool,
+    /// The required checks that were part of a pass on this head.
+    gate: BTreeSet<String>,
     conflicting: bool,
     /// The last removal from the merge queue that is known.
     removal: Option<String>,
@@ -105,8 +107,8 @@ struct Snapshot {
     pending: bool,
     /// The names of the pending ones.
     awaited: Vec<String>,
-    /// How many checks the base branch requires, and whether all of them succeeded.
-    required: usize,
+    /// The names of the checks the base branch requires, and whether all succeeded.
+    required: Vec<String>,
     required_ok: bool,
     /// The merge queue's last removal that was not the merge itself: id and reason.
     removed: Option<(String, String)>,
@@ -215,6 +217,7 @@ fn evaluate(before: &WatchState, now: &Snapshot) -> (Vec<Change>, WatchState) {
     if moved {
         next.failed.clear();
         next.passed = false;
+        next.gate.clear();
         next.conflicting = false;
     }
     if !now.head.is_empty() {
@@ -234,20 +237,25 @@ fn evaluate(before: &WatchState, now: &Snapshot) -> (Vec<Change>, WatchState) {
         }
         next.failed = now.failed.clone();
         // Where some checks are required, the others may still run or be red.
-        let passed = if now.required > 0 {
+        let passed = if !now.required.is_empty() {
             now.required_ok
         } else {
             now.failed.is_empty() && !now.pending
         };
+        // A required check that turned up after the others passed is news of its own.
+        let grew = !next.gate.is_empty() && now.required.iter().any(|n| !next.gate.contains(n));
         // What passed before the watch began is not news.
-        if passed && !next.passed && before.seeded {
-            let (count, required) = match now.required {
+        if passed && (!next.passed || grew) && before.seeded {
+            let (count, required) = match now.required.len() {
                 0 => (now.checks, false),
                 required => (required, true),
             };
             changes.push(Change::Passed(count, required));
         }
         next.passed = passed;
+        if passed {
+            next.gate.extend(now.required.iter().cloned());
+        }
     }
     let fresh: Vec<Remark> = now
         .remarks
@@ -387,7 +395,7 @@ fn snapshot(detail: &PrDetail, activity: &PrActivity) -> Snapshot {
         .filter(|check| detail.required_checks.contains(&check.name))
         .collect();
     Snapshot {
-        required: required.len(),
+        required: required.iter().map(|check| check.name.clone()).collect(),
         required_ok: required.iter().all(|check| {
             !matches!(
                 check.status,
@@ -704,7 +712,11 @@ impl Engine {
             };
             changes.retain_mut(|change| match change {
                 Change::Failed(_) => !told && claim(failure.clone()),
-                Change::Passed(..) => claim(format!("{url}|passed:{}", now.head)),
+                Change::Passed(..) => {
+                    let mut names: Vec<&str> = now.required.iter().map(String::as_str).collect();
+                    names.sort_unstable();
+                    claim(format!("{url}|passed:{}:{}", now.head, names.join(",")))
+                }
                 Change::LeftQueue(_) => {
                     let removed = now.removed.as_ref().map(|(id, _)| id.as_str());
                     claim(format!("{url}|queue:{}", removed.unwrap_or_default()))
@@ -924,7 +936,7 @@ mod tests {
             checks: 2,
             pending: true,
             awaited: Vec::new(),
-            required: 0,
+            required: Vec::new(),
             required_ok: false,
             removed: None,
             conflicting: Some(false),
@@ -937,15 +949,34 @@ mod tests {
     fn required_checks_that_passed_are_news_while_others_still_run() {
         let (_, seeded) = evaluate(&WatchState::default(), &open());
         let mut now = open();
-        (now.required, now.required_ok) = (1, true);
+        (now.required, now.required_ok) = (vec!["build".into()], true);
         now.failed = vec!["lint".into()];
         let (changes, next) = evaluate(&seeded, &now);
         assert!(changes.contains(&Change::Passed(1, true)));
         assert!(evaluate(&next, &now).0.is_empty());
         // Without required checks, the running one holds the pass back.
-        (now.required, now.required_ok) = (0, false);
+        (now.required, now.required_ok) = (Vec::new(), false);
         let (changes, _) = evaluate(&seeded, &now);
         assert!(!changes.iter().any(|c| matches!(c, Change::Passed(..))));
+    }
+
+    #[test]
+    fn a_required_check_that_turns_up_later_is_news_when_it_passes() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(dir.path()).unwrap();
+        let (url, id) = (
+            "https://github.com/o/r/pull/1",
+            ThreadId::from("one".to_owned()),
+        );
+        engine.auto_link(&id, url, "");
+        engine.watch_item(&id, url).unwrap();
+        engine.apply_read(&id, url, open());
+        let mut now = open();
+        (now.required, now.required_ok) = (vec!["build".into()], true);
+        assert!(engine.apply_read(&id, url, now.clone()).is_some());
+        now.required.push("test".into());
+        assert!(engine.apply_read(&id, url, now.clone()).is_some());
+        assert!(engine.apply_read(&id, url, now).is_none());
     }
 
     #[test]
