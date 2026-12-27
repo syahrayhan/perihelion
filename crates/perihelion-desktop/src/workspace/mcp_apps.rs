@@ -107,7 +107,7 @@ impl Workspace {
             McpAppStep::Close => {
                 if (self.visuals.full.as_ref()).is_some_and(|full| full.item == *item) {
                     self.close_full_visual(window, cx)
-                } else {
+                } else if self.page_may_close(item, window, cx) {
                     let asked = (self.visuals.running(item))
                         .is_some_and(|run| run.ask.is_some() || run.asks_link());
                     if asked {

@@ -605,7 +605,7 @@ pub(super) mod native {
                         }
                         PageEvent::Escape => {
                             let _ = workspace.update_in(cx, |this, window, cx| match in_place {
-                                Some(_) => this.focus_content(window, cx),
+                                Some(_) => this.page_escape(&item, window, cx),
                                 None => this.close_full_visual(window, cx),
                             });
                             if in_place.is_none() {

@@ -308,6 +308,45 @@ impl Workspace {
         }
     }
 
+    /// Whether `item`'s running page has the keyboard.
+    fn page_focused(&self, item: &ItemId, window: &Window, cx: &App) -> bool {
+        (self.visuals.inline.get(item))
+            .and_then(|live| live.run.page.as_ref())
+            .is_some_and(|page| page.view.read(cx).focus_handle(cx).is_focused(window))
+    }
+
+    /// Whether the user's keys are in `item`'s page, in sight. Only then may
+    /// the page move them.
+    fn page_has_keys(&self, item: &ItemId, window: &Window, cx: &App) -> bool {
+        self.page_focused(item, window, cx) && !self.inline_covered(window, cx)
+    }
+
+    /// Escape in a running page gives the keys back to the chat.
+    pub(super) fn page_escape(
+        &mut self,
+        item: &ItemId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.page_has_keys(item, window, cx) {
+            self.focus_content(window, cx);
+        }
+    }
+
+    /// Whether a running page may end itself: not when that would take the
+    /// keys from where the user has them.
+    pub(in crate::workspace) fn page_may_close(
+        &self,
+        item: &ItemId,
+        window: &Window,
+        cx: &App,
+    ) -> bool {
+        let row =
+            (self.visuals.inline.get(item)).is_some_and(|live| live.run.focus.is_focused(window));
+        let moves = row || self.page_focused(item, window, cx);
+        !moves || self.page_has_keys(item, window, cx)
+    }
+
     /// Enter on a visual: the keyboard goes into its page.
     pub(super) fn enter_visual(
         &mut self,
@@ -674,6 +713,7 @@ mod tests {
     use super::super::super::shortcuts::tests::window_with_chats;
     use super::*;
     use gpui_kit::{Modifiers, TestAppContext, VisualTestContext, test::TestWindowExt as _};
+    use perihelion_engine::McpAppStep;
 
     #[test]
     fn a_page_covers_the_transcript_but_not_the_button_at_its_foot() {
@@ -1058,5 +1098,28 @@ mod tests {
         cx.simulate_click(at[2], Modifiers::default());
         draw(&mut cx);
         assert_eq!(live(&mut cx, &owner), [items[1].clone(), items[2].clone()]);
+    }
+
+    #[gpui_kit::test]
+    fn a_page_without_the_keys_cannot_move_them(cx: &mut TestAppContext) {
+        let (owner, mut cx, items, _dirs) = chat(cx, 1);
+        cx.update(|window, app| {
+            let handle = owner.read(app).visuals.inline.handle(&items[0], app);
+            handle.focus(window, app);
+        });
+        draw(&mut cx);
+        // The keys are on the row, not in the page.
+        cx.update(|window, app| {
+            owner.update(app, |view, cx| {
+                view.page_escape(&items[0], window, cx);
+                view.apply_app_step(&items[0], McpAppStep::Close, window, cx);
+            })
+        });
+        draw(&mut cx);
+        assert_eq!(live(&mut cx, &owner), [items[0].clone()]);
+        cx.update(|window, app| {
+            let handle = owner.read(app).visuals.inline.handle(&items[0], app);
+            assert!(handle.is_focused(window));
+        });
     }
 }
