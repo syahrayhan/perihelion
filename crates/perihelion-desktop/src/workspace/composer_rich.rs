@@ -14,13 +14,15 @@ use perihelion_engine::{ComposerEdit, ComposerStyle};
 /// a message may have in ASCII: a key then took 14 ms here, 5 ms without styles.
 const STYLED_BYTES: usize = 120_000;
 
+/// The text the chips were laid over, their marks and labels, and how many there were.
+type Laid = (SharedString, Vec<(String, String)>, usize);
+
 /// What was last drawn over the message, to draw it again only when that changes.
 #[derive(Default)]
 pub(super) struct RichText {
     /// The text and selection styled, and the colour its marks were given.
     styled: Option<(SharedString, std::ops::Range<usize>, gpui_kit::Hsla)>,
-    /// The text and marks the chips were laid over, and how many there were.
-    pub(super) chips: Option<(SharedString, Vec<String>, usize)>,
+    pub(super) chips: Option<Laid>,
 }
 
 impl Workspace {

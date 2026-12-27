@@ -136,18 +136,22 @@ fn name_in(mark: &str) -> &str {
         .unwrap_or(mark)
 }
 
-/// The token that draws `mark`.
-fn token(mark: &str, reference: &ChatReference) -> InlineToken {
+/// What the chip of `mark` says.
+fn label(mark: &str, reference: &ChatReference) -> String {
     let name = match &reference.quote {
         Some(quote) => clean_name(&cite::label(quote)),
         None => name_in(mark).to_owned(),
     };
-    let label = if name.is_empty() {
+    if name.is_empty() {
         "Quote".into()
     } else {
         name
-    };
-    InlineToken::new(mark.to_owned(), mark.to_owned()).with_label(label)
+    }
+}
+
+/// The token that draws `mark`.
+fn token(mark: &str, reference: &ChatReference) -> InlineToken {
+    InlineToken::new(mark.to_owned(), mark.to_owned()).with_label(label(mark, reference))
 }
 
 /// `text` with a token over every place a mark of `references` is written.
@@ -253,8 +257,11 @@ impl Workspace {
     /// there was nothing to lay.
     pub(super) fn sync_chip_tokens(&mut self, cx: &mut Context<Self>) -> bool {
         let composer = self.composer.read(cx);
-        let marks: Vec<String> = (self.attached_references.iter())
-            .filter_map(|r| r.mark().map(|mark| mark.into_owned()))
+        let marks: Vec<(String, String)> = (self.attached_references.iter())
+            .filter_map(|r| {
+                let mark = r.mark()?;
+                Some((mark.clone().into_owned(), label(&mark, r)))
+            })
             .collect();
         if composer.tokens().is_empty() && marks.is_empty() {
             return false;

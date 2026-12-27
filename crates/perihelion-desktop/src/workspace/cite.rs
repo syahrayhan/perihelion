@@ -252,11 +252,16 @@ impl Workspace {
         if back.is_empty() {
             return;
         }
-        for reference in back.into_iter().rev() {
-            self.attach_pointer(reference, cx);
-        }
+        back.reverse();
+        back.retain(|reference| self.attach_pointer(reference.clone(), cx));
         // What it names may be gone since, or shared no longer.
         self.drop_unusable_references(cx);
+        // That is forgotten here, or each key press would say so again.
+        back.retain(|r| !self.attached_references.iter().any(|a| a.same(r)));
+        if let Some(open) = &self.open {
+            (self.cites_made)
+                .retain(|(at, r)| *at != open.thread.id || !back.iter().any(|b| b.same(r)));
+        }
     }
 
     /// Takes the chips of the quotes marked in `text` off the composer: text that

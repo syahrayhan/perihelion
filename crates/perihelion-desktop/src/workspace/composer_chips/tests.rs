@@ -496,3 +496,53 @@ fn a_text_that_comes_back_names_a_chat_that_is_gone(cx: &mut TestAppContext) {
         assert!(view.attached_references.is_empty());
     });
 }
+
+#[gpui_kit::test]
+fn a_new_label_lays_the_chip_again(cx: &mut TestAppContext) {
+    let (view, window, ids, _dirs) = open(cx, &["One"]);
+    act(cx, window, &view, |view, w, cx| {
+        view.attached_references = vec![cited(&ids[0], "")];
+        view.composer.update(cx, |state, cx| {
+            state.set_value("[assistant-quote-1a2b3c4d]", w, cx)
+        });
+        assert!(view.sync_chip_tokens(cx));
+        view.attached_references = vec![cited(&ids[0], "too slow?")];
+        assert!(view.sync_chip_tokens(cx));
+    });
+}
+
+#[gpui_kit::test]
+fn a_chat_that_is_gone_is_told_of_once(cx: &mut TestAppContext) {
+    let (view, window, ids, _dirs) = open(cx, &["One", "Fix"]);
+    let type_mark = |view: &mut Workspace, w: &mut Window, cx: &mut Context<Workspace>| {
+        view.composer
+            .update(cx, |state, cx| state.replace("[Thread: Fix]", w, cx));
+    };
+    act(cx, window, &view, |view, w, cx| {
+        assert!(view.reference_chat(&ids[1], w, cx));
+        view.composer
+            .update(cx, |state, cx| state.set_value("", w, cx));
+        view.attached_references.clear();
+        view.engine.delete_thread(&ids[1], true).unwrap();
+    });
+    act(cx, window, &view, type_mark);
+    cx.update(|app| assert!(view.read(app).notice.is_some()));
+    act(cx, window, &view, |view, _, _| view.notice = None);
+    press(cx, window, &["z"]);
+    cx.update(|app| assert_eq!(view.read(app).notice, None));
+}
+
+#[gpui_kit::test]
+fn remember_lets_go_of_its_chips_once_saved(cx: &mut TestAppContext) {
+    let (view, window, ids, _dirs) = open(cx, &["One", "Fix"]);
+    let marked = |view: &Workspace| view.attached_references[0].mark().is_some();
+    act(cx, window, &view, |view, w, cx| {
+        assert!(view.reference_chat(&ids[1], w, cx));
+    });
+    // Enter comes after the typed mark was heard of.
+    act(cx, window, &view, |view, w, cx| {
+        view.run_slash(SlashCommand::Remember, "keep [Thread: Fix]", w, cx);
+        assert!(marked(view), "not before the memory is saved");
+    });
+    cx.update(|app| assert!(!marked(view.read(app))));
+}
