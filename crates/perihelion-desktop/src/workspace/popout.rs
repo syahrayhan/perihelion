@@ -25,6 +25,8 @@ pub(super) struct Popout {
     pub(super) panel: Option<popout_panel::PopoutPanel>,
     /// Its message box, and what completes in it.
     pub(super) boxed: popout_box::PopBox,
+    /// Set once its terminal tab is shown.
+    pub(super) shells: Option<popout_terminal::Shells>,
 }
 
 struct PopoutView {
@@ -145,6 +147,7 @@ impl Workspace {
                 error: None,
                 panel: None,
                 boxed: Default::default(),
+                shells: None,
             },
         );
         self.rehome_items(thread_id, cx);
@@ -1067,6 +1070,11 @@ impl Render for PopoutView {
             }))
             .on_action(cx.listener(|this, _: &TogglePanelSize, _, cx| {
                 this.on_chat(cx, |owner, chat, cx| owner.popped_toggle_size(chat, cx))
+            }))
+            .on_action(cx.listener(|this, _: &ToggleTerminal, _, cx| {
+                this.on_chat(cx, |owner, chat, cx| {
+                    owner.popped_toggle(chat, Surface::Terminal, cx)
+                })
             }))
             .on_action(cx.listener(|this, _: &ToggleDiff, _, cx| {
                 this.on_chat(cx, |owner, chat, cx| {

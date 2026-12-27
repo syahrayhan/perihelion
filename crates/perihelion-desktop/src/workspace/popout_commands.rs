@@ -23,6 +23,7 @@ pub(super) fn popped_runs(command: SlashCommand) -> bool {
         Plan | Default
             | Review
             | Explorer
+            | Terminal
             | Settings
             | Fork
             | Push
@@ -79,6 +80,7 @@ impl Workspace {
             }
             Review => self.popped_show(id, Surface::Diff, cx),
             Explorer => self.popped_toggle(id, Surface::Files, cx),
+            Terminal => self.popped_toggle(id, Surface::Terminal, cx),
             Model => return self.popped_slash_model(&thread, args, cx),
             Continue => {
                 if !self.interrupted.contains_key(id) {

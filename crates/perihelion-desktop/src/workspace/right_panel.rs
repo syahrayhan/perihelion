@@ -677,7 +677,10 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.close_surfaces(|tab| tab != surface, window, cx);
+        // A popped-out chat's tabs are its window's, as in `open_surface`.
+        if self.popped_open_chat().is_none() {
+            self.close_surfaces(|tab| tab != surface, window, cx);
+        }
     }
 
     /// Closes the tabs `keep` turns down, after asking when that would lose typed text.

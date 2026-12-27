@@ -256,8 +256,14 @@ impl Workspace {
             return;
         }
         let mut env = self.shell_env_for(&cwd);
-        let shell = match self.open.as_ref().filter(|open| open.workdir == cwd) {
-            Some(open) => match self.engine.project_defaults(&open.project.id) {
+        // The open chat's project, or that of the window the shell is made for.
+        let project = match self.open.as_ref().filter(|open| open.workdir == cwd) {
+            Some(open) => Some(open.project.id.clone()),
+            None => (self.terminals_held_by(&cwd))
+                .and_then(|id| Some(self.popouts.get(id)?.pane.thread.project_id.clone())),
+        };
+        let shell = match project {
+            Some(project) => match self.engine.project_defaults(&project) {
                 Ok(defaults) => defaults.shell,
                 Err(error) => {
                     self.fail("Couldn't read project terminal defaults", error);
@@ -310,9 +316,13 @@ impl Workspace {
 
     /// The shell tab on screen for the current directory.
     pub(super) fn active_terminal_view(&self) -> Option<&Entity<TerminalView>> {
-        let cwd = self.terminal_dir();
-        let tabs = self.terminals.get(&cwd)?;
-        let ix = self.active_terminal.get(&cwd).copied().unwrap_or(0);
+        self.shell_on_show(&self.terminal_dir())
+    }
+
+    /// The shell tab on screen for `cwd`.
+    pub(super) fn shell_on_show(&self, cwd: &std::path::Path) -> Option<&Entity<TerminalView>> {
+        let tabs = self.terminals.get(cwd)?;
+        let ix = self.active_terminal.get(cwd).copied().unwrap_or(0);
         tabs.get(ix.min(tabs.len().checked_sub(1)?))
     }
 
@@ -355,6 +365,10 @@ impl Workspace {
     }
 
     pub(super) fn focus_terminal(&self, window: &mut Window, cx: &mut Context<Self>) {
+        // Shells that are in a chat's window are not on screen here.
+        if self.terminals_held_by(&self.terminal_dir()).is_some() {
+            return;
+        }
         if let Some(terminal) = self.active_terminal_view() {
             terminal.read(cx).focus_handle().focus(window, cx);
         }
@@ -420,12 +434,22 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let dir = self.terminal_dir();
+        self.ask_close_terminal_in(self.terminal_dir(), ix, window, cx);
+    }
+
+    /// [`Self::ask_close_terminal`] in folder `dir`.
+    pub(super) fn ask_close_terminal_in(
+        &mut self,
+        dir: PathBuf,
+        ix: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(shell) = self.terminals.get(&dir).and_then(|tabs| tabs.get(ix)) else {
             return;
         };
         if !self.settings.confirm_terminal_close || !shell.read(cx).is_alive() {
-            return self.close_terminal_tab(ix, window, cx);
+            return self.close_terminal_in(dir, ix, window, cx);
         }
         let (label, shell) = (self.terminal_label(ix, shell, cx), shell.entity_id());
         let owner = cx.entity().downgrade();
@@ -464,18 +488,8 @@ impl Workspace {
         label.unwrap_or_else(|| format!("Shell {}", ix + 1).into())
     }
 
-    /// Closes shell tab `ix`; closing the last one hides the terminal.
-    pub(super) fn close_terminal_tab(
-        &mut self,
-        ix: usize,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.close_terminal_in(self.terminal_dir(), ix, window, cx);
-    }
-
-    /// [`Self::close_terminal_tab`] in folder `cwd`. In another folder than the open chat's
-    /// the panels and the focus stay.
+    /// Closes shell `ix` of folder `cwd`; closing the last one hides the terminal. In
+    /// another folder than the open chat's the panels and the focus stay.
     pub(super) fn close_terminal_in(
         &mut self,
         cwd: PathBuf,
@@ -483,7 +497,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let shown = cwd == self.terminal_dir();
+        let shown = cwd == self.terminal_dir() && self.terminals_held_by(&cwd).is_none();
         let groups = self.terminal_groups.get(&cwd).cloned().unwrap_or_default();
         let Some(tabs) = self.terminals.get_mut(&cwd) else {
             return;

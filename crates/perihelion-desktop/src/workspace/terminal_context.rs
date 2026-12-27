@@ -128,6 +128,13 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let held = (self.terminals.iter())
+            .find_map(|(dir, shells)| Some((dir, shells.iter().position(|shell| shell == view)?)));
+        if let Some((dir, ix)) = held
+            && let Some(holder) = self.terminals_held_by(dir)
+        {
+            return self.add_popped_terminal_selection(&holder.clone(), ix, view, selection, cx);
+        }
         let Some(open) = &self.open else { return };
         // Only the shells of the folder of the chat on screen are its own.
         let Some(ix) = self.terminals_here().iter().position(|shell| shell == view) else {
@@ -162,6 +169,48 @@ impl Workspace {
         view.update(cx, |view, cx| view.deselect(cx));
         self.composer
             .update(cx, |state, cx| state.focus(window, cx));
+    }
+
+    /// The same for a shell in the window of `chat`: into that chat's message.
+    fn add_popped_terminal_selection(
+        &mut self,
+        chat: &ThreadId,
+        ix: usize,
+        view: &Entity<TerminalView>,
+        selection: &TerminalSelection,
+        cx: &mut Context<Self>,
+    ) {
+        if self.question_card_of(chat).is_some() {
+            let why = "Answer or dismiss the question first, then add the output to chat.";
+            return self.refuse_popped(chat, why, cx);
+        }
+        let name = self.terminal_label(ix, view, cx);
+        let Some(excerpt) = TerminalExcerpt::new(&name, selection) else {
+            return;
+        };
+        let held: usize = (self.drafts.get(chat).into_iter())
+            .flat_map(|draft| &draft.references)
+            .filter_map(|reference| reference.terminal.as_ref())
+            .map(|other| other.text.len())
+            .sum();
+        if held + excerpt.text.len() > MAX_MESSAGE_BYTES {
+            let why = "That is more terminal output than one message holds.";
+            return self.refuse_popped(chat, why, cx);
+        }
+        let Some(window) = self.popouts.get(chat).and_then(|popout| popout.window) else {
+            return;
+        };
+        let (chat, view, owner) = (chat.clone(), view.clone(), cx.weak_entity());
+        cx.defer(move |cx| {
+            let _ = window.update(cx, |_, window, cx| {
+                let _ = owner.update(cx, |this, cx| {
+                    let reference = ChatReference::terminal(excerpt);
+                    if this.popped_attach(&chat, reference, window, cx) {
+                        view.update(cx, |view, cx| view.deselect(cx));
+                    }
+                });
+            });
+        });
     }
 }
 

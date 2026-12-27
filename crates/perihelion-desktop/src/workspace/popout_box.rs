@@ -170,13 +170,24 @@ impl Workspace {
             self.refuse_popped(chat, why, cx);
             return false;
         }
-        let (Ok(Some(thread)), Some(input)) = (
-            self.engine.store().get_thread(source),
-            self.input_of(Some(chat)),
-        ) else {
+        let Ok(Some(thread)) = self.engine.store().get_thread(source) else {
             return false;
         };
-        let mut reference = ChatReference::chat(thread.id, thread.title);
+        let reference = ChatReference::chat(thread.id, thread.title);
+        self.popped_attach(chat, reference, window, cx)
+    }
+
+    /// Attaches `reference` at the cursor of the window of `chat`.
+    pub(super) fn popped_attach(
+        &mut self,
+        chat: &ThreadId,
+        mut reference: ChatReference,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(input) = self.input_of(Some(chat)) else {
+            return false;
+        };
         let held = (self.parked_draft(chat).references.iter())
             .find(|r| r.same(&reference))
             .and_then(|r| r.mark.clone());

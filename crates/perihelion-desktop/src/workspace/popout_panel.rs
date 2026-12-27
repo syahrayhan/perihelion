@@ -19,8 +19,9 @@ const BESIDE_MIN_W: f32 = 820.;
 const PANEL_W: f32 = 420.;
 
 /// The surfaces a chat's window can open itself.
-const OFFERED: [Surface; 4] = [
+const OFFERED: [Surface; 5] = [
     Surface::Files,
+    Surface::Terminal,
     Surface::Diff,
     Surface::PullRequest,
     Surface::Linked,
@@ -72,11 +73,15 @@ impl Workspace {
                 .unwrap_or(surface),
             _ => surface,
         };
-        if !shows_in_window(surface) || surface == Surface::Terminal {
+        if !shows_in_window(surface) {
             return;
         }
         let tabs = self.right.tabs.entry(id.clone()).or_default();
         tabs.show(surface);
+        if surface == Surface::Terminal {
+            self.popped_hold_terminals(id);
+            self.popped_new_terminal(id, true, cx);
+        }
         if let Some(panel) = self.popped_panel_mut(id) {
             panel.read = None;
         }
@@ -183,6 +188,11 @@ impl Workspace {
                     && let Some((dir, view, _)) = panel.pr.take()
                 {
                     self.keep_pr(dir, view, cx);
+                }
+            }
+            Surface::Terminal => {
+                if let Some(popout) = self.popouts.get_mut(id) {
+                    popout.shells = None;
                 }
             }
             _ => {}
@@ -425,6 +435,8 @@ impl Workspace {
         }
         panel.read = now;
         match surface {
+            // A tab the chat already had when it left the main window.
+            Surface::Terminal => self.popped_hold_terminals(id),
             Surface::Files | Surface::File(_) => {
                 if panel.explorer.is_none() {
                     panel.explorer = Some(self.popped_explorer(id, workdir, panel, window, cx));
@@ -865,7 +877,7 @@ impl Workspace {
                 note("Return to main window to view browser", cx)
             }
             Some(Surface::Device(_)) => note("Return to main window to view the device", cx),
-            Some(Surface::Terminal) => note("Return to main window to view the terminal", cx),
+            Some(Surface::Terminal) => self.render_popped_terminal(id, cx),
             Some(Surface::Thread(_) | Surface::Subagents | Surface::SideChat) => view(None),
         };
         let strip = self.render_popped_strip(id, surface, cx);

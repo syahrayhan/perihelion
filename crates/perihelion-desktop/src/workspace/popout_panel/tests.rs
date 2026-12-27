@@ -79,6 +79,34 @@ impl Popped {
     }
 }
 
+#[cfg(unix)]
+impl Popped {
+    /// The folder of the first chat, as the workspace names it.
+    fn shown_dir(&self, cx: &mut TestAppContext, folder: &std::path::Path) -> PathBuf {
+        let id = self.ids[0].clone();
+        let dir = self
+            .ws
+            .read_with(cx, |ws, _| ws.draft_workdir(&id).unwrap());
+        assert_eq!(dir.canonicalize().unwrap(), folder.canonicalize().unwrap());
+        dir
+    }
+
+    /// Shells are made after the project's scripts are read.
+    fn wait_for_shells(&self, cx: &mut TestAppContext, dir: &std::path::Path, count: usize) {
+        let started = std::time::Instant::now();
+        loop {
+            cx.run_until_parked();
+            if (self.ws).read_with(cx, |ws, _| {
+                ws.terminals.get(dir).map_or(0, Vec::len) == count
+            }) {
+                return;
+            }
+            assert!(started.elapsed().as_secs() < 20, "no shell");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+}
+
 fn comment(text: &str) -> ReviewComment {
     ReviewComment::file_anchor("notes.txt", "a\nb\n", 1, 1)
         .with_text(text)
@@ -191,5 +219,63 @@ fn closing_the_window_gives_back_what_was_typed_in_its_panel(cx: &mut TestAppCon
     popped.act(cx, |ws, _, _| {
         assert!(ws.popouts.is_empty());
         assert_eq!(ws.drafts[&one].boxes.len(), 1);
+    });
+}
+
+#[cfg(unix)]
+#[gpui_kit::test]
+fn the_chats_shells_move_to_its_window_and_come_back(cx: &mut TestAppContext) {
+    // Starts real shells.
+    cx.executor().allow_parking();
+    let popped = popped(cx);
+    let one = popped.ids[0].clone();
+    // A shell the chat already has, started from the main window.
+    let dir = popped.shown_dir(cx, popped._dirs[1].path());
+    popped.act(cx, |ws, window, cx| {
+        ws.push_terminal(dir.clone(), window, cx)
+    });
+    let shell = popped
+        .ws
+        .read_with(cx, |ws, _| ws.terminals[&dir][0].clone());
+    popped.act(cx, |ws, _, cx| ws.popped_show(&one, Surface::Terminal, cx));
+    assert!(popped.draws(cx, "popout-terminal"));
+    popped.act(cx, |ws, window, cx| {
+        assert_eq!(ws.terminals_held_by(&dir), Some(&one));
+        // Nothing was started again.
+        assert_eq!(ws.terminals[&dir], [shell.clone()]);
+        ws.open_thread(&one, window, cx);
+        ws.toggle_terminal(window, cx);
+    });
+    popped.act(cx, |ws, _, cx| {
+        assert!(ws.render_terminal(cx).is_some());
+        assert_eq!(ws.terminals[&dir], [shell.clone()]);
+    });
+    cx.update_window(popped.main, |_, window, app| {
+        window.render_frame(app);
+        assert!(window.try_find("terminals-away").is_some());
+    })
+    .unwrap();
+    popped.click(cx, "popout-shell-new");
+    cx.run_until_parked();
+    popped.wait_for_shells(cx, &dir, 2);
+    // What is picked in the shell joins the message of its window's chat.
+    popped.act(cx, |_, _, cx| {
+        let picked = crate::terminal_view::TerminalSelection {
+            line_start: 1,
+            line_end: 1,
+            text: "boom".into(),
+        };
+        shell.update(cx, |_, cx| cx.emit(crate::terminal_view::AddToChat(picked)));
+    });
+    popped.act(cx, |ws, _, _| {
+        let held = &ws.drafts[&one].references;
+        assert!(held.iter().any(|reference| reference.terminal.is_some()));
+        assert!(ws.attached_references.is_empty());
+    });
+    popped.act(cx, |ws, _, cx| ws.return_popout(&one, cx));
+    popped.act(cx, |ws, _, _| {
+        assert_eq!(ws.terminals_held_by(&dir), None);
+        assert_eq!(ws.terminals[&dir].len(), 2);
+        assert_eq!(ws.terminals[&dir][0], shell);
     });
 }
