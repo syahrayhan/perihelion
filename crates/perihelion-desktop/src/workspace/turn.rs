@@ -483,7 +483,7 @@ impl Workspace {
         }
         // OpenCode takes a stricter mode only by starting again, and Claude a changed GitHub
         // account.
-        let chat_mode = self.engine.chat_runtime_mode(&thread_id);
+        let chat_mode = self.engine.agent_runtime_mode(&thread_id, &choice.provider);
         if self.live.get(&key).is_some_and(|live| {
             plan_hold::acts_unasked(live, chat_mode)
                 || (live.recorder.is_none()
@@ -555,7 +555,8 @@ impl Workspace {
             && let Some(config) = &live.session_config
             && let Some(mode) = mode_switch(
                 &live.provider,
-                self.engine.chat_runtime_mode(&live.thread_id),
+                self.engine
+                    .agent_runtime_mode(&live.thread_id, &live.provider),
                 interaction_mode,
                 config,
             )
@@ -1142,7 +1143,8 @@ impl Workspace {
             let switch = live.session_config.as_ref().and_then(|c| {
                 mode_switch(
                     &live.provider,
-                    self.engine.chat_runtime_mode(&live.thread_id),
+                    self.engine
+                        .agent_runtime_mode(&live.thread_id, &live.provider),
                     live.mode.interaction,
                     c,
                 )
@@ -1221,7 +1223,8 @@ impl Workspace {
                 live.session_config = Some(config.clone());
                 if let Some(mode) = mode_switch(
                     &live.provider,
-                    self.engine.chat_runtime_mode(&live.thread_id),
+                    self.engine
+                        .agent_runtime_mode(&live.thread_id, &live.provider),
                     live.mode.interaction,
                     &config,
                 ) {
@@ -1244,7 +1247,8 @@ impl Workspace {
                 if config.adopt_mode_option()
                     && let Some(mode) = mode_switch(
                         &live.provider,
-                        self.engine.chat_runtime_mode(&live.thread_id),
+                        self.engine
+                            .agent_runtime_mode(&live.thread_id, &live.provider),
                         live.mode.interaction,
                         config,
                     )
@@ -1359,7 +1363,8 @@ impl Workspace {
                     Some(hit) => rule_decision(hit.action, options),
                     None => kept.or_else(|| {
                         mode_permission(
-                            self.engine.chat_runtime_mode(&live.thread_id),
+                            self.engine
+                                .agent_runtime_mode(&live.thread_id, &live.provider),
                             self.engine.reviews_own_permissions(&live.provider),
                             edit_inside,
                             options,
@@ -1368,7 +1373,10 @@ impl Workspace {
                     }),
                 };
                 if decision.is_none()
-                    && self.engine.chat_runtime_mode(&live.thread_id) != RuntimeMode::FullAccess
+                    && self
+                        .engine
+                        .agent_runtime_mode(&live.thread_id, &live.provider)
+                        != RuntimeMode::FullAccess
                 {
                     push_hooks::name_push_hook(
                         live,
@@ -2380,7 +2388,7 @@ impl Workspace {
         let runtime = if shown {
             self.runtime_mode
         } else {
-            self.engine.chat_runtime_mode(chat)
+            self.engine.stored_runtime_mode(chat)
         };
         if let Some(run) = self.last_runs.get_mut(chat) {
             run.interaction = interaction;
@@ -2402,6 +2410,7 @@ impl Workspace {
             return;
         };
         live.mode.interaction = interaction;
+        let runtime = self.engine.provider_runtime_mode(&live.provider, runtime);
         if live.recorder.is_some() && plan_hold::acts_unasked(live, runtime) {
             self.notice = Some(
                 "This reply keeps Full access until it ends or you stop it. The new mode applies \

@@ -58,6 +58,7 @@ mod cli_path;
 mod clock;
 mod code_workspace;
 mod codex_marks;
+mod codex_requirements;
 mod compare;
 mod composer_text;
 mod conflicts;

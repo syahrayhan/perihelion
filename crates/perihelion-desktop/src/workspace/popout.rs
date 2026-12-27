@@ -646,6 +646,9 @@ impl Workspace {
             .get(thread_id)
             .map(|popout| &popout.pane.thread);
         let picked = thread.and_then(|thread| self.popped_pick(thread));
+        let provider = picked
+            .as_ref()
+            .map_or_else(String::new, |(choice, _)| choice.provider.clone());
         if let Some((choice, pick)) = picked {
             let models = self.known_models(&choice);
             let current = (pick.model.clone())
@@ -683,12 +686,12 @@ impl Workspace {
                 ));
             }
         }
-        let mode = self.engine.chat_runtime_mode(thread_id);
+        let mode = self.engine.agent_runtime_mode(thread_id, &provider);
         out.push(
             self.popped_menu(
                 "popout-permissions",
                 mode.label().to_owned(),
-                (RuntimeMode::ALL.iter())
+                (self.engine.allowed_runtime_modes(&provider).iter())
                     .map(|mode| (mode.id().to_owned(), mode.label().to_owned()))
                     .collect(),
                 mode.id().to_owned(),
