@@ -2,7 +2,9 @@ use std::sync::Arc;
 
 use serde_json::{Value, json};
 
+use crate::bitbucket::cloud_secret;
 use crate::fake_server::{Got, in_child, serve};
+use crate::rest::Secret;
 use crate::{
     BitbucketAccounts, BitbucketToken, DraftComment, PrAction, PrHost, RepoId, ReviewSubmission,
     SourceHosts, Verdict,
@@ -379,4 +381,35 @@ fn a_failed_pipelines_step_logs_are_read_and_the_token_stays_on_bitbucket() {
     let asked = got.lock().unwrap().len();
     assert!(logs("https://bitbucket.org/w/other/pipelines/results/12").contains("holds no log"));
     assert_eq!(got.lock().unwrap().len(), asked);
+}
+
+#[test]
+fn a_saved_bitbucket_token_wins_over_the_environments() {
+    let saved = |access: &'static str, email: &str, api: &'static str| BitbucketAccounts {
+        email: email.to_owned(),
+        read_token: Some(std::sync::Arc::new(move |which| {
+            Ok(match which {
+                BitbucketToken::Access => access,
+                _ => api,
+            }
+            .to_owned())
+        })),
+        ..Default::default()
+    };
+    let env = |values: [&str; 3]| values.map(str::to_owned);
+    let used = |accounts: &BitbucketAccounts, values| match cloud_secret(accounts, env(values)) {
+        Ok(Some(Secret::Bearer(token))) => token,
+        Ok(Some(Secret::Basic(email, token))) => format!("{email}:{token}"),
+        _ => "none".to_owned(),
+    };
+    let all = ["env-access", "env@x", "env-api"];
+    assert_eq!(used(&saved("access", "me@x", "api"), all), "access");
+    assert_eq!(used(&saved("", "me@x", "api"), all), "me@x:api");
+    // A saved token without its other half is not a credential.
+    assert_eq!(used(&saved("", "me@x", ""), all), "env-access");
+    assert_eq!(
+        used(&saved("", "", ""), ["", "env@x", "env-api"]),
+        "env@x:env-api"
+    );
+    assert_eq!(used(&saved("", "me@x", ""), ["", "", "env-api"]), "none");
 }

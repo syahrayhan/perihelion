@@ -101,6 +101,7 @@ pub use feedback::{FeedbackItem, FeedbackKind, parse_github_feedback, pr_feedbac
 pub use forge::{
     BitbucketAccounts, BitbucketToken, HostSignIn, HostTokens, ReadBitbucketToken, ReadHostToken,
     SOURCE_HOSTS, SourceHosts, host_sign_in, refresh_sign_ins, set_source_hosts,
+    take_bitbucket_env,
 };
 pub use gh_auth::{
     GhAccounts, GhLogin, HostLogins, ReadToken, check_github_token, env_token_variable,

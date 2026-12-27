@@ -7,7 +7,7 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 
-use crate::forge::{BitbucketToken, Forge, NewPull, unsupported};
+use crate::forge::{BitbucketAccounts, BitbucketToken, Forge, NewPull, unsupported};
 use crate::issues::{IssueAction, IssueChoices, IssueDetail, IssueFilter, IssueInfo, IssueState};
 use crate::pr::{PrHost, PullRequestInfo, opt_str};
 use crate::pr_actions::{PrAction, encode};
@@ -143,20 +143,35 @@ pub(crate) fn accounts() -> Result<crate::forge::BitbucketAccounts> {
 pub(crate) const NO_ISSUES: &str = "Bitbucket's issues are not read here.";
 pub(crate) const NO_LABELS: &str = "Bitbucket pull requests have no labels.";
 
+/// What signs in to Cloud: a saved access token, then a saved API token with its email,
+/// then the same two from the environment, as in T3 Code.
+pub(crate) fn cloud_secret(
+    accounts: &BitbucketAccounts,
+    [env_access, env_email, env_api]: [String; 3],
+) -> Result<Option<Secret>> {
+    let access = accounts.token(BitbucketToken::Access)?;
+    if !access.is_empty() {
+        return Ok(Some(Secret::Bearer(access)));
+    }
+    let api = accounts.token(BitbucketToken::Api)?;
+    Ok(if !accounts.email.is_empty() && !api.is_empty() {
+        Some(Secret::Basic(accounts.email.clone(), api))
+    } else if !env_access.is_empty() {
+        Some(Secret::Bearer(env_access))
+    } else if !env_email.is_empty() && !env_api.is_empty() {
+        Some(Secret::Basic(env_email, env_api))
+    } else {
+        None
+    })
+}
+
 fn cloud() -> Result<Api> {
     let accounts = accounts()?;
-    let access = accounts.token(BitbucketToken::Access)?;
-    let secret = if access.is_empty() {
-        let api = accounts.token(BitbucketToken::Api)?;
-        if accounts.email.is_empty() || api.is_empty() {
-            return Err(unsupported(
-                "Bitbucket needs a token. Add an access token, or your Atlassian email and an \
-                 API token, in Settings \u{2192} Source control.",
-            ));
-        }
-        Secret::Basic(accounts.email.clone(), api)
-    } else {
-        Secret::Bearer(access)
+    let Some(secret) = cloud_secret(&accounts, crate::forge::bitbucket_env())? else {
+        return Err(unsupported(
+            "Bitbucket needs a token. Add an access token, or your Atlassian email and an API \
+             token, in Settings \u{2192} Source control.",
+        ));
     };
     let base = match accounts.cloud_api.as_str() {
         "" => CLOUD_API.to_owned(),
