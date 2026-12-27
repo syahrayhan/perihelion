@@ -1144,17 +1144,23 @@ impl SettingsView {
                 }),
                 field(&self.instance.override_path, "Binary path", path_pinned),
             ));
+            let scope = self.instance.override_provider.as_deref();
+            let scope = scope.unwrap_or(&agent.id);
+            let skipped = self.settings.launch_of(scope).and_then(|saved| {
+                let provider = perihelion_engine::scope_provider(scope);
+                perihelion_engine::args_not_passed(provider, &saved.extra_args)
+            });
+            let about = match agent.id.as_str() {
+                "claude-code" => "Flags for Claude Code, such as --flag or --flag value.",
+                "codex" => "Codex takes -c key=value, --enable name and --disable name here.",
+                _ => "Extra arguments the agent starts with.",
+            };
             rows.push(setting_row(
                 look,
                 "Launch arguments",
-                Some(match agent.id.as_str() {
-                    "claude-code" => {
-                        "Flags for Claude Code, such as --flag or --flag value.".into()
-                    }
-                    "codex" => {
-                        "Codex takes -c key=value, --enable name and --disable name here.".into()
-                    }
-                    _ => "Extra arguments the agent starts with.".into(),
+                Some(match skipped {
+                    Some(skipped) => format!("{about} {skipped}").into(),
+                    None => about.into(),
                 }),
                 field(
                     &self.instance.override_args,

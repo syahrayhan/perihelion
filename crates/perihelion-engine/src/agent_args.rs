@@ -134,32 +134,37 @@ fn claude_flags(args: &[String]) -> (Map<String, Value>, Option<String>) {
     (flags, refused)
 }
 
-/// Codex's arguments as settings of its configuration. Only `-c key=value`,
-/// `--enable` and `--disable` have one.
-fn codex_settings(args: &[String]) -> Result<Vec<(String, Value)>> {
-    let refused = |arg: &str| {
-        Error::Invalid(format!(
-            "Codex can't be given `{arg}` here. It takes `-c key=value`, `--enable name` and \
-             `--disable name`."
-        ))
-    };
+/// Codex's arguments as settings of its configuration, and those that have
+/// none, each with its value. Only `-c key=value`, `--enable` and `--disable`
+/// have one.
+fn codex_settings(args: &[String]) -> (Vec<(String, Value)>, Vec<String>) {
     let mut settings = Vec::new();
-    let mut args = args.iter().map(|a| unquoted(a));
+    let mut refused = Vec::new();
+    let mut args = args.iter().map(|a| unquoted(a)).peekable();
     while let Some(arg) = args.next() {
         let (flag, inline) = match arg.split_once('=') {
             Some((flag, value)) if flag.starts_with("--") => (flag, Some(value)),
             _ => (arg, None),
         };
-        if !matches!(flag, "-c" | "--config" | "--enable" | "--disable") {
-            return Err(refused(arg));
-        }
-        let value = inline
-            .or_else(|| args.next())
-            .map(unquoted)
-            .ok_or_else(|| refused(arg))?;
+        let taken = matches!(flag, "-c" | "--config" | "--enable" | "--disable");
+        let valued = taken || (inline.is_none() && flag.starts_with('-'));
+        let next = (valued && inline.is_none())
+            .then(|| args.next_if(|next| !next.starts_with('-')))
+            .flatten();
+        let written = match next {
+            Some(next) => format!("{arg} {next}"),
+            None => arg.to_owned(),
+        };
+        let Some(value) = inline.or(next).map(unquoted).filter(|_| taken) else {
+            refused.push(written);
+            continue;
+        };
         settings.push(match flag {
             "-c" | "--config" => {
-                let (key, value) = value.split_once('=').ok_or_else(|| refused(value))?;
+                let Some((key, value)) = value.split_once('=') else {
+                    refused.push(written);
+                    continue;
+                };
                 // As Codex reads it: TOML, or else the text itself.
                 let value = toml::from_str::<toml::Table>(&format!("v = {value}"))
                     .ok()
@@ -171,7 +176,28 @@ fn codex_settings(args: &[String]) -> Result<Vec<(String, Value)>> {
             _ => (format!("features.{value}"), (flag == "--enable").into()),
         });
     }
-    Ok(settings)
+    (settings, refused)
+}
+
+/// What of `args`, saved earlier, `provider`'s agent is not given, for the
+/// user to read.
+pub fn args_not_passed(provider: &str, args: &[String]) -> Option<String> {
+    match provider {
+        "claude-code" => claude_flags(args)
+            .1
+            .map(|why| format!("Not all are passed. {why}")),
+        "codex" => {
+            let refused = codex_settings(args).1;
+            (!refused.is_empty()).then(|| {
+                format!(
+                    "Not passed to Codex: `{}`. It takes `-c key=value`, `--enable name` and \
+                     `--disable name`.",
+                    refused.join("`, `")
+                )
+            })
+        }
+        _ => None,
+    }
 }
 
 /// Why `args` can't be given to `provider`'s agent, before they are saved.
@@ -181,7 +207,13 @@ pub(crate) fn check(provider: &str, args: &[String]) -> Result<()> {
             Some(why) => Err(Error::Invalid(why)),
             None => Ok(()),
         },
-        "codex" => codex_settings(args).map(drop),
+        "codex" => match codex_settings(args).1.first() {
+            Some(arg) => Err(Error::Invalid(format!(
+                "Codex can't be given `{arg}` here. It takes `-c key=value`, `--enable name` and \
+                 `--disable name`."
+            ))),
+            None => Ok(()),
+        },
         _ => Ok(()),
     }
 }
@@ -207,14 +239,17 @@ pub(crate) fn apply(
             let meta = options.session_meta.get_or_insert_with(|| json!({}));
             meta["claudeCode"]["options"]["extraArgs"] = Value::Object(flags);
         }
-        "codex" => match codex_settings(args) {
-            Ok(settings) => crate::skills::edit_json(launch, "CODEX_CONFIG", |config| {
+        "codex" => {
+            let (settings, refused) = codex_settings(args);
+            if !refused.is_empty() {
+                log::warn!("launch arguments of codex are not passed: {refused:?}");
+            }
+            crate::skills::edit_json(launch, "CODEX_CONFIG", |config| {
                 for (key, value) in settings {
                     config[key.as_str()] = value;
                 }
-            }),
-            Err(error) => skipped(error),
-        },
+            });
+        }
         _ => {}
     }
 }
@@ -374,5 +409,21 @@ mod tests {
             assert!(check("codex", &words(refused)).is_err(), "{refused}");
         }
         assert!(check("opencode", &words("--anything at all")).is_ok());
+    }
+
+    #[test]
+    fn an_unsupported_codex_argument_is_the_only_one_skipped() {
+        let args = words("--model gpt -c a=1 --search -c nokey --enable web_search resume -c b=2");
+        let mut launch = launch();
+        apply("codex", &args, &mut launch, &mut ClientOptions::default());
+        assert_eq!(
+            serde_json::from_str::<Value>(&launch.env[0].1).unwrap(),
+            json!({"model": "m", "a": 1, "b": 2, "features.web_search": true})
+        );
+        let told = args_not_passed("codex", &args).unwrap();
+        for skipped in ["`--model gpt`", "`--search`", "`-c nokey`", "`resume`"] {
+            assert!(told.contains(skipped), "{skipped}: {told}");
+        }
+        assert_eq!(args_not_passed("codex", &words("-c a=1")), None);
     }
 }
