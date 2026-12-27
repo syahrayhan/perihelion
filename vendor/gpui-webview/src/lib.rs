@@ -619,6 +619,12 @@ impl Element for WebViewElement {
         }
 
         let parent = self.parent.read(cx);
+        // Perihelion: a clipped page is placed by its owner alone. No hitbox either:
+        // while the page takes no input, the wheel must reach what lies below it.
+        #[cfg(target_os = "macos")]
+        if parent.clip.borrow().is_some() {
+            return None;
+        }
         #[cfg(all(feature = "gpui-fast", any(target_os = "macos", target_os = "linux")))]
         if let Some(surface) = &parent.composition {
             surface.set_scale_factor(window.scale_factor());
