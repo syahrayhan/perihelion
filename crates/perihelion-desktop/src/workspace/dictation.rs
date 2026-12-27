@@ -565,6 +565,10 @@ impl Workspace {
         } else if session.partial {
             self.notice =
                 Some("Not sent: speech recognition stopped early. Check the words first.".into());
+        } else if self.declinable(&session.thread).is_some() {
+            // The approval may have come after the user sent, so this is no
+            // answer to it: the words wait for the turn.
+            self.send(window, cx);
         } else {
             match how {
                 SendAs::Chord => self.send_chord(window, cx),

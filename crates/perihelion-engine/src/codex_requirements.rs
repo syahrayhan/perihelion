@@ -133,8 +133,11 @@ fn allowed(file: &Path, plists: &[PathBuf]) -> Option<Vec<RuntimeMode>> {
             Err(()) => return Some(vec![RuntimeMode::ApprovalRequired]),
         }
     }
-    // Requirements that leave nothing are no answer Codex could give, so every mode stays.
-    (!modes.is_empty() && modes.len() < RuntimeMode::ALL.len()).then_some(modes)
+    // Requirements that leave nothing, alone or together, still ruled modes out.
+    if modes.is_empty() {
+        modes.push(RuntimeMode::ApprovalRequired);
+    }
+    (modes.len() < RuntimeMode::ALL.len()).then_some(modes)
 }
 
 impl Engine {
@@ -203,7 +206,10 @@ mod tests {
             modes("allowed_sandbox_modes = [\"workspace-write\"]"),
             Some(vec![AutoAcceptEdits, Auto])
         );
-        assert_eq!(modes("allowed_sandbox_modes = []"), None);
+        assert_eq!(
+            modes("allowed_sandbox_modes = []"),
+            Some(vec![ApprovalRequired])
+        );
         assert_eq!(modes("not toml ["), Some(vec![ApprovalRequired]));
         assert_eq!(
             modes("allowed_sandbox_modes = \"read-only\""),
@@ -228,7 +234,12 @@ mod tests {
         )
         .unwrap();
         let none = folder.path().join("none.toml");
-        assert_eq!(allowed(&none, &[plist]), Some(vec![ApprovalRequired]));
+        let plists = [plist];
+        assert_eq!(allowed(&none, &plists), Some(vec![ApprovalRequired]));
+        // Two that allow nothing in common leave no more than one would.
+        let other = folder.path().join("other.toml");
+        std::fs::write(&other, "allowed_sandbox_modes = [\"workspace-write\"]").unwrap();
+        assert_eq!(allowed(&other, &plists), Some(vec![ApprovalRequired]));
     }
 
     #[test]

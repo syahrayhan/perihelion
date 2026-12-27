@@ -1475,6 +1475,53 @@ esac
         });
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_submodule_is_not_pushed_along() {
+        use std::os::unix::fs::PermissionsExt as _;
+        with_forge("a_submodule_is_not_pushed_along", |forge| {
+            let bare = forge.fake.join("lib.git");
+            forge.git(&forge.fake, &["init", "-q", "--bare", "lib.git"]);
+            let source = forge.fake.join("lib");
+            forge.git(&forge.fake, &["init", "-q", "-b", "feat", "lib"]);
+            let commit = ["commit", "-q", "--allow-empty", "-m", "one"];
+            forge.git(&source, &commit);
+            let url = bare.display().to_string();
+            forge.git(&source, &["push", "-q", &url, "feat"]);
+            let allow = "protocol.file.allow=always";
+            forge.git(
+                &forge.folder,
+                &["-c", allow, "submodule", "add", "-b", "feat", &url, "lib"],
+            );
+            let lib = forge.folder.join("lib");
+            forge.git(&lib, &commit);
+            let before = forge.git(&bare, &["rev-parse", "feat"]);
+            let ran = forge.fake.join("ran");
+            let hook = forge.folder.join(".git/modules/lib/hooks/pre-push");
+            std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+            std::fs::write(&hook, format!("#!/bin/sh\necho >> '{}'\n", ran.display())).unwrap();
+            std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+            forge.git(&forge.folder, &["config", "submodule.recurse", "true"]);
+            forge.git(
+                &forge.folder,
+                &["config", "push.recurseSubmodules", "on-demand"],
+            );
+            forge.git(&forge.folder, &["add", "-A"]);
+            forge.git(&forge.folder, &["commit", "-q", "-m", "lib"]);
+            // Full access: the hooks of the repository itself run unasked.
+            forge
+                .engine
+                .set_chat_runtime_mode(&forge.chat, RuntimeMode::FullAccess)
+                .unwrap();
+            forge
+                .call("pull_request_create", json!({"title": "t", "body": "b"}))
+                .unwrap();
+            assert_eq!(forge.pushed().trim(), "refs/heads/feat");
+            assert_eq!(forge.git(&bare, &["rev-parse", "feat"]), before);
+            assert!(!ran.exists());
+        });
+    }
+
     #[test]
     fn a_review_taken_in_part_says_which_part() {
         let result = perihelion_git::ReviewResult {

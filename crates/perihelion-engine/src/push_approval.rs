@@ -24,6 +24,8 @@ const KEPT_CHANGING: &str = "This repository's push hooks kept changing while ap
 const MAX_QUESTIONS: usize = 3;
 /// Characters of a branch or a command the card shows.
 const SHOWN: usize = 2_000;
+/// Hooks of one kind it shows.
+const MOST: usize = 20;
 
 /// Asks the user whether a push of the branch may run the hooks: `Err` when no answer came.
 pub(crate) type AskPush<'a> = Option<&'a dyn Fn(&str, &PushHooks) -> Result<bool, String>>;
@@ -78,13 +80,28 @@ impl PushAsk {
                 .map(|text| crate::untrusted::label(text, SHOWN))
                 .filter(|text| !text.is_empty())
         };
-        let list = |key: &str| args[key].as_array().into_iter().flatten().take(20);
+        let all = |key: &str| args[key].as_array().into_iter().flatten();
+        // What the card could not show whole is not asked about.
+        let long = |value: &Value| {
+            value
+                .as_str()
+                .is_some_and(|text| text.chars().count() > SHOWN)
+        };
+        if all("files").count() > MOST
+            || all("commands").count() > MOST
+            || all("files").any(long)
+            || all("commands").any(|hook| long(&hook[0]) || long(&hook[1]))
+        {
+            return Err(
+                "The push would run more hooks than can be shown. Push it yourself.".into(),
+            );
+        }
         let branch = shown(&args["branch"]).ok_or("branch is required")?;
-        let mut hooks: Vec<(String, String)> = list("files")
+        let mut hooks: Vec<(String, String)> = all("files")
             .filter_map(shown)
             .map(|file| ("Hook file".to_owned(), file))
             .collect();
-        hooks.extend(list("commands").filter_map(|hook| {
+        hooks.extend(all("commands").filter_map(|hook| {
             let (name, command) = (shown(&hook[0])?, shown(&hook[1]).unwrap_or_default());
             Some((format!("Configured hook {name}"), command))
         }));
@@ -92,5 +109,27 @@ impl PushAsk {
             return Err("No hook is named.".into());
         }
         Ok(Self { branch, hooks })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_push_the_card_can_not_show_whole_is_not_asked_about() {
+        let long = "x".repeat(SHOWN + 1);
+        for args in [
+            json!({"branch": "b", "commands": [["a", long]]}),
+            json!({"branch": "b", "files": vec!["f"; MOST + 1]}),
+        ] {
+            assert!(PushAsk::parse(&args).unwrap_err().contains("more hooks"));
+        }
+        let shown = PushAsk::parse(&json!({"branch": "b", "commands": [["a", "make"]]})).unwrap();
+        assert_eq!(
+            shown.hooks,
+            [("Configured hook a".to_owned(), "make".to_owned())]
+        );
     }
 }

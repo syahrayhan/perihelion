@@ -1584,3 +1584,33 @@ fn a_reply_the_agent_did_not_take_waits_as_a_follow_up(cx: &mut TestAppContext) 
         ws.live[&fake.key].connection.shutdown();
     });
 }
+
+#[gpui_kit::test]
+fn a_dictated_message_never_declines_what_claude_asks(cx: &mut TestAppContext) {
+    let fake = Fake::with_agent(cx, &steering_agent());
+    use_fake(&fake, cx);
+    fake.how("hang");
+    fake.type_message(cx, "work");
+    let voice = crate::voice::fake::Fake::default();
+    cx.update(|app| crate::voice::install(std::sync::Arc::new(voice), app));
+    fake.act(cx, |ws, w, cx| {
+        ws.settings = (ws.engine)
+            .update_settings(|s| s.voice.destination = Some(perihelion_engine::Destination::Mac))
+            .unwrap();
+        ws.set_runtime_mode(RuntimeMode::ApprovalRequired, cx);
+        ws.submit(w, cx);
+    });
+    fake.wait(cx, |ws| ws.open.as_ref().unwrap().permission.is_some());
+    fake.act(cx, |ws, w, cx| {
+        ws.live.get_mut(&fake.key).unwrap().provider = "claude-code".into();
+        ws.toggle_dictation(false, w, cx);
+    });
+    cx.run_until_parked();
+    fake.act(cx, |ws, w, cx| ws.submit(w, cx));
+    fake.wait(cx, |ws| ws.queue.has(&fake.thread));
+    fake.act(cx, |ws, _, _| {
+        assert!(ws.open.as_ref().unwrap().permission.is_some());
+        assert!(fake.requests("_session/steering").is_empty());
+        ws.live[&fake.key].connection.shutdown();
+    });
+}
