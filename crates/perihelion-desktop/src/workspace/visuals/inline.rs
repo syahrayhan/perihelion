@@ -1069,14 +1069,17 @@ mod tests {
         });
         draw(&mut cx);
         // A visual's bit that the card lies over.
-        let at = cx.update(|window, app| {
+        let (item, at) = cx.update(|window, app| {
             let card = window.find("details-card").bounds();
-            let under = (owner.read(app).visuals.inline.hitboxes.values())
-                .map(|visual| visual.bounds.intersect(&card))
-                .find(|both| both.size.height > px(4.) && both.size.width > px(4.));
-            under.expect("the card lies over a visual").center()
+            let under = (owner.read(app).visuals.inline.hitboxes.iter())
+                .map(|(item, visual)| (item.clone(), visual.bounds.intersect(&card)))
+                .find(|(_, both)| both.size.height > px(4.) && both.size.width > px(4.));
+            let (item, both) = under.expect("the card lies over a visual");
+            (item, both.center())
         });
         move_to(&mut cx, at);
+        // The card's own hitbox is in between.
+        cx.update(|window, app| assert!(!owner.read(app).under_pointer(&item, window)));
         wait(&mut cx, DWELL);
         assert!(live(&mut cx, &owner).is_empty());
         cx.update(|window, app| assert!(owner.read(app).inline_covered(None, window, app)));
