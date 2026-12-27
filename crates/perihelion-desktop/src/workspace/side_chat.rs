@@ -35,6 +35,12 @@ impl Workspace {
             .find(|side| side.id == *id)
     }
 
+    /// Whether the tab of `id` has its own message box: any chat but a subagent
+    /// an agent started itself, which is read-only.
+    pub(super) fn has_tab_box(&self, id: &ThreadId) -> bool {
+        matches!(self.engine.subagent(id), Ok(None))
+    }
+
     /// `chat` and the side chats beside it.
     pub(super) fn with_side_chats(&self, chat: &ThreadId) -> Vec<ThreadId> {
         let sides = self.side_chats.get(chat).into_iter().flatten();
@@ -227,22 +233,26 @@ impl Workspace {
         }
     }
 
-    /// The box of the side chat `id`'s tab, made when the tab first shows.
+    /// The box of the tab of the chat `id`, made when the tab first shows.
     pub(super) fn ensure_side_box(
         &mut self,
         id: &ThreadId,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.side_chat(id).is_none() || self.side_boxes.contains_key(id) {
+        if !self.has_tab_box(id) || self.side_boxes.contains_key(id) {
             return;
         }
+        let placeholder = match self.side_chat(id) {
+            Some(_) => "Ask in this side chat",
+            None => "Message this subagent",
+        };
         let enter_sends = self.settings.send_shortcut == SendShortcut::Enter;
         let input = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .auto_grow(1, 8)
                 .submit_on_enter(true)
-                .placeholder("Ask in this side chat")
+                .placeholder(placeholder)
         });
         input.update(cx, |state, cx| state.set_submit_on_enter(enter_sends, cx));
         let chat = id.clone();
@@ -307,7 +317,7 @@ impl Workspace {
         }
         let Some((target, choice)) = self.chat_turn(id) else {
             self.notice = Some(
-                "This side chat's agent can't be used now. Open it in the main view to pick another."
+                "This chat's agent can't be used now. Open it in the main view to pick another."
                     .into(),
             );
             return false;
@@ -567,7 +577,7 @@ impl Workspace {
     }
 
     /// The message box, with what waits to be sent and the turn's Stop.
-    fn render_side_box(
+    pub(super) fn render_side_box(
         &self,
         id: &ThreadId,
         running: bool,
@@ -584,7 +594,10 @@ impl Workspace {
                 .border_t_1()
                 .border_color(cx.theme().border)
                 .children(self.queued_rows(id, cx))
-                .child(Textarea::new(&input).aria_label("Message this side chat"))
+                .child(Textarea::new(&input).aria_label(match self.side_chat(id) {
+                    Some(_) => "Message this side chat",
+                    None => "Message this subagent",
+                }))
                 .child(
                     h_flex()
                         .justify_end()
