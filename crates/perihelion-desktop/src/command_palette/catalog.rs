@@ -646,6 +646,15 @@ fn actions(engine: &Engine, context: &PaletteContext, current: Option<&Project>)
             "analytics",
         ],
     );
+    add(
+        "Open Wrapped 2026",
+        IconName::Gift,
+        emit(PaletteEvent::OpenWrapped),
+        None,
+        &[
+            "wrapped", "year", "recap", "review", "2026", "stats", "share",
+        ],
+    );
     for (title, forward, action) in [
         (
             "Focus next workspace area",

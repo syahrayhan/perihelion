@@ -180,7 +180,7 @@ pub(crate) fn as_data(text: &str) -> String {
 }
 
 impl Engine {
-    fn delegated_tasks(&self) -> Result<Vec<DelegatedTask>, String> {
+    pub(crate) fn delegated_tasks(&self) -> Result<Vec<DelegatedTask>, String> {
         Ok(self
             .store()
             .settings_with_prefix(TASK_PREFIX)

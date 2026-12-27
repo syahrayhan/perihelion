@@ -1112,3 +1112,55 @@ fn a_question_that_outlives_its_muse_is_shown_again() {
     assert_eq!(rig.kills, 1);
     assert_eq!(ask(&mut rig), 2);
 }
+
+#[test]
+fn the_agents_of_a_muse_that_is_gone_are_not_left_running() {
+    let (mut rig, turn) = Rig::turn();
+    let agent = |id: &str| json!({"childSessionId": id, "role": "explore"});
+    rig.notify("item/started", item("s", 1, "subagent", agent("kid")));
+    rig.notify("item/started", item("t", 1, "subagent", agent("done")));
+    let mut ended = agent("done");
+    ended["status"] = "completed".into();
+    rig.notify("item/completed", item("t", 2, "subagent", ended));
+    rig.complete(&turn);
+    let before = rig.updates("subagent_update").len();
+
+    let effects = rig.adapter.muse_closed("Muse exited.", rig.now);
+    rig.run(effects);
+    // Only the one that was running, and only once.
+    let said = rig.updates("subagent_update").split_off(before);
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert_eq!(said[0]["sessionId"], "kid");
+    assert_eq!(said[0]["state"]["state"], "unknown");
+}
+
+#[test]
+fn a_workflow_that_outlives_its_turn_still_ends_its_agents() {
+    let (mut rig, turn) = Rig::turn();
+    let children = |terminal: Value| json!({"turnId": turn, "children": [{"childId": "1", "label": "Scan", "terminal": terminal}]});
+    rig.notify(
+        "item/started",
+        item("w", 1, "workflow", children(Value::Null)),
+    );
+    rig.complete(&turn);
+    let rows = rig.updates("tool_call_update").len();
+
+    let mut ended = children("completed".into());
+    ended["status"] = "completed".into();
+    rig.notify("item/completed", item("w", 2, "workflow", ended));
+    let last = rig.updates("subagent_update").pop().unwrap();
+    assert_eq!(last["sessionId"], "w:1");
+    assert_eq!(last["state"]["stopReason"], "end_turn");
+    // The tool's row belongs to the turn that ended.
+    assert_eq!(rig.updates("tool_call_update").len(), rows);
+
+    // One still running when Muse goes is not left running either.
+    let (mut rig, turn) = Rig::turn();
+    let children = json!({"turnId": turn, "children": [{"childId": "1"}]});
+    rig.notify("item/started", item("w", 1, "workflow", children));
+    rig.complete(&turn);
+    let effects = rig.adapter.muse_closed("Muse exited.", rig.now);
+    rig.run(effects);
+    let last = rig.updates("subagent_update").pop().unwrap();
+    assert_eq!(last["state"]["state"], "unknown");
+}

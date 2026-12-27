@@ -1,152 +1,126 @@
-//! "Move thread to project": the chat keeps its conversation and runs in
-//! another project's folder, or in none, from the next message on.
+//! "Move to project…": the chat keeps its conversation and runs in another
+//! project's folder, or in none, from the next message on. As T3 Code's, a
+//! searchable list where picking a project moves the chat.
 
 use gpui_kit::component::WindowExt as _;
+use gpui_kit::component::command::{Command, CommandItem, CommandState};
 
 use super::*;
 
 /// Where a chat can go; `None` is "No project".
 type Destination = Option<ProjectId>;
 
-struct MoveForm {
-    owner: WeakEntity<Workspace>,
-    thread: ThreadId,
-    folder: SharedString,
-    worktree: bool,
-    choices: Vec<(Destination, SharedString)>,
-    target: Option<Destination>,
-}
-
-impl MoveForm {
-    fn buttons(&self, cx: &mut Context<Self>) -> gpui_kit::Div {
-        h_flex()
-            .w_full()
-            .flex_wrap()
-            .justify_end()
-            .gap_2()
-            .child(
-                Button::new("move-cancel")
-                    .outline()
-                    .label("Cancel")
-                    .on_click(|_, window, cx| window.close_dialog(cx)),
-            )
-            .child(
-                Button::new("move-thread")
-                    .primary()
-                    .label("Move thread")
-                    .disabled(self.target.is_none())
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        let Some(target) = this.target.clone() else {
-                            return;
-                        };
-                        window.close_dialog(cx);
-                        let thread = this.thread.clone();
-                        let _ = this
-                            .owner
-                            .update(cx, |owner, cx| owner.move_chat(&thread, target, window, cx));
-                    })),
-            )
-    }
-}
-
-impl Render for MoveForm {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let muted = cx.theme().muted_foreground;
-        let text = |text: SharedString| div().text_xs().text_color(muted).child(text);
-        let choices = self
-            .choices
-            .iter()
-            .enumerate()
-            .map(|(ix, (id, name))| {
-                let id = id.clone();
-                Button::new(("move-to", ix))
-                    .ghost()
-                    .w_full()
-                    .accessibility_label(name.clone())
-                    .child(div().w_full().child(name.clone()))
-                    .selected(self.target.as_ref() == Some(&id))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.target = Some(id.clone());
-                        cx.notify();
-                    }))
-            })
-            .collect::<Vec<_>>();
-        v_flex()
-            .gap_3()
-            .when(self.worktree, |form| {
-                form.child(text("Its worktree and branch stay on disk.".into()))
-            })
-            .child(
-                v_flex()
-                    .gap_1()
-                    .child(div().text_sm().font_medium().child("Current folder"))
-                    .child(text(self.folder.clone())),
-            )
-            .child(
-                v_flex()
-                    .id("move-destinations")
-                    // Room for a focus ring inside the scrolled area.
-                    .p_0p5()
-                    .max_h(px(240.))
-                    .overflow_y_scroll()
-                    .children(choices),
-            )
-    }
+/// One row of the picker.
+#[derive(Clone)]
+struct Choice {
+    target: Destination,
+    name: SharedString,
+    /// Also found by its folder.
+    folder: String,
 }
 
 impl Workspace {
-    /// Asks before moving, with `chosen` already picked.
-    pub(super) fn open_move_thread(
-        &mut self,
-        thread_id: &ThreadId,
-        chosen: Option<Destination>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    /// The projects `thread_id` can move to, `dropped` first. Its own counts
+    /// only from a worktree, which it then leaves.
+    fn move_choices(&self, thread_id: &ThreadId, dropped: Option<&Destination>) -> Vec<Choice> {
         let Some((entry, thread)) = self.projects.iter().find_map(|entry| {
             let thread = entry.threads.iter().find(|t| t.id == *thread_id)?;
             Some((entry, thread))
         }) else {
-            return;
+            return Vec::new();
         };
-        let mut choices: Vec<(Destination, SharedString)> = self
-            .projects
+        let own = &entry.project.id;
+        let mut listed: Vec<&ProjectEntry> = (self.projects.iter())
+            .filter(|other| !other.scratch && !other.meta.archived)
+            .filter(|other| other.project.id != *own || thread.worktree_path.is_some())
+            .collect();
+        // Pinned before the rest, and the chat's own before both.
+        listed.sort_by_key(|other| (other.project.id != *own, !other.meta.pinned));
+        let pinned = listed.iter().filter(|other| other.meta.pinned).count();
+        let mut choices: Vec<Choice> = listed
             .iter()
-            .filter(|other| {
-                !other.scratch && !other.meta.archived && other.project.id != entry.project.id
-            })
-            .map(|other| {
-                (
-                    Some(other.project.id.clone()),
-                    other.project.name.clone().into(),
-                )
+            .map(|other| Choice {
+                target: Some(other.project.id.clone()),
+                name: other.project.name.clone().into(),
+                folder: other.project.root_path.clone(),
             })
             .collect();
         if !entry.scratch && self.engine.scratch_available() {
-            choices.push((None, perihelion_engine::SCRATCH_PROJECT_NAME.into()));
+            let at = (pinned + 1).min(choices.len());
+            choices.insert(
+                at,
+                Choice {
+                    target: None,
+                    name: perihelion_engine::SCRATCH_PROJECT_NAME.into(),
+                    folder: "without project none".into(),
+                },
+            );
         }
-        let folder = self
-            .engine
-            .workdir(thread)
-            .map(|folder| folder.display().to_string())
-            .unwrap_or_default();
-        let form = MoveForm {
-            owner: cx.entity().downgrade(),
-            thread: thread_id.clone(),
-            folder: folder.into(),
-            worktree: thread.worktree_path.is_some(),
-            target: chosen.filter(|chosen| choices.iter().any(|(id, _)| id == chosen)),
-            choices,
-        };
-        let view = cx.new(|_| form);
-        crate::dialogs::form(window, cx, move |form, _, cx| {
-            form.title("Move thread to project")
-                .description(
-                    "The conversation stays with the thread. Files stay in their current folder.",
-                )
-                .width(px(448.))
-                .child(view.clone())
-                .footer(view.update(cx, |view, cx| view.buttons(cx)))
+        if let Some(dropped) = dropped {
+            choices.sort_by_key(|choice| choice.target != *dropped);
+        }
+        choices
+    }
+
+    /// Opens the picker, with the project the chat was `dropped` on first.
+    pub(super) fn open_move_thread(
+        &mut self,
+        thread_id: &ThreadId,
+        dropped: Option<Destination>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let choices = self.move_choices(thread_id, dropped.as_ref());
+        if choices.is_empty() {
+            return;
+        }
+        let state = cx.new(|cx| CommandState::new(window, cx));
+        let owner = cx.entity().downgrade();
+        let thread = thread_id.clone();
+        let focused = Cell::new(false);
+        crate::dialogs::form(window, cx, move |form, window, cx| {
+            // Only once the list is drawn has it a search field to focus.
+            if !focused.replace(true) {
+                let state = state.clone();
+                window.defer(cx, move |window, cx| {
+                    state.update(cx, |state, cx| state.focus(window, cx));
+                });
+            }
+            let (owner, thread) = (owner.clone(), thread.clone());
+            let rows = choices.clone();
+            let items = choices.iter().map(|choice| {
+                CommandItem::new()
+                    .label(choice.name.clone())
+                    .keywords([choice.folder.clone()])
+                    .icon(match choice.target {
+                        Some(_) => IconName::Folder,
+                        None => IconName::MessageSquareDashed,
+                    })
+            });
+            form.title("Move to project…").width(px(448.)).child(
+                Command::new(&state)
+                    .items(items)
+                    .placeholder("Move to project…")
+                    .bordered(false)
+                    .empty(|_, _, _| div().p_4().text_sm().child("No matching projects."))
+                    .footer(|_, _, cx| {
+                        div()
+                            .px_3()
+                            .py_2()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child("Files don't move")
+                    })
+                    .on_confirm(move |index, window, cx| {
+                        let Some(choice) = rows.get(index.row) else {
+                            return;
+                        };
+                        window.close_dialog(cx);
+                        let (thread, target) = (thread.clone(), choice.target.clone());
+                        let _ = owner
+                            .update(cx, |owner, cx| owner.move_chat(&thread, target, window, cx));
+                    }),
+            )
         });
     }
 
@@ -158,8 +132,22 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let id = thread_id.clone();
-        let change = move |engine: &Engine| engine.move_thread(&id, target.as_ref()).map(|_| None);
-        self.change_folder(vec![thread_id.clone()], change, window, cx);
+        self.while_busy(
+            vec![thread_id.clone()],
+            move |engine| engine.move_thread(&id, target.as_ref()),
+            |this, chats, moved, window, cx| {
+                let (changed, name) = match moved {
+                    Ok(project) => (Ok(None), Some(project.name)),
+                    Err(error) => (Err(error), None),
+                };
+                this.after_folder_change(chats, changed, window, cx);
+                if let Some(name) = name {
+                    this.notice = Some(format!("Thread moved to {name}.").into());
+                }
+            },
+            window,
+            cx,
+        );
     }
 }
 
@@ -184,13 +172,18 @@ mod tests {
                 owner.open_move_thread(&chats[0], None, window, cx)
             });
             window.render_frame(app);
-            window.click(("move-to", 0usize), app);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        // Enter takes the first row, here the one other project.
+        cx.update_window(window, |_, window, app| {
             window.render_frame(app);
-            window.click("move-thread", app);
-            window.render_frame(app);
+            window.press("enter", app);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, app| {
             assert!(!window.has_active_dialog(app));
-            // Git runs off the UI thread, and no turn starts meanwhile.
-            assert!(owner.read(app).preparing.contains(&chats[0]));
         })
         .unwrap();
         cx.run_until_parked();
@@ -206,7 +199,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn the_palette_moves_a_chat_only_after_it_is_confirmed(cx: &mut TestAppContext) {
+    fn a_project_picked_in_the_palette_takes_the_chat_at_once(cx: &mut TestAppContext) {
         let (owner, window, chats, _dirs) = window_with_chats(cx, &["One"]);
         let folder = tempfile::tempdir().unwrap();
         let other = owner.update(cx, |owner, _| {
@@ -220,17 +213,6 @@ mod tests {
             palette.clone().update(app, |_, cx| {
                 cx.emit(PaletteEvent::MoveTo(chats[0].clone(), Some(other.clone())))
             });
-        })
-        .unwrap();
-        cx.run_until_parked();
-        cx.update_window(window, |_, window, app| {
-            window.render_frame(app);
-            assert!(window.has_active_dialog(app));
-            assert!(owner.read(app).preparing.is_empty());
-            // The project picked in the palette is already chosen.
-            window.click("move-thread", app);
-            window.render_frame(app);
-            assert!(!window.has_active_dialog(app));
         })
         .unwrap();
         cx.run_until_parked();

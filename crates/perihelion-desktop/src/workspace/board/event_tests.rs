@@ -203,6 +203,7 @@ fn pending_approval_board_card_reveals_prompt_without_answering_it(
                     submitted_draft: None,
                     pending_images: vec![],
                     answered: Default::default(),
+                    background: Default::default(),
                     provider: choice.provider.clone(),
                     mcp: Default::default(),
                     tool_changes: Default::default(),
@@ -342,6 +343,7 @@ fn always_allow_is_offered_only_for_perihelions_tools_and_answers_before_the_car
                     submitted_draft: None,
                     pending_images: vec![],
                     answered: Default::default(),
+                    background: Default::default(),
                     provider: "claude-code".into(),
                     mcp: McpSeen {
                         own_server: true,
@@ -449,6 +451,7 @@ fn listening(
         submitted_draft: None,
         pending_images: vec![],
         answered: Default::default(),
+        background: Default::default(),
         provider: provider.into(),
         mcp: Default::default(),
         tool_changes: Default::default(),
@@ -766,6 +769,7 @@ fn what_is_answered_without_the_user(cx: &mut gpui_kit::TestAppContext) {
                     submitted_draft: None,
                     pending_images: vec![],
                     answered: Default::default(),
+                    background: Default::default(),
                     provider: "claude-code".into(),
                     mcp: Default::default(),
                     tool_changes: Default::default(),
@@ -816,4 +820,44 @@ fn what_is_answered_without_the_user(cx: &mut gpui_kit::TestAppContext) {
         });
     })
     .unwrap();
+}
+
+#[cfg(unix)]
+#[gpui_kit::test]
+fn a_background_agent_holds_the_computer_awake_after_its_turn_until_it_ends(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    let (owner, _window, ids, dirs) =
+        super::super::shortcuts::tests::window_with_chats(cx, &["One"]);
+    let dir = tempfile::tempdir().unwrap();
+    use perihelion_acp::SubagentState;
+    let said = |state| AgentEvent::Subagent {
+        session_id: "offline-session".into(),
+        subagent_id: "helper".into(),
+        title: None,
+        description: None,
+        state: Some(state),
+    };
+    cx.update(|app| {
+        owner.update(app, |ws, cx| {
+            let live = listening("fixture", &ids[0], dir.path(), Default::default());
+            ws.live.insert("fixture".into(), live);
+            let mut hears = |ws: &mut Workspace, event| {
+                ws.on_agent_event("fixture", 1, event, cx);
+                ws.sync_keep_awake();
+                ws.awake.holding()
+            };
+            assert!(hears(ws, said(SubagentState::Running)));
+            let done = AgentEvent::PromptFinished {
+                session_id: "offline-session".into(),
+                stop_reason: "end_turn".into(),
+            };
+            assert!(hears(ws, done), "it runs on after the turn");
+            assert!(!hears(ws, said(SubagentState::Idle(None))));
+            assert!(hears(ws, said(SubagentState::Running)));
+            let exited = AgentEvent::Exited { code: None };
+            assert!(!hears(ws, exited), "the process took it along");
+        })
+    });
+    drop(dirs);
 }

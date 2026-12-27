@@ -287,7 +287,8 @@ impl Workspace {
             model,
             options: Vec::new(),
         };
-        if !self.launch_turn(target, choice, fix.prompt.clone(), Vec::new(), window, cx) {
+        let message = TurnMessage::App(fix.prompt.clone());
+        if !self.launch_turn(target, choice, message, Vec::new(), window, cx) {
             return;
         }
         if let Err(error) = self.engine.record_ci_fix_sent(thread_id, &fix.signature) {
