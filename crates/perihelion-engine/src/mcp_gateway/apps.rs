@@ -19,6 +19,7 @@ use serde_json::{Value, json};
 
 use super::lock;
 use crate::engine::Engine;
+use crate::html_render::WHEEL;
 
 const EXTENSION: &str = "io.modelcontextprotocol/ui";
 const MIME: &str = "text/html;profile=mcp-app";
@@ -270,6 +271,11 @@ fn with_policy(html: &str, csp: &Value) -> String {
 /// The document the web view loads: the app in a sandboxed frame, and only the
 /// passing of messages around it. All it asks for is checked on this side.
 pub fn mcp_app_document(page: &str) -> String {
+    // Added here, not as the page is kept, so apps kept before have it too.
+    let wheel = format!(
+        "{ESCAPE}<script>{WHEEL}((dy)=>parent.postMessage(\"perihelion:wheel:\"+dy,\"*\"))</script>"
+    );
+    let page = page.replacen(ESCAPE, &wheel, 1);
     let page = page.replace('&', "&amp;").replace('"', "&quot;");
     format!(
         "<!doctype html><meta charset=\"utf-8\">\
@@ -282,6 +288,8 @@ pub fn mcp_app_document(page: &str) -> String {
          window.addEventListener(\"message\", (event) => {{\
          if (event.source !== frame.contentWindow) return;\
          if (event.data === \"perihelion:escape\") send({{ kind: \"escape\" }});\
+         else if (String(event.data).startsWith(\"perihelion:wheel:\"))\
+         send({{ kind: \"wheel\", dy: Number(event.data.slice(17)) }});\
          else send({{ kind: \"app\", message: event.data }});\
          }});\
          window.addEventListener(\"load\", () => send({{ kind: \"ready\", height: {MCP_APP_HEIGHT} }}));\

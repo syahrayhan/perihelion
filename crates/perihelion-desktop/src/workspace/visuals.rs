@@ -597,6 +597,12 @@ pub(super) mod native {
                                 return;
                             }
                         }
+                        PageEvent::Wheel(dy) => {
+                            if in_place.is_some() {
+                                let _ = workspace
+                                    .update(cx, |this, cx| this.wheel_visual(&item, dy, cx));
+                            }
+                        }
                         PageEvent::App(message) => {
                             let Some(app) = &app else { continue };
                             let full = in_place.is_none();

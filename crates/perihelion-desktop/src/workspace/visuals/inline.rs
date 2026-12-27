@@ -256,6 +256,20 @@ impl Workspace {
         cx.notify();
     }
 
+    /// The wheel over a running page: what the page can't use scrolls the
+    /// chat. Only a page the pointer rests on is heard.
+    pub(super) fn wheel_visual(&mut self, item: &ItemId, dy: i32, cx: &mut Context<Self>) {
+        let Some(live) = self.visuals.inline.get_mut(item).filter(|live| live.armed) else {
+            return;
+        };
+        if dy == 0 {
+            live.kept = true;
+        } else {
+            self.transcript_scroll.scroll_by(px(dy as f32));
+            cx.notify();
+        }
+    }
+
     /// Enter on a visual: the keyboard goes into its page.
     pub(super) fn enter_visual(
         &mut self,
@@ -742,6 +756,9 @@ mod tests {
         assert!(!armed(&mut cx));
         wait(&mut cx, ARM);
         assert!(armed(&mut cx));
+        // A page that scrolled itself was worked in.
+        cx.update(|_, app| owner.update(app, |view, cx| view.wheel_visual(&items[0], 0, cx)));
+        cx.update(|_, app| assert!(owner.read(app).visuals.inline.pages[0].kept));
         // It lies elsewhere now: under the pointer only just.
         cx.update(|_, app| {
             owner.update(app, |view, cx| {
