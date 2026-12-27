@@ -186,15 +186,20 @@ pub(crate) fn configured_hooks(dir: &Path) -> Result<Vec<ConfiguredHook>> {
             "config",
             "--null",
             "--get-regexp",
-            r"^hook\..+\.(command|event|enabled)$",
+            // `[hook ""]` has an empty name, and Git runs it.
+            r"^hook\..*\.(command|event|enabled)$",
         ],
     )
     // Git exits 1 when no key matches.
     .allow_exit(1)
     .run()?;
+    // A name that is not kept as it is could not be switched off again.
+    let listed = String::from_utf8(listed.stdout).map_err(|_| {
+        crate::Error::InvalidInput("a `hook` entry of Git's configuration is not UTF-8".into())
+    })?;
     let mut sections: Vec<(String, String, Vec<String>, bool)> = Vec::new();
     // One `key\nvalue` per record, or the key alone for one without a value.
-    for record in listed.raw_text().split('\0').filter(|r| !r.is_empty()) {
+    for record in listed.split('\0').filter(|r| !r.is_empty()) {
         let (key, value) = match record.split_once('\n') {
             Some((key, value)) => (key, Some(value)),
             None => (record, None),

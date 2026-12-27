@@ -93,17 +93,20 @@ impl PushAsk {
             || all("commands").any(|hook| long(&hook[0]) || long(&hook[1]))
         {
             return Err(
-                "The push would run more hooks than can be shown. Push it yourself.".into(),
+                "the push would run more hooks, or a longer command, than can be shown, so \
+                 asking again will not help: the person has to push it themselves"
+                    .into(),
             );
         }
         let branch = shown(&args["branch"]).ok_or("branch is required")?;
+        // Git runs a hook whose name is empty or unseen too, so each keeps its row.
+        let row = |value: &Value| shown(value).unwrap_or_else(|| "(blank)".to_owned());
         let mut hooks: Vec<(String, String)> = all("files")
-            .filter_map(shown)
-            .map(|file| ("Hook file".to_owned(), file))
+            .map(|file| ("Hook file".to_owned(), row(file)))
             .collect();
-        hooks.extend(all("commands").filter_map(|hook| {
-            let (name, command) = (shown(&hook[0])?, shown(&hook[1]).unwrap_or_default());
-            Some((format!("Configured hook {name}"), command))
+        hooks.extend(all("commands").map(|hook| {
+            let name = format!("Configured hook {}", row(&hook[0]));
+            (name, row(&hook[1]))
         }));
         if hooks.is_empty() {
             return Err("No hook is named.".into());
@@ -126,10 +129,20 @@ mod tests {
         ] {
             assert!(PushAsk::parse(&args).unwrap_err().contains("more hooks"));
         }
-        let shown = PushAsk::parse(&json!({"branch": "b", "commands": [["a", "make"]]})).unwrap();
-        assert_eq!(
-            shown.hooks,
-            [("Configured hook a".to_owned(), "make".to_owned())]
-        );
+        let odd = json!([
+            ["a", "make"],
+            ["", "one"],
+            [" ", "two"],
+            ["\u{2060}", "\u{2060}"]
+        ]);
+        let shown = PushAsk::parse(&json!({"branch": "b", "commands": odd})).unwrap();
+        let rows = [
+            ("a", "make"),
+            ("(blank)", "one"),
+            ("(blank)", "two"),
+            ("(blank)", "(blank)"),
+        ]
+        .map(|(name, command)| (format!("Configured hook {name}"), command.to_owned()));
+        assert_eq!(shown.hooks, rows);
     }
 }

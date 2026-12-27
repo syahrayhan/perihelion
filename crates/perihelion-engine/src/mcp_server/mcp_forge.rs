@@ -1414,8 +1414,11 @@ esac
             std::fs::write(&hook, format!("#!/bin/sh\necho >> '{}'\n", ran.display())).unwrap();
             std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
             let command = format!("echo >> '{}'; true", configured.display());
-            forge.git(&forge.folder, &["config", "hook.x=y.command", &command]);
-            forge.git(&forge.folder, &["config", "hook.x=y.event", "pre-push"]);
+            for name in ["x=y", ""] {
+                let key = |variable| format!("hook.{name}.{variable}");
+                forge.git(&forge.folder, &["config", &key("command"), &command]);
+                forge.git(&forge.folder, &["config", &key("event"), "pre-push"]);
+            }
             forge
                 .engine
                 .set_chat_runtime_mode(&forge.chat, RuntimeMode::ApprovalRequired)
@@ -1447,7 +1450,8 @@ esac
             let declined = create(Some(&|branch: &str, hooks: &perihelion_git::PushHooks| {
                 assert_eq!(branch, "feat");
                 assert_eq!(hooks.files, [".git/hooks/pre-push"]);
-                assert_eq!(hooks.commands, [("x=y".to_owned(), command.clone())]);
+                let named = |name: &str| (name.to_owned(), command.clone());
+                assert_eq!(hooks.commands, [named("x=y"), named("")]);
                 Ok(false)
             }))
             .unwrap_err();
@@ -1464,14 +1468,14 @@ esac
 
             let approved = create(Some(&|_, _| Ok(true))).unwrap();
             assert!(!approved.contains("were not run"), "{approved}");
-            assert_eq!(ran_times(), (1, 1));
+            assert_eq!(ran_times(), (1, 2));
 
             forge
                 .engine
                 .set_chat_runtime_mode(&forge.chat, RuntimeMode::FullAccess)
                 .unwrap();
             create(Some(&|_, _| panic!("full access asks nothing"))).unwrap();
-            assert_eq!(ran_times(), (2, 2));
+            assert_eq!(ran_times(), (2, 4));
         });
     }
 
@@ -1513,11 +1517,15 @@ esac
                 .engine
                 .set_chat_runtime_mode(&forge.chat, RuntimeMode::FullAccess)
                 .unwrap();
-            forge
-                .call("pull_request_create", json!({"title": "t", "body": "b"}))
-                .unwrap();
-            assert_eq!(forge.pushed().trim(), "refs/heads/feat");
+            // The configuration wants the submodule up first, so nothing goes before it.
+            let args = json!({"title": "t", "body": "b"});
+            let refused = forge.call("pull_request_create", args.clone()).unwrap_err();
+            assert!(refused.contains("lib"), "{refused}");
+            assert_eq!(forge.pushed(), "");
             assert_eq!(forge.git(&bare, &["rev-parse", "feat"]), before);
+            forge.git(&lib, &["push", "-q", "--no-verify", "origin", "feat"]);
+            forge.call("pull_request_create", args).unwrap();
+            assert_eq!(forge.pushed().trim(), "refs/heads/feat");
             assert!(!ran.exists());
         });
     }

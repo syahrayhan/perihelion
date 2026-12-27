@@ -1601,8 +1601,26 @@ fn a_dictated_message_never_declines_what_claude_asks(cx: &mut TestAppContext) {
         ws.submit(w, cx);
     });
     fake.wait(cx, |ws| ws.open.as_ref().unwrap().permission.is_some());
-    fake.act(cx, |ws, w, cx| {
+    fake.act(cx, |ws, _, _| {
         ws.live.get_mut(&fake.key).unwrap().provider = "claude-code".into();
+    });
+    // A command is run, not queued as a message.
+    fake.type_message(cx, "/remember");
+    fake.act(cx, |ws, w, cx| {
+        ws.composer
+            .update(cx, |input, cx| input.set_selected_range(9..9, cx));
+        ws.toggle_dictation(false, w, cx);
+    });
+    cx.run_until_parked();
+    fake.act(cx, |ws, w, cx| ws.submit(w, cx));
+    fake.wait(cx, |ws| {
+        let chat = &ws.open.as_ref().unwrap().thread;
+        let notes = ws.engine.memories(&chat.project_id, fake.folder.path());
+        !notes.unwrap().is_empty()
+    });
+    assert_eq!(fake.typed(cx), "");
+    fake.act(cx, |ws, w, cx| {
+        assert!(!ws.queue.has(&fake.thread));
         ws.toggle_dictation(false, w, cx);
     });
     cx.run_until_parked();

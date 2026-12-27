@@ -602,8 +602,23 @@ pub fn push_for_pull_request(
         .run()?
         .text();
     let run_hooks = hooks(&branch)?;
-    // A submodule's push would run hooks nobody was asked about.
-    let mut push = Git::new(&dir, ["push", "--porcelain", "--no-recurse-submodules"]);
+    // A submodule's push would run hooks nobody was asked about. Where Git's configuration
+    // wants submodules pushed or checked, one that is not up yet stops the push instead.
+    let mut recurse = "--no-recurse-submodules";
+    for key in ["push.recurseSubmodules", "submodule.recurse"] {
+        let set = Git::new(&dir, ["config", "--get", key])
+            .allow_exit(1)
+            .run()?
+            .text()
+            .to_ascii_lowercase();
+        if !set.is_empty() {
+            if !["no", "false", "off", "0"].contains(&set.as_str()) {
+                recurse = "--recurse-submodules=check";
+            }
+            break;
+        }
+    }
+    let mut push = Git::new(&dir, ["push", "--porcelain", recurse]);
     if !run_hooks {
         push = push.without_hooks(crate::push_hooks::configured_hooks(&dir)?);
     }
