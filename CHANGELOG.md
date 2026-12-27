@@ -8,6 +8,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Agents over ACP, GitHub Copilot and Antigravity included, can write titles, branch names, commit messages and pull request text.
+- Dictate into the comment boxes of citations, diffs, files, pull requests and issues; a box's send waits for the words.
+- The secret card takes a 1Password reference (`op://…`), and Settings holds several 1Password accounts with a source picker on secret fields.
+- `request_secret` can hand a secret to the app's own tools as a one-use `secretRef`, so the agent never sees it. This is the new default; a file is asked for with `delivery`.
+- Update fx, OpenCode and Pi from the app; agents from the ACP Registry update by themselves.
+- Muse Code's session and weekly limits show on the Usage page.
+- A theme file saved in the themes folder shows up by itself, with a background image of its own.
+- Command line: `usage limits|tokens|cost`, `theme set`, `browser open` and `thread start --generate-title`.
+- Sign in with OpenRouter for dictation and pick its model from a list.
 - Add project can clone `owner/repo` from a source host you are signed in to.
 - A project without a chosen icon takes one found in its repository.
 - Settings → Tools also finds GitHub Copilot's MCP servers.
