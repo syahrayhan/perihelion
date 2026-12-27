@@ -397,8 +397,9 @@ pub fn surround(text: &str, selection: Range<usize>, typed: char) -> Option<Comp
 /// How a stretch of the message is drawn.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Style {
-    /// The Markdown marks themselves, which stay readable but quiet.
-    Mark,
+    /// The Markdown marks themselves, which stay readable but quiet, and quieter
+    /// with the cursor outside the piece they belong to: from the first byte to the second.
+    Mark(usize, usize),
     Heading,
     Quote,
     Code,
@@ -418,22 +419,23 @@ pub fn styles(text: &str) -> Vec<(Range<usize>, Style)> {
         let open = after_line(code, line);
         if code.is_some() != open.is_some() {
             code = open;
-            found.push((start..end, Style::Mark));
+            found.push((start..end, Style::Mark(start, end)));
         } else if code.is_some() {
             found.push((start..end, Style::Code));
         } else {
             let hashes = line.len() - line.trim_start_matches('#').len();
             if (1..=6).contains(&hashes) && line[hashes..].starts_with(' ') {
-                found.push((start..start + hashes, Style::Mark));
+                found.push((start..start + hashes, Style::Mark(start, end)));
                 found.push((start + hashes..end, Style::Heading));
             } else if line.trim() == "---" {
-                found.push((start..end, Style::Mark));
+                found.push((start..end, Style::Mark(start, end)));
             } else {
                 let mark = mark(line);
                 let quote = line.trim_start().starts_with('>');
                 let from = mark.map_or(0, |mark| mark.len);
                 if from > 0 {
-                    found.push((start..start + from, Style::Mark));
+                    // A list or quote mark gives the line its shape, so it stays as it is.
+                    found.push((start..start + from, Style::Mark(0, usize::MAX)));
                 }
                 if quote {
                     found.push((start + from..end, Style::Quote));
@@ -447,7 +449,17 @@ pub fn styles(text: &str) -> Vec<(Range<usize>, Style)> {
     found
 }
 
-/// `code`, **strong**, *emphasis* and ~~struck~~ words within one line.
+/// The lengths of a link `[words](address)` that opens `rest`: of the words, and of
+/// the address. Each search stops at the next bracket, so a line reads once.
+fn link(rest: &str) -> Option<(usize, usize)> {
+    let inside = rest.strip_prefix('[')?;
+    let words = inside.find(['[', ']'])?;
+    let address = inside[words..].strip_prefix("](")?;
+    let len = address.find(['(', ')', ' ', '['])?;
+    (len > 0 && address[len..].starts_with(')')).then_some((words, len))
+}
+
+/// `code`, **strong**, *emphasis*, ~~struck~~ words and links within one line.
 fn inline(line: &str, offset: usize, found: &mut Vec<(Range<usize>, Style)>) {
     const MARKS: [(&str, Style); 6] = [
         ("`", Style::Code),
@@ -462,6 +474,13 @@ fn inline(line: &str, offset: usize, found: &mut Vec<(Range<usize>, Style)>) {
     while at < line.len() {
         let rest = &line[at..];
         let next = rest.chars().next().map_or(1, char::len_utf8);
+        if let Some((words, address)) = link(rest) {
+            let (from, to) = (offset + at, offset + at + words + address + 4);
+            found.push((from..from + 1, Style::Mark(from, to)));
+            found.push((from + 1 + words..to, Style::Mark(from, to)));
+            at += words + address + 4;
+            continue;
+        }
         let span = MARKS.iter().find_map(|(mark, style)| {
             let inside = rest.strip_prefix(mark)?;
             // An underscore inside a word is part of the word.
@@ -481,9 +500,10 @@ fn inline(line: &str, offset: usize, found: &mut Vec<(Range<usize>, Style)>) {
             continue;
         };
         let open = offset + at;
-        found.push((open..open + mark, Style::Mark));
+        let end = open + 2 * mark + len;
+        found.push((open..open + mark, Style::Mark(open, end)));
         found.push((open + mark..open + mark + len, style));
-        found.push((open + mark + len..open + 2 * mark + len, Style::Mark));
+        found.push((open + mark + len..end, Style::Mark(open, end)));
         at += 2 * mark + len;
     }
 }
@@ -670,23 +690,37 @@ mod tests {
             .map(|(range, style)| (&text[range], style))
             .collect();
         use Style::*;
+        let at = |piece: &str| {
+            let from = text.find(piece).unwrap();
+            Mark(from, from + piece.len())
+        };
         assert_eq!(
             spans,
             [
-                ("#", Mark),
+                ("#", at("# Title")),
                 (" Title", Heading),
-                ("- ", Mark),
-                ("**", Mark),
+                ("- ", Mark(0, usize::MAX)),
+                ("**", at("**é**")),
                 ("é", Strong),
-                ("**", Mark),
-                ("`", Mark),
+                ("**", at("**é**")),
+                ("`", at("`a_b`")),
                 ("a_b", Code),
-                ("`", Mark),
-                ("```", Mark),
+                ("`", at("`a_b`")),
+                ("```", at("```")),
                 ("*x*", Code),
-                ("```", Mark),
+                ("```", Mark(text.len() - 3, text.len())),
             ]
         );
         assert!(styles("** not ** and `open").is_empty());
+    }
+
+    #[test]
+    fn a_link_keeps_its_words_and_quiets_its_address() {
+        let text = "see [the docs](https://a.dev/x) [Thread: One] [a](b c) [[[";
+        let spans: Vec<&str> = styles(text)
+            .into_iter()
+            .map(|(range, _)| &text[range])
+            .collect();
+        assert_eq!(spans, ["[", "](https://a.dev/x)"]);
     }
 }
