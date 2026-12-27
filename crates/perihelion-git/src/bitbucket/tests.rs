@@ -297,10 +297,10 @@ fn a_data_center_server_under_a_path_is_read_and_written_with_its_own_token() {
     crate::run_pr_change_with(&home, &repo, 3, &PrAction::DisableAutoMerge, false).unwrap();
 
     let got = got.lock().unwrap();
-    assert!(
-        got.iter().any(|g| g.line.starts_with("POST ")
-            && g.body == r#"{"autoMerge":true,"strategyId":"squash"}"#)
-    );
+    // Compared as values: the order of the keys depends on what else is built.
+    let armed = json!({"autoMerge": true, "strategyId": "squash"});
+    assert!(got.iter().any(|g| g.line.starts_with("POST ")
+        && serde_json::from_str::<Value>(&g.body).is_ok_and(|body| body == armed)));
     assert!(
         got.iter()
             .any(|g| g.line.starts_with("DELETE ") && g.line.ends_with("/auto-merge"))
