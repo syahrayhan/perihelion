@@ -319,3 +319,24 @@ fn a_side_chat_goes_when_deleted_and_with_its_chat(cx: &mut TestAppContext) {
         assert!(ws.engine.store().get_thread(&side).unwrap().is_none());
     });
 }
+
+#[gpui_kit::test]
+fn settings_can_open_side_chats_in_the_main_view(cx: &mut TestAppContext) {
+    let fake = started(cx);
+    fake.act(cx, |ws, w, cx| {
+        ws.settings.open_side_threads_in_main = true;
+        ws.composer
+            .update(cx, |state, cx| state.set_value("/btw why?", w, cx));
+        ws.submit(w, cx);
+    });
+    fake.wait(cx, |_| fake.prompts().len() == 2);
+    let side = sides(&fake, cx)[0].id.clone();
+    assert_eq!(fake.open_thread_id(cx), side);
+    fake.wait(cx, |ws| !ws.thread_busy(&side));
+    // Nothing of the command is left in either message box.
+    fake.act(cx, |ws, w, cx| {
+        assert_eq!(ws.composer.read(cx).value(), "");
+        ws.open_thread(&fake.thread, w, cx);
+        assert_eq!(ws.composer.read(cx).value(), "");
+    });
+}
