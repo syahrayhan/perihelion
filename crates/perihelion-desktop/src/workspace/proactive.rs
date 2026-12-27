@@ -265,6 +265,59 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn a_tab_the_user_opened_again_is_no_longer_the_proactive_one(cx: &mut TestAppContext) {
+        let (owner, window, ids, _dirs) = window_with_chats(cx, &["One"]);
+        let act = |cx: &mut TestAppContext,
+                   f: &dyn Fn(
+            &mut super::Workspace,
+            &mut Window,
+            &mut Context<super::Workspace>,
+        )| {
+            cx.update_window(window, |_, window, app| {
+                owner.update(app, |view, cx| f(view, window, cx));
+            })
+            .unwrap();
+            cx.run_until_parked();
+        };
+        let active = |cx: &mut TestAppContext| {
+            owner.update(cx, |view, _| view.tabs_mut().and_then(|tabs| tabs.active))
+        };
+        // As a proactive panel does.
+        let proactive = |cx: &mut TestAppContext| {
+            act(cx, &|view, window, cx| {
+                view.open_surface(Surface::Diff, window, cx);
+                view.note_offered(&ids[0]);
+            });
+        };
+        let subagent = |cx: &mut TestAppContext| {
+            act(cx, &|view, _, cx| view.offer_subagents(ids[0].clone(), cx));
+        };
+        act(cx, &|view, window, cx| {
+            view.settings.open_changes_proactively = true;
+            view.open_thread(&ids[0], window, cx);
+        });
+        // Closed, then opened by the user.
+        proactive(cx);
+        act(cx, &|view, window, cx| {
+            view.close_surface(Surface::Diff, window, cx);
+            view.open_surface(Surface::Diff, window, cx);
+        });
+        subagent(cx);
+        assert_eq!(active(cx), Some(Surface::Diff));
+        // Clicked while proactive panels have it on show: a click opens it too.
+        proactive(cx);
+        act(cx, &|view, window, cx| {
+            view.open_surface(Surface::Diff, window, cx);
+        });
+        subagent(cx);
+        assert_eq!(active(cx), Some(Surface::Diff));
+        // Left as proactive panels put it, it gives way.
+        proactive(cx);
+        subagent(cx);
+        assert_eq!(active(cx), Some(Surface::Subagents));
+    }
+
+    #[gpui_kit::test]
     fn a_new_linked_pull_request_opens_its_panel_once(cx: &mut TestAppContext) {
         let (owner, window, ids, dirs) = window_with_chats(cx, &["One"]);
         for args in [

@@ -194,6 +194,8 @@ impl Tabs {
         }
         self.active = Some(surface);
         self.open = true;
+        // Asked for by name, it is no longer what a proactive panel put there.
+        self.offered = None;
         surface
     }
 
