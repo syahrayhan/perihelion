@@ -472,50 +472,53 @@ impl Engine {
         Ok(())
     }
 
-    fn reject_managed_account_override(&self, provider: &str, id: &str) -> Result<()> {
-        let instance = perihelion_core::provider_scope(provider, Some(id));
-        if self.settings()?.override_of(&instance).is_some_and(|o| {
-            o.binary_path
-                .as_deref()
-                .is_some_and(|p| !p.trim().is_empty())
-                || !o.extra_args.is_empty()
-        }) {
-            return Err(Error::Invalid("Reset this provider’s executable and argument overrides before using a named account.".into()));
-        }
-        Ok(())
+    /// The built-in preset of `provider` with the Command of the instance
+    /// `scope`, before isolation.
+    pub(crate) fn configured_preset(
+        &self,
+        provider: &str,
+        scope: &str,
+    ) -> Result<Option<perihelion_acp::AgentPreset>> {
+        let settings = self.settings()?;
+        let preset = perihelion_acp::presets()
+            .into_iter()
+            .find(|p| p.id == provider);
+        Ok(preset.map(|mut preset| {
+            crate::engine::apply_override(&mut preset, settings.override_of(scope));
+            preset
+        }))
     }
 
-    /// Resolve the built-in vendor CLI again; a stale or overridden caller
-    /// cannot send a logout command into an arbitrary executable.
+    /// Resolve the configured vendor CLI again; a stale caller cannot send a
+    /// logout command into another executable.
     fn managed_logout_cli(
         &self,
         provider: &str,
         id: &str,
         supplied: Option<&Path>,
     ) -> Result<PathBuf> {
-        self.reject_managed_account_override(provider, id)?;
-        let preset = perihelion_acp::presets()
-            .into_iter()
-            .find(|p| p.id == provider)
-            .ok_or_else(|| {
-                Error::Invalid("No built-in sign-out command for this provider.".into())
-            })?;
+        let scope = perihelion_core::provider_scope(provider, Some(id));
+        let preset = self.configured_preset(provider, &scope)?.ok_or_else(|| {
+            Error::Invalid("No built-in sign-out command for this provider.".into())
+        })?;
         let official = perihelion_acp::resolve_program(&preset.cli)
             .and_then(|p| p.canonicalize().ok())
             .ok_or_else(|| {
-                Error::Invalid(
-                    "The built-in provider CLI is unavailable. The profile was kept.".into(),
-                )
+                Error::Invalid("The provider CLI is unavailable. The profile was kept.".into())
             })?;
         if supplied.and_then(|p| p.canonicalize().ok()).as_ref() != Some(&official) {
-            return Err(Error::Invalid("The sign-out command does not match the built-in provider CLI. Refresh Settings and try again.".into()));
+            return Err(Error::Invalid(
+                "The sign-out command does not match the provider CLI. Refresh Settings and try \
+                 again."
+                    .into(),
+            ));
         }
         Ok(official)
     }
 
-    /// Refuse named managed profiles with nonstandard launch configuration.
-    /// Also check the current settings, so an earlier choice cannot outlive a
-    /// subsequent override edit. Only named Codex and Claude use this gate.
+    /// Refuse a named profile whose launch is not what the settings say now, so
+    /// an earlier choice cannot outlive an edit. Only named Codex and Claude
+    /// use this gate.
     pub fn validated_account_launch(
         &self,
         choice: &crate::AgentChoice,
@@ -531,12 +534,9 @@ impl Engine {
                 "Finish sign-in before using this account.".into(),
             ));
         }
-        self.reject_managed_account_override(&choice.provider, &account.id)?;
         let home = self.provider_account_dir(account)?;
-        let Some(mut preset) = perihelion_acp::presets()
-            .into_iter()
-            .find(|p| p.id == choice.provider)
-        else {
+        let scope = choice.provider_scope();
+        let Some(mut preset) = self.configured_preset(&choice.provider, &scope)? else {
             return Err(Error::Invalid(
                 "This named provider has no managed launcher.".into(),
             ));
@@ -606,9 +606,8 @@ impl Engine {
         };
         let lease = self.use_provider_profile(&choice.provider, &account.id)?;
         self.validated_account_launch(choice)?;
-        let cli = perihelion_acp::presets()
-            .into_iter()
-            .find(|p| p.id == choice.provider)
+        let cli = self
+            .configured_preset(&choice.provider, &choice.provider_scope())?
             .and_then(|p| perihelion_acp::resolve_program(&p.cli))
             .ok_or_else(|| Error::Invalid("The provider CLI is unavailable.".into()))?;
         let dir = self.provider_account_dir(account)?;
@@ -771,7 +770,6 @@ impl Engine {
             isolated_directory(path)
                 .map_err(|e| Error::io("checking the isolated account directory", e))?;
         }
-        self.reject_managed_account_override(provider, id)?;
         // A variable that can't be read does not hold the sign-out back: the
         // folder alone says which login ends.
         let vars = self
@@ -1123,49 +1121,47 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn named_vendor_logout_rejects_wrong_binary_and_override_without_touching_other_profiles() {
+    fn named_vendor_logout_runs_only_the_instances_own_command() {
         use std::os::unix::fs::PermissionsExt as _;
         let (d, engine) = engine();
-        let fake = d.path().join("fake-vendor");
-        let ran = d.path().join("fake-must-not-run");
-        std::fs::write(
-            &fake,
-            format!("#!/bin/sh\n: > '{}'\nexit 0\n", ran.display()),
-        )
-        .unwrap();
-        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let script = |name: &str| {
+            let path = d.path().join(name);
+            let ran = d.path().join(format!("{name}-ran"));
+            let body = format!("#!/bin/sh\n: > '{}'\nexit 0\n", ran.display());
+            std::fs::write(&path, body).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+            (path, ran)
+        };
+        let (wrong, wrong_ran) = script("other-vendor");
         for provider in ["codex", "claude-code"] {
+            let (own, own_ran) = script(&format!("{provider}-own"));
             let first = engine.add_provider_account(provider, "First").unwrap();
             let other = engine.add_provider_account(provider, "Other").unwrap();
-            engine
-                .set_active_provider_account(provider, &first.id)
-                .unwrap();
             let other_use = engine.use_provider_profile(provider, &other.id).unwrap();
             let first_dir = engine.provider_account_dir(&first).unwrap();
             let other_dir = engine.provider_account_dir(&other).unwrap();
             std::fs::write(other_dir.join("fixture-kept"), "unchanged").unwrap();
+            let program = Some(own.to_string_lossy().into_owned());
+            engine
+                .set_provider_override(provider, program, Vec::new())
+                .unwrap();
             assert!(
                 engine
-                    .disconnect_supported_profile(provider, &first.id, Some(&fake), &[])
+                    .disconnect_supported_profile(provider, &first.id, Some(&wrong), &[])
                     .is_err()
             );
-            let mut settings = engine.settings().unwrap();
-            settings.provider_overrides.push(crate::ProviderOverride {
-                provider_id: provider.into(),
-                binary_path: Some(fake.to_string_lossy().into_owned()),
-                extra_args: Vec::new(),
-            });
-            engine.save_settings(&settings).unwrap();
-            let error = engine
-                .disconnect_supported_profile(provider, &first.id, Some(&fake), &[])
-                .unwrap_err();
-            assert!(error.to_string().contains("overrides"));
             assert_eq!(engine.provider_accounts(provider).unwrap().len(), 2);
-            assert_eq!(
-                engine.active_provider_account(provider).unwrap().as_ref(),
-                Some(&first)
-            );
             assert!(first_dir.is_dir());
+            assert!(!own_ran.exists());
+
+            assert!(
+                engine
+                    .disconnect_supported_profile(provider, &first.id, Some(&own), &[])
+                    .unwrap()
+            );
+            assert!(own_ran.exists());
+            assert!(!first_dir.exists());
+            assert_eq!(engine.provider_accounts(provider).unwrap(), [other.clone()]);
             assert_eq!(
                 std::fs::read_to_string(other_dir.join("fixture-kept")).unwrap(),
                 "unchanged"
@@ -1173,7 +1169,39 @@ mod tests {
             assert!(engine.provider_profile_busy(provider, &other.id).unwrap());
             drop(other_use);
         }
-        assert!(!ran.exists());
+        assert!(!wrong_ran.exists());
+    }
+
+    #[test]
+    fn a_named_account_runs_the_command_of_its_provider() {
+        let (d, engine) = engine();
+        let program = d.path().join("claude-work").to_string_lossy().into_owned();
+        let account = engine.add_provider_account("claude-code", "Work").unwrap();
+        engine
+            .set_provider_override(
+                "claude-code",
+                Some(program.clone()),
+                vec!["--chrome".into()],
+            )
+            .unwrap();
+        let choice = engine
+            .workspace_agents()
+            .into_iter()
+            .find(|a| a.account.as_ref().is_some_and(|a| a.id == account.id))
+            .unwrap();
+        assert_eq!(
+            env_of(&choice, "CLAUDE_CODE_EXECUTABLE"),
+            Some(program.as_str())
+        );
+        // The adapter is still what starts, without Claude's flags.
+        assert_eq!(choice.launch.program, "npx");
+        assert!(!choice.launch.args.contains(&"--chrome".to_owned()));
+        engine.validated_account_launch(&choice).unwrap();
+        // A choice from before an edit no longer passes.
+        engine
+            .set_provider_override("claude-code", None, Vec::new())
+            .unwrap();
+        assert!(engine.validated_account_launch(&choice).is_err());
     }
 
     #[test]

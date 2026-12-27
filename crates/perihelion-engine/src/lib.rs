@@ -33,6 +33,7 @@
 
 mod account_folders;
 mod accounts;
+mod agent_args;
 mod agent_browser;
 mod agent_requests;
 mod agent_tools;
@@ -293,6 +294,7 @@ pub use accounts::{
     MANAGED_PROVIDERS, MULTI_ACCOUNT_PROVIDERS, ProviderAccount, ProviderProfileUse, instances,
     is_managed_provider, supported_named_provider, supports_accounts,
 };
+pub use agent_args::runs_packages;
 pub use agent_requests::{AgentRequest, ChatProgress};
 pub use agent_tools::{AgentAnswer, AgentEffect, is_agent_tool};
 pub use announce::{Activity, Announcer, Heard, ScreenReaderAnnouncements, TurnStatus};

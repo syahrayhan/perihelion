@@ -276,7 +276,7 @@ fn deny_skills(permission: &mut Value, skills: &[String]) {
 
 /// Changes the JSON object an agent reads from the variable `key`. A value that is not one is
 /// left as the user wrote it.
-fn edit_json(launch: &mut AgentLaunch, key: &str, edit: impl FnOnce(&mut Value)) {
+pub(crate) fn edit_json(launch: &mut AgentLaunch, key: &str, edit: impl FnOnce(&mut Value)) {
     let existing = launch
         .env
         .iter()

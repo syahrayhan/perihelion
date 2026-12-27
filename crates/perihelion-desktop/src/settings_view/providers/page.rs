@@ -1093,13 +1093,28 @@ impl SettingsView {
             rows.push(setting_row(
                 look,
                 "Binary path",
-                Some("Path to the agent's program. Leave empty to use the one on PATH.".into()),
+                Some(match agent.id.as_str() {
+                    "claude-code" | "codex" => {
+                        "Path to your own install. Left empty, chats run the one that comes with \
+                         the adapter."
+                            .into()
+                    }
+                    _ => "Path to the agent's program. Leave empty to use the one on PATH.".into(),
+                }),
                 field(&self.instance.override_path, "Binary path"),
             ));
             rows.push(setting_row(
                 look,
                 "Launch arguments",
-                Some("Extra arguments the agent starts with.".into()),
+                Some(match agent.id.as_str() {
+                    "claude-code" => {
+                        "Flags for Claude Code, such as --flag or --flag value.".into()
+                    }
+                    "codex" => {
+                        "Codex takes -c key=value, --enable name and --disable name here.".into()
+                    }
+                    _ => "Extra arguments the agent starts with.".into(),
+                }),
                 field(&self.instance.override_args, "Launch arguments"),
             ));
         } else if let Some(provider) = self.custom_providers.iter().find(|c| c.id == agent.id) {

@@ -1592,6 +1592,15 @@ impl Engine {
         binary_path: Option<String>,
         extra_args: Vec<String>,
     ) -> Result<AppSettings> {
+        // Arguments saved before the check stay, so the Command can be edited.
+        let kept = self
+            .settings()?
+            .provider_overrides
+            .iter()
+            .any(|o| o.provider_id == provider && o.extra_args == extra_args);
+        if !kept {
+            crate::agent_args::check(crate::scope_provider(provider), &extra_args)?;
+        }
         self.update_provider_settings(provider, |s| {
             s.provider_overrides.retain(|o| o.provider_id != provider);
             let own = provider != crate::scope_provider(provider);

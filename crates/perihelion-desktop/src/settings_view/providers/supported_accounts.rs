@@ -34,16 +34,10 @@ impl SettingsView {
         Some(sign_in.ended.clone())
     }
 
-    /// Whether the named accounts of `scope` are blocked by a binary path or
-    /// arguments of their own.
-    pub(super) fn named_override(&self, scope: &str) -> bool {
-        supported_named_provider(perihelion_engine::scope_provider(scope))
-            && self.settings.override_of(scope).is_some_and(|o| {
-                !o.extra_args.is_empty()
-                    || o.binary_path
-                        .as_deref()
-                        .is_some_and(|p| !p.trim().is_empty())
-            })
+    /// The CLI of an account: its own Command where one is set.
+    pub(super) fn account_cli(&self, provider: &str, id: &str) -> Option<PathBuf> {
+        self.known_cli(&auth_key(provider, Some(id)))
+            .or_else(|| self.known_cli(provider))
     }
 
     pub(super) fn choose_codex_method(
@@ -137,10 +131,8 @@ impl SettingsView {
         key: String,
         cx: &mut Context<Self>,
     ) {
-        if self.auth_running(cx) || self.named_override("codex") {
-            self.notice = Some(
-                "Finish the current sign-in and reset Codex's overrides before signing in.".into(),
-            );
+        if self.auth_running(cx) {
+            self.notice = Some("Finish or cancel the current sign-in first.".into());
             cx.notify();
             return;
         }
@@ -244,14 +236,11 @@ impl SettingsView {
             cx.notify();
             return;
         }
-        if self.named_override(provider) {
-            self.notice = Some(
-                "Reset this provider’s executable and argument overrides before signing in.".into(),
-            );
-            cx.notify();
-            return;
-        }
-        let Some(cli) = self.known_cli(provider) else {
+        let cli = match &account {
+            Some(account) => self.account_cli(provider, &account.id),
+            None => self.known_cli(provider),
+        };
+        let Some(cli) = cli else {
             self.notice =
                 Some("The provider CLI isn’t available. Install it and refresh Settings.".into());
             cx.notify();
@@ -295,13 +284,7 @@ impl SettingsView {
         cx: &mut Context<Self>,
     ) {
         let key = auth_key(&account.provider_id, Some(&account.id));
-        if self.signing_out.contains(&key)
-            || self.probing.contains(&key)
-            || self.named_override(&perihelion_core::provider_scope(
-                &account.provider_id,
-                Some(&account.id),
-            ))
-        {
+        if self.signing_out.contains(&key) || self.probing.contains(&key) {
             return;
         }
         self.confirm_signout = None;
@@ -312,7 +295,7 @@ impl SettingsView {
         let key_sign_in = self.cancel_key_sign_in(&account.id);
         self.auth_starting.take_if(|(starting, _)| *starting == key);
         let engine = self.engine.clone();
-        let cli = self.known_cli(&account.provider_id);
+        let cli = self.account_cli(&account.provider_id, &account.id);
         let preferred: Vec<_> = self
             .accounts
             .get(&account.provider_id)
@@ -392,10 +375,6 @@ impl SettingsView {
         let signed_in = is_signed_in(status);
         let probing = self.probing.contains(&key);
         let signing_out = self.signing_out.contains(&key);
-        let overrides = self.named_override(&perihelion_core::provider_scope(
-            &account.provider_id,
-            Some(&account.id),
-        ));
         let using_profile = self
             .engine
             .provider_profile_busy(&account.provider_id, &account.id)
@@ -403,12 +382,9 @@ impl SettingsView {
         let confirming = self.confirm_signout.as_deref() == Some(key.as_str());
         // A folder of the user's own is only forgotten, which takes no CLI.
         let own = account.has_own_folders();
-        let can_sign_out =
-            (own || cli.is_some()) && !using_profile && !overrides && !probing && !signing_out;
+        let can_sign_out = (own || cli.is_some()) && !using_profile && !probing && !signing_out;
         let badge = if signing_out {
             "Signing out…"
-        } else if overrides {
-            "Reset the provider overrides to use this account"
         } else if probing {
             "Checking…"
         } else if using_profile {
@@ -489,7 +465,7 @@ impl SettingsView {
                     .primary()
                     .small()
                     .label("Finish sign-in")
-                    .disabled(overrides || self.auth_running(cx))
+                    .disabled(self.auth_running(cx))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         if do_sign_in.provider_id == "codex" {
                             this.choose_codex_method(Some(do_sign_in.clone()), window, cx);

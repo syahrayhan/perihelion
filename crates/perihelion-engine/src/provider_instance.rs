@@ -691,7 +691,13 @@ mod tests {
                 .unwrap()
         };
         let settings = engine.settings().unwrap();
-        assert_eq!(choice(&engine).launch.program, "/opt/codex");
+        let program = |choice: crate::AgentChoice| {
+            let env = choice.launch.env.into_iter();
+            env.filter(|(name, _)| name == "CODEX_PATH")
+                .map(|(_, value)| value)
+                .next()
+        };
+        assert_eq!(program(choice(&engine)).as_deref(), Some("/opt/codex"));
         assert_eq!(settings.custom_models_of(&scope), ["shared"]);
         assert_eq!(engine.provider_env(&scope).unwrap()[0].1, "sk-shared");
 
@@ -713,7 +719,7 @@ mod tests {
         let settings = engine.settings().unwrap();
         assert!(settings.custom_models_of(&scope).is_empty());
         assert_eq!(settings.custom_models_of("codex"), ["shared"]);
-        assert_ne!(choice(&engine).launch.program, "/opt/codex");
+        assert_eq!(program(choice(&engine)), None);
 
         // Removing the account takes only what is its own.
         engine

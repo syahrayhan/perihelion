@@ -108,12 +108,16 @@ fn emit_acted(provider: Option<&str>, cx: &mut Context<SettingsView>) {
     )));
 }
 
-/// The program to resolve for `preset`'s vendor CLI. A binary override replaces
-/// it, except for adapter presets (`npx`): the override then replaces the
-/// adapter, not the CLI.
+/// The program to resolve for `preset`'s vendor CLI: the instance's Command
+/// where one is set.
 fn cli_program<'a>(preset: &'a AgentPreset, binary_override: Option<&'a str>) -> &'a str {
     match binary_override {
-        Some(binary) if preset.launch.program != "npx" => binary,
+        // A package runner starts the adapter, not the agent.
+        Some(binary)
+            if preset.launch.program != "npx" || !perihelion_engine::runs_packages(binary) =>
+        {
+            binary
+        }
         _ => &preset.cli,
     }
 }
@@ -671,7 +675,6 @@ impl SettingsView {
         let scope = target.scope();
         let supported_named =
             probed_account.is_some() && supported_named_provider(&target.provider);
-        let override_set = supported_named && self.named_override(&target.scope());
         let engine = self.engine.clone();
         let task = cx.spawn(async move |this, cx| {
             let result = cx
@@ -686,24 +689,16 @@ impl SettingsView {
                     } else if let Some(account) =
                         target.account.as_ref().filter(|_| supported_named)
                     {
-                        if override_set {
-                            return AuthProbe {
-                                cli: resolve_program(cli_program(&preset, None)),
-                                status: AuthStatus::Unknown {
-                                    reason: "Named accounts require the built-in launcher.".into(),
-                                },
-                            };
-                        }
                         let Ok(_lease) = engine.use_provider_profile(&target.provider, &account.id)
                         else {
                             return AuthProbe {
-                                cli: resolve_program(cli_program(&preset, None)),
+                                cli: resolve_program(cli_program(&preset, binary.as_deref())),
                                 status: AuthStatus::Unknown {
                                     reason: "Named account is being removed.".into(),
                                 },
                             };
                         };
-                        let result = probe(&engine, &preset, None, &target);
+                        let result = probe(&engine, &preset, binary.as_deref(), &target);
                         let _ = engine.record_supported_account_status(
                             &account.provider_id,
                             &account.id,
@@ -928,7 +923,7 @@ impl SettingsView {
                 self.auth.get(&key).map(|p| &p.status),
                 Some(AuthStatus::SignedIn { .. }) | Some(AuthStatus::Unknown { .. })
             );
-        let cli = self.known_cli(&account.provider_id);
+        let cli = self.account_cli(&account.provider_id, &account.id);
         let remove_key = key.clone();
         self.signing_out.insert(key.clone());
         let key_sign_in = self.cancel_key_sign_in(&account.id);
@@ -2720,7 +2715,8 @@ mod tests {
         assert_eq!(cli_program(&agy, Some("/opt/agy")), "/opt/agy");
         let claude = preset("claude-code");
         assert_eq!(claude.launch.program, "npx");
-        assert_eq!(cli_program(&claude, Some("/opt/adapter")), "claude");
+        assert_eq!(cli_program(&claude, Some("/opt/npx")), "claude");
+        assert_eq!(cli_program(&claude, Some("/opt/claude")), "/opt/claude");
     }
 
     #[test]

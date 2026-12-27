@@ -183,16 +183,34 @@ pub(crate) fn apply_override(
     over: Option<&crate::ProviderOverride>,
 ) {
     let Some(over) = over else { return };
-    if let Some(bin) = over.binary_path.as_deref().map(str::trim)
-        && !bin.is_empty()
+    let variable = crate::agent_args::program_variable(preset);
+    if let Some(typed) = over.binary_path.as_deref().map(str::trim)
+        && !typed.is_empty()
     {
-        // For an agent behind Perihelion's own adapter, the chosen program is
-        // the agent's, not the adapter's.
-        if !perihelion_acp::muse::set_program(&mut preset.launch, bin) {
-            preset.launch.program = bin.to_owned();
+        if variable.is_some() && crate::agent_args::runs_packages(typed) {
+            preset.launch.program = typed.to_owned();
+        } else {
+            // The chosen program is the agent's own, whatever speaks for it.
+            let mut bin = crate::projects::expand_home(typed)
+                .to_string_lossy()
+                .into_owned();
+            if let Some(variable) = variable {
+                // The adapter starts it as given, so say where it is.
+                if let Some(found) = perihelion_acp::resolve_program_nowait(&bin) {
+                    bin = found.to_string_lossy().into_owned();
+                }
+                preset.launch.env.retain(|(key, _)| key != variable);
+                preset.launch.env.push((variable.to_owned(), bin.clone()));
+            } else if !perihelion_acp::muse::set_program(&mut preset.launch, &bin) {
+                preset.launch.program = bin.clone();
+            }
+            preset.cli = bin;
         }
     }
-    preset.launch.args.extend(over.extra_args.iter().cloned());
+    // An adapter takes none on its command line: see `agent_args::apply`.
+    if variable.is_none() {
+        preset.launch.args.extend(over.extra_args.iter().cloned());
+    }
 }
 
 /// What a chat on a switched-off provider is told.
@@ -930,6 +948,11 @@ impl Engine {
             // After the rules for asking, which would not know these.
             let off = self.disabled_skills(project);
             crate::skills::switch_off(&choice.provider, &off, &mut launch, &mut options);
+            // After the skills, which start the session's settings anew.
+            if let Some(over) = self.settings()?.override_of(&choice.provider_scope()) {
+                let args = &over.extra_args;
+                crate::agent_args::apply(&choice.provider, args, &mut launch, &mut options);
+            }
             let github = match for_chat {
                 true => self.hand_github_token(&choice.provider, &mut launch, workdir)?,
                 false => None,

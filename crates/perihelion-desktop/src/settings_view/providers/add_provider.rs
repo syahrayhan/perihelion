@@ -179,8 +179,6 @@ impl SettingsView {
     fn blocked(&self, provider: &str) -> Option<&'static str> {
         if self.known_cli(provider).is_none() {
             Some("CLI not detected on PATH.")
-        } else if self.named_override(provider) {
-            Some("Reset the provider’s executable and argument overrides first.")
         } else {
             None
         }
@@ -330,7 +328,7 @@ impl SettingsView {
         }
         let (Some(target), Some(cli)) = (
             self.account_target(account),
-            self.known_cli(&account.provider_id),
+            self.account_cli(&account.provider_id, &account.id),
         ) else {
             return;
         };
@@ -695,9 +693,10 @@ impl SettingsView {
             .then(|| self.render_active_auth_terminal(look, cx))
             .flatten();
         let can_sign_in = self.account_target(&account).is_some_and(|target| {
-            self.known_cli(&account.provider_id).is_some_and(|cli| {
-                login_command(&target.provider, &cli, &target.profile()).is_some()
-            })
+            self.account_cli(&account.provider_id, &account.id)
+                .is_some_and(|cli| {
+                    login_command(&target.provider, &cli, &target.profile()).is_some()
+                })
         });
         let idle = terminal.is_none() && !signed_in && !self.probing.contains(&key);
         v_flex()

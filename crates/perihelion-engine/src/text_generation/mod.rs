@@ -241,7 +241,9 @@ impl Engine {
         self.inner.agent_writers.store(true, Ordering::Relaxed);
     }
 
-    fn writer_cli(&self, provider: &str) -> Option<PathBuf> {
+    /// The program that writes for `choice`: its Command, or the installed CLI.
+    fn writer_cli(&self, choice: &AgentChoice) -> Option<PathBuf> {
+        let provider = choice.provider.as_str();
         if !self.policy_allows_provider(provider) {
             return None;
         }
@@ -254,18 +256,20 @@ impl Engine {
                 .get(provider)
                 .cloned();
         }
-        perihelion_acp::resolve_program(match provider {
-            "claude-code" => "claude",
-            "codex" => "codex",
-            _ => return None,
-        })
+        if !matches!(provider, "claude-code" | "codex") {
+            return None;
+        }
+        let preset = self
+            .configured_preset(provider, &choice.provider_scope())
+            .ok()??;
+        perihelion_acp::resolve_program(&preset.cli)
     }
 
     fn can_write(&self, choice: &AgentChoice) -> bool {
         !choice.offline
             && choice.enabled
             && !choice.needs_account
-            && self.writer_cli(&choice.provider).is_some()
+            && self.writer_cli(choice).is_some()
     }
 
     /// The chat's agent as it last ran, and the model it used.
@@ -357,7 +361,7 @@ impl Engine {
                 let mut launch = self.validated_account_launch(choice)?;
                 self.apply_provider_env(choice, &mut launch)?;
                 let cli = self
-                    .writer_cli(&choice.provider)
+                    .writer_cli(choice)
                     .ok_or_else(|| Error::Invalid(NO_WRITER.to_owned()))?;
                 let run = match choice.provider.as_str() {
                     "codex" => run::codex,

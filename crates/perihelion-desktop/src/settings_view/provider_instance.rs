@@ -1254,7 +1254,7 @@ mod tests {
                 this.instance.env = VarRows::new(&[plain("MINE")], false, window, cx);
                 this.instance
                     .override_args
-                    .update(cx, |s, cx| s.set_value("--mine", window, cx));
+                    .update(cx, |s, cx| s.set_value("--enable=mine", window, cx));
             });
         })
         .unwrap();
@@ -1283,7 +1283,7 @@ mod tests {
         assert_eq!(names(&saved.provider_env["codex"]), ["LATER", "MINE"]);
         let over = &saved.provider_overrides[0];
         assert_eq!(over.binary_path.as_deref(), Some("/opt/theirs"));
-        assert_eq!(over.extra_args, ["--mine"]);
+        assert_eq!(over.extra_args, ["--enable=mine"]);
     }
 
     #[gpui_kit::test]
@@ -1472,10 +1472,10 @@ mod tests {
                 })
                 .unwrap()
             };
-        typed("--one", Some("enter"), cx);
+        typed("--enable=one", Some("enter"), cx);
         cx.run_until_parked();
-        assert_eq!(saved_args(), Some(vec!["--one".to_owned()]));
-        assert_eq!(typed("--two", Some("escape"), cx), "--one");
+        assert_eq!(saved_args(), Some(vec!["--enable=one".to_owned()]));
+        assert_eq!(typed("--enable=two", Some("escape"), cx), "--enable=one");
         // Emptied is the default again.
         typed("", Some("enter"), cx);
         cx.run_until_parked();
