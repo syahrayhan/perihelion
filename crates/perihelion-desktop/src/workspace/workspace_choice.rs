@@ -373,6 +373,7 @@ pub(super) fn draft_of(message: &TurnMessage) -> ComposerDraft {
         TurnMessage::Composer(draft) | TurnMessage::Queued(draft, ..) => draft.clone(),
         TurnMessage::Text(text)
         | TurnMessage::Typed(text)
+        | TurnMessage::Said(text)
         | TurnMessage::App(text)
         | TurnMessage::CarryOn(text)
         | TurnMessage::Request { text, .. } => ComposerDraft {

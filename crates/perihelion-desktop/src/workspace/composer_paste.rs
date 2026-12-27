@@ -335,7 +335,7 @@ mod tests {
                 let long = "y".repeat(MESSAGE_LIMIT + 1);
                 view.notice = None;
                 let side = ThreadId::generate();
-                assert!(!view.say_in_side_chat(&side, long.clone(), w, cx));
+                assert!(!view.say_in_side_chat(&side, TurnMessage::Typed(long.clone()), w, cx));
                 assert!(view.notice.as_ref().unwrap().contains("over the 120,000"));
                 // Sent from the composer, it stays there with its lines.
                 view.attached_files.clear();

@@ -183,6 +183,7 @@ impl Workspace {
         let sent = !self.refuses_long_text(&asked, cx)
             && self.create_side_chat(cx).is_some_and(|id| {
                 self.show_side_chat(&id, window, cx);
+                let asked = TurnMessage::Typed(asked);
                 question.is_empty() || self.say_in_side_chat(&id, asked, window, cx)
             });
         if sent {
@@ -278,7 +279,7 @@ impl Workspace {
             return;
         };
         let text = input.read(cx).value().trim().to_owned();
-        if !text.is_empty() && self.say_in_side_chat(id, text, window, cx) {
+        if !text.is_empty() && self.say_in_side_chat(id, TurnMessage::Said(text), window, cx) {
             input.update(cx, |state, cx| state.set_value("", window, cx));
         }
     }
@@ -288,17 +289,20 @@ impl Workspace {
     pub(super) fn say_in_side_chat(
         &mut self,
         id: &ThreadId,
-        text: String,
+        message: TurnMessage,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.refuses_long_text(&text, cx) {
+        let (TurnMessage::Typed(text) | TurnMessage::Said(text)) = &message else {
+            return false;
+        };
+        if self.refuses_long_text(text, cx) {
             return false;
         }
         cx.notify();
         if self.thread_busy(id) {
             let draft = ComposerDraft {
-                text,
+                text: text.clone(),
                 ..ComposerDraft::default()
             };
             self.queue_popped(id, draft, false, true, window, cx);
@@ -312,14 +316,7 @@ impl Workspace {
             return false;
         };
         self.queue.resume(id);
-        self.launch_hidden_turn(
-            target,
-            choice,
-            TurnMessage::Typed(text),
-            Vec::new(),
-            window,
-            cx,
-        )
+        self.launch_hidden_turn(target, choice, message, Vec::new(), window, cx)
     }
 
     /// Deletes, of the side chats `closed`, those nobody wrote in.

@@ -76,6 +76,7 @@ pub(super) const LINK_PROMPT: &str = "Prompt from a link:";
 /// and nothing of a message the app or an agent wrote.
 pub(super) fn typed_words(message: &TurnMessage) -> Option<&str> {
     match message {
+        TurnMessage::Said(text) => Some(text),
         TurnMessage::Composer(draft) | TurnMessage::Queued(draft, _, _, false) => Some(&draft.text),
         _ => None,
     }

@@ -104,6 +104,8 @@ pub(super) enum TurnMessage {
     Text(String),
     /// Words the user wrote somewhere else than the chat's composer.
     Typed(String),
+    /// [`Self::Typed`] with nothing added to it, so a `$name` anywhere in it calls a skill.
+    Said(String),
     /// What was queued for the chat: `text` as it is sent, `asked` as it was
     /// queued.
     Request {
@@ -155,6 +157,7 @@ impl TurnMessage {
         match self {
             Self::Text(text)
             | Self::Typed(text)
+            | Self::Said(text)
             | Self::App(text)
             | Self::CarryOn(text)
             | Self::Request { text, .. } => (text, None, true),

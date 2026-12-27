@@ -460,7 +460,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> bool {
         let message: TurnMessage = text.into();
-        if let TurnMessage::Typed(typed) = &message
+        if let TurnMessage::Typed(typed) | TurnMessage::Said(typed) = &message
             && self.refuses_long_text(typed, cx)
         {
             return false;
