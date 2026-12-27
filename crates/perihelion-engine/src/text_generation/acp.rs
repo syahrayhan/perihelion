@@ -5,12 +5,14 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use perihelion_acp::{AgentConnection, AgentEvent, AgentLaunch, ClientOptions, SessionConfig};
+use perihelion_acp::{
+    AgentConnection, AgentEvent, AgentLaunch, ClientOptions, PermissionDecision, PermissionKind,
+    PermissionOption, SessionConfig,
+};
 use serde_json::Value;
 
 use super::prompts::{self, Prompt};
 use super::run::{RunDir, brief, said};
-use crate::side_chat::side_chat_permission;
 
 /// Characters of an answer that are accepted.
 const OUTPUT_CHARS: usize = 128_000;
@@ -178,7 +180,7 @@ fn converse(
                 options,
                 ..
             } => {
-                let refused = side_chat_permission(None, &options);
+                let refused = refusal(&options);
                 let _ = connection.respond_permission(&request_id, refused);
                 if no_tools {
                     return Err(failed("it asked to use a tool"));
@@ -207,6 +209,16 @@ fn converse(
             _ => {}
         }
     }
+}
+
+/// The agent's own way to say no, or a dismissal when it offers none.
+fn refusal(options: &[PermissionOption]) -> PermissionDecision {
+    [PermissionKind::RejectOnce, PermissionKind::RejectAlways]
+        .iter()
+        .find_map(|wanted| options.iter().find(|option| option.kind == *wanted))
+        .map_or(PermissionDecision::Cancelled, |option| {
+            PermissionDecision::Selected(option.id.clone())
+        })
 }
 
 /// Asks for `model`, where the session is not already on it. True while the
@@ -279,6 +291,30 @@ fn remove_antigravity_session(profile: &Path, session: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_permission_is_never_granted() {
+        let option = |id: &str, kind| PermissionOption {
+            id: id.to_owned(),
+            label: id.to_owned(),
+            kind,
+        };
+        let yes = option("yes", PermissionKind::AllowOnce);
+        let never = option("never", PermissionKind::RejectAlways);
+        let no = option("no", PermissionKind::RejectOnce);
+        assert_eq!(
+            refusal(std::slice::from_ref(&yes)),
+            PermissionDecision::Cancelled
+        );
+        assert_eq!(
+            refusal(&[yes.clone(), never.clone()]),
+            PermissionDecision::Selected("never".to_owned())
+        );
+        assert_eq!(
+            refusal(&[yes, never, no]),
+            PermissionDecision::Selected("no".to_owned())
+        );
+    }
 
     #[test]
     fn a_profile_with_hooks_or_servers_writes_nothing() {
