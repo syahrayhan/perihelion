@@ -525,7 +525,10 @@ impl Engine {
 
     /// [`Self::use_folder`] for the folder `thread_id` works in.
     pub(crate) fn use_thread_folder(&self, thread_id: &ThreadId) -> Result<FolderUse> {
-        self.use_folder(&self.workdir_of(thread_id)?)
+        let dir = self.workdir_of(thread_id)?;
+        // Git runs in it next: a folder of several repositories must be closed to it first.
+        self.is_folder_worktree(&dir);
+        self.use_folder(&dir)
     }
 
     /// Applies the cleanup rules at time `now`. `in_use` are folders and files
@@ -699,6 +702,7 @@ impl Engine {
             report.add(entry);
             if !failed {
                 self.forget_worktree(dir);
+                self.forget_folder_worktree(dir);
             }
             // Saved as it goes: the cleanup may not get to its end.
             self.save_report(report, now);
@@ -1214,6 +1218,9 @@ impl Engine {
             return Ok(());
         };
         let project = self.project_of(&thread.project_id)?;
+        if crate::folder_worktree::is_plain_folder(Path::new(&project.root_path)) {
+            return self.restore_folder_worktree(&project, thread_id, (&path, &branch));
+        }
         let repo = perihelion_git::Repo::discover(&project.root_path)?;
         if !perihelion_git::list_branches(repo.root())?
             .iter()
@@ -1246,7 +1253,9 @@ impl Engine {
         }
         self.make_worktree(&repo, &path, &branch, None)?;
         self.prepare_new_worktree(Path::new(&project.root_path), &path);
-        self.create_linked_worktrees(&project, thread_id, &path, &branch);
+        let repos = self.linked_repos(&project.id)?;
+        let linked = (&project, repos.as_slice());
+        self.create_linked_worktrees(linked, thread_id, &path, &branch, &Default::default());
         self.init_worktree_submodules(&project.id, &path);
         Ok(())
     }
@@ -1345,8 +1354,7 @@ fn worktrees_of(roots: &[String]) -> Worktrees {
 /// Empty folders git does not know, which a cleanup by hand takes away.
 fn is_leftover(group: &Group, owners: &HashMap<PathBuf, PathBuf>) -> bool {
     group.dirs.iter().all(|dir| {
-        !owners.contains_key(&canonical(dir))
-            && std::fs::read_dir(dir).is_ok_and(|mut entries| entries.next().is_none())
+        !owners.contains_key(&canonical(dir)) && crate::folder_worktree::is_empty_folder(dir)
     })
 }
 
@@ -1489,7 +1497,7 @@ fn remove(
 ) -> CleanupEntry {
     let removed = match owners.get(&canonical(dir)) {
         // Only an empty folder goes this way.
-        None => std::fs::remove_dir(dir).map_err(|error| error.to_string()),
+        None => crate::folder_worktree::remove_empty_folder(dir).map_err(|error| error.to_string()),
         Some(root) => perihelion_git::Repo::discover(root)
             .and_then(|repo| repo.remove_worktree(dir, false))
             .map_err(|error| error.to_string()),

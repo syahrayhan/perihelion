@@ -347,6 +347,8 @@ struct OpenThread {
     repository: Option<bool>,
     /// Whether the project has other repositories linked, which Changes can show.
     linked_repositories: bool,
+    /// Submodules seen with changes of their own while the chat is open.
+    submodules: Vec<(SharedString, PathBuf)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -460,6 +462,8 @@ pub struct Workspace {
     /// The providers the open project turns on although Settings turns them off.
     project_agents: std::collections::BTreeSet<String>,
     agent_ix: usize,
+    /// The instance the line about saved commands leads to.
+    old_command: Option<String>,
     /// A missing named Codex or Claude binding is not permission to use another account.
     blocked_named_scope: Option<String>,
     projects: Vec<ProjectEntry>,
@@ -875,6 +879,7 @@ mod clone_jobs;
 mod close_guard;
 mod code_block;
 mod code_workspace;
+mod command_notice;
 mod compare;
 mod composer_attachments;
 mod composer_chips;
@@ -1192,9 +1197,14 @@ impl Workspace {
         });
         init_recovery(data_dir.join("recovery"), cx);
         Self::guard_close(window, cx);
+        let (command_line, old_command) =
+            command_notice::line(&engine.take_old_commands().unwrap_or_default());
         let startup_notice = both_notices(
-            settings_error.clone(),
-            cx.global::<Recovery>().notice.clone(),
+            both_notices(
+                settings_error.clone(),
+                cx.global::<Recovery>().notice.clone(),
+            ),
+            command_line,
         );
         let subscriptions = vec![
             cx.observe_global::<Recovery>(move |this, cx| {
@@ -1523,6 +1533,7 @@ impl Workspace {
             archiving_merged: HashSet::new(),
             creating: false,
             notice: startup_notice,
+            old_command,
             toasts: toasts::Toasts::new(cx),
             link_menu: None,
             file_dialog: None,
@@ -2009,6 +2020,7 @@ impl Workspace {
             workspace_locked: self.engine.workspace_locked(thread_id).unwrap_or(true),
             repository: None,
             linked_repositories: false,
+            submodules: Vec::new(),
         });
         if moved {
             self.widen_project_scope(cx);
@@ -2084,7 +2096,7 @@ impl Workspace {
         let workdir = open.workdir.clone();
         let revision = self.revision;
         cx.spawn(async move |this, cx| {
-            let (changes, memories, repository, linked) = cx
+            let (changes, memories, repository, linked, submodules) = cx
                 .background_spawn(async move {
                     (
                         engine.changes(&thread.id).unwrap_or_default(),
@@ -2093,6 +2105,7 @@ impl Workspace {
                         engine
                             .thread_repos(&thread)
                             .is_ok_and(|repos| !repos.is_empty()),
+                        engine.modified_submodules(&thread).unwrap_or_default(),
                     )
                 })
                 .await;
@@ -2107,6 +2120,7 @@ impl Workspace {
                     open.repository = Some(repository);
                     open.linked_repositories = linked;
                 }
+                this.add_submodules(submodules, cx);
                 if let Some(dialog) = &this.file_dialog {
                     dialog.view.update(cx, |view, cx| {
                         view.set_changes(changes.clone(), cx);
@@ -2242,7 +2256,8 @@ mod composer_scope_tests {
         assert!(initial.contains(&first_scope));
         assert!(!initial.contains(&other_scope));
         assert!(initial.contains(&legacy_scope));
-        assert!(!initial.contains("claude-code"));
+        // Claude Code's own login needs no account.
+        assert!(initial.contains("claude-code"));
         agents.reverse();
         assert_eq!(initial, composer_scopes(&engine, &agents));
 

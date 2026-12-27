@@ -1116,3 +1116,40 @@ fn a_chat_made_beside_another_works_in_its_folder() {
     assert_eq!(works_in(&beside(&alone)), works_in(&alone));
     assert_eq!(folders(), before);
 }
+
+/// Stop right after a folder was built, when `packages/web` had left the repository list since
+/// the place was chosen: `packages` is then a link to the original.
+#[test]
+fn discarding_never_follows_a_link_to_the_originals() {
+    let tmp = tempfile::tempdir().unwrap();
+    let shop = tmp.path().join("shop");
+    for repo in ["api", "packages/web"] {
+        let dir = shop.join(repo);
+        std::fs::create_dir_all(&dir).unwrap();
+        git(&dir, &["init", "-q", "-b", "main"]);
+        commit_file(&dir, "a.txt");
+    }
+    let shop = shop.canonicalize().unwrap();
+    let engine = Engine::in_memory(&tmp.path().join("data")).unwrap();
+    let project = engine.add_project(&shop).unwrap();
+    let found = engine.scan_repositories(&project.id).unwrap();
+    engine.apply_discovered(&project.id, &found).unwrap();
+    let thread = engine
+        .create_thread(&project.id, "t", Isolation::ProjectRoot)
+        .unwrap();
+    let mut linked = engine.linked_repos(&project.id).unwrap();
+    let making = engine.free_place((&project, &linked), &thread).unwrap();
+    linked.retain(|repo| !repo.root_path.ends_with("web"));
+    let at = (making.dir.as_path(), making.branch.as_str());
+    let built = engine
+        .build_folder_worktree((&project, &linked), &thread.id, at, &Default::default())
+        .unwrap();
+    assert!(built.join("packages").is_symlink());
+
+    engine.discard(&making);
+
+    for repo in ["api", "packages/web"] {
+        assert!(shop.join(repo).join("a.txt").is_file(), "{repo}");
+        assert!(shop.join(repo).join(".git").is_dir(), "{repo}");
+    }
+}

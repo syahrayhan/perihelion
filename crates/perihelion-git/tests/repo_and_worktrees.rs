@@ -440,3 +440,45 @@ fn a_mode_change_counts_even_when_the_user_hides_it() {
     .unwrap();
     assert_eq!(worktree_safety(&t.root, "main").unwrap().uncommitted, 1);
 }
+
+#[test]
+fn a_submodule_is_listed_once_it_differs_from_its_pin() {
+    let Some(library) = common::init_with_commit() else {
+        return;
+    };
+    let t = common::init_with_commit().unwrap();
+    let from = library.root.to_str().unwrap();
+    t.git(&[
+        "-c",
+        "protocol.file.allow=always",
+        "submodule",
+        "add",
+        "-q",
+        from,
+        "vendor/lib",
+    ]);
+    t.commit_all("add the library");
+    let listed = || perihelion_git::modified_submodules(&t.root).unwrap();
+    assert!(listed().is_empty(), "as pinned: {:?}", listed());
+    let dir = t.path("vendor/lib");
+    t.write("vendor/lib/new.txt", "new\n");
+    assert_eq!(listed(), std::slice::from_ref(&dir), "changes of its own");
+    std::fs::remove_file(dir.join("new.txt")).unwrap();
+    common::run_git(
+        &dir,
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.invalid",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "ahead",
+        ],
+    );
+    assert_eq!(listed(), std::slice::from_ref(&dir), "another commit");
+    t.commit_all("move the pin");
+    assert!(listed().is_empty(), "pinned again");
+}

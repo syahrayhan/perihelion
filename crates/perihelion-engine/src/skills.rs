@@ -1,5 +1,5 @@
 //! The skills an agent can be asked for by name: the folders holding a
-//! `SKILL.md` in the project and in the agent's config folder.
+//! `SKILL.md`, see [`crate::skill_folders`] for which.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -85,7 +85,7 @@ pub fn skill_instructions(file: &Path) -> Option<String> {
 }
 
 /// Adds the skills under `root`, keeping names already listed.
-fn read_dir(root: &Path, project: bool, skills: &mut Vec<Skill>) {
+pub(crate) fn read_dir(root: &Path, project: bool, skills: &mut Vec<Skill>) {
     let Ok(entries) = std::fs::read_dir(root) else {
         return;
     };
@@ -113,27 +113,25 @@ fn read_dir(root: &Path, project: bool, skills: &mut Vec<Skill>) {
 }
 
 impl Engine {
-    /// The skills `choice` has in `workdir`, the project's before the agent's
-    /// own. Empty for agents without a skills folder. Reads files, so call it
-    /// off the UI thread.
+    /// The skills `choice` has in `workdir`. Empty for agents without a skills
+    /// folder. Reads files, so call it off the UI thread.
     pub fn skills(&self, choice: &AgentChoice, workdir: &Path) -> Vec<Skill> {
-        let (home_var, home_folder, project_folders): (_, _, &[&str]) =
-            match choice.provider.as_str() {
-                "claude-code" => ("CLAUDE_CONFIG_DIR", ".claude", &[".claude/skills"]),
-                "codex" => ("CODEX_HOME", ".codex", &[".agents/skills", ".codex/skills"]),
-                _ => return Vec::new(),
-            };
-        let mut skills = Vec::new();
-        for folder in project_folders {
-            read_dir(&workdir.join(folder), true, &mut skills);
-        }
+        let Some((home_var, home_folder)) = crate::skill_folders::config_folder(&choice.provider)
+        else {
+            return Vec::new();
+        };
         let settings = self.settings().unwrap_or_default();
+        let home = std::env::home_dir().unwrap_or_default();
         // The config folder the agent will be started with.
-        let home = self
+        let config = self
             .validated_account_launch(choice)
             .ok()
             .and_then(|launch| launch.env.into_iter().find(|(key, _)| key == home_var))
             .map(|(_, value)| PathBuf::from(value))
+            .or_else(|| {
+                let pinned = settings.pinned_var(&choice.provider_scope(), home_var);
+                pinned.map(PathBuf::from)
+            })
             .or_else(|| {
                 settings
                     .env_of(&choice.provider_scope())
@@ -143,11 +141,8 @@ impl Engine {
                     .map(|var| PathBuf::from(&var.value))
             })
             .or_else(|| std::env::var_os(home_var).map(PathBuf::from))
-            .or_else(|| std::env::home_dir().map(|home| home.join(home_folder)));
-        if let Some(home) = home {
-            read_dir(&home.join("skills"), false, &mut skills);
-        }
-        skills
+            .unwrap_or_else(|| home.join(home_folder));
+        crate::skill_folders::find(&choice.provider, &config, &home, workdir)
     }
 
     /// The names of the skills Claude and Codex would find for `workdir`, their own
@@ -276,7 +271,7 @@ fn deny_skills(permission: &mut Value, skills: &[String]) {
 
 /// Changes the JSON object an agent reads from the variable `key`. A value that is not one is
 /// left as the user wrote it.
-fn edit_json(launch: &mut AgentLaunch, key: &str, edit: impl FnOnce(&mut Value)) {
+pub(crate) fn edit_json(launch: &mut AgentLaunch, key: &str, edit: impl FnOnce(&mut Value)) {
     let existing = launch
         .env
         .iter()

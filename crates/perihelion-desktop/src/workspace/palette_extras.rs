@@ -153,10 +153,8 @@ impl Workspace {
                     && called(agent, provider)
                     && !self.off_providers.contains(&agent.provider)
             };
-            // The provider's own sign-in before a named account.
-            let ix = (self.agents.iter())
-                .position(|agent| usable(agent) && agent.account_id().is_none())
-                .or_else(|| self.agents.iter().position(usable));
+            // The first instance listed, which is the account in use.
+            let ix = self.agents.iter().position(usable);
             let Some(ix) = ix else {
                 self.keep_line(
                     toasts::Kind::Warning,
