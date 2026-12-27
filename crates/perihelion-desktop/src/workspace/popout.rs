@@ -471,7 +471,8 @@ impl Workspace {
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 let chat = chat.clone();
                                 this.in_main(cx, move |this, window, cx| {
-                                    this.send_popped_now(&chat, id, window, cx)
+                                    let how = perihelion_engine::Steer::Queued;
+                                    this.send_now_in(&chat, id, how, window, cx)
                                 });
                             })),
                     )

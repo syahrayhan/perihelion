@@ -373,32 +373,8 @@ impl Workspace {
             self.queue.mark_fresh(queued);
         }
         if steer {
-            self.send_popped_now(id, queued, window, cx);
+            self.send_now_in(id, queued, Steer::Composer, window, cx);
         }
-    }
-
-    /// Sends a waiting follow-up now: a running turn is stopped for it.
-    pub(super) fn send_popped_now(
-        &mut self,
-        id: &ThreadId,
-        queued: u64,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.queue.move_to_front(queued);
-        self.queue.resume(id);
-        if self.thread_busy(id) {
-            self.cancel_chat_turn(id, cx);
-            let refused = self.live.values().any(|live| {
-                live.thread_id == *id && live.recorder.is_some() && !live.stop_requested
-            });
-            if !refused {
-                self.queue.mark_steer(queued, Steer::Composer);
-            }
-        } else {
-            self.dispatch_popped(id, window, cx);
-        }
-        cx.notify();
     }
 
     /// Sends the next follow-up of a popped-out chat that is idle.
@@ -442,22 +418,12 @@ impl Workspace {
         cx.notify();
     }
 
-    /// The Stop of the window: as the main window's, for this chat.
+    /// The Stop of the window: the main window's, for this chat.
     pub(super) fn stop_popped(&mut self, id: &ThreadId, cx: &mut Context<Self>) {
-        if self.shows(id) {
-            return self.stop(cx);
+        // Escape on an idle chat ends nothing, as in the main window.
+        if self.thread_busy(id) {
+            self.press_stop(id, cx);
         }
-        if self.stop_making_of(id) {
-            return;
-        }
-        if !self.thread_busy(id) {
-            return;
-        }
-        if let Some(goal) = self.goals.get_mut(id) {
-            goal.paused = true;
-        }
-        self.stop_delegated(id, cx);
-        self.stop_chat_turn(id, cx);
     }
 
     /// Answers the permission card of the window, once.

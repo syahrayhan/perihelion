@@ -1725,25 +1725,29 @@ impl Workspace {
     /// The Stop button: ends the turn and holds this thread's queued
     /// follow-ups until the user sends one.
     pub(super) fn stop(&mut self, cx: &mut Context<Self>) {
-        if self.stop_making() {
+        match self.open.as_ref().map(|open| open.thread.id.clone()) {
+            Some(chat) => self.press_stop(&chat, cx),
+            None => self.stop_turn(cx),
+        }
+    }
+
+    /// The Stop of `chat`, on screen or not.
+    pub(super) fn press_stop(&mut self, chat: &ThreadId, cx: &mut Context<Self>) {
+        if self.stop_making_of(chat) {
             return;
         }
-        if let Some(open) = &self.open
-            && open.running.is_some()
-        {
-            self.queue.pause(open.thread.id.clone());
+        if self.running_key(chat).is_some() {
+            self.queue.pause(chat.clone());
             // Stopping the agent also pauses its goal.
-            if let Some(goal) = self.goals.get_mut(&open.thread.id) {
+            if let Some(goal) = self.goals.get_mut(chat) {
                 goal.paused = true;
             }
         }
         // Stop also ends the chat's watches and what it delegated.
-        if let Some(chat) = self.open.as_ref().map(|open| open.thread.id.clone()) {
-            self.end_app_plans(&chat, cx);
-            self.engine.unwatch_all(&chat);
-            self.stop_delegated(&chat, cx);
-        }
-        self.stop_turn(cx);
+        self.end_app_plans(chat, cx);
+        self.engine.unwatch_all(chat);
+        self.stop_delegated(chat, cx);
+        self.cancel_chat_turn(chat, cx);
     }
 
     /// Cancels the open thread's running turn.

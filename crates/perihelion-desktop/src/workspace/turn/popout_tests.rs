@@ -10,6 +10,7 @@ use crate::workspace::references::ChatReference;
 use crate::workspace::terminal_context::TerminalExcerpt;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AnyWindowHandle, TestAppContext};
+use perihelion_engine::Steer;
 
 /// An agent that asks for permission on each prompt and ends the turn once answered.
 const ASKS: &str = r#"while IFS= read -r line; do
@@ -718,4 +719,23 @@ fn stop_from_the_window_takes_back_a_prompt_that_waits_for_a_pick(cx: &mut TestA
     std::thread::sleep(std::time::Duration::from_millis(200));
     cx.run_until_parked();
     assert!(fake.prompts().is_empty(), "{:?}", fake.prompts());
+}
+
+#[gpui_kit::test]
+fn send_now_in_the_window_is_the_main_windows_send_now(cx: &mut TestAppContext) {
+    let (fake, window, _) = popped(cx, AGENT);
+    fake.how("hang");
+    write(cx, window, "first", "enter");
+    fake.wait(cx, |_| fake.prompts().len() == 1);
+    write(cx, window, "second", "enter");
+    fake.wait(cx, |ws| ws.queue.has(&fake.thread));
+    let id = fake.workspace.read_with(cx, |ws, _| {
+        ws.queue.for_thread(&fake.thread).next().unwrap().id
+    });
+    click(cx, window, ("popout-send-queued", id));
+    fake.wait(cx, |_| fake.requests("session/cancel").len() == 1);
+    fake.workspace.read_with(cx, |ws, _| {
+        let item = ws.queue.for_thread(&fake.thread).next().unwrap();
+        assert_eq!(item.steer, Some(Steer::Queued));
+    });
 }
