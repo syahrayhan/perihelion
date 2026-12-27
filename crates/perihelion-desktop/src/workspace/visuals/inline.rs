@@ -1109,13 +1109,22 @@ mod tests {
         }
         // With no page in the store they stopped; a stopped one holds nothing.
         cx.update(|_, app| {
-            owner.update(app, |view, _| {
+            owner.update(app, |view, cx| {
                 for live in &mut view.visuals.inline.pages {
                     live.run.stopped = None;
                 }
+                for item in &items {
+                    view.remeasure_visual(item);
+                }
+                cx.notify();
             })
         });
+        draw(&mut cx);
+        let at: Vec<Point<Pixels>> = (items.iter())
+            .map(|item| visual_bounds(&mut cx, item).center())
+            .collect();
         move_to(&mut cx, at[2]);
+        cx.update(|_, app| assert!(owner.read(app).visuals.inline.pointed.is_some()));
         wait(&mut cx, DWELL);
         assert_eq!(live(&mut cx, &owner), [items[0].clone(), items[1].clone()]);
         // A click may.
