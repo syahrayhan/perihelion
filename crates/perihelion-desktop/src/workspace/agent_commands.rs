@@ -130,6 +130,20 @@ pub(super) fn skill_call(
     claude_skill_call(&engine.skills(choice, dir), typed)
 }
 
+/// Whether plan mode holds a message back until the session says it is planning:
+/// for a skill it calls, or for a `command` that still starts the prompt.
+pub(super) fn held_in_plan(
+    planning: bool,
+    command: Option<&str>,
+    call: Option<&str>,
+    prompt: &str,
+) -> bool {
+    // A command that carries history goes as an ordinary message.
+    planning
+        && (call.is_some_and(blocked_in_plan_mode)
+            || (command.is_some_and(blocked_in_plan_mode) && prompt.starts_with(['/', '$'])))
+}
+
 /// Whether `text` starts with one of `commands` as a slash command.
 pub(super) fn is_command(commands: &[AgentCommand], text: &str) -> bool {
     text.strip_prefix('/')
@@ -460,6 +474,23 @@ mod tests {
         assert_eq!(called(&queued(false)).as_deref(), Some("/deploy"));
         assert_eq!(called(&queued(true)), None);
         assert_eq!(called(&TurnMessage::Text("then $deploy".into())), None);
+    }
+
+    #[test]
+    fn plan_mode_holds_a_skill_called_later_in_the_message() {
+        let prompt = "please $deploy";
+        assert!(held_in_plan(true, None, Some("/deploy"), prompt));
+        assert!(!held_in_plan(false, None, Some("/deploy"), prompt));
+        assert!(!held_in_plan(true, None, Some("/status"), prompt));
+        assert!(!held_in_plan(true, None, None, prompt));
+        assert!(held_in_plan(true, Some("/deploy"), None, "/deploy"));
+        // A command behind the history goes as words.
+        assert!(!held_in_plan(
+            true,
+            Some("/deploy"),
+            None,
+            "History\n/deploy"
+        ));
     }
 
     #[test]

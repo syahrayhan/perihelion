@@ -739,8 +739,6 @@ impl Workspace {
                         agent_commands::skill_call(&engine, &turn_choice, on, &agent_dir, &said)
                     });
                     let planning = interaction_mode == InteractionMode::Plan;
-                    let guarded =
-                        command && planning && agent_commands::blocked_in_plan_mode(&draft);
                     let draft = if command {
                         context = context.as_agent_command();
                         if planning {
@@ -806,7 +804,7 @@ impl Workspace {
                         )?,
                     };
                     let mut blocks = encode_images(&images);
-                    blocks.extend(call.map(PromptBlock::Text));
+                    blocks.extend(call.clone().map(PromptBlock::Text));
                     // Before the servers' secrets are read for nothing.
                     engine.end_stopped_turn(&plan)?;
                     // A new session takes the MCP servers. Reading their
@@ -830,8 +828,12 @@ impl Workspace {
                         .then(|| engine.hands_own_server(&turn_choice, &agent_dir, &mcp.servers));
                     // Stop may have come while the servers were read.
                     engine.end_stopped_turn(&plan)?;
-                    // A command that carries history goes as an ordinary message.
-                    let held = guarded && plan.prompt_text.starts_with(['/', '$']);
+                    let held = agent_commands::held_in_plan(
+                        planning,
+                        command.then_some(draft.as_str()),
+                        call.as_deref(),
+                        &plan.prompt_text,
+                    );
                     Ok::<_, perihelion_engine::Error>((
                         plan,
                         connection,
