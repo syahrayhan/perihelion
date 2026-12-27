@@ -117,6 +117,7 @@ mod tests {
             number,
             issue: false,
             title: String::new(),
+            plain: false,
         };
         let seen = PullSeen {
             state: state.into(),

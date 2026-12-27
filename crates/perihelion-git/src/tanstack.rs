@@ -751,6 +751,8 @@ impl Forge for TanStack {
             },
             can_write: true,
             workflows_waiting: 0,
+            required_checks: Vec::new(),
+            queue_removed: None,
             info,
         })
     }
@@ -1196,6 +1198,16 @@ impl Forge for TanStack {
             labels: labels.into_iter().map(|l| l.name).collect(),
             people,
         })
+    }
+
+    fn rerun_path(&self, repo: &RepoId, link: &str) -> Option<String> {
+        let (run, _) = job_of(repo, link)?;
+        Some(format!("{}/ci/runs/{run}/rerun", repo_path(repo).ok()?))
+    }
+
+    fn rerun(&self, repo: &RepoId, path: &str) -> Result<()> {
+        let body = serde_json::json!({ "failedOnly": true });
+        api(&repo.domain)?.write("POST", path, Some(body))
     }
 
     fn check_log(&self, _dir: &Path, repo: &RepoId, link: &str) -> Result<Option<String>> {

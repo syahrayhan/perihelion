@@ -226,7 +226,7 @@ impl Workspace {
             .flat_map(|entry| &entry.threads)
             .find(|thread| thread.id == *thread_id && !self.is_unsent(thread))?;
         section_of(
-            thread.status,
+            self.listed_status(thread),
             self.thread_flags(thread),
             self.settings.working_section
                 && !self.settings.project_folders

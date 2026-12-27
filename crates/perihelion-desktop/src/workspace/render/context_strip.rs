@@ -154,7 +154,11 @@ impl Workspace {
     fn offers_worktrees(&self, open: &OpenThread) -> bool {
         // A waiting chat keeps the choice when the folder stops being a
         // repository, so the project folder can be picked instead.
-        (!open.branches.is_empty() || matches!(open.workspace, WorkspaceChoice::NewWorktree { .. }))
+        // A folder of several repositories has no branches of its own.
+        let folder = open.repository == Some(false) && open.linked_repositories;
+        (folder
+            || !open.branches.is_empty()
+            || matches!(open.workspace, WorkspaceChoice::NewWorktree { .. }))
             && !self.engine.is_scratch_project(&open.project)
     }
 

@@ -297,6 +297,7 @@ mod tests {
                 number,
                 issue: false,
                 title: String::new(),
+                plain: false,
             },
             repository: "o/r".into(),
             linked_at,

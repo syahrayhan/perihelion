@@ -80,6 +80,13 @@ impl Workspace {
                 perihelion_engine::Error::Invalid("This chat no longer exists.".into())
             })?;
             let folder = engine.workdir(&thread)?;
+            if perihelion_engine::is_folder_worktree_root(&folder) {
+                return Err(perihelion_engine::Error::Invalid(
+                    "This chat's folder holds worktrees of several repositories, so it can't \
+                     become one itself."
+                        .into(),
+                ));
+            }
             if perihelion_git::Repo::discover(&folder).is_ok() {
                 return Ok(false);
             }

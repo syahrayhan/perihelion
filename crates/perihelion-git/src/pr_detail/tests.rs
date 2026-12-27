@@ -124,6 +124,31 @@ fn a_queued_pull_request_says_where_it_stands() {
 }
 
 #[test]
+fn required_checks_and_a_queue_removal_are_read() {
+    let mut repo = parse_json(&fixture("gh_repo.json")).unwrap();
+    repo["data"]["repository"]["pullRequest"]["head"] = serde_json::json!({ "nodes": [
+        { "commit": { "statusCheckRollup": { "contexts": { "nodes": [
+            { "name": "build", "isRequired": true },
+            { "context": "legal", "isRequired": true },
+            { "name": "lint", "isRequired": false }
+        ] } } } }
+    ] });
+    let mut pr = github_detail(&fixture("gh_view.json"), &repo.to_string()).unwrap();
+    assert_eq!(pr.required_checks, ["build", "legal"]);
+    github_extra(
+        &mut pr,
+        r#"{"data":{"repository":{"pullRequest":{"timelineItems":{"nodes":[
+            {"id":"E1","reason":"checks_failed"}]}}}}}"#,
+    )
+    .unwrap();
+    let removed = pr.queue_removed.unwrap();
+    assert_eq!(
+        (removed.id.as_str(), removed.reason.as_str()),
+        ("E1", "checks_failed")
+    );
+}
+
+#[test]
 fn maintainer_edits_show_only_to_the_author_of_an_own_fork() {
     let pr = |owner: &str, mine: bool, state: &str| {
         maintainer_edits(&serde_json::json!({
@@ -453,4 +478,24 @@ fn a_read_that_times_out_is_not_an_unsure_change() {
     let error = read_cli_within(dir.path(), "sleep", &["5"], 1, wait).unwrap_err();
     assert!(!error.unsure(), "{error}");
     assert!(error.to_string().contains("timed out"), "{error}");
+}
+
+#[test]
+fn a_server_without_required_checks_still_reads_the_pull_request() {
+    let script = format!(
+        "case \"$*\" in\n  *'pr view'*) cat <<'JSON'\n{}\nJSON\n  ;;\n  \
+         *isRequired*) echo \"gh: Field 'isRequired' doesn't exist on type 'CheckRun'\" >&2; exit 1 ;;\n  \
+         *mergeQueueEntry*) exit 1 ;;\n  *) cat <<'JSON'\n{}\nJSON\n  ;;\nesac\n",
+        fixture("gh_view.json"),
+        fixture("gh_repo.json"),
+    );
+    let Some(home) = crate::fake_server::in_child(
+        "pr_detail::tests::a_server_without_required_checks_still_reads_the_pull_request",
+        &[("gh", &script)],
+    ) else {
+        return;
+    };
+    let repo = crate::repo_of_remote("git@github.com:o/r.git").unwrap();
+    let detail = pr_detail_in(&home, Some(&repo), 7).unwrap();
+    assert!(detail.required_checks.is_empty());
 }

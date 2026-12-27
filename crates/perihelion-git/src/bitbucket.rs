@@ -586,6 +586,8 @@ impl Forge for Cloud {
             merge_methods: vec![MergeMethod::Merge, MergeMethod::Squash, MergeMethod::Rebase],
             can_write: can_write(&api, repo),
             workflows_waiting: 0,
+            required_checks: Vec::new(),
+            queue_removed: None,
             info,
         })
     }

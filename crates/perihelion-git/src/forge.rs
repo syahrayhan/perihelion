@@ -381,6 +381,14 @@ pub(crate) trait Forge: Sync {
     fn create_repository(&self, _dir: &Path, _name: &str, _private: bool) -> Result<NewRepository> {
         Err(unsupported("This host cannot create repositories."))
     }
+    /// Where the check at `link` is asked to run again; `None` when it cannot be.
+    fn rerun_path(&self, _repo: &RepoId, _link: &str) -> Option<String> {
+        None
+    }
+    /// Asks at a path [`Self::rerun_path`] gave. Sent once.
+    fn rerun(&self, _repo: &RepoId, _path: &str) -> Result<()> {
+        Err(unsupported("This host cannot run checks again."))
+    }
     /// The log of the check at `link`; `None` when the host holds none for it.
     fn check_log(&self, _dir: &Path, _repo: &RepoId, _link: &str) -> Result<Option<String>> {
         Ok(None)

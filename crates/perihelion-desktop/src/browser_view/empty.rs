@@ -43,7 +43,7 @@ impl BrowserView {
 
     /// Opens an address the user picked or typed.
     pub(super) fn visit(&mut self, url: String, cx: &mut Context<Self>) {
-        self.declined = 0;
+        self.user_moved();
         self.navigate(url.clone(), cx);
         cx.emit(BrowserEvent::Navigated(url.clone()));
         if self.agent.is_none() {

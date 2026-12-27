@@ -1,6 +1,7 @@
 // Recording dressing, in the client world so the page cannot replace what it calls: hides what
 // password and card fields hold, and draws the pointer, presses and keys over the page.
-// Arguments: op ("start" or "stop"), keys and mouse ("1" or "0"), color.
+// Arguments: op ("start" or "stop"), keys, mouse and cursor ("1" or "0"), color. The separate
+// preview window takes the same dressing with all three "0".
 globalThis.perihelionRecording?.();
 if (op !== "start") return "ok";
 
@@ -139,7 +140,7 @@ const place = (event) => {
   ring.style.top = `${event.clientY - 22}px`;
 };
 listen(window, "pointermove", (event) => {
-  pointer.style.display = "block";
+  if (cursor === "1") pointer.style.display = "block";
   pointer.style.transform = `translate(${event.clientX}px, ${event.clientY}px)`;
   if (ring) place(event);
 });

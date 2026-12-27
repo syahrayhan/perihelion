@@ -372,6 +372,12 @@ impl Engine {
         if !std::fs::symlink_metadata(dir).is_ok_and(|meta| meta.is_dir()) {
             return false;
         }
+        // A chat's folder of several repositories, and the checkouts in it.
+        if self.folder_worktree_of(dir).is_some()
+            || (dir.join(".git").is_file() && self.inside_folder_worktree(dir))
+        {
+            return true;
+        }
         if self.in_data_dir(dir) {
             return dir
                 .file_name()
@@ -405,7 +411,8 @@ impl Engine {
             ),
             Err(error) => log::warn!("couldn't read the made worktrees: {error}"),
         }
-        all.retain(|dir| self.is_made_worktree(dir));
+        // A checkout inside a chat's folder goes with that folder, not on its own.
+        all.retain(|dir| self.is_made_worktree(dir) && !self.inside_folder_worktree(dir));
         all
     }
 

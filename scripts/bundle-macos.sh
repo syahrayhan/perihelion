@@ -129,8 +129,12 @@ cat > "$CONTENTS/Info.plist" << EOF
     <string>13.0</string>
     <key>NSHighResolutionCapable</key>
     <true/>
+    <key>NSCameraUsageDescription</key>
+    <string>A page in the browser uses your camera only after you allow it.</string>
+    <key>NSLocationUsageDescription</key>
+    <string>A page in the browser learns your location only after you allow it.</string>
     <key>NSMicrophoneUsageDescription</key>
-    <string>Perihelion records your voice only while you dictate or test a microphone.</string>
+    <string>Perihelion records your voice while you dictate or test a microphone, and for a page in the browser you allow.</string>
     <key>NSSpeechRecognitionUsageDescription</key>
     <string>Perihelion turns your dictation into text on this Mac.</string>
 </dict>
