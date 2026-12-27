@@ -278,10 +278,13 @@ impl Engine {
         store.end_open_subagents(now_ms())?;
         for project in store.list_projects()? {
             for thread in store.list_threads(&project.id)? {
-                if !matches!(
-                    thread.status,
-                    ThreadStatus::Running | ThreadStatus::NeedsApproval
-                ) {
+                // A turn is written before its chat says it runs.
+                let cut_off = match thread.status {
+                    ThreadStatus::Running | ThreadStatus::NeedsApproval => true,
+                    ThreadStatus::Archived => false,
+                    _ => (store.latest_run(&thread.id)?).is_some_and(|r| r.finished_at.is_none()),
+                };
+                if !cut_off {
                     continue;
                 }
                 let awaiting_approval = thread.status == ThreadStatus::NeedsApproval;
