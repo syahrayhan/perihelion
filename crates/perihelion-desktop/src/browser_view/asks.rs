@@ -15,6 +15,28 @@ const LEAVING: Duration = Duration::from_secs(5);
 /// Characters shown of an origin in a question, as in T3 Code.
 const MAX_ORIGIN: usize = 2_000;
 
+/// Tells the app of a page refused the camera or microphone.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(super) const MEDIA_HOOK: &str = include_str!("media.js");
+
+/// The devices of the hook's message, or none for another message.
+pub(super) fn refused_media(body: &str) -> Option<Vec<Device>> {
+    let value: serde_json::Value = serde_json::from_str(body).ok()?;
+    if value.get("kind")?.as_str()? != "media-refused" {
+        return None;
+    }
+    let devices = value.get("text")?.as_str()?.split(',');
+    Some(
+        devices
+            .filter_map(|device| match device {
+                "camera" => Some(Device::Camera),
+                "microphone" => Some(Device::Microphone),
+                _ => None,
+            })
+            .collect(),
+    )
+}
+
 /// A completion handler. Dropped unanswered, it says no.
 pub(super) struct Answer(Option<Box<dyn FnOnce(bool)>>);
 
@@ -69,6 +91,8 @@ pub(super) struct Asks {
     page: RefCell<Option<(Answer, bool)>>,
     site: RefCell<Option<Site>>,
     serial: Cell<u64>,
+    /// This page load was told that macOS refuses it.
+    told_blocked: Cell<bool>,
 }
 
 impl Asks {
@@ -80,6 +104,7 @@ impl Asks {
     /// Another document is there: what was asked to be left is left.
     pub(super) fn started(&self) {
         self.settled();
+        self.told_blocked.set(false);
         // Its question is about a page that is gone.
         self.site.take();
     }
@@ -213,7 +238,8 @@ fn system_blocks(device: Device) -> bool {
     // SAFETY: a class method of AVFoundation, which `video` links, taking a media type.
     let status: isize =
         unsafe { msg_send![class!(AVCaptureDevice), authorizationStatusForMediaType: kind] };
-    // Restricted and denied; a status not yet set makes macOS ask when the page captures.
+    // Restricted and denied. With no status yet, macOS asks first, before Perihelion's own
+    // question.
     matches!(status, 1 | 2)
 }
 
@@ -300,13 +326,22 @@ impl BrowserView {
         if !granted {
             return site.answer.give(false);
         }
-        let blocked: Vec<_> = (site.devices.iter().copied())
+        site.answer.give(true);
+    }
+
+    /// A page was refused `devices`. Says so when it is macOS that refuses, once a page load.
+    pub(super) fn media_refused(&mut self, devices: Vec<Device>, cx: &mut Context<Self>) {
+        if self.agent.is_some() || self.asks.told_blocked.get() {
+            return;
+        }
+        let consent = cx.default_global::<Consent>();
+        let blocked: Vec<_> = (devices.into_iter())
             .filter(|device| (consent.blocked)(*device))
             .collect();
         if !blocked.is_empty() {
+            self.asks.told_blocked.set(true);
             cx.emit(BrowserEvent::SystemBlocked(blocked_message(&blocked)));
         }
-        site.answer.give(blocked.is_empty());
     }
 
     /// The user's answer to "Leave this page?".
@@ -507,16 +542,35 @@ mod tests {
         assert_eq!(want(cx, &[Location]), [""; 0]);
         assert_eq!(std::mem::take(&mut *given.borrow_mut()), [true]);
 
-        // What macOS refuses is refused, and said.
+        // What macOS refuses is said, once a page load; a refusal of the user's is not.
         cx.update(|app| {
-            crate::browser_view::profile_cleared("default", app);
             app.default_global::<Consent>().blocked = |device| device == Device::Camera;
         });
-        assert_eq!(want(cx, &[Camera, Microphone]).len(), 1);
-        assert_eq!(say(cx, 11, Some(true)), [false]);
+        asked.borrow_mut().clear();
+        view.update(cx, |view, cx| {
+            view.media_refused(vec![Microphone], cx);
+            view.media_refused(vec![Camera, Microphone], cx);
+            view.media_refused(vec![Camera], cx);
+        });
+        cx.run_until_parked();
+        let said = "macOS blocked Perihelion from using your camera";
+        assert_eq!(*asked.borrow(), [said]);
+        view.update(cx, |view, cx| {
+            view.asks.started();
+            view.media_refused(vec![Camera], cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(*asked.borrow(), [said, said]);
+    }
+
+    #[test]
+    fn only_the_hooks_own_message_names_devices() {
+        let message = r#"{"kind":"media-refused","text":"camera,microphone"}"#;
         assert_eq!(
-            *asked.borrow(),
-            ["macOS blocked Perihelion from using your camera"]
+            refused_media(message),
+            Some(vec![Device::Camera, Device::Microphone])
         );
+        assert_eq!(refused_media(r#"{"kind":"console","text":"camera"}"#), None);
+        assert_eq!(refused_media("not json"), None);
     }
 }

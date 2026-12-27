@@ -1,5 +1,6 @@
-//! The question put to a page before a load for another site, run by real WebKit in a web view
-//! of no window, against a server on two local names. Like `cookie_store`, a program of its
+//! What is put to a page before a load for another site, and what it tells of a refused camera,
+//! run by real WebKit in a web view of no window, against a local server. No real camera or
+//! microphone is asked for. Like `cookie_store`, a program of its
 //! own: WebKit answers over the main thread's run loop.
 
 #[cfg(target_os = "macos")]
@@ -17,8 +18,9 @@ fn main() {
     use std::time::{Duration, Instant};
 
     use objc2::rc::autoreleasepool;
+    use objc2::runtime::AnyObject;
     use objc2::{MainThreadMarker, MainThreadOnly as _};
-    use objc2_foundation::{NSDate, NSRect, NSRunLoop, NSString, NSURL, NSURLRequest};
+    use objc2_foundation::{NSDate, NSError, NSRect, NSRunLoop, NSString, NSURL, NSURLRequest};
     use objc2_web_kit::{WKWebView, WKWebViewConfiguration, WKWebsiteDataStore};
 
     fn run_loop_for(time: Duration) {
@@ -130,6 +132,50 @@ fn main() {
     touch(&page);
     assert_eq!(wait(ask(&page), Duration::from_secs(1)), None);
     println!("before_leave: /never does not answer within a second");
+
+    // The camera and microphone here are made up: the page's own are replaced first.
+    let page = view();
+    load(&page, "/clean");
+    let text = |code: &str| -> String {
+        let (done, answer) = channel();
+        let done = block2::RcBlock::new(move |value: *mut AnyObject, _: *mut NSError| {
+            // SAFETY: WebKit passes nil or a valid object.
+            let value = unsafe { value.as_ref() };
+            let value = value.and_then(|value| value.downcast_ref::<NSString>());
+            let _ = done.send(value.map(ToString::to_string).unwrap_or_default());
+        });
+        // SAFETY: on the main thread; WebKit copies the block.
+        unsafe {
+            page.evaluateJavaScript_completionHandler(&NSString::from_str(code), Some(&done));
+        }
+        let end = Instant::now() + Duration::from_secs(30);
+        loop {
+            if let Ok(value) = answer.try_recv() {
+                return value;
+            }
+            assert!(Instant::now() < end, "WebKit did not answer");
+            run_loop_for(Duration::from_millis(10));
+        }
+    };
+    text(
+        r#"window.said = []; window.ipc = { postMessage: (m) => said.push(m) };
+           window.failed = "";
+           Object.defineProperty(navigator, "mediaDevices", { configurable: true, value: {
+             getUserMedia: (w) => Promise.reject({ name: w.video ? "NotAllowedError" : "NotFoundError" })
+           } }); ''"#,
+    );
+    text(include_str!("../src/browser_view/media.js"));
+    text(
+        "for (const w of [{ video: true, audio: true }, { audio: true }])
+           navigator.mediaDevices.getUserMedia(w).catch((e) => { failed += e.name + ' '; }); ''",
+    );
+    run_loop_for(Duration::from_millis(200));
+    assert_eq!(
+        text("said.join('|')"),
+        r#"{"kind":"media-refused","text":"camera,microphone"}"#
+    );
+    assert_eq!(text("failed"), "NotAllowedError NotFoundError ");
+    println!("before_leave: a refused camera is told, and the page still sees the refusal");
 
     let here = format!("http://127.0.0.1:{port}/a");
     assert!(before_leave::same_host(&here, "http://127.0.0.1:1/b"));

@@ -254,6 +254,8 @@ enum PageMessage {
     /// A site wants the camera, the microphone or the location.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     SiteWanted,
+    /// The page was refused the camera or microphone.
+    MediaRefused(Vec<asks::Device>),
     /// A load for another site the page started is held in the view's questions.
     #[cfg(target_os = "macos")]
     Departing,
@@ -839,6 +841,7 @@ impl BrowserView {
             PageMessage::LeaveAsked => cx.emit(BrowserEvent::LeaveAsked),
             PageMessage::Stayed => self.stayed_here(cx),
             PageMessage::SiteWanted => self.site_wanted(cx),
+            PageMessage::MediaRefused(devices) => self.media_refused(devices, cx),
             #[cfg(target_os = "macos")]
             PageMessage::Departing => self.page_departs(cx),
         }
@@ -933,6 +936,8 @@ impl BrowserView {
             .with_ipc_handler(move |request| {
                 if let Some(key) = keys::page_key(request.body()) {
                     let _ = messages.try_send(PageMessage::Shortcut(key));
+                } else if let Some(devices) = asks::refused_media(request.body()) {
+                    let _ = messages.try_send(PageMessage::MediaRefused(devices));
                 } else if let Some(text) = page_error(request.body()) {
                     let _ = messages.try_send(PageMessage::Error(text));
                 }
@@ -967,6 +972,7 @@ impl BrowserView {
             });
             // Another app's address opens only after the user is asked.
             let leaves = self.messages.clone();
+            let builder = builder.with_initialization_script(asks::MEDIA_HOOK);
             let builder = builder.with_navigation_handler(move |url| {
                 let stays = perihelion_engine::external_scheme(&url).is_none();
                 if !stays {
