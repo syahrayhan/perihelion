@@ -276,26 +276,28 @@ pub(crate) fn run_cli_input(
     timeout: Duration,
 ) -> Result<Option<CliOutput>> {
     let mut cmd = cli_command(dir, program, args)?;
-    let input = input.map(String::into_bytes);
-    cli_output(
+    let stdin = input.as_ref().map(|input| input.clone().into_bytes());
+    let out = cli_output(
         limited(
             program,
-            run_with_input(&mut cmd, input, timeout, CLI_OUTPUT_LIMIT),
+            run_with_input(&mut cmd, stdin, timeout, CLI_OUTPUT_LIMIT),
         )?,
         true,
-    )
+    )?;
+    or_api(out, dir, program, args, input.as_deref(), None, true)
 }
 
 /// [`run_cli_with_timeout`] keeping stdout as printed, for diffs whose trailing spaces count.
 pub(crate) fn run_cli_raw(dir: &Path, program: &str, args: &[String]) -> Result<Option<CliOutput>> {
     let mut cmd = cli_command(dir, program, args)?;
-    cli_output(
+    let out = cli_output(
         limited(
             program,
             run_with_input(&mut cmd, None, CLI_TIMEOUT, CLI_OUTPUT_LIMIT),
         )?,
         false,
-    )
+    )?;
+    or_api(out, dir, program, args, None, None, false)
 }
 
 fn limited(
@@ -318,7 +320,8 @@ pub(crate) fn run_cli_tail(
     timeout: Duration,
 ) -> Result<Option<CliOutput>> {
     let mut cmd = cli_command(dir, program, args)?;
-    cli_output(run_keeping_tail(&mut cmd, timeout, CLI_OUTPUT_LIMIT), true)
+    let out = cli_output(run_keeping_tail(&mut cmd, timeout, CLI_OUTPUT_LIMIT), true)?;
+    or_api(out, dir, program, args, None, None, true)
 }
 
 /// [`run_cli_with_timeout`] for a call that names no repository because none exists yet:
@@ -338,7 +341,8 @@ pub(crate) fn run_cli_on_chosen_host(
     if let Some(host) = std::env::var_os(var) {
         cmd.env(var, host);
     }
-    cli_output(run_keeping_tail(&mut cmd, timeout, CLI_OUTPUT_LIMIT), true)
+    let out = cli_output(run_keeping_tail(&mut cmd, timeout, CLI_OUTPUT_LIMIT), true)?;
+    or_api(out, dir, program, args, None, None, true)
 }
 
 /// [`run_cli_on_chosen_host`] on `host`, when the caller has settled which server it is.
@@ -358,7 +362,28 @@ pub(crate) fn run_cli_on_host(
         _ => "GH_HOST",
     };
     cmd.env(var, host);
-    cli_output(run_keeping_tail(&mut cmd, timeout, CLI_OUTPUT_LIMIT), true)
+    let out = cli_output(run_keeping_tail(&mut cmd, timeout, CLI_OUTPUT_LIMIT), true)?;
+    or_api(out, dir, program, args, None, Some(host), true)
+}
+
+/// `out`, or, when `gh` is not installed, the same asked of GitHub's API with a token at hand.
+fn or_api(
+    out: Option<CliOutput>,
+    dir: &Path,
+    program: &str,
+    args: &[String],
+    input: Option<&str>,
+    server: Option<&str>,
+    trim: bool,
+) -> Result<Option<CliOutput>> {
+    if out.is_some() || program != "gh" {
+        return Ok(out);
+    }
+    let mut out = crate::gh_api::run(dir, args, input, server)?;
+    if let Some(out) = out.as_mut().filter(|_| trim) {
+        out.stdout = out.stdout.trim().to_owned();
+    }
+    Ok(out)
 }
 
 /// Variables that would send `gh` or `glab` to another repository or host than the one asked.

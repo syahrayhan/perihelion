@@ -99,6 +99,7 @@ impl SettingsView {
             &[
                 ("Any local files", KeepWhen::AnyLocalFiles),
                 ("Uncommitted changes", KeepWhen::UncommittedChanges),
+                ("Edited tracked files", KeepWhen::EditedTrackedFiles),
             ],
             rules.keep_when,
             |this, keep, _, cx| this.set(cx, |s| s.cleanup.keep_when = keep),
@@ -110,6 +111,9 @@ impl SettingsView {
             }
             KeepWhen::UncommittedChanges => {
                 "Keeps edits and untracked files. Deletes ignored files, including .env. Kept worktrees lose only installed packages and build caches."
+            }
+            KeepWhen::EditedTrackedFiles => {
+                "Keeps edits to tracked files only. Untracked files are deleted, including new files you have not committed, and ignored files such as .env."
             }
         };
         rows.push(setting_row(

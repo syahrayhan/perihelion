@@ -186,10 +186,16 @@ fn clean_log_line(line: &str) -> &str {
 /// The last `max_chars` characters of `text`, cut at a line start, with the ANSI colour
 /// codes and `gh` line prefixes removed.
 pub fn tail_log(text: &str, max_chars: usize) -> String {
-    let cleaned: Vec<String> = text
-        .lines()
-        .map(|l| strip_ansi(clean_log_line(l)))
-        .collect();
+    tail(text.lines().map(clean_log_line), max_chars)
+}
+
+/// [`tail_log`] for a log that is not `gh`'s: its own tabs stay.
+pub(crate) fn tail_plain(text: &str, max_chars: usize) -> String {
+    tail(text.lines(), max_chars)
+}
+
+fn tail<'a>(lines: impl Iterator<Item = &'a str>, max_chars: usize) -> String {
+    let cleaned: Vec<String> = lines.map(strip_ansi).collect();
     let mut kept: Vec<&str> = Vec::new();
     let mut used = 0;
     for line in cleaned.iter().rev() {
@@ -226,9 +232,9 @@ fn strip_ansi(line: &str) -> String {
     out
 }
 
-/// The failing logs of `failed` (GitHub Actions only) of `repo`, or the folder's repository, each tail trimmed so the whole text
-/// stays near `max_chars`. Checks without an Actions link, or whose log can't be read, get a
-/// one-line note instead; this never fails.
+/// The failing logs of `failed` of `repo`, or of the folder's repository on GitHub, each tail
+/// trimmed so the whole text stays near `max_chars`. A check whose host keeps no log, or whose
+/// log can't be read, gets a one-line note instead; this never fails.
 pub fn failed_check_logs(
     dir: &Path,
     repo: Option<&RepoId>,
@@ -243,10 +249,24 @@ pub fn failed_check_logs(
     let mut seen_runs: HashSet<u64> = HashSet::new();
     let mut sections = Vec::new();
     for check in failed {
+        if let Some(repo) = repo.filter(|repo| repo.host == PrHost::GitLab) {
+            let link = check.link.as_deref().unwrap_or_default();
+            let text = match gitlab_job(repo, link) {
+                Some(job) => match read_job_trace(&dir, repo, job) {
+                    Ok(log) if !log.trim().is_empty() => tail_plain(&log, per_check),
+                    Ok(_) => "(the log is empty)".to_string(),
+                    Err(error) => format!("(couldn't read the log: {error})"),
+                },
+                None if link.is_empty() => "(no log available)".to_string(),
+                None => format!("(not a GitLab job; details at {link})"),
+            };
+            sections.push(format!("=== {} ({}) ===\n{text}", check.name, check.state));
+            continue;
+        }
         if let Some((forge, repo)) = driven {
             let link = check.link.as_deref().unwrap_or_default();
             let text = match forge.check_log(&dir, repo, link) {
-                Ok(Some(log)) if !log.trim().is_empty() => tail_log(&log, per_check),
+                Ok(Some(log)) if !log.trim().is_empty() => tail_plain(&log, per_check),
                 Ok(Some(_)) => "(the log is empty)".to_string(),
                 Ok(None) if link.is_empty() => "(no log available)".to_string(),
                 Ok(None) => format!("({} holds no log; details at {link})", repo.host.name()),
@@ -334,11 +354,28 @@ fn rerun_path(repo: &RepoId, link: &str, asked: &[String]) -> Option<String> {
             })
         }
         PrHost::GitLab => {
-            let job: u64 = rest.strip_prefix("-/jobs/")?.parse().ok()?;
+            let job = gitlab_job(repo, link)?;
             Some(format!("projects/{}/jobs/{job}/retry", encode(&repo.path)))
         }
         _ => None,
     }
+}
+
+/// The job of `repo`'s own project that `link` leads to.
+fn gitlab_job(repo: &RepoId, link: &str) -> Option<u64> {
+    let rest = link.strip_prefix(&format!("https://{}/{}/", repo.domain, repo.path))?;
+    rest.strip_prefix("-/jobs/")?.parse().ok()
+}
+
+fn read_job_trace(dir: &Path, repo: &RepoId, job: u64) -> Result<String> {
+    let path = format!("projects/{}/jobs/{job}/trace", encode(&repo.path));
+    let args = ["api", "--hostname", &repo.domain, &path].map(String::from);
+    let out = run_cli_tail(dir, "glab", &args, NETWORK_TIMEOUT)?
+        .ok_or_else(|| Error::InvalidInput("`glab` CLI not found on PATH".to_string()))?;
+    if out.code != Some(0) {
+        return Err(cli_failed("glab", "api", &out));
+    }
+    Ok(out.stdout)
 }
 
 fn read_failed_log(
@@ -374,6 +411,34 @@ mod tests {
             state: state.into(),
             link: None,
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_gitlab_jobs_trace_is_read_through_glab() {
+        let name = "ci::tests::a_gitlab_jobs_trace_is_read_through_glab";
+        let glab = r#"echo "$@" > "${0%/*}/asked"; printf 'a\tb\tc\nFAIL\n'"#;
+        let Some(home) = crate::fake_server::in_child(name, &[("glab", glab)]) else {
+            return;
+        };
+        let repo = crate::repo_of_remote("git@gitlab.com:g/p.git").unwrap();
+        let check = |link: &str| PrCheck {
+            link: Some(link.to_owned()),
+            ..check("test", "FAILURE")
+        };
+        let logs = failed_check_logs(
+            &home,
+            Some(&repo),
+            &[check("https://gitlab.com/g/p/-/jobs/9")],
+            4000,
+        );
+        assert_eq!(logs, "=== test (FAILURE) ===\na\tb\tc\nFAIL");
+        assert_eq!(
+            std::fs::read_to_string(home.join("asked")).unwrap().trim(),
+            "api --hostname gitlab.com projects/g%2Fp/jobs/9/trace"
+        );
+        let other = [check("https://gitlab.com/g/p/-/pipelines/3")];
+        assert!(failed_check_logs(&home, Some(&repo), &other, 4000).contains("not a GitLab job"));
     }
 
     #[test]

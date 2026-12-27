@@ -290,7 +290,11 @@ impl Engine {
             Ok(Some(logins)) => (logins, None),
             Ok(None) => (
                 Vec::new(),
-                Some("The GitHub CLI (gh) isn't installed.".to_owned()),
+                Some(
+                    "The GitHub CLI (gh) isn't installed. A token saved here, or GH_TOKEN, \
+                     works without it."
+                        .to_owned(),
+                ),
             ),
             Err(error) => (Vec::new(), Some(error.to_string())),
         };

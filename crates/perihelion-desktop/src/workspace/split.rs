@@ -134,9 +134,9 @@ impl Workspace {
         } else {
             let hidden = perihelion_engine::hidden_items(items, self.settings.tool_calls, running);
             let shown = items.iter().zip(hidden).filter(|(_, hidden)| !hidden);
-            let rows = shown.filter_map(|(item, _)| {
-                split_row(item, running, self.settings.streaming_mode, popped, cx)
-            });
+            let streaming = self.streaming_mode(&split.thread.project_id);
+            let rows =
+                shown.filter_map(|(item, _)| split_row(item, running, streaming, popped, cx));
             div()
                 .id("split-scroll")
                 .flex_1()

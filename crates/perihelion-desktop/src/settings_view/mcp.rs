@@ -49,6 +49,8 @@ pub(super) struct McpPanel {
     signed_in: HashSet<String>,
     /// The one project the new server is for; every project when `None`.
     pub(super) only: Option<String>,
+    /// The id of the saved server the form edits.
+    pub(super) editing: Option<String>,
     /// The skills there are, for their switches.
     pub(super) skills: Vec<String>,
 }
@@ -78,6 +80,7 @@ impl McpPanel {
             oauth,
             signed_in: HashSet::new(),
             only: None,
+            editing: None,
             skills: Vec::new(),
             name,
             command,
@@ -106,6 +109,15 @@ impl McpPanel {
     }
 }
 
+/// Whether the secret store holds its client secret.
+fn has_saved_secret(server: &McpServerConfig) -> bool {
+    server
+        .oauth
+        .iter()
+        .flat_map(|o| &o.client_secret)
+        .any(|var| var.sensitive)
+}
+
 /// The server's command line or address. Never its values.
 pub(super) fn summary(server: &McpServerConfig) -> String {
     if !server.url.is_empty() {
@@ -121,11 +133,12 @@ pub(super) fn summary(server: &McpServerConfig) -> String {
 impl SettingsView {
     /// The form as a server, ready for the engine to check.
     fn mcp_draft(&self, cx: &Context<Self>) -> McpServerConfig {
+        let edited = self.edited_server();
         let name = read_text(&self.mcp.name, cx);
         let remote = self.mcp.transport != Transport::Command;
         McpServerConfig {
             // The engine reuses the id of a server with this name, else makes one.
-            id: String::new(),
+            id: self.mcp.editing.clone().unwrap_or_default(),
             name,
             command: if remote {
                 String::new()
@@ -134,7 +147,7 @@ impl SettingsView {
             },
             args: literal_args(&self.mcp.args.read(cx).value()),
             env: self.mcp.env.read(cx),
-            enabled: true,
+            enabled: edited.is_none_or(|server| server.enabled),
             url: if remote {
                 read_text(&self.mcp.url, cx)
             } else {
@@ -144,7 +157,9 @@ impl SettingsView {
             headers: self.mcp.headers.read(cx),
             eager: false,
             oauth: self.mcp_oauth_draft(cx),
-            project: (self.scoped().map(ToString::to_string)).or_else(|| self.mcp.only.clone()),
+            project: (self.scoped().filter(|_| edited.is_none()))
+                .map(ToString::to_string)
+                .or_else(|| self.mcp.only.clone()),
         }
     }
 
@@ -154,13 +169,16 @@ impl SettingsView {
         if self.mcp.transport != Transport::Http || client_id.is_empty() {
             return None;
         }
+        // Left empty, a saved one stays.
+        let keep_saved = secret.is_empty() && self.edited_server().is_some_and(has_saved_secret);
         Some(McpOauthClient {
             client_id,
-            client_secret: (!secret.is_empty())
+            client_secret: (!secret.is_empty() || keep_saved)
                 .then(|| EnvVar {
                     name: "client_secret".into(),
                     value: secret,
                     sensitive: true,
+                    keep_saved,
                     ..EnvVar::default()
                 })
                 .into_iter()
@@ -168,6 +186,43 @@ impl SettingsView {
             issuer,
             token_endpoint,
         })
+    }
+
+    fn edited_server(&self) -> Option<&McpServerConfig> {
+        let id = self.mcp.editing.as_ref()?;
+        self.settings.mcp_servers.iter().find(|m| m.id == *id)
+    }
+
+    /// Puts a saved server in the form. Its secrets stay where they are.
+    pub(super) fn edit_mcp_server(
+        &mut self,
+        id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(server) = self.settings.mcp_servers.iter().find(|m| m.id == id) else {
+            return;
+        };
+        let server = server.clone();
+        self.reset_mcp_form(window, cx);
+        self.fill_mcp_form(&server, window, cx);
+        self.mcp.env = VarRows::new(&server.env, true, window, cx);
+        self.mcp.headers = VarRows::new(&server.headers, true, window, cx);
+        let [_, secret, ..] = &self.mcp.oauth;
+        let text = server
+            .oauth
+            .iter()
+            .flat_map(|o| &o.client_secret)
+            // A `${NAME}` reference is not the secret itself.
+            .find(|var| !var.sensitive)
+            .map(|var| var.value.clone());
+        secret.update(cx, |state, cx| {
+            if has_saved_secret(&server) {
+                state.set_placeholder("Saved. Leave blank to keep it", window, cx);
+            }
+            state.set_value(text.unwrap_or_default(), window, cx);
+        });
+        self.mcp.editing = Some(server.id);
     }
 
     /// Runs an MCP change off the UI thread, as it may touch the Keychain.
@@ -427,6 +482,11 @@ impl SettingsView {
         self.mcp.headers = VarRows::default();
         self.mcp.transport = Transport::default();
         self.mcp.only = None;
+        self.mcp.editing = None;
+        let [_, secret, ..] = &self.mcp.oauth;
+        secret.update(cx, |state, cx| {
+            state.set_placeholder("Client secret", window, cx);
+        });
     }
 
     /// Puts a found server in the form, to be checked and completed there.
@@ -436,6 +496,7 @@ impl SettingsView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.mcp.editing = None;
         for (input, text) in [
             (&self.mcp.name, server.name.clone()),
             (&self.mcp.command, server.command.clone()),
@@ -512,9 +573,11 @@ impl SettingsView {
             .border_1()
             .border_color(look.border)
             .bg(look.surface)
-            .child(caption(
-                "A matching server name replaces the existing configuration. Use ${NAME} to read an environment variable when a session starts.",
-            ))
+            .child(caption(if self.mcp.editing.is_some() {
+                "Use ${NAME} to read an environment variable when a session starts."
+            } else {
+                "A matching server name replaces the existing configuration. Use ${NAME} to read an environment variable when a session starts."
+            }))
             .child(caption(
                 "Tokens in arguments or URLs are stored as plain text, and other processes can see arguments. Use an environment variable or header marked sensitive instead.",
             ))
@@ -596,7 +659,11 @@ impl SettingsView {
                     Button::new("mcp-add")
                         .primary()
                         .small()
-                        .label("Add MCP server")
+                        .label(if self.mcp.editing.is_some() {
+                            "Save server"
+                        } else {
+                            "Add MCP server"
+                        })
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.add_mcp_server(window, cx)
                         })),
@@ -769,6 +836,66 @@ impl SettingsView {
             .into_any_element()
     }
 
+    /// "Start with every session", which only a command server has.
+    pub(super) fn render_mcp_startup(
+        &self,
+        server: &McpServerConfig,
+        look: &Look,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if !server.url.is_empty() {
+            return None;
+        }
+        let id = server.id.clone();
+        let switch = Switch::new(SharedString::from(format!("mcp-eager-{id}")))
+            .accessibility_label(format!("Start {} with every session", server.name))
+            .checked(server.eager)
+            .on_click(cx.listener(move |this, checked: &bool, window, cx| {
+                let (id, on) = (id.clone(), *checked);
+                this.change_mcp(
+                    window,
+                    cx,
+                    move |engine| engine.set_mcp_eager(&id, on),
+                    |_, _, _| {},
+                );
+            }));
+        let words = v_flex()
+            .flex_1()
+            .min_w_0()
+            .child(div().text_xs().child("Start with every session"))
+            .child(div().text_xs().text_color(look.muted).child(
+                "Agents otherwise start it when they first use one of its tools. Turn this on \
+                 for a server that watches files or opens a port.",
+            ));
+        Some(
+            h_flex()
+                .pt_1()
+                .gap_2()
+                .items_center()
+                .child(switch)
+                .child(words)
+                .into_any_element(),
+        )
+    }
+
+    pub(super) fn render_mcp_edit(
+        &self,
+        id: &str,
+        name: &str,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let id = id.to_owned();
+        Button::new(SharedString::from(format!("mcp-edit-{id}")))
+            .accessibility_label(format!("Edit {name}"))
+            .ghost()
+            .small()
+            .label("Edit")
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.edit_mcp_server(&id, window, cx);
+            }))
+            .into_any_element()
+    }
+
     pub(super) fn render_mcp_section(&self, look: &Look, cx: &mut Context<Self>) -> AnyElement {
         let muted = look.muted;
         let rows: Vec<AnyElement> = self
@@ -779,41 +906,8 @@ impl SettingsView {
                 let id = server.id.clone();
                 let toggle_id = id.clone();
                 let hidden = server.env.len() + server.headers.len();
-                let startup = server.url.is_empty().then(|| {
-                    let id = server.id.clone();
-                    h_flex()
-                        .pt_1()
-                        .gap_2()
-                        .items_center()
-                        .child(
-                            Switch::new(SharedString::from(format!("mcp-eager-{id}")))
-                                .accessibility_label(format!(
-                                    "Start {} with every session",
-                                    server.name
-                                ))
-                                .checked(server.eager)
-                                .on_click(cx.listener(move |this, checked: &bool, window, cx| {
-                                    let (id, on) = (id.clone(), *checked);
-                                    this.change_mcp(
-                                        window,
-                                        cx,
-                                        move |engine| engine.set_mcp_eager(&id, on),
-                                        |_, _, _| {},
-                                    );
-                                })),
-                        )
-                        .child(
-                            v_flex()
-                                .flex_1()
-                                .min_w_0()
-                                .child(div().text_xs().child("Start with every session"))
-                                .child(div().text_xs().text_color(muted).child(
-                                    "Agents otherwise start it when they first use one of its \
-                                     tools. Turn this on for a server that watches files or \
-                                     opens a port.",
-                                )),
-                        )
-                });
+                let startup = self.render_mcp_startup(server, look, cx);
+                let edit = self.render_mcp_edit(&server.id, &server.name, cx);
                 let sign_in = self.render_mcp_sign_in_row(server, look, cx);
                 h_flex()
                     .px_4()
@@ -869,6 +963,7 @@ impl SettingsView {
                                 );
                             })),
                     )
+                    .child(edit)
                     .child(
                         Button::new(SharedString::from(format!("mcp-rm-{id}")))
                             .accessibility_label(format!("Remove {}", server.name))
@@ -939,7 +1034,9 @@ impl SettingsView {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::settings_view::SettingsTab;
     use gpui_kit::{base::Root, size};
+    use perihelion_engine::Engine;
 
     #[gpui_kit::test]
     fn a_url_server_is_saved_from_the_form(cx: &mut gpui_kit::TestAppContext) {
@@ -989,5 +1086,55 @@ mod tests {
             assert_eq!(oauth.client_secret[0].value, "");
         })
         .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn a_saved_server_is_edited_without_typing_its_secret_again(cx: &mut gpui_kit::TestAppContext) {
+        let data = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(&data.path().join("data")).unwrap();
+        let saved = engine
+            .save_mcp_server(McpServerConfig {
+                name: "web".into(),
+                url: "https://example.test/mcp".into(),
+                headers: vec![EnvVar {
+                    name: "Authorization".into(),
+                    value: "very-secret".into(),
+                    sensitive: true,
+                    ..EnvVar::default()
+                }],
+                ..McpServerConfig::default()
+            })
+            .unwrap();
+        let id = saved.mcp_servers[0].id.clone();
+        cx.update(gpui_kit::init);
+        let mut view = None;
+        let window = cx.open_window(size(px(1200.), px(2400.)), |window, app| {
+            let entity = app.new(|cx| SettingsView::new_unprobed(engine.clone(), None, window, cx));
+            view = Some(entity.clone());
+            Root::new(entity, window, app)
+        });
+        let view = view.unwrap();
+        cx.update_window(window.into(), |_, window, app| {
+            view.update(app, |view, cx| {
+                view.select_tab(SettingsTab::Tools, window, cx);
+                view.edit_mcp_server(&id, window, cx);
+                let name = view.mcp.name.clone();
+                name.update(cx, |s, cx| s.set_value("site", window, cx));
+                let draft = view.mcp_draft(cx);
+                assert_eq!(draft.id, id);
+                assert_eq!(draft.headers[0].value, "");
+                assert!(draft.headers[0].keep_saved && !draft.enabled);
+                view.add_mcp_server(window, cx);
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let servers = engine.settings().unwrap().mcp_servers;
+        assert_eq!(servers.len(), 1);
+        assert_eq!((servers[0].name.as_str(), &servers[0].id), ("site", &id));
+        assert_eq!(
+            servers[0].headers[0].stored,
+            saved.mcp_servers[0].headers[0].stored
+        );
     }
 }

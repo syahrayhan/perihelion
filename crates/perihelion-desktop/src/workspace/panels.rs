@@ -710,6 +710,7 @@ impl Workspace {
                         this.transcript_scroll.remeasure();
                     }
                     SettingsEvent::ProvidersChanged => this.reload_agents(),
+                    SettingsEvent::ProjectsChanged => this.reload_projects(),
                     SettingsEvent::OpenOnboarding => this.open_onboarding(window, cx),
                     SettingsEvent::RunWorkflow(id) => this.run_workflow(id.clone(), window, cx),
                     SettingsEvent::RunTask(id) => this.run_task_now(id, window, cx),

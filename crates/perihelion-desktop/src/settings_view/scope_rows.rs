@@ -7,7 +7,8 @@ use super::*;
 use crate::workspace::project_overrides::MERGE_METHODS;
 use gpui_kit::component::popover::Popover;
 use perihelion_engine::{
-    CleanupRules, InheritedDefaults, KeepWhen, ProjectCleanup, ProjectDefaults, Source, Submodules,
+    BranchNaming, CleanupRules, InheritedDefaults, KeepWhen, ModelOverride, ProjectCleanup,
+    ProjectDefaults, ProjectWriting, Source, Submodules, TextModel, WritingStyle,
 };
 
 const CLEANUP_MODE: &str = "Automatic worktree cleanup";
@@ -48,6 +49,26 @@ fn days(days: Option<u32>) -> String {
     }
 }
 
+/// A free text in the few words a menu has room for.
+fn written(text: &str) -> String {
+    if text.trim().is_empty() {
+        "None"
+    } else {
+        "Custom"
+    }
+    .to_owned()
+}
+
+fn writer(model: &TextModel) -> String {
+    match model {
+        TextModel::Chat => "Same as the chat's agent".to_owned(),
+        TextModel::Off => "Off".to_owned(),
+        TextModel::Agent { agent, model } if model.is_empty() => format!("{agent}, small model"),
+        TextModel::Agent { agent, model } => format!("{agent}, {model}"),
+        TextModel::Generator { model, .. } => model.clone(),
+    }
+}
+
 fn no_file(_: &InheritedDefaults) -> Option<String> {
     None
 }
@@ -65,7 +86,7 @@ macro_rules! field {
     };
 }
 
-const FIELDS: [Field; 15] = [
+const FIELDS: [Field; 34] = [
     field!("Add action", actions, |s| match s.project_actions.len() {
         0 => "None".to_owned(),
         1 => "1 action".to_owned(),
@@ -139,50 +160,102 @@ const FIELDS: [Field; 15] = [
         match s.cleanup.keep_when {
             KeepWhen::AnyLocalFiles => "Any local files",
             KeepWhen::UncommittedChanges => "Uncommitted changes",
+            KeepWhen::EditedTrackedFiles => "Edited tracked files",
         }
         .to_owned()
     }),
+    field!("Response streaming", streaming_mode, |s| s
+        .streaming_mode
+        .label()
+        .to_owned()),
+    field!(
+        "Auto-settle merged threads",
+        auto_settle_merged,
+        |s| on_off(s.auto_settle_merged)
+    ),
+    field!("Auto-settle inactive threads", auto_settle_days, |s| days(
+        Some(s.auto_settle_days).filter(|n| *n > 0)
+    )),
+    field!(
+        "Days of inactivity before auto-settle",
+        auto_settle_days,
+        |s| days(Some(s.auto_settle_days).filter(|n| *n > 0))
+    ),
+    field!("Keep threads with a PR", settle_keep_pr, |s| on_off(
+        s.settle_keep_pr
+    )),
+    field!("Text generation model", text_model, |s| writer(
+        &s.text_generation.model
+    )),
+    field!(
+        "Thread title instructions",
+        title_instructions,
+        |s| written(&s.custom_title_instructions)
+    ),
+    field!("Worktree branch naming", branch_naming, |s| {
+        match s.text_generation.branch_naming {
+            BranchNaming::Static => "Static prefix",
+            BranchNaming::Semantic => "Semantic prefix",
+            BranchNaming::Custom => "Custom instructions",
+        }
+        .to_owned()
+    }),
+    field!("Branch prefix", branch_prefix, |s| {
+        match s.text_generation.branch_prefix.as_str() {
+            "" => "No prefix".to_owned(),
+            prefix => prefix.to_owned(),
+        }
+    }),
+    field!("Branch naming instructions", branch_instructions, |s| {
+        written(&s.text_generation.branch_instructions)
+    }),
+    field!("Source control writer model", source_control_model, |s| {
+        (s.text_generation.source_control_model.as_ref())
+            .map_or("Text generation model".to_owned(), writer)
+    }),
+    field!("Commit and pull request writing", writing, |s| {
+        match s.text_generation.style {
+            WritingStyle::RepoConventions => "Repository conventions",
+            WritingStyle::ConventionalCommits => "Conventional Commits",
+            WritingStyle::Custom => "Custom instructions",
+        }
+        .to_owned()
+    }),
+    field!(
+        "Custom commit and pull request instructions",
+        writing,
+        |s| { written(&s.text_generation.custom_instructions) }
+    ),
+    field!("Follow pull request templates", writing, |s| on_off(
+        s.text_generation.follow_pr_templates
+    )),
+    field!("Review guide model", review_guide_model, |s| {
+        (s.review_guide_model.as_ref()).map_or("Source control writer model".to_owned(), writer)
+    }),
+    field!(
+        "Review guide instructions",
+        review_guide_instructions,
+        |s| written(&s.review_guide_instructions)
+    ),
+    field!(
+        "Remove agent credits when merging",
+        remove_agent_credits,
+        |s| on_off(s.remove_agent_credits_on_merge)
+    ),
+    field!("Agents can use devices", agent_device_access, |s| on_off(
+        s.agent_device_access
+    )),
+    field!(
+        "Continue threads after restarts",
+        continue_interrupted_turns,
+        |s| on_off(s.continue_interrupted_turns)
+    ),
 ];
 
 /// `global` as a chat of the project that has `own` sees it.
 pub(super) fn overlay(global: &AppSettings, own: &ProjectDefaults) -> AppSettings {
     let mut s = global.clone();
-    if let Some(mode) = own.runtime_mode {
-        s.runtime_mode = mode;
-    }
-    if own.new_worktree.is_some() {
-        s.default_worktree = own.new_worktree;
-    }
-    if own.submodules.is_some() {
-        s.worktree_submodules = own.submodules;
-    }
-    if let Some(on) = own.start_from_remote {
-        s.start_worktree_from_remote = on;
-    }
-    if let Some(on) = own.auto_pull {
-        s.auto_pull = on;
-    }
-    if let Some(actions) = &own.actions {
-        s.project_actions.clone_from(actions);
-    }
-    if let Some(method) = &own.merge_method {
-        s.merge_method.clone_from(method);
-    }
-    if let Some(on) = own.agent_browser_access {
-        s.agent_browser_access = on;
-    }
-    if let Some(cleanup) = own.cleanup {
-        let rules = match cleanup {
-            ProjectCleanup::Off => CleanupRules::default(),
-            ProjectCleanup::Custom(rules) => rules,
-        };
-        // Captures and logs belong to the computer.
-        s.cleanup = CleanupRules {
-            artifacts_after_days: s.cleanup.artifacts_after_days,
-            logs_after_days: s.cleanup.logs_after_days,
-            ..rules
-        };
-    }
+    own.overlay(&mut s);
     s
 }
 
@@ -222,6 +295,86 @@ fn record(before: &AppSettings, after: &AppSettings, own: &mut ProjectDefaults) 
         cleanup,
         Some(ProjectCleanup::Custom(after.cleanup))
     );
+    changed!(
+        custom_title_instructions,
+        title_instructions,
+        Some(after.custom_title_instructions.clone())
+    );
+    changed!(
+        review_guide_instructions,
+        review_guide_instructions,
+        Some(after.review_guide_instructions.clone())
+    );
+    changed!(
+        review_guide_model,
+        review_guide_model,
+        Some(ModelOverride {
+            model: after.review_guide_model.clone(),
+        })
+    );
+    changed!(
+        remove_agent_credits_on_merge,
+        remove_agent_credits,
+        Some(after.remove_agent_credits_on_merge)
+    );
+    changed!(
+        auto_settle_merged,
+        auto_settle_merged,
+        Some(after.auto_settle_merged)
+    );
+    changed!(
+        auto_settle_days,
+        auto_settle_days,
+        Some(after.auto_settle_days)
+    );
+    changed!(settle_keep_pr, settle_keep_pr, Some(after.settle_keep_pr));
+    changed!(
+        agent_device_access,
+        agent_device_access,
+        Some(after.agent_device_access)
+    );
+    changed!(
+        continue_interrupted_turns,
+        continue_interrupted_turns,
+        Some(after.continue_interrupted_turns)
+    );
+    changed!(streaming_mode, streaming_mode, Some(after.streaming_mode));
+    let (was_text, text) = (&before.text_generation, &after.text_generation);
+    macro_rules! text_changed {
+        ($setting:ident, $own:ident, $value:expr) => {
+            if was_text.$setting != text.$setting {
+                own.$own = $value;
+            }
+        };
+    }
+    text_changed!(model, text_model, Some(text.model.clone()));
+    text_changed!(
+        source_control_model,
+        source_control_model,
+        Some(ModelOverride {
+            model: text.source_control_model.clone(),
+        })
+    );
+    text_changed!(branch_naming, branch_naming, Some(text.branch_naming));
+    text_changed!(
+        branch_prefix,
+        branch_prefix,
+        Some(text.branch_prefix.clone())
+    );
+    text_changed!(
+        branch_instructions,
+        branch_instructions,
+        Some(text.branch_instructions.clone())
+    );
+    if (was_text.style, &was_text.custom_instructions) != (text.style, &text.custom_instructions)
+        || was_text.follow_pr_templates != text.follow_pr_templates
+    {
+        own.writing = Some(ProjectWriting {
+            style: text.style,
+            custom_instructions: text.custom_instructions.clone(),
+            follow_pr_templates: text.follow_pr_templates,
+        });
+    }
     *own != was
 }
 
@@ -567,6 +720,27 @@ mod tests {
         after = global.clone();
         after.suggest_next_prompt = !after.suggest_next_prompt;
         assert!(!record(&global, &after, &mut own));
+    }
+
+    #[test]
+    fn written_text_and_settling_are_each_the_projects_own_once_changed() {
+        let global = AppSettings::default();
+        let mut own = ProjectDefaults::default();
+        let before = overlay(&global, &own);
+        let mut after = before.clone();
+        after.text_generation.style = WritingStyle::Custom;
+        after.text_generation.source_control_model = Some(TextModel::Off);
+        after.auto_settle_days = 0;
+        after.custom_title_instructions = "Short.".into();
+        assert!(record(&before, &after, &mut own));
+        assert_eq!(overlay(&global, &own), after);
+        assert_eq!(own.text_model, None);
+        assert_eq!(own.branch_prefix, None);
+        // Reset on every row leaves nothing of the project's own.
+        for field in FIELDS {
+            (field.clear)(&mut own);
+        }
+        assert_eq!(own, ProjectDefaults::default());
     }
 
     #[gpui_kit::test]

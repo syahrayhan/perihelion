@@ -27,6 +27,8 @@ use crate::error::{Error, Result};
 use crate::rebuildable;
 use crate::settings::{AppSettings, is_settled};
 
+mod scratch;
+
 const DAY_MS: TimestampMs = 86_400_000;
 /// A worktree made or used this recently may not have its chat's work yet.
 const GRACE_MS: TimestampMs = 60 * 60 * 1000;
@@ -43,6 +45,9 @@ pub enum KeepWhen {
     /// Edits and untracked files.
     #[default]
     UncommittedChanges,
+    /// Edits to tracked files only: untracked files are deleted.
+    #[serde(rename = "tracked-changes")]
+    EditedTrackedFiles,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -148,14 +153,16 @@ pub enum CleanupScope {
 pub struct CleanupCandidate {
     /// The chat's worktree with its linked repositories' ones.
     pub dirs: Vec<PathBuf>,
-    scope: CleanupScope,
+    pub(crate) scope: CleanupScope,
     /// `HEAD` of a merged pull request, which the host keeps.
     merged_head: Option<String>,
     /// What asked for it to go.
     pub rule: &'static str,
     pub thread_title: Option<String>,
     /// The worktree stays and only these folders of it go.
-    frees: Vec<PathBuf>,
+    pub(crate) frees: Vec<PathBuf>,
+    /// The folder of chats without a project, not a worktree.
+    pub(crate) scratch: bool,
 }
 
 impl CleanupCandidate {
@@ -307,6 +314,9 @@ impl Drop for RemovalClaim {
 struct Facts {
     /// Chats by the worktree they work in.
     threads: HashMap<PathBuf, Vec<Thread>>,
+    /// Side chats not at work, by the folder they share. They say how long it
+    /// has been quiet, and nothing else.
+    sides: HashMap<PathBuf, Vec<Thread>>,
     /// Every linked worktree of every repository, by folder.
     owners: HashMap<PathBuf, PathBuf>,
     /// Worktrees git has locked against removal.
@@ -376,10 +386,13 @@ impl CleanupRules {
             ),
             worktree_unchanged: self.worktree_unchanged && other.worktree_unchanged,
             keep_when: match (self.keep_when, other.keep_when) {
-                (KeepWhen::UncommittedChanges, KeepWhen::UncommittedChanges) => {
-                    KeepWhen::UncommittedChanges
+                (KeepWhen::AnyLocalFiles, _) | (_, KeepWhen::AnyLocalFiles) => {
+                    KeepWhen::AnyLocalFiles
                 }
-                _ => KeepWhen::AnyLocalFiles,
+                (KeepWhen::EditedTrackedFiles, KeepWhen::EditedTrackedFiles) => {
+                    KeepWhen::EditedTrackedFiles
+                }
+                _ => KeepWhen::UncommittedChanges,
             },
             // Old files are Settings' alone.
             ..self
@@ -599,6 +612,7 @@ impl Engine {
                         scope,
                         merged_head: wanted.merged_head,
                         frees: Vec::new(),
+                        scratch: false,
                     }),
                     Err(reason) => {
                         match self.freeable(&settings, &group, &facts, &wanted, &in_use, now) {
@@ -609,12 +623,16 @@ impl Engine {
                                 scope,
                                 merged_head: wanted.merged_head,
                                 frees,
+                                scratch: false,
                             }),
                             None => report.add(kept(&group, &facts, reason)),
                         }
                     }
                 }
             }
+        }
+        if scope == CleanupScope::Rules {
+            self.plan_folders(&settings, in_use, now, &mut candidates, &mut report)?;
         }
         Ok(CleanupPlan { report, candidates })
     }
@@ -632,6 +650,10 @@ impl Engine {
         let settings = self.settings()?;
         let facts = self.cleanup_facts()?;
         let in_use: Vec<PathBuf> = in_use.iter().map(|path| canonical(path)).collect();
+        if candidate.scratch {
+            self.remove_scratch(candidate, &settings, &facts, &in_use, now, report);
+            return Ok(());
+        }
         let group = Group {
             dirs: candidate.dirs.clone(),
         };
@@ -670,6 +692,7 @@ impl Engine {
         // the next message makes it and the linked ones again, while linked
         // ones gone from beside it would not come back.
         let main = group.dirs.first();
+        let keep = facts.rules(&group, &settings).keep_when;
         let laid = match main.map(|main| self.run_layout_remove(main)) {
             Some(Err(error)) => {
                 report.add(kept(&group, &facts, error.to_string()));
@@ -689,7 +712,7 @@ impl Engine {
                     bytes,
                 }
             } else {
-                remove(dir, bytes, &facts.owners, wanted.rule, title.clone())
+                remove(dir, bytes, &facts.owners, keep, wanted.rule, title.clone())
             };
             if let Some(told) = told.take() {
                 entry.reason = format!("{} {told}", entry.reason);
@@ -826,21 +849,21 @@ impl Engine {
             }
         }
         let mut threads: HashMap<PathBuf, Vec<Thread>> = HashMap::new();
+        let mut sides: HashMap<PathBuf, Vec<Thread>> = HashMap::new();
         for project in &projects {
             for thread in self.inner.store.list_threads(&project.id)? {
                 // A side chat shares its chat's worktree, and speaks for it only at work.
-                if !matches!(
+                let idle_side = !matches!(
                     thread.status,
                     ThreadStatus::Running | ThreadStatus::NeedsApproval
-                ) && self.side_chat_parent(&thread.id)?.is_some()
-                {
-                    continue;
-                }
-                if let Some(path) = &thread.worktree_path {
-                    threads
-                        .entry(canonical(Path::new(path)))
-                        .or_default()
-                        .push(thread);
+                ) && self.side_chat_parent(&thread.id)?.is_some();
+                let folder = match &thread.worktree_path {
+                    Some(path) => Some(PathBuf::from(path)),
+                    None => self.thread_folder(&thread.id)?,
+                };
+                if let Some(path) = folder {
+                    let by_folder = if idle_side { &mut sides } else { &mut threads };
+                    by_folder.entry(canonical(&path)).or_default().push(thread);
                 }
             }
         }
@@ -874,6 +897,7 @@ impl Engine {
                 .map(|root| canonical(Path::new(root)))
                 .collect(),
             threads,
+            sides,
             messaged,
             project_roots,
             overrides,
@@ -914,19 +938,8 @@ impl Engine {
             }
             return None;
         }
-        let newest = using.iter().map(|t| t.updated_at).max().unwrap_or(now);
-        if let Some(days) = rules.worktree_after_days
-            && now - newest >= TimestampMs::from(days) * DAY_MS
-        {
-            return wanted("Its chats have been inactive long enough.");
-        }
-        if let Some(days) = rules.worktree_settled_after_days
-            && using.iter().all(|thread| {
-                settled_at(self, settings, thread, now)
-                    .is_some_and(|at| now - at >= TimestampMs::from(days) * DAY_MS)
-            })
-        {
-            return wanted("Its chats have been settled long enough.");
+        if let Some(rule) = self.aged(settings, &rules, using, sides(group, facts), now) {
+            return wanted(rule);
         }
         // A worktree has no commit of its own before the first one, so only
         // finished chats qualify.
@@ -939,6 +952,31 @@ impl Engine {
             return wanted("It adds no commit to the default branch.");
         }
         None
+    }
+
+    /// The inactive and settled rules: whether `using`, not empty, and their
+    /// side chats are old enough.
+    pub(crate) fn aged(
+        &self,
+        settings: &AppSettings,
+        rules: &CleanupRules,
+        using: &[Thread],
+        sides: &[Thread],
+        now: TimestampMs,
+    ) -> Option<&'static str> {
+        let newest = using.iter().chain(sides).map(|t| t.updated_at).max()?;
+        if let Some(days) = rules.worktree_after_days
+            && now - newest >= TimestampMs::from(days) * DAY_MS
+        {
+            return Some("Its chats have been inactive long enough.");
+        }
+        let days = rules.worktree_settled_after_days?;
+        let long = TimestampMs::from(days) * DAY_MS;
+        let settled = using.iter().all(|thread| {
+            settled_at(self, settings, thread, now).is_some_and(|at| now - at >= long)
+        });
+        (settled && sides.iter().all(|side| now - side.updated_at >= long))
+            .then_some("Its chats have been settled long enough.")
     }
 
     /// Everything that keeps a worktree whatever asked for it to go.
@@ -1104,10 +1142,13 @@ impl Engine {
         if dirs.iter().any(|dir| self.folders().used_below(dir)) {
             return Err("Another step is running in it.".to_owned());
         }
+        // The folders of chats without a project lie in the entry that lists them.
+        let scratch = self.scratch_root();
         if dirs.iter().any(|dir| {
             facts
                 .roots
                 .iter()
+                .filter(|root| **root != scratch)
                 .any(|root| dir.starts_with(root) || root.starts_with(dir))
         }) {
             return Err("It holds, or lies in, a project's folder.".to_owned());
@@ -1125,7 +1166,8 @@ impl Engine {
         }) {
             return Err("Its chat is working.".to_owned());
         }
-        for thread in using {
+        let chats = || using.iter().chain(sides(group, facts));
+        for thread in chats() {
             if self.shipping(&thread.id).map_err(|e| e.to_string())? {
                 return Err("Its chat is being shipped.".to_owned());
             }
@@ -1134,7 +1176,7 @@ impl Engine {
             }
         }
         if now - modified(&group.dirs[0]) < GRACE_MS
-            || using.iter().any(|t| now - t.updated_at < GRACE_MS)
+            || chats().any(|t| now - t.updated_at < GRACE_MS)
         {
             return Err("It was used in the last hour.".to_owned());
         }
@@ -1197,7 +1239,8 @@ impl Engine {
     /// Whether the next message can make `thread_id`'s missing worktree again.
     /// Cheap enough for the UI thread.
     pub fn restorable_worktree(&self, thread_id: &ThreadId) -> bool {
-        self.missing_worktree(thread_id).is_ok_and(|m| m.is_some())
+        self.missing_scratch(thread_id).is_some()
+            || self.missing_worktree(thread_id).is_ok_and(|m| m.is_some())
     }
 
     /// A chat's own worktree that Perihelion made and that is gone.
@@ -1222,6 +1265,11 @@ impl Engine {
     /// # Errors
     /// When the branch is gone or checked out elsewhere.
     pub fn restore_worktree(&self, thread_id: &ThreadId) -> Result<()> {
+        // A folder a cleanup took comes back empty.
+        if let Some(dir) = self.missing_scratch(thread_id) {
+            return std::fs::create_dir_all(&dir)
+                .map_err(|e| Error::io(format!("creating {}", dir.display()), e));
+        }
         let Some(missing) = self.missing_worktree(thread_id)? else {
             return Ok(());
         };
@@ -1285,6 +1333,15 @@ impl Engine {
 fn using<'a>(group: &Group, facts: &'a Facts) -> &'a [Thread] {
     facts
         .threads
+        .get(&canonical(&group.dirs[0]))
+        .map(Vec::as_slice)
+        .unwrap_or_default()
+}
+
+/// The side chats of the chats [`using`] a group that are not at work.
+fn sides<'a>(group: &Group, facts: &'a Facts) -> &'a [Thread] {
+    facts
+        .sides
         .get(&canonical(&group.dirs[0]))
         .map(Vec::as_slice)
         .unwrap_or_default()
@@ -1421,7 +1478,7 @@ fn settled_at(
     }
     let id = thread.id.as_str();
     let mark = settings.settle_marks.get(id).copied();
-    let days = engine.quiet_days(settings, &thread.id);
+    let days = engine.quiet_days(settings, thread);
     if settings.keep_active.iter().any(|kept| kept == id) || !is_settled(thread, mark, days, now) {
         return None;
     }
@@ -1465,7 +1522,7 @@ fn kept_for_changes(
     safety(dir, owners).is_ok_and(|safety| {
         !safety.hidden
             && !safety.unfinished
-            && (safety.uncommitted > 0 || keep == KeepWhen::AnyLocalFiles && safety.ignored)
+            && (changes(&safety, keep) > 0 || keep == KeepWhen::AnyLocalFiles && safety.ignored)
             && (safety.commits_are_safe() || merged_head == Some(safety.head.as_str()))
     })
 }
@@ -1496,7 +1553,9 @@ fn git_allows(
     merged_head: Option<&str>,
 ) -> Verdict {
     let safety = safety(dir, owners)?;
-    if let Some(reason) = safety.local_work() {
+    let mut held = safety.clone();
+    held.uncommitted = changes(&safety, keep);
+    if let Some(reason) = held.local_work() {
         return Err(reason.to_owned());
     }
     if !safety.commits_are_safe() && merged_head != Some(safety.head.as_str()) {
@@ -1508,20 +1567,35 @@ fn git_allows(
     Ok(())
 }
 
+/// How many of the uncommitted files keep a worktree.
+fn changes(safety: &WorktreeSafety, keep: KeepWhen) -> usize {
+    match keep {
+        KeepWhen::EditedTrackedFiles => safety.uncommitted - safety.untracked,
+        KeepWhen::AnyLocalFiles | KeepWhen::UncommittedChanges => safety.uncommitted,
+    }
+}
+
 /// Removes a worktree [`may_remove`] passed, without forcing.
 fn remove(
     dir: &Path,
     bytes: u64,
     owners: &HashMap<PathBuf, PathBuf>,
+    keep: KeepWhen,
     rule: &str,
     thread_title: Option<String>,
 ) -> CleanupEntry {
     let removed = match owners.get(&canonical(dir)) {
         // Only an empty folder goes this way.
         None => crate::folder_worktree::remove_empty_folder(dir).map_err(|error| error.to_string()),
-        Some(root) => perihelion_git::Repo::discover(root)
-            .and_then(|repo| repo.remove_worktree(dir, false))
-            .map_err(|error| error.to_string()),
+        // Untracked files go first, so that git still refuses an edited one.
+        Some(root) => if keep == KeepWhen::EditedTrackedFiles {
+            perihelion_git::delete_untracked(dir)
+        } else {
+            Ok(())
+        }
+        .and_then(|()| perihelion_git::Repo::discover(root))
+        .and_then(|repo| repo.remove_worktree(dir, false))
+        .map_err(|error| error.to_string()),
     };
     let (outcome, reason, bytes) = match removed {
         Ok(()) => (CleanupOutcome::Removed, rule.to_owned(), bytes),
