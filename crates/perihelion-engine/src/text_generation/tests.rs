@@ -295,6 +295,9 @@ fn claude_runs_on_the_perihelion_account_with_every_tool_off() {
         .engine
         .add_provider_account("claude-code", "Work")
         .unwrap();
+    f.engine
+        .set_active_provider_account("claude-code", &account.id)
+        .unwrap();
     f.stand_in("claude-code", r#"{"title":"Search box"}"#, "");
     let id = f.chat("claude-code", Isolation::ProjectRoot);
     assert_eq!(

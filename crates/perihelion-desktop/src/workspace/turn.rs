@@ -1660,6 +1660,10 @@ impl Workspace {
             let asker = asking::Asker::Turn(key.to_owned(), generation);
             self.link_completed(&asker, request_id, cx);
         }
+        if let AgentEvent::QuestionWithdrawn { request_id } = &event {
+            self.withdraw_after_turn(key, request_id);
+            cx.notify();
+        }
         // A turn that ends after the agent was shut down leaves no one for the
         // next message, which starts a new agent.
         if matches!(event, AgentEvent::Exited { .. }) || (finished && closed) {
@@ -1675,12 +1679,29 @@ impl Workspace {
             self.notice_about(&thread_id, notice);
         }
         if !in_turn {
-            if let AgentEvent::Question { request_id, .. } = &event {
-                // No turn waits for it, so nothing could show the answer.
-                if let Some(live) = self.live.get(key) {
-                    let _ = live.connection.respond_question(request_id, None);
+            if let AgentEvent::Question {
+                request_id,
+                session_id,
+                message,
+                elicitation,
+            } = &event
+            {
+                if matches!(**elicitation, perihelion_acp::Elicitation::Link(_)) {
+                    let question = perihelion_engine::PendingQuestion {
+                        request_id: request_id.clone(),
+                        session_id: session_id.clone(),
+                        message: message.clone(),
+                        elicitation: (**elicitation).clone(),
+                    };
+                    self.ask_after_turn(key, question, cx);
+                    self.notify_thread(&thread_id, NoticeKind::Input, "asks a question", cx);
+                } else {
+                    // No turn waits for it, so nothing could show the answer.
+                    if let Some(live) = self.live.get(key) {
+                        let _ = live.connection.respond_question(request_id, None);
+                    }
+                    self.notice_about(&thread_id, "Dismissed a question asked after its turn.");
                 }
-                self.notice_about(&thread_id, "Dismissed a question asked after its turn.");
                 cx.notify();
             } else if let AgentEvent::PermissionRequest { request_id, .. } = &event {
                 // A subagent can outlive its turn; no card is left to show this.

@@ -732,7 +732,8 @@ impl SettingsView {
                             .child(div().text_sm().child("Found in your agents"))
                             .child(div().text_xs().text_color(look.muted).child(
                                 "Servers from your agents' own configs. Adding one copies it to \
-                                 Perihelion without changing their files.",
+                                 Perihelion without changing their files. To sign in to one where \
+                                 it is, send /mcp reconnect in a Claude or Codex chat.",
                             )),
                     )
                     .children(filter)

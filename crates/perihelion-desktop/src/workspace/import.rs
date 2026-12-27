@@ -59,7 +59,7 @@ impl Workspace {
                 .filter(|agent| can_compare(agent) && on(agent))
                 .map(|agent| (agent.id.clone(), agent.label.to_string()))
                 .collect();
-            pick_by_name(&choices, query)
+            pick_agent_by_name(&choices, query)
                 .and_then(|id| agents.iter().find(|agent| agent.id == id).cloned())
         };
         let Some(agent) = agent else {

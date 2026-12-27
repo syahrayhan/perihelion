@@ -387,7 +387,7 @@ impl OnboardingView {
         let panel = cx.new(|cx| SettingsView::test_sign_in_panel(self.engine.clone(), window, cx));
         self.attach_panel(panel.clone(), window, cx);
         self.open_row(id, cx);
-        self.queue_install(id, cx);
+        self.start_install(id, cx);
         panel
     }
 
@@ -397,7 +397,7 @@ impl OnboardingView {
         self.skip_provider_probes = true;
         self.computer.home = None;
         self.computer.install = Arc::new(|_, _, _| Ok(()));
-        self.queue_install("codex", cx);
+        self.start_install("codex", cx);
     }
 
     pub(crate) fn on_sign_in_event(&mut self, event: &SettingsEvent, cx: &mut Context<Self>) {
@@ -855,7 +855,8 @@ impl OnboardingView {
             .iter()
             .filter(|a| !a.offline && a.available && !a.needs_account)
             .map(|agent| {
-                let id = agent.id.clone();
+                // The account it runs on, so the default stays on it.
+                let id = agent.provider_scope();
                 let active = selected == Some(id.as_str());
                 Button::new(SharedString::from(format!("default-agent-{id}")))
                     .small()

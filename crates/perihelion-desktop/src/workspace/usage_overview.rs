@@ -651,7 +651,6 @@ impl Workspace {
     /// sign-in has them, though its chats need a Perihelion account.
     fn has_sign_in(&self, choice: &AgentChoice) -> bool {
         !choice.needs_account
-            || choice.provider == "claude-code" && self.quota_allowed("claude-code")
     }
 
     /// Drops the limits of agents that are no longer allowed.
@@ -1276,11 +1275,12 @@ mod tests {
                 this.agents
                     .retain(|c| ["claude-code", "antigravity"].contains(&c.provider.as_str()));
                 for choice in &mut this.agents {
-                    assert!(choice.needs_account);
+                    assert_eq!(choice.needs_account, choice.provider == "antigravity");
                     choice.available = true;
                 }
                 let now = OffsetDateTime::now_utc();
-                assert!(this.usage_rows(&[], now).is_empty());
+                // Claude Code's own login is listed, and nothing of it is read.
+                assert_eq!(this.usage_rows(&[], now).len(), 1);
                 assert!(this.limits_keys().is_empty());
 
                 for provider in ["claude-code", "antigravity"] {

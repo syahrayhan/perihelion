@@ -8,6 +8,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Claude Code runs on your own sign-in first; Perihelion's accounts are additions.
+- A second Claude or Codex can use a config folder of your own, and Codex accounts can share one with its chats.
+- `$` lists the skills of installed plugins, Copilot, Pi and fx.
+- The compact threshold can be set per Claude instance.
+- `/mcp reconnect` can sign in to the agent's own MCP servers.
+- `PERIHELION_<PROVIDER>_PROBE_TIMEOUT_MS` gives a slow provider check longer, and Settings installs a missing agent.
+- A managed policy can set each agent's program, arguments and environment (`providers.instances`).
 - New worktree works for a folder that holds several repositories: each gets a worktree, and other files are linked.
 - Modified submodules appear as repositories of their own in the review panel and for Git actions.
 - The built-in browser asks "Leave this page?" before it leaves a page with unsaved changes.
@@ -406,6 +413,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `/side`, "Ask in side chat" for text selected in a reply, "Add to chat" on a side chat answer, and "Fork from this response".
 
 ### Changed
+- A managed policy's config folder no longer moves your Perihelion accounts, and a locked program can't be replaced by a variable.
+- Command and Launch arguments of Claude and Codex apply to the agent itself instead of its adapter.
+- Set up all installs agents at the same time.
+- A skill in Claude's config folder wins over a project's skill of the same name.
 - A turn's changes no longer show files that a pull, merge or rebase brought in.
 - Other repositories in a new worktree start from the chat's base branch, or else from their default branch.
 - Background fetches open no password dialog; `PERIHELION_GIT_PRESERVE_ASKPASS=1` keeps your own `GIT_ASKPASS`.
