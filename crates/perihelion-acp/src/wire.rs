@@ -146,7 +146,7 @@ fn select_option(v: &Value, group: Option<&str>) -> Option<ConfigSelectOption> {
 /// `{group, name?, options: [...]}`; groups are flattened and each choice
 /// keeps its group label (`name`, falling back to the group id).
 pub(crate) fn parse_config_options(value: &Value) -> Vec<ConfigOption> {
-    value
+    let mut parsed: Vec<ConfigOption> = value
         .as_array()
         .into_iter()
         .flatten()
@@ -185,13 +185,24 @@ pub(crate) fn parse_config_options(value: &Value) -> Vec<ConfigOption> {
                 id,
             })
         })
-        .collect()
+        .collect();
+    // Kiro offers its agents (Default, Spec, Plan, ...) as `mode`. What it may do
+    // without asking is its `autopilot` option, so these are not permission modes.
+    if parsed.iter().any(|option| option.id == "autopilot") {
+        for option in parsed.iter_mut().filter(|option| option.id == "mode") {
+            option.name = "Agent".to_owned();
+            option.category = Some("agent".to_owned());
+        }
+    }
+    parsed
 }
 
 /// The config option that holds the permission mode of an agent that offers it
 /// only that way.
 pub(crate) fn mode_option(options: &[ConfigOption]) -> Option<&ConfigOption> {
-    let named = |o: &&ConfigOption| o.category.is_none() && o.id == "mode";
+    // `agent`: Kiro's agents, whose "plan" is still how it plans.
+    let named =
+        |o: &&ConfigOption| o.id == "mode" && o.category.as_deref().is_none_or(|c| c == "agent");
     options
         .iter()
         .find(|o| o.category.as_deref() == Some("mode"))
@@ -996,6 +1007,8 @@ pub(crate) struct PermissionParams {
     tool_call: PermissionToolCall,
     #[serde(default)]
     options: Vec<PermissionOptionWire>,
+    #[serde(default, rename = "_meta")]
+    meta: Value,
 }
 
 #[derive(Deserialize)]
@@ -1016,7 +1029,29 @@ struct PermissionOptionWire {
 
 impl PermissionParams {
     /// Build the event for this request under the client-side `request_id`.
-    pub(crate) fn into_event(self, request_id: String) -> AgentEvent {
+    pub(crate) fn into_event(mut self, request_id: String) -> AgentEvent {
+        if let Some(kiro) = self.meta.get("kiro") {
+            // Kiro's "always" is saved for the workspace or wider, so it is
+            // offered only when there is no one-time choice.
+            let once = |o: &PermissionOptionWire| o.kind == PermissionKind::AllowOnce;
+            if self.options.iter().any(once) {
+                self.options
+                    .retain(|o| o.kind != PermissionKind::AllowAlways);
+            }
+            // The review of a turn's changes, at its end with Autopilot off.
+            if kiro.get("type").and_then(Value::as_str) == Some("turn_approval") {
+                let files: Vec<&str> = (kiro.get("files").and_then(Value::as_array))
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|f| f.as_str().or_else(|| f.get("path")?.as_str()))
+                    .collect();
+                if !files.is_empty() {
+                    let title = self.tool_call.title.get_or_insert_default();
+                    title.push('\n');
+                    title.push_str(&files.join("\n"));
+                }
+            }
+        }
         AgentEvent::PermissionRequest {
             request_id,
             session_id: self.session_id,
@@ -1638,6 +1673,40 @@ mod tests {
         assert_eq!(level.options.len(), 2);
         assert_eq!(level.options[1].description.as_deref(), Some("x"));
         assert!(level.options.iter().all(|o| o.group.is_none()));
+    }
+
+    #[test]
+    fn kiros_mode_option_is_its_agent_list_not_its_permissions() {
+        let mode = json!({"id": "mode", "name": "Mode", "category": "mode", "type": "select",
+            "currentValue": "vibe", "options": [{"value": "vibe", "name": "Default"}]});
+        let autopilot = json!({"id": "autopilot", "type": "select", "currentValue": "on",
+            "options": [{"value": "on"}, {"value": "off"}]});
+        let parsed = parse_config_options(&json!([mode, autopilot]));
+        assert_eq!(parsed[0].category.as_deref(), Some("agent"));
+        assert_eq!(parsed[0].name, "Agent");
+        assert_eq!(mode_option(&parsed).map(|o| o.id.as_str()), Some("mode"));
+        let other = parse_config_options(&json!([mode]));
+        assert_eq!(other[0].category.as_deref(), Some("mode"));
+    }
+
+    #[test]
+    fn kiro_permissions_list_reviewed_files_and_keep_always_for_last() {
+        let params: PermissionParams = serde_json::from_value(json!({
+            "sessionId": "s1",
+            "toolCall": {"toolCallId": "t1", "title": "Review changes"},
+            "options": [
+                {"optionId": "a", "name": "Allow", "kind": "allow_once"},
+                {"optionId": "b", "name": "Always", "kind": "allow_always"}
+            ],
+            "_meta": {"kiro": {"type": "turn_approval", "files": ["a.rs", {"path": "b.rs"}]}}
+        }))
+        .unwrap();
+        let AgentEvent::PermissionRequest { title, options, .. } = params.into_event("r".into())
+        else {
+            panic!("not a permission request")
+        };
+        assert_eq!(title, "Review changes\na.rs\nb.rs");
+        assert_eq!(options.len(), 1);
     }
 
     #[test]

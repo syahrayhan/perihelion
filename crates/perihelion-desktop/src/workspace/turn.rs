@@ -31,7 +31,7 @@ pub(super) use picks::{LatePicks, Picking};
 mod plan_hold;
 pub(super) use picks::Pick;
 pub(super) use plan_hold::{ModeState, PromptGate};
-use plan_hold::{mode_switch, request_mode};
+use plan_hold::{autopilot_switch, mode_switch, request_autopilot, request_mode};
 
 /// Why the queue of a chat off screen waits for the user.
 const QUEUE_NO_AGENT: &str =
@@ -43,6 +43,8 @@ mod account_tests;
 mod force_stop_tests;
 #[cfg(test)]
 mod goal_tests;
+#[cfg(test)]
+mod kiro_tests;
 #[cfg(test)]
 mod option_tests;
 #[cfg(test)]
@@ -2590,7 +2592,15 @@ impl Workspace {
         let (Some(native), Some(config)) = (live.native.clone(), &live.session_config) else {
             return;
         };
-        if let Some(mode) = mode_switch(&live.provider, runtime, interaction, config) {
+        let mode = mode_switch(&live.provider, runtime, interaction, config);
+        // Also for a reply that runs: Supervised holds from now on.
+        if let Some(value) = autopilot_switch(runtime, config)
+            && let Err(error) = request_autopilot(live, &native, value)
+        {
+            self.fail("The agent couldn't switch Autopilot now", error);
+            return;
+        }
+        if let Some(mode) = mode {
             // Muse fixes a session's permissions for the reply that runs.
             if live.recorder.is_some() && live.provider == "muse" {
                 self.notice = Some(

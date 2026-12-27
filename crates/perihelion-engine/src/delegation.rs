@@ -122,7 +122,8 @@ const TUNING_OPTIONS: [&str; 10] = [
 /// Never its mode: the chat's runtime mode decides that, and neither a sandbox nor
 /// an approval policy is listed, whatever an agent calls it.
 pub fn is_tuning_option(id: &str, category: Option<&str>) -> bool {
-    id != "mode"
+    // Kiro's `mode` picks an agent, and is marked so as it is read.
+    (id != "mode" || category == Some("agent"))
         && category != Some("mode")
         && (TUNING_OPTIONS.contains(&id)
             || category.is_some_and(|category| TUNING_OPTIONS.contains(&category)))

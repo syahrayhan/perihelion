@@ -56,7 +56,77 @@ pub(super) fn mode_switch(
     config: &SessionConfig,
 ) -> Option<String> {
     acp_mode_for(provider, runtime, interaction, config)
+        .or_else(|| leaving_plan(provider, interaction, config))
         .filter(|mode| config.current_mode_id.as_deref() != Some(mode.as_str()))
+}
+
+/// Kiro's plan agent is left for its first other one, Default. The picked agent
+/// follows with the next message, as every pick does.
+fn leaving_plan(
+    provider: &str,
+    interaction: InteractionMode,
+    config: &SessionConfig,
+) -> Option<String> {
+    let plans = |id: &str| id.to_lowercase().contains("plan");
+    let in_plan = config.current_mode_id.as_deref().is_some_and(plans);
+    (provider == "kiro" && interaction != InteractionMode::Plan && in_plan)
+        .then(|| config.available_modes.iter().find(|mode| !plans(&mode.id)))
+        .flatten()
+        .map(|mode| mode.id.clone())
+}
+
+/// Kiro's `autopilot` session option has to match the chat before a prompt goes:
+/// on for Full access alone, as in T3 Code. The value to ask for, if it differs.
+pub(super) fn autopilot_switch(
+    runtime: RuntimeMode,
+    config: &SessionConfig,
+) -> Option<&'static str> {
+    let option = config.config_options.iter().find(|o| o.id == "autopilot")?;
+    let wanted = match runtime {
+        RuntimeMode::FullAccess => "on",
+        _ => "off",
+    };
+    (option.current_value != wanted && (wanted == "off" || offers(option, wanted)))
+        .then_some(wanted)
+}
+
+/// Asks for `value`. The answer, or the option it reports, lets the prompt go.
+pub(super) fn request_autopilot(
+    live: &mut Live,
+    session: &str,
+    value: &'static str,
+) -> perihelion_acp::Result<()> {
+    live.connection
+        .set_config_option(session, "autopilot", value)?;
+    live.mode.autopilot = Some(value);
+    live.mode.autopilot_refused = false;
+    Ok(())
+}
+
+/// What the prompt waits for, or why it is not sent, while Autopilot differs from
+/// the chat's mode. `None`: it does not.
+fn autopilot_gate(live: &mut Live, runtime: RuntimeMode, agent: &str) -> Option<PromptGate> {
+    let wanted = autopilot_switch(runtime, live.session_config.as_ref()?)?;
+    let refused = PromptGate::Refuse(format!(
+        "{NOT_SENT} {agent} did not turn Autopilot off, so it would act without asking in {}.",
+        runtime.label()
+    ));
+    // Taken, so that the next message asks again.
+    if std::mem::take(&mut live.mode.autopilot_refused) {
+        // Autopilot left off only asks more than the chat does.
+        return (wanted == "off").then_some(refused);
+    }
+    if live.mode.autopilot.is_some() {
+        return Some(PromptGate::Wait);
+    }
+    let asked = live
+        .native
+        .clone()
+        .is_some_and(|session| request_autopilot(live, &session, wanted).is_ok());
+    match asked {
+        true => Some(PromptGate::Wait),
+        false => (wanted == "off").then_some(refused),
+    }
 }
 
 /// The mode switch a session has not answered yet.
@@ -66,6 +136,10 @@ pub(in crate::workspace) struct ModeState {
     switching: Option<(String, Option<String>)>,
     /// The agent turned down the latest switch.
     pub(super) refused: bool,
+    /// The Autopilot value asked for and not answered yet.
+    autopilot: Option<&'static str>,
+    /// The agent did not switch Autopilot.
+    autopilot_refused: bool,
     /// The user was told that this agent's own mode decides.
     told: bool,
     /// Whether the chat of this session builds or plans.
@@ -99,6 +173,16 @@ impl ModeState {
     /// Keeps track of the switch in flight as the agent answers.
     pub(super) fn on_event(&mut self, event: &AgentEvent, config: Option<&mut SessionConfig>) {
         match event {
+            // What the session reports after an answer decides, not the answer.
+            AgentEvent::ConfigOptionAnswered {
+                config_id, value, ..
+            } if config_id == "autopilot" && self.autopilot == Some(value.as_str()) => {
+                self.autopilot = None;
+                self.autopilot_refused = !config.as_ref().is_some_and(|config| {
+                    let mut options = config.config_options.iter();
+                    options.any(|o| o.id == "autopilot" && o.current_value == *value)
+                });
+            }
             AgentEvent::ModeUpdated { mode_id, .. } => {
                 self.refused = false;
                 if self.switching.as_ref().is_some_and(|(to, _)| to == mode_id) {
@@ -151,6 +235,9 @@ pub(super) fn prompt_gate(
              again. Stop this reply, then send the message again.",
             runtime.label()
         ));
+    }
+    if let Some(gate) = autopilot_gate(live, runtime, agent) {
+        return gate;
     }
     let Some(config) = &live.session_config else {
         return PromptGate::Send;

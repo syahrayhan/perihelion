@@ -968,6 +968,9 @@ impl Engine {
                 let args = &over.extra_args;
                 crate::agent_args::apply(&choice.provider, args, &mut launch, &mut options);
             }
+            if choice.provider == "kiro" {
+                crate::kiro::use_v3(&mut launch, workdir);
+            }
             let github = match for_chat {
                 true => self.hand_github_token(&choice.provider, &mut launch, workdir)?,
                 false => None,
