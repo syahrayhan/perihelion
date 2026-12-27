@@ -8,6 +8,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- GitHub works without the `gh` program, with a saved token or one from the environment.
+- Agents can read the logs of failed Bitbucket pipeline steps and GitLab jobs.
+- Auto-merge can be turned on and off on Bitbucket Data Center.
+- GitCafe pull request stacks can be read, merged and restacked.
+- Bitbucket Cloud tokens can come from `PERIHELION_BITBUCKET_*` in the environment; agents never see them.
+- The API token field of Bitbucket links to the page that creates one, with the scopes listed.
+- Agents can merge a whole stack of pull requests with `pull_request_merge`.
+- A push or publish started from the details card can be cancelled.
 - Add project can clone `owner/repo` from a source host you are signed in to.
 - A project without a chosen icon takes one found in its repository.
 - Settings → Tools also finds GitHub Copilot's MCP servers.
