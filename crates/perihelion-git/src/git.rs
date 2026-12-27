@@ -150,6 +150,26 @@ impl<'a> Git<'a> {
         self
     }
 
+    /// Starts no hook: neither a file of the hooks folder nor a `configured` one.
+    pub fn without_hooks(mut self, configured: Vec<crate::push_hooks::ConfiguredHook>) -> Self {
+        // As variables, not `-c`: a hook's name may hold `=`.
+        let kept: usize = std::env::var("GIT_CONFIG_COUNT")
+            .ok()
+            .and_then(|count| count.parse().ok())
+            .unwrap_or(0);
+        let off = configured
+            .into_iter()
+            .map(|hook| (format!("hook.{}.enabled", hook.name), "false"));
+        let mut count = kept;
+        for (key, value) in std::iter::once(("core.hooksPath".to_owned(), "/dev/null")).chain(off) {
+            self = self
+                .env(format!("GIT_CONFIG_KEY_{count}"), key)
+                .env(format!("GIT_CONFIG_VALUE_{count}"), value);
+            count += 1;
+        }
+        self.env("GIT_CONFIG_COUNT", count.to_string())
+    }
+
     /// For a fetch nobody waits at a prompt for: no password dialog may open, as in T3 Code.
     /// `PERIHELION_GIT_PRESERVE_ASKPASS=1` keeps `GIT_ASKPASS`, for a helper that never asks.
     pub fn unprompted(self) -> Self {
@@ -194,6 +214,8 @@ impl<'a> Git<'a> {
             "GIT_INDEX_FILE",
             "GIT_COMMON_DIR",
             "GIT_PREFIX",
+            // `git config` would read only the file it names, unlike every other command.
+            "GIT_CONFIG",
         ] {
             cmd.env_remove(var);
         }

@@ -1,10 +1,13 @@
 //! "Add project": one dialog for every way a project gets into Perihelion, opened
 //! from the sidebar, the command palette and the menu of a blank chat.
 
+use gpui_kit::ElementId;
 use gpui_kit::component::{WindowExt as _, button::ButtonCustomVariant, switch::Switch};
 use perihelion_engine::{default_clone_destination, project_folder_name};
 
 use super::*;
+
+mod host;
 
 /// The page of the dialog on screen.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -12,6 +15,8 @@ enum Step {
     Sources,
     NewProject,
     Clone,
+    /// Naming a repository on a host.
+    Repository(perihelion_git::PublishHost),
 }
 
 /// The dialog's contents.
@@ -27,18 +32,20 @@ struct AddProjectView {
     folder: Entity<InputState>,
     /// The user typed a folder, so the URL no longer decides it.
     folder_typed: bool,
+    hosts: host::Hosts,
     error: Option<SharedString>,
     _subscriptions: Vec<Subscription>,
 }
 
 /// A line of the list of ways to add a project.
 fn source(
-    id: &'static str,
+    id: impl Into<ElementId>,
     icon: IconName,
-    title: &'static str,
-    detail: &'static str,
+    title: impl Into<SharedString>,
+    detail: impl Into<SharedString>,
     cx: &App,
 ) -> Button {
+    let (title, detail) = (title.into(), detail.into());
     let palette = theme::palette(cx);
     Button::new(id)
         .custom(
@@ -82,61 +89,62 @@ impl AddProjectView {
         let url =
             cx.new(|cx| InputState::new(window, cx).placeholder("https://github.com/owner/repo"));
         let folder = cx.new(|cx| InputState::new(window, cx).placeholder("Destination folder"));
-        let subscriptions =
-            vec![
-                cx.subscribe_in(
-                    &name,
-                    window,
-                    |this, _, event: &InputEvent, window, cx| match event {
-                        InputEvent::Change => {
-                            this.error = None;
-                            cx.notify();
-                        }
-                        InputEvent::PressEnter { .. } => this.create(window, cx),
-                        _ => {}
-                    },
-                ),
-                cx.subscribe_in(&url, window, |this, url, event: &InputEvent, window, cx| {
+        let hosts = host::Hosts::new(window, cx);
+        let subscriptions = vec![
+            cx.subscribe_in(
+                &name,
+                window,
+                |this, _, event: &InputEvent, window, cx| match event {
+                    InputEvent::Change => {
+                        this.error = None;
+                        cx.notify();
+                    }
+                    InputEvent::PressEnter { .. } => this.create(window, cx),
+                    _ => {}
+                },
+            ),
+            cx.subscribe_in(
+                &url,
+                window,
+                |this, _, event: &InputEvent, window, cx| match event {
+                    InputEvent::Change if !this.folder_typed => {
+                        this.fill_folder(window, cx);
+                        this.error = None;
+                        cx.notify();
+                    }
+                    InputEvent::PressEnter { .. } => this.clone_repository(window, cx),
+                    _ => {}
+                },
+            ),
+            cx.subscribe_in(
+                &hosts.repository,
+                window,
+                |this, _, event: &InputEvent, window, cx| match event {
+                    InputEvent::Change => {
+                        this.error = None;
+                        cx.notify();
+                    }
+                    InputEvent::PressEnter { .. } => this.look_up(window, cx),
+                    _ => {}
+                },
+            ),
+            cx.subscribe_in(
+                &folder,
+                window,
+                |this, folder, event: &InputEvent, window, cx| {
                     match event {
-                        InputEvent::Change if !this.folder_typed => {
-                            let url = url.read(cx).value().trim().to_string();
-                            let to = match this.owner.upgrade() {
-                                Some(owner) if !url.is_empty() => {
-                                    let settings = &owner.read(cx).settings;
-                                    default_clone_destination(
-                                        &url,
-                                        &settings.add_project_base,
-                                        settings.clone_into_host_folders,
-                                    )
-                                }
-                                _ => String::new(),
-                            };
-                            this.folder
-                                .update(cx, |folder, cx| folder.set_value(to, window, cx));
+                        // `set_value` is silent, so a change is the user's typing.
+                        InputEvent::Change => {
+                            this.folder_typed = !folder.read(cx).value().is_empty();
                             this.error = None;
                             cx.notify();
                         }
                         InputEvent::PressEnter { .. } => this.clone_repository(window, cx),
                         _ => {}
                     }
-                }),
-                cx.subscribe_in(
-                    &folder,
-                    window,
-                    |this, folder, event: &InputEvent, window, cx| {
-                        match event {
-                            // `set_value` is silent, so a change is the user's typing.
-                            InputEvent::Change => {
-                                this.folder_typed = !folder.read(cx).value().is_empty();
-                                this.error = None;
-                                cx.notify();
-                            }
-                            InputEvent::PressEnter { .. } => this.clone_repository(window, cx),
-                            _ => {}
-                        }
-                    },
-                ),
-            ];
+                },
+            ),
+        ];
         Self {
             owner,
             draft,
@@ -146,18 +154,43 @@ impl AddProjectView {
             url,
             folder,
             folder_typed: false,
+            hosts,
             error: None,
             _subscriptions: subscriptions,
         }
     }
 
+    /// Where the URL typed would be cloned to.
+    fn fill_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let url = self.url.read(cx).value().trim().to_string();
+        let to = match self.owner.upgrade() {
+            Some(owner) if !url.is_empty() => {
+                let settings = &owner.read(cx).settings;
+                default_clone_destination(
+                    &url,
+                    &settings.add_project_base,
+                    settings.clone_into_host_folders,
+                )
+            }
+            _ => String::new(),
+        };
+        self.folder
+            .update(cx, |folder, cx| folder.set_value(to, window, cx));
+    }
+
     fn show(&mut self, step: Step, window: &mut Window, cx: &mut Context<Self>) {
         self.step = step;
+        // A lookup left behind must not take the dialog back to the clone form.
+        self.hosts.lookup = None;
         self.error = None;
         match step {
             Step::Sources => {}
             Step::NewProject => self.name.update(cx, |name, cx| name.focus(window, cx)),
             Step::Clone => self.url.update(cx, |url, cx| url.focus(window, cx)),
+            Step::Repository(_) => self
+                .hosts
+                .repository
+                .update(cx, |input, cx| input.focus(window, cx)),
         }
         cx.notify();
     }
@@ -327,6 +360,7 @@ impl AddProjectView {
                 )
                 .on_click(cx.listener(|this, _, window, cx| this.show(Step::Clone, window, cx))),
             )
+            .children(self.host_rows(cx))
     }
 
     /// The row under a form: back to the list, and the form's own button.
@@ -398,6 +432,7 @@ impl Render for AddProjectView {
             Step::Sources => self.sources(cx),
             Step::NewProject => self.new_project_form(cx),
             Step::Clone => self.clone_form(cx),
+            Step::Repository(to) => self.repository_form(to, cx),
         }
     }
 }
@@ -472,7 +507,11 @@ impl Workspace {
             }
         });
         // After the dialog, so the field's focus is not taken back by it.
-        view.update(cx, |view, cx| view.show(step, window, cx));
+        let off = self.settings.source_hosts_off.clone();
+        view.update(cx, |view, cx| {
+            view.show(step, window, cx);
+            view.scan_hosts(off, cx);
+        });
         view
     }
 

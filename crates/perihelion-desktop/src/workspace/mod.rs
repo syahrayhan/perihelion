@@ -36,7 +36,7 @@ use gpui_kit::{
 };
 use perihelion_acp::{
     AgentConnection, AgentEvent, ConfigOption, PermissionDecision, PermissionKind,
-    PermissionOption, PromptBlock, SessionConfig, ToolKind,
+    PermissionOption, PromptBlock, SessionConfig,
 };
 use perihelion_core::{
     Item, ItemId, ItemKind, ItemStatus, Memory, MemoryFreshness, MemoryId, MemoryScope, Project,
@@ -46,7 +46,6 @@ use perihelion_engine::{
     AgentChoice, AppSettings, DiffLayout, Engine, InteractionMode, Isolation, McpRequest,
     ProjectOrder, PullNow, QuitShortcut, RuleAction, RuntimeMode, SendShortcut, StreamingMode,
     TurnPlan, TurnRecorder, WorkspaceChoice, acp_mode_for, decide_permission, mode_permission,
-    parse_permission_rules,
 };
 use perihelion_git::{BranchInfo, FileChange, PullRequestInfo};
 
@@ -517,6 +516,7 @@ pub struct Workspace {
     /// The browser tabs agents drive.
     agent_browsers: agent_browser::AgentBrowsers,
     secret_cards: secret_cards::SecretCards,
+    push_approvals: push_approval::PushApprovals,
     key_chips: secret_keys::KeyChips,
     skill_card: Option<skill_card::SkillCard>,
     visuals: visuals::Visuals,
@@ -822,17 +822,14 @@ pub struct Workspace {
     open_comparison: Option<perihelion_engine::Comparison>,
     /// The quit keys held or pressed once; see [`quit`].
     quit_keys: quit::QuitKeys,
-    /// Side chats (`/btw`) per thread; each has its own read-only agent.
-    side_chats: HashMap<ThreadId, side_chat::SideChat>,
+    /// The side chats beside each chat, see `side_chat.rs`.
+    side_chats: HashMap<ThreadId, Vec<Thread>>,
     /// Each running force stop holds one; see [`Workspace::end_kills_for_quit`].
     running_kills: std::sync::Arc<()>,
     /// What running turns ask, the oldest first.
     cards: Vec<asking::Card>,
-    /// A passage quoted into a chat's side chat and not asked yet.
-    side_quotes: HashMap<ThreadId, String>,
-    /// The message each side chat was opened from.
-    side_sources: HashMap<ThreadId, ItemId>,
-    side_chat_input: Entity<InputState>,
+    /// The message box of each side chat shown in a tab.
+    side_boxes: HashMap<ThreadId, side_chat::SideBox>,
     /// A second chat shown beside the open one.
     split: Option<split::SplitPane>,
     popouts: HashMap<ThreadId, popout::Popout>,
@@ -991,6 +988,7 @@ pub(crate) mod project_overrides;
 mod prompt_history;
 mod publish_repository;
 mod pull_mentions;
+mod push_approval;
 mod push_hooks;
 mod queue;
 mod queue_store;
@@ -998,6 +996,7 @@ mod quit;
 mod read_aloud;
 mod read_chat_row;
 mod recent_threads;
+mod reply_feedback;
 mod restart_session;
 mod steer;
 pub(crate) use recent_threads::{RecentThreadNext, RecentThreadPrevious};
@@ -1178,8 +1177,6 @@ impl Workspace {
             InputState::new(window, cx)
                 .placeholder("Task for every picked agent (each gets its own worktree)")
         });
-        let side_chat_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Ask about this thread (/btw)"));
         // Before the settings are read: it moves stored shortcuts out of them.
         crate::keybindings_file::load(&engine, cx);
         let (mut settings, settings_error) = match engine.settings() {
@@ -1307,15 +1304,6 @@ impl Workspace {
                 },
             ),
             cx.subscribe_in(
-                &side_chat_input,
-                window,
-                |this, _, event: &InputEvent, window, cx| {
-                    if matches!(event, InputEvent::PressEnter { .. }) {
-                        this.ask_from_side_input(window, cx);
-                    }
-                },
-            ),
-            cx.subscribe_in(
                 &memory_text,
                 window,
                 |this, _, event: &InputEvent, window, cx| {
@@ -1428,6 +1416,7 @@ impl Workspace {
             devices: Default::default(),
             agent_browsers: Default::default(),
             secret_cards: Default::default(),
+            push_approvals: Default::default(),
             key_chips: Default::default(),
             skill_card: None,
             visuals: Default::default(),
@@ -1621,9 +1610,7 @@ impl Workspace {
             side_chats: HashMap::new(),
             running_kills: Default::default(),
             cards: Vec::new(),
-            side_quotes: HashMap::new(),
-            side_sources: HashMap::new(),
-            side_chat_input,
+            side_boxes: HashMap::new(),
             split: None,
             popouts: HashMap::new(),
             window_modes: HashMap::new(),
@@ -1731,6 +1718,7 @@ impl Workspace {
                     .collect();
                 // Pinned projects come first in every picker.
                 self.projects.sort_by_key(|entry| !entry.meta.pinned);
+                self.side_chats = self.engine.side_chats_by_parent().unwrap_or_default();
                 self.reload_row_details();
                 let projects = &self.projects;
                 self.selection.retain(|id| {

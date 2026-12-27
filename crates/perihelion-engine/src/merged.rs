@@ -15,7 +15,7 @@ pub enum MergedCleanup {
     NotMerged,
     /// The chat works in the project root, so there is nothing to remove.
     NoWorktree,
-    /// The chat is running a turn.
+    /// The chat or a side chat of it is running a turn.
     Busy,
     /// This many files in the worktree, or in those of the linked
     /// repositories, are uncommitted, so it stays.
@@ -51,10 +51,14 @@ impl Engine {
         if thread.worktree_path.is_none() || self.users_worktree(thread_id)?.is_some() {
             return Ok(MergedCleanup::NoWorktree);
         }
-        if matches!(
-            thread.status,
-            ThreadStatus::Running | ThreadStatus::NeedsApproval
-        ) {
+        let mut chats = self.side_chats(thread_id)?;
+        chats.push(thread.clone());
+        if chats.iter().any(|chat| {
+            matches!(
+                chat.status,
+                ThreadStatus::Running | ThreadStatus::NeedsApproval
+            )
+        }) {
             return Ok(MergedCleanup::Busy);
         }
         let dirs = self.thread_worktrees(&thread)?;

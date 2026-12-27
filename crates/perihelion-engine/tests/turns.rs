@@ -321,6 +321,17 @@ fn a_turn_left_running_by_a_closed_app_is_settled_on_the_next_start() {
     );
     // Nothing is left to settle.
     assert_eq!(fx.engine.recover_interrupted_runs().unwrap(), 0);
+
+    // The app closed before the chat said that its turn runs.
+    fx.engine
+        .begin_turn(&thread.id, &fx.a, "second", false)
+        .unwrap();
+    store
+        .modify_thread(&thread.id, |thread| thread.status = ThreadStatus::Idle)
+        .unwrap();
+    assert_eq!(fx.engine.recover_interrupted_runs().unwrap(), 1);
+    let run = store.latest_run(&thread.id).unwrap().unwrap();
+    assert_eq!(run.status, RunStatus::Interrupted);
 }
 
 #[test]

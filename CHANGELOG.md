@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - Threads, pull requests, terminal lines and quotes sit in your message where you put them, as chips.
+- Add project can clone `owner/repo` from a source host you are signed in to.
+- A project without a chosen icon takes one found in its repository.
+- Settings → Tools also finds GitHub Copilot's MCP servers.
+- Side chats are now real, saved chats. A chat can have several, listed under Side chats in its details, each in its own tab.
 - Claude Code runs on your own sign-in first; Perihelion's accounts are additions.
 - A second Claude or Codex can use a config folder of your own, and Codex accounts can share one with its chats.
 - `$` lists the skills of installed plugins, Copilot, Pi and fx.
@@ -416,6 +420,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - Markdown markers and link addresses in the message box are dimmed while the cursor is elsewhere.
 - Long messages keep their styling up to 120,000 bytes.
+- Below Full access, an agent's pull request push asks before it runs repository hooks.
+- A reply typed while Claude asks for approval declines the request and is sent to Claude.
+- Codex offers only the permission modes its requirements allow.
+- A link from another app opens in a new browser tab when the browser is on screen.
+- A side chat may now change files when its parent may. It is no longer read-only.
+- `/side`, `/btw`, the shortcut and the + menu each start a new side chat. Closing one nobody wrote in deletes it.
+- Files can't be reverted to a message once a side chat has worked in the folder since.
 - A managed policy's config folder no longer moves your Perihelion accounts, and a locked program can't be replaced by a variable.
 - Command and Launch arguments of Claude and Codex apply to the agent itself instead of its adapter.
 - Set up all installs agents at the same time.

@@ -238,7 +238,6 @@ impl Workspace {
             .live
             .values()
             .map(|live| live.thread_id.clone())
-            .chain(self.side_chats.keys().cloned())
             .chain(self.preparing.iter().cloned())
             .chain(self.open.iter().map(|open| open.thread.id.clone()))
             .chain(self.split.iter().map(|split| split.thread.id.clone()))
@@ -367,8 +366,8 @@ mod tests {
                 // Nor a check or a side question.
                 owner.run_check_again(cx);
                 assert!(!owner.checks.contains_key(&shown.id));
-                assert!(!owner.ask_side_question("why?".into(), cx));
-                assert!(owner.side_chats.is_empty());
+                owner.slash_btw("why?", window, cx);
+                assert!(owner.preparing.is_empty() && owner.live.is_empty());
                 drop(claim);
                 owner
                     .composer

@@ -563,10 +563,19 @@ fn checked_out(dir: &Path) -> Result<String> {
 /// Pushes the branch checked out in `dir` to the branch of the same name on `origin`, for a
 /// pull request of `repo`. Returns its name. Never forced.
 ///
+/// `hooks` is asked, with the branch, once the push is allowed to happen: `true` leaves the
+/// repository's hooks to run, `false` starts none of them.
+///
 /// # Errors
 /// [`Error::InvalidInput`] on a detached `HEAD`, a protected branch or one named in `refused`,
-/// and when `origin` pushes elsewhere than `repo`; [`Error::Git`] when the push fails.
-pub fn push_for_pull_request(dir: &Path, repo: &RepoId, refused: &[&str]) -> Result<String> {
+/// and when `origin` pushes elsewhere than `repo`; [`Error::Git`] when the push fails; and
+/// whatever `hooks` fails with, and then nothing is pushed.
+pub fn push_for_pull_request(
+    dir: &Path,
+    repo: &RepoId,
+    refused: &[&str],
+    hooks: impl FnOnce(&str) -> Result<bool>,
+) -> Result<String> {
     let dir = absolute(dir)?;
     let branch = checked_out(&dir)?;
     if crate::is_protected_branch(&branch) || refused.contains(&branch.as_str()) {
@@ -592,7 +601,31 @@ pub fn push_for_pull_request(dir: &Path, repo: &RepoId, refused: &[&str]) -> Res
         .allow_exit(1)
         .run()?
         .text();
-    let mut push = Git::new(&dir, ["push", "--porcelain"]);
+    let run_hooks = hooks(&branch)?;
+    // A submodule's push would run hooks nobody was asked about. Where Git's configuration
+    // wants submodules pushed or checked, one that is not up yet stops the push instead.
+    let mut recurse = "--no-recurse-submodules";
+    for key in [
+        &["push.recurseSubmodules"][..],
+        &["--type=bool", "submodule.recurse"],
+    ] {
+        let set = Git::new(&dir, ["config", "--get"])
+            .args(key)
+            .allow_exit(1)
+            .run()?
+            .text()
+            .to_ascii_lowercase();
+        if !set.is_empty() {
+            if !["no", "false", "off", "0"].contains(&set.as_str()) {
+                recurse = "--recurse-submodules=check";
+            }
+            break;
+        }
+    }
+    let mut push = Git::new(&dir, ["push", "--porcelain", recurse]);
+    if !run_hooks {
+        push = push.without_hooks(crate::push_hooks::configured_hooks(&dir)?);
+    }
     // What the branch already tracks is the user's choice.
     if upstream.is_empty() {
         push = push.arg("-u");

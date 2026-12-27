@@ -67,7 +67,7 @@ impl Workspace {
             Some(open) => self
                 .carried_mode
                 .filter(|_| holding)
-                .unwrap_or_else(|| self.engine.chat_runtime_mode(&open.thread.id)),
+                .unwrap_or_else(|| self.engine.stored_runtime_mode(&open.thread.id)),
             None => self.settings.runtime_mode,
         };
     }

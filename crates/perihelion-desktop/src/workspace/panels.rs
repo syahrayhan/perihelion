@@ -1241,7 +1241,7 @@ impl Workspace {
             PaletteEvent::ToggleTerminal => self.toggle_terminal(window, cx),
             PaletteEvent::ToggleFileExplorer => self.toggle_file_explorer(window, cx),
             PaletteEvent::ToggleBrowser => self.toggle_browser(window, cx),
-            PaletteEvent::ToggleSideChat => self.toggle_side_chat(window, cx),
+            PaletteEvent::ToggleSideChat => self.toggle_surface(Surface::SideChat, window, cx),
             PaletteEvent::ToggleSidebar => self.toggle_sidebar(window, cx),
             PaletteEvent::OpenReview => self.open_review(window, cx),
             PaletteEvent::OpenPrs => {

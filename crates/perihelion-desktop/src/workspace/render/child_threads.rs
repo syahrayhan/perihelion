@@ -540,9 +540,8 @@ mod tests {
 
         cx.simulate_window_resize(view, size(px(1000.), px(640.)));
         cx.update_window(view, |_, window, app| {
-            // The /btw dock may be open alongside this view, but opening it
-            // does not create any child nor start an actual side agent.
-            workspace.update(app, |ws, cx| ws.open_surface(Surface::SideChat, window, cx));
+            // The right panel may be open alongside this view.
+            workspace.update(app, |ws, cx| ws.open_surface(Surface::Files, window, cx));
             window.render_frame(app);
             let grid = window.find("child-thread-grid").bounds();
             let a = window.find(card(9)).bounds();
