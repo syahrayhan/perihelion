@@ -426,8 +426,8 @@ impl Engine {
     /// branch is kept.
     ///
     /// # Errors
-    /// With `remove_worktree`, when the worktree could not be removed or holds
-    /// something that exists only there. The thread is not archived then.
+    /// While one of its side chats works. With `remove_worktree`, when the worktree could not
+    /// be removed or holds something that exists only there. The thread is not archived then.
     pub fn archive_thread(&self, thread_id: &ThreadId, remove_worktree: bool) -> Result<()> {
         let thread = self.thread_of(thread_id)?;
         let sides = self.side_chats(thread_id)?;
@@ -438,6 +438,15 @@ impl Engine {
                 "Thread {thread_id} has running delegated tasks. Wait for them or cancel them \
                  before archiving."
             )));
+        }
+        // They work in its folder and are archived along, out of the user's sight.
+        for side in &sides {
+            if self.has_turn_running(&side.id).map_err(Error::Invalid)? {
+                return Err(Error::Invalid(format!(
+                    "The side chat “{}” is at work. Stop it before archiving this chat.",
+                    side.title
+                )));
+            }
         }
         self.end_spotlight_of(&thread)?;
         if remove_worktree
@@ -502,15 +511,23 @@ impl Engine {
         self.unarchive_side_chats(thread_id)
     }
 
-    /// The project's archived threads, most recently updated first.
+    /// The project's archived threads, most recently updated first. A side chat is there when
+    /// it was archived without its chat: nothing else would list it.
     pub fn archived_threads(&self, project_id: &ProjectId) -> Result<Vec<Thread>> {
-        Ok(self
-            .inner
-            .store
-            .list_chat_threads(project_id)?
-            .into_iter()
-            .filter(|t| t.status == ThreadStatus::Archived)
-            .collect())
+        let store = &self.inner.store;
+        let mut archived = store.list_chat_threads(project_id)?;
+        archived.retain(|t| t.status == ThreadStatus::Archived);
+        for side in store.all_side_chats()? {
+            if side.status == ThreadStatus::Archived
+                && side.project_id == *project_id
+                && let Some(parent) = &side.parent_thread_id
+                && (store.get_thread(parent)?).is_some_and(|t| t.status != ThreadStatus::Archived)
+            {
+                archived.push(side);
+            }
+        }
+        archived.sort_by_key(|t| std::cmp::Reverse(t.updated_at));
+        Ok(archived)
     }
 
     /// Permanently deletes a thread and all its runs, items, sessions and

@@ -440,6 +440,15 @@ fn a_chat_archives_itself_once_its_turn_completes() {
         .store()
         .finish_run(&run.id, perihelion_core::RunStatus::Completed, 1)
         .unwrap();
+    // Not under a side chat that still works.
+    let side = engine.create_side_chat(&setup.parent.id, "Side").unwrap();
+    let set = |status| {
+        let store = engine.store();
+        store.modify_thread(&side.id, |side| side.status = status)
+    };
+    set(perihelion_core::ThreadStatus::Running).unwrap();
+    assert!(!engine.close_finished_chats().unwrap());
+    set(perihelion_core::ThreadStatus::Idle).unwrap();
     assert!(engine.close_finished_chats().unwrap());
     let thread = engine.thread_view(&setup.parent.id).unwrap().thread;
     assert_eq!(thread.status, perihelion_core::ThreadStatus::Archived);

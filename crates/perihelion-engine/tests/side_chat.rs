@@ -112,6 +112,64 @@ fn a_side_chat_an_older_version_left_without_its_chat_is_listed() {
     assert_eq!(ids(&fx.engine.threads(&fx.project.id).unwrap()), [&side.id]);
     assert!(fx.engine.side_chats_by_parent().unwrap().is_empty());
     assert!(!fx.engine.search("ropes", 20).unwrap().is_empty());
+    // And is a chat like any other for the rest of the app too.
+    assert!(fx.engine.side_chat_parent(&side.id).unwrap().is_none());
+}
+
+#[test]
+fn a_chat_is_not_archived_under_a_side_chat_at_work() {
+    let fx = Fixture::new();
+    let parent = fx.thread("Parent", Isolation::Worktree);
+    let mut driver = fx.driver();
+    driver.turn(&parent, &fx.a, "hello");
+    let side = fx.engine.create_side_chat(&parent.id, "Side").unwrap();
+    let workdir = fx.engine.workdir(&parent).unwrap();
+    let set = |status| {
+        let store = fx.engine.store();
+        store
+            .modify_thread(&side.id, |side| side.status = status)
+            .unwrap();
+    };
+    let pr = perihelion_git::PullRequestInfo {
+        host: perihelion_git::PrHost::GitHub,
+        number: 1,
+        title: String::new(),
+        url: String::new(),
+        state: "MERGED".into(),
+        is_draft: false,
+        head_branch: String::new(),
+        base_branch: String::new(),
+        head_sha: String::new(),
+        ended_at: String::new(),
+    };
+
+    set(ThreadStatus::Running);
+    let error = fx.engine.archive_thread(&parent.id, true).unwrap_err();
+    assert!(error.to_string().contains("“Side” is at work"), "{error}");
+    let verdict = fx.engine.archive_merged_thread(&parent.id, &pr).unwrap();
+    assert_eq!(verdict, perihelion_engine::MergedCleanup::Busy);
+    assert!(workdir.is_dir());
+    assert_eq!(ids(&fx.engine.side_chats(&parent.id).unwrap()), [&side.id]);
+
+    set(ThreadStatus::Idle);
+    fx.engine.archive_thread(&parent.id, true).unwrap();
+    assert!(!workdir.exists());
+}
+
+#[test]
+fn a_side_chat_archived_by_itself_is_among_the_archived() {
+    let fx = Fixture::new();
+    let parent = fx.thread("Parent", Isolation::ProjectRoot);
+    let mut driver = fx.driver();
+    driver.turn(&parent, &fx.a, "hello");
+    let side = fx.engine.create_side_chat(&parent.id, "Side").unwrap();
+
+    fx.engine.archive_thread(&side.id, false).unwrap();
+    let archived = || fx.engine.archived_threads(&fx.project.id).unwrap();
+    assert_eq!(ids(&archived()), [&side.id]);
+    fx.engine.unarchive_thread(&side.id).unwrap();
+    assert!(archived().is_empty());
+    assert_eq!(ids(&fx.engine.side_chats(&parent.id).unwrap()), [&side.id]);
 }
 
 #[test]

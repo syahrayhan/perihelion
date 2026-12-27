@@ -186,8 +186,28 @@ fn a_side_chat_with_a_draft_or_another_place_stays_when_its_tab_closes(cx: &mut 
     });
     cx.run_until_parked();
     close(cx);
+    // Dictated to in the main view, and the words are not there yet.
+    let voice = crate::voice::fake::Fake::default();
+    cx.update(|app| crate::voice::install(std::sync::Arc::new(voice), app));
+    fake.act(cx, |ws, w, cx| {
+        let mac = Some(perihelion_engine::Destination::Mac);
+        ws.settings = (ws.engine)
+            .update_settings(|s| s.voice.destination = mac)
+            .unwrap();
+        ws.new_side_chat(w, cx)
+    });
+    let dictated = shown(&fake, cx);
+    fake.act(cx, |ws, w, cx| ws.open_thread(&dictated, w, cx));
+    fake.act(cx, |ws, w, cx| ws.toggle_dictation(false, w, cx));
+    cx.run_until_parked();
+    fake.act(cx, |ws, w, cx| {
+        ws.open_thread(&fake.thread, w, cx);
+        assert!(ws.dictates_in(&dictated));
+        let tab = ws.surface().unwrap();
+        ws.close_surface(tab, w, cx);
+    });
     let kept: Vec<_> = sides(&fake, cx).into_iter().map(|side| side.id).collect();
-    assert_eq!(kept, [drafted, popped]);
+    assert_eq!(kept, [drafted, popped, dictated]);
 }
 
 #[gpui_kit::test]

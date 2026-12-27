@@ -345,7 +345,8 @@ impl Workspace {
                     .spare_drafts
                     .get(&id)
                     .is_some_and(|spare| !spare.is_empty())
-                || self.paste.attaching.contains_key(&id);
+                || self.paste.attaching.contains_key(&id)
+                || self.dictates_in(&id);
             if self.side_chat(&id).is_none()
                 || written
                 || shown

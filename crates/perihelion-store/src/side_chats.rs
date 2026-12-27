@@ -20,10 +20,15 @@ impl Store {
         self.set_setting(&format!("{SIDE_CHAT_PREFIX}{id}"), parent.as_str())
     }
 
-    /// The chat `id` is a side chat of.
+    /// The chat `id` is a side chat of. `None` too once that chat is gone, as in the lists.
     pub fn side_chat_parent(&self, id: &ThreadId) -> Result<Option<ThreadId>> {
-        let parent = self.get_setting(&format!("{SIDE_CHAT_PREFIX}{id}"))?;
-        Ok(parent.map(ThreadId::from))
+        if self
+            .get_setting(&format!("{SIDE_CHAT_PREFIX}{id}"))?
+            .is_none()
+        {
+            return Ok(None);
+        }
+        Ok(self.get_thread(id)?.and_then(|side| side.parent_thread_id))
     }
 
     /// Every side chat, oldest first, archived ones too.
