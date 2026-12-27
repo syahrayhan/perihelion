@@ -22,6 +22,7 @@ use perihelion_core::ThreadId;
 use serde_json::{Value, json};
 
 use crate::mcp_gateway::Route;
+use crate::push_approval::PUSH_APPROVAL_TOOL;
 use crate::secret_requests::REQUEST_SECRET_TOOL;
 
 /// Environment of the MCP server that names the socket.
@@ -108,8 +109,10 @@ fn limit(tool: &str) -> Duration {
     match tool {
         "device_open" => DEVICE_WAIT,
         "project_clone" => crate::project_tools::CLONE_WAIT,
-        // A secret card waits for a person.
-        REQUEST_SECRET_TOOL => crate::secret_requests::MAX_WAIT + READ_LIMIT + READ_LIMIT,
+        // A card waits for a person.
+        REQUEST_SECRET_TOOL | PUSH_APPROVAL_TOOL => {
+            crate::secret_requests::MAX_WAIT + READ_LIMIT + READ_LIMIT
+        }
         _ => MAX_WAIT,
     }
 }
@@ -566,8 +569,8 @@ fn handle(
         let device = tool.starts_with("device_");
         if !registry.tokens.get(&token).is_some_and(|grant| {
             let allowed = match tool.as_str() {
-                // Every session may ask the user for a secret.
-                REQUEST_SECRET_TOOL => true,
+                // Every session may ask the user for a secret, or to allow a push.
+                REQUEST_SECRET_TOOL | PUSH_APPROVAL_TOOL => true,
                 // The app checks the user's switch and the chat's turn on each.
                 _ if crate::agent_tools::is_agent_tool(&tool) => true,
                 _ if device => grant.devices,
@@ -633,7 +636,9 @@ pub(crate) fn call(
     wait: Duration,
 ) -> BridgeReply {
     let gone = || match tool {
-        REQUEST_SECRET_TOOL => "The Perihelion app isn't running, so it can't ask.".to_owned(),
+        REQUEST_SECRET_TOOL | PUSH_APPROVAL_TOOL => {
+            "The Perihelion app isn't running, so it can't ask.".to_owned()
+        }
         _ if tool.starts_with("device_") => {
             "The Perihelion app isn't running, so its devices can't be used.".to_owned()
         }

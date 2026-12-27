@@ -513,6 +513,7 @@ pub struct Workspace {
     /// The browser tabs agents drive.
     agent_browsers: agent_browser::AgentBrowsers,
     secret_cards: secret_cards::SecretCards,
+    push_approvals: push_approval::PushApprovals,
     key_chips: secret_keys::KeyChips,
     skill_card: Option<skill_card::SkillCard>,
     visuals: visuals::Visuals,
@@ -980,6 +981,7 @@ pub(crate) mod project_overrides;
 mod prompt_history;
 mod publish_repository;
 mod pull_mentions;
+mod push_approval;
 mod push_hooks;
 mod queue;
 mod quit;
@@ -1410,6 +1412,7 @@ impl Workspace {
             devices: Default::default(),
             agent_browsers: Default::default(),
             secret_cards: Default::default(),
+            push_approvals: Default::default(),
             key_chips: Default::default(),
             skill_card: None,
             visuals: Default::default(),

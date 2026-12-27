@@ -13,6 +13,8 @@ use perihelion_git::{
 use serde_json::{Value, json};
 
 use crate::engine::{Engine, is_git_repo};
+use crate::push_approval::AskPush;
+use crate::settings::RuntimeMode;
 use crate::text_generation::guide::{GUIDES_OFF, GuideRun};
 
 mod issues;
@@ -375,6 +377,7 @@ pub(super) fn call(
     caller: Option<&ThreadId>,
     name: &str,
     args: &Value,
+    ask: AskPush<'_>,
 ) -> Result<String, String> {
     if WRITES.contains(&name)
         && let Some(refusal) = engine
@@ -396,7 +399,7 @@ pub(super) fn call(
     match name {
         "write_pull_request_guides" => write_guides(engine, caller, &dir, &repo, &args),
         "read_pull_request_guide" => read_guide(engine, &dir, &repo, &args),
-        "pull_request_create" => create(engine, caller, &dir, &repo, &args),
+        "pull_request_create" => create(engine, caller, &dir, &repo, &args, ask),
         "pull_request_list" => list(&dir, &repo, &args),
         _ => {
             let remove_credits = engine
@@ -512,6 +515,7 @@ fn create(
     dir: &Path,
     repo: &RepoId,
     args: &Args<'_>,
+    ask: AskPush<'_>,
 ) -> Result<String, String> {
     let (title, body) = (args.need("title")?, args.text("body").unwrap_or_default());
     let link = |url: &str| {
@@ -532,7 +536,18 @@ fn create(
     let default = perihelion_git::default_branch_of(dir, repo).map_err(shown)?;
     let mut kept = vec![default.as_str()];
     kept.extend(base.as_deref());
-    let head = perihelion_git::push_for_pull_request(dir, repo, &kept).map_err(shown)?;
+    // The repository's push hooks are its owner's code: below Full access they wait for the
+    // user, whatever the agent's own rules say.
+    let full_access =
+        caller.is_some_and(|chat| engine.chat_runtime_mode(chat) == RuntimeMode::FullAccess);
+    let mut skipped = false;
+    let head = perihelion_git::push_for_pull_request(dir, repo, &kept, |branch| {
+        if full_access {
+            return Ok(true);
+        }
+        crate::push_approval::approve(dir, branch, ask, &mut skipped)
+    })
+    .map_err(shown)?;
     let draft = args.flag("draft").unwrap_or(false);
     let url = perihelion_git::create_pr_in(dir, repo, &head, base.as_deref(), &title, &body, draft)
         .map_err(shown)?;
@@ -547,9 +562,11 @@ fn create(
             }
         }
     }
-    Ok(answer(
-        &json!({"number": number, "url": url, "created": true, "labelsNotAdded": missed}),
-    ))
+    let mut said = json!({"number": number, "url": url, "created": true, "labelsNotAdded": missed});
+    if skipped {
+        said["note"] = json!(crate::push_approval::SKIPPED);
+    }
+    Ok(answer(&said))
 }
 
 fn list(dir: &Path, repo: &RepoId, args: &Args<'_>) -> Result<String, String> {
@@ -928,7 +945,7 @@ mod tests {
         let engine = Engine::in_memory(dir.path()).unwrap();
         let folder = dir.path().join("work");
         std::fs::create_dir_all(&folder).unwrap();
-        let call = |name: &str, args: Value| super::call(&engine, &folder, None, name, &args);
+        let call = |name: &str, args: Value| super::call(&engine, &folder, None, name, &args, None);
         assert!(repository(&engine, &folder, None).is_err());
         for args in [
             vec!["init", "-q"],
@@ -945,7 +962,14 @@ mod tests {
         let refused = call("pull_request_merge", json!({"repository": "o/other"}));
         assert_eq!(refused.unwrap_err(), "These tools act on o/r only.");
         let gone = ThreadId::from("gone".to_owned());
-        let write = super::call(&engine, &folder, Some(&gone), "create_issue", &json!({}));
+        let write = super::call(
+            &engine,
+            &folder,
+            Some(&gone),
+            "create_issue",
+            &json!({}),
+            None,
+        );
         assert!(write.is_err());
         let names: Vec<String> = tools()
             .iter()
@@ -997,7 +1021,14 @@ esac
         }
 
         fn call(&self, name: &str, args: Value) -> Result<String, String> {
-            super::call(&self.engine, &self.folder, Some(&self.chat), name, &args)
+            super::call(
+                &self.engine,
+                &self.folder,
+                Some(&self.chat),
+                name,
+                &args,
+                None,
+            )
         }
 
         fn calls(&self) -> String {
@@ -1242,6 +1273,78 @@ esac
             );
             assert!(forge.call("pull_request_create", args).is_err());
             assert_eq!(forge.pushed(), "");
+        });
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn push_hooks_below_full_access_wait_for_the_user() {
+        use std::os::unix::fs::PermissionsExt as _;
+        with_forge("push_hooks_below_full_access_wait_for_the_user", |forge| {
+            let ran = forge.fake.join("ran");
+            let configured = forge.fake.join("configured");
+            let hook = forge.folder.join(".git/hooks/pre-push");
+            std::fs::write(&hook, format!("#!/bin/sh\necho >> '{}'\n", ran.display())).unwrap();
+            std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let command = format!("echo >> '{}'; true", configured.display());
+            forge.git(&forge.folder, &["config", "hook.x=y.command", &command]);
+            forge.git(&forge.folder, &["config", "hook.x=y.event", "pre-push"]);
+            forge
+                .engine
+                .set_chat_runtime_mode(&forge.chat, RuntimeMode::ApprovalRequired)
+                .unwrap();
+            let create = |ask: AskPush<'_>| {
+                forge.git(
+                    &forge.folder,
+                    &["commit", "-q", "--allow-empty", "-m", "more"],
+                );
+                let args = json!({"title": "t", "body": "b"});
+                super::call(
+                    &forge.engine,
+                    &forge.folder,
+                    Some(&forge.chat),
+                    "pull_request_create",
+                    &args,
+                    ask,
+                )
+            };
+            let ran_times = || {
+                let lines = |path| {
+                    std::fs::read_to_string(path)
+                        .unwrap_or_default()
+                        .lines()
+                        .count()
+                };
+                (lines(&ran), lines(&configured))
+            };
+            let declined = create(Some(&|branch: &str, hooks: &perihelion_git::PushHooks| {
+                assert_eq!(branch, "feat");
+                assert_eq!(hooks.files, [".git/hooks/pre-push"]);
+                assert_eq!(hooks.commands, [("x=y".to_owned(), command.clone())]);
+                Ok(false)
+            }))
+            .unwrap_err();
+            assert!(declined.contains("declined"), "{declined}");
+            let unanswered = create(Some(&|_, _| Err("closed".into()))).unwrap_err();
+            assert!(unanswered.contains("no approval"), "{unanswered}");
+            assert_eq!(forge.pushed(), "");
+            assert!(!forge.calls().contains("pr create"));
+
+            let skipped = create(None).unwrap();
+            assert!(skipped.contains("were not run"), "{skipped}");
+            assert_eq!(forge.pushed().trim(), "refs/heads/feat");
+            assert_eq!(ran_times(), (0, 0));
+
+            let approved = create(Some(&|_, _| Ok(true))).unwrap();
+            assert!(!approved.contains("were not run"), "{approved}");
+            assert_eq!(ran_times(), (1, 1));
+
+            forge
+                .engine
+                .set_chat_runtime_mode(&forge.chat, RuntimeMode::FullAccess)
+                .unwrap();
+            create(Some(&|_, _| panic!("full access asks nothing"))).unwrap();
+            assert_eq!(ran_times(), (2, 2));
         });
     }
 

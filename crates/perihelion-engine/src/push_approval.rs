@@ -1,0 +1,96 @@
+//! A push that would run the repository's hooks, below Full access: the pull request tool
+//! asks the user each time, naming the branch and the hooks, as T3 Code does. There is no
+//! "always allow", and nobody but the user answers.
+
+use std::path::Path;
+
+use perihelion_git::{Error, PushHooks};
+use serde_json::Value;
+
+/// What the MCP server asks the app over the bridge. No agent sees a tool of this name.
+pub const PUSH_APPROVAL_TOOL: &str = "approve_push";
+/// The app's answer that lets the hooks run.
+pub(crate) const APPROVED: &str = "approved";
+/// Told to the agent when the pull request went up without the hooks.
+pub(crate) const SKIPPED: &str =
+    "The repository's push hooks were not run, because nobody could be asked to approve them.";
+const DECLINED: &str = "The person declined to run this repository's push hooks. Nothing was \
+     pushed and no PR was opened.";
+const UNCONFIRMED: &str = "Perihelion has no approval from the person for this repository's push \
+     hooks. Nothing was pushed and no PR was opened. Call again to ask.";
+const KEPT_CHANGING: &str = "This repository's push hooks kept changing while approval was asked. \
+     Nothing was pushed.";
+/// Each question is followed by one look at the hooks, so the last approval is tried too.
+const MAX_QUESTIONS: usize = 3;
+/// Characters of a branch or a command the card shows.
+const SHOWN: usize = 2_000;
+
+/// Asks the user whether a push of the branch may run the hooks: `Err` when no answer came.
+pub(crate) type AskPush<'a> = Option<&'a dyn Fn(&str, &PushHooks) -> Result<bool, String>>;
+
+/// Whether the push of `branch` from `dir` runs the repository's hooks. `false` starts none:
+/// there are none, or nobody can be asked (`skipped`).
+pub(crate) fn approve(
+    dir: &Path,
+    branch: &str,
+    ask: AskPush<'_>,
+    skipped: &mut bool,
+) -> perihelion_git::Result<bool> {
+    let refused = |why: &str| Error::InvalidInput(why.to_owned());
+    let mut approved = None;
+    for question in 0..=MAX_QUESTIONS {
+        // None now, so none later either: a hook that turns up must not run unasked.
+        let Some(hooks) = perihelion_git::push_hooks(dir)? else {
+            return Ok(false);
+        };
+        if approved.as_ref() == Some(&hooks) {
+            return Ok(true);
+        }
+        if question == MAX_QUESTIONS {
+            break;
+        }
+        let Some(ask) = ask else {
+            *skipped = true;
+            return Ok(false);
+        };
+        if !ask(branch, &hooks).map_err(|why| refused(&format!("{UNCONFIRMED} ({why})")))? {
+            return Err(refused(DECLINED));
+        }
+        approved = Some(hooks);
+    }
+    Err(refused(KEPT_CHANGING))
+}
+
+/// What the card shows of a question that came over the bridge.
+#[derive(Debug, PartialEq, Eq)]
+pub struct PushAsk {
+    pub branch: String,
+    /// Rows of the card: what each is and its text.
+    pub hooks: Vec<(String, String)>,
+}
+
+impl PushAsk {
+    /// Whoever holds the session's token can send this, so it is shown as text from outside.
+    pub fn parse(args: &Value) -> Result<Self, String> {
+        let shown = |value: &Value| {
+            value
+                .as_str()
+                .map(|text| crate::untrusted::label(text, SHOWN))
+                .filter(|text| !text.is_empty())
+        };
+        let list = |key: &str| args[key].as_array().into_iter().flatten().take(20);
+        let branch = shown(&args["branch"]).ok_or("branch is required")?;
+        let mut hooks: Vec<(String, String)> = list("files")
+            .filter_map(shown)
+            .map(|file| ("Hook file".to_owned(), file))
+            .collect();
+        hooks.extend(list("commands").filter_map(|hook| {
+            let (name, command) = (shown(&hook[0])?, shown(&hook[1]).unwrap_or_default());
+            Some((format!("Configured hook {name}"), command))
+        }));
+        if hooks.is_empty() {
+            return Err("No hook is named.".into());
+        }
+        Ok(Self { branch, hooks })
+    }
+}

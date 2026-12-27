@@ -150,6 +150,26 @@ impl<'a> Git<'a> {
         self
     }
 
+    /// Starts no hook: neither a file of the hooks folder nor a `configured` one.
+    pub fn without_hooks(mut self, configured: Vec<crate::push_hooks::ConfiguredHook>) -> Self {
+        // As variables, not `-c`: a hook's name may hold `=`.
+        let kept: usize = std::env::var("GIT_CONFIG_COUNT")
+            .ok()
+            .and_then(|count| count.parse().ok())
+            .unwrap_or(0);
+        let off = configured
+            .into_iter()
+            .map(|hook| (format!("hook.{}.enabled", hook.name), "false"));
+        let mut count = kept;
+        for (key, value) in std::iter::once(("core.hooksPath".to_owned(), "/dev/null")).chain(off) {
+            self = self
+                .env(format!("GIT_CONFIG_KEY_{count}"), key)
+                .env(format!("GIT_CONFIG_VALUE_{count}"), value);
+            count += 1;
+        }
+        self.env("GIT_CONFIG_COUNT", count.to_string())
+    }
+
     pub fn stdin(mut self, data: impl Into<Vec<u8>>) -> Self {
         self.stdin = Some(data.into());
         self
