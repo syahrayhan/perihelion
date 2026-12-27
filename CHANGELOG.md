@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- The built-in browser asks "Leave this page?" before it leaves a page with unsaved changes.
+- Sites ask for the camera and microphone (and the location on macOS 27 and later); the answer is kept for the site until the app quits or the profile's cookies are cleared.
+- The floating preview can be popped into a separate window that stays on top.
 - Double-click a chat's row to rename it; clicking elsewhere saves.
 - Pointing at a chat's row shows a card with its project, branch, worktree, agent, terminals and problems.
 - A chat's row can show its pull request and issue (Settings → Appearance).
@@ -469,6 +472,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - CI runs `cargo clippy` and `cargo test` with `--locked`.
 
 ### Fixed
+- The first browser tab follows the app's new address again after it was closed and reopened, and a page you opened stays when the chat gets a worktree.
 - A device tab that was being renamed keeps its new name when you change the chat.
 - A check, layout command or gate script that prints without end no longer fills the memory, and running ones end when the app quits.
 - Cookies imported from another browser are no longer lost now and then on a busy Mac.
