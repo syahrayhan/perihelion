@@ -175,6 +175,11 @@ impl Toasts {
         }
     }
 
+    /// Whether any toast is on screen.
+    pub(super) fn any_shown(&self, open: &[ThreadId]) -> bool {
+        !self.shown(open).is_empty()
+    }
+
     /// The toasts on screen beside `open`, oldest first.
     fn shown(&self, open: &[ThreadId]) -> Vec<(u64, &Toast, ToastTransitionStatus)> {
         let mut newer = 0;

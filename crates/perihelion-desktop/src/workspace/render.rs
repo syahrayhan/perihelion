@@ -974,6 +974,7 @@ impl Workspace {
                     .child(scroll)
                     .children(self.render_marker_overlay(open, cx))
                     .children(scroll_bottom)
+                    .children(self.render_visual_placer(show_scroll_bottom, cx))
                     .into_any_element()
             })
             .child(
@@ -1246,6 +1247,7 @@ impl Render for Workspace {
         self.note_popups(window, cx);
         self.sync_toasts(window, cx);
         self.sync_browser_visibility(cx);
+        self.sync_inline_visuals(window, cx);
         self.sync_history_swipe();
         self.sync_attachment_previews(window, cx);
         self.sync_next_prompt(window, cx);

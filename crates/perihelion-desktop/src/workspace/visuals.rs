@@ -2,7 +2,10 @@
 //!
 //! In the chat each is a still picture of a web view that lives only while it
 //! is drawn, one at a time, so any number of them scroll, clip and sit under
-//! menus like the other rows. The page itself runs only full screen.
+//! menus like the other rows. The page itself runs full screen, and in place
+//! while the user is at it (`inline`).
+
+mod inline;
 
 use super::*;
 use gpui_kit::base::{FocusTrapElement as _, TestSupportExt as _};
@@ -31,7 +34,8 @@ pub(super) struct Visuals {
     waiting: Vec<Want>,
     drawing: Option<(ItemId, Look, Task<()>)>,
     pub(super) previews: super::html_preview::Previews,
-    pub(super) full: Option<FullScreen>,
+    pub(super) full: Option<Running>,
+    inline: inline::Inline,
     clock: Cell<u64>,
 }
 
@@ -66,6 +70,21 @@ impl Drawn {
 }
 
 impl Visuals {
+    /// The page of `item` that runs, full screen or in the chat.
+    pub(super) fn running(&self, item: &ItemId) -> Option<&Running> {
+        match &self.full {
+            Some(full) if full.item == *item => Some(full),
+            _ => self.inline.get(item).map(|live| &live.run),
+        }
+    }
+
+    pub(super) fn running_mut(&mut self, item: &ItemId) -> Option<&mut Running> {
+        match &mut self.full {
+            Some(full) if full.item == *item => Some(full),
+            _ => self.inline.get_mut(item).map(|live| &mut live.run),
+        }
+    }
+
     /// Asks for a picture; the last asked is drawn first.
     fn queue(&mut self, want: Want) {
         if self
@@ -106,8 +125,8 @@ impl Visuals {
     }
 }
 
-/// The one visual that runs, over the whole window.
-pub(super) struct FullScreen {
+/// A page that runs: the one full screen, or one in its place in the chat.
+pub(super) struct Running {
     chat: ThreadId,
     pub(super) item: ItemId,
     title: SharedString,
@@ -122,12 +141,37 @@ pub(super) struct FullScreen {
     /// A link the page asked to open, waiting for the user, and since when.
     link: Option<(url::Url, Instant)>,
     stopped: Option<&'static str>,
+    /// The overlay full screen; the visual's row in the chat.
     focus: FocusHandle,
     before: Option<FocusHandle>,
     _run: Task<()>,
 }
 
-impl FullScreen {
+impl Running {
+    fn new(
+        chat: ThreadId,
+        item: ItemId,
+        title: SharedString,
+        focus: FocusHandle,
+        before: Option<FocusHandle>,
+        run: Task<()>,
+    ) -> Self {
+        Self {
+            chat,
+            item,
+            title,
+            page: None,
+            calls: HashMap::new(),
+            ask: None,
+            selected: String::new(),
+            link: None,
+            stopped: None,
+            focus,
+            before,
+            _run: run,
+        }
+    }
+
     /// The first link stays until it is answered, so the page cannot swap it
     /// while it is read.
     fn ask(&mut self, link: &str, now: Instant) {
@@ -404,33 +448,65 @@ pub(super) mod native {
         let _ = page.set_bounds(out_of_sight(width, height));
         cx.background_executor().timer(SETTLE).await;
         let shot = visual_page::snapshot(&page, f64::from(width));
+        Ok((taken(shot, cx).await?, height as f32))
+    }
+
+    /// The picture of a page that ran in the chat, taken out of sight so that
+    /// it may be scrolled or covered by now.
+    pub(super) async fn last_picture(
+        page: FullPage,
+        width: u32,
+        height: f32,
+        cx: &mut gpui_kit::AsyncWindowContext,
+    ) -> Result<Arc<RenderImage>, &'static str> {
+        let shot = cx
+            .update(|_, cx| {
+                page.view.update(cx, |view, _| {
+                    view.unclip();
+                    let zoom = f64::from(crate::zoom::factor());
+                    let (wide, high) = (f64::from(width) * zoom, f64::from(height) * zoom);
+                    let _ = view.set_bounds(out_of_sight(wide as u32, high as u32));
+                    view.show();
+                });
+            })
+            .map(|()| page)
+            .map_err(|_| FAILED)?;
+        cx.background_executor().timer(SETTLE).await;
+        let taken_of = cx
+            .update(|_, cx| visual_page::snapshot(shot.view.read(cx).raw(), f64::from(width)))
+            .map_err(|_| FAILED)?;
+        taken(taken_of, cx).await
+    }
+
+    async fn taken(
+        shot: async_channel::Receiver<Option<crate::browser_view::Picture>>,
+        cx: &mut gpui_kit::AsyncWindowContext,
+    ) -> Result<Arc<RenderImage>, &'static str> {
         let shot = timeout(LIMIT, shot.recv(), cx)
             .await
             .ok_or(LATE)?
             .ok()
             .flatten()
             .ok_or(FAILED)?;
-        let picture = cx
-            .background_spawn(async move {
-                // All of it, or only the unsendable field inside would move.
-                let shot = shot;
-                let tiff = shot.0.TIFFRepresentation()?.to_vec();
-                let mut pixels =
-                    image::load_from_memory_with_format(&tiff, image::ImageFormat::Tiff)
-                        .ok()?
-                        .into_rgba8();
-                for pixel in pixels.as_chunks_mut::<4>().0 {
-                    pixel.swap(0, 2); // GPUI RenderImage uses BGRA.
-                }
-                Some(Arc::new(RenderImage::new([image::Frame::new(pixels)])))
-            })
-            .await
-            .ok_or(FAILED)?;
-        Ok((picture, height as f32))
+        cx.background_spawn(async move {
+            // All of it, or only the unsendable field inside would move.
+            let shot = shot;
+            let tiff = shot.0.TIFFRepresentation()?.to_vec();
+            let mut pixels = image::load_from_memory_with_format(&tiff, image::ImageFormat::Tiff)
+                .ok()?
+                .into_rgba8();
+            for pixel in pixels.as_chunks_mut::<4>().0 {
+                pixel.swap(0, 2); // GPUI RenderImage uses BGRA.
+            }
+            Some(Arc::new(RenderImage::new([image::Frame::new(pixels)])))
+        })
+        .await
+        .ok_or(FAILED)
     }
 
-    /// Runs the page full screen until it is closed, asks for a link, or stops
-    /// answering.
+    /// Runs the page until its task is dropped: full screen, or in the chat
+    /// at the size of its picture, `in_place`.
+    #[allow(clippy::too_many_arguments, reason = "one spawned task's inputs")]
     pub(super) async fn run(
         workspace: gpui_kit::WeakEntity<Workspace>,
         engine: Engine,
@@ -438,19 +514,12 @@ pub(super) mod native {
         css: String,
         dark: bool,
         app: Option<McpApp>,
+        in_place: Option<(u32, f32)>,
         cx: &mut gpui_kit::AsyncWindowContext,
     ) {
         let stop = |why: &'static str, cx: &mut gpui_kit::AsyncWindowContext| {
             let _ = workspace.update_in(cx, |this, window, cx| {
-                if let Some(full) = &mut this.visuals.full {
-                    // The page had the keys: the overlay takes them, for Escape.
-                    if full.focus.contains_focused(window, cx) {
-                        full.focus.clone().focus(window, cx);
-                    }
-                    full.page = None;
-                    full.stopped = Some(why);
-                    cx.notify();
-                }
+                this.stop_visual(&item, why, window, cx)
             });
         };
         let document = match document(engine.clone(), item.clone(), css, app.is_some(), cx).await {
@@ -465,9 +534,16 @@ pub(super) mod native {
                     FAILED
                 })?;
             let held = visual_page::harden(view.handle(), WebViewHandle::raw, dark, document)?;
+            // In the chat it loads out of sight, its picture still showing.
+            if let Some((width, height)) = in_place {
+                let zoom = crate::zoom::factor();
+                let (width, height) = (width as f32 * zoom, height * zoom);
+                let _ = view.set_bounds(out_of_sight(width as u32, height as u32));
+                let _ = view.set_zoom(f64::from(zoom));
+            }
             let view = cx.new(|_| view);
-            if let Some(full) = &mut this.visuals.full {
-                full.page = Some(FullPage { view, _held: held });
+            if let Some(run) = this.visuals.running_mut(&item) {
+                run.page = Some(FullPage { view, _held: held });
                 cx.notify();
             }
             Ok::<_, &'static str>(())
@@ -477,53 +553,76 @@ pub(super) mod native {
             Ok(Err(why)) => return stop(why, cx),
             Err(_) => return,
         }
-        let mut heard_at = std::time::Instant::now();
+        let started = std::time::Instant::now();
+        let mut heard_at = started;
+        let (mut ready, mut hidden) = (false, in_place.is_some());
         loop {
+            // A page is shown once ready; an app, once it is quiet too.
+            let settling = hidden && ready;
+            if settling && (app.is_none() || started.elapsed() >= LIMIT) {
+                hidden = false;
+                let _ = workspace.update(cx, |this, cx| this.show_visual(&item, cx));
+                continue;
+            }
             let tick = Duration::from_secs(2);
-            match timeout(tick, heard.recv(), cx).await {
+            match timeout(if settling { QUIET } else { tick }, heard.recv(), cx).await {
                 Some(Ok(VisualMessage::Page(event))) => {
                     heard_at = std::time::Instant::now();
                     match event {
+                        PageEvent::Ready(_) => ready = true,
                         PageEvent::Selection(selected) => {
                             let _ = workspace.update(cx, |this, cx| {
-                                if let Some(full) = &mut this.visuals.full {
-                                    full.selected = selected;
+                                if let Some(run) = this.visuals.running_mut(&item) {
+                                    run.selected = selected;
                                     cx.notify();
                                 }
                             });
                         }
                         PageEvent::Link(link) => {
                             let _ = workspace.update(cx, |this, cx| {
-                                if let Some(full) = &mut this.visuals.full {
-                                    full.ask(&link, cx.background_executor().now());
+                                let now = cx.background_executor().now();
+                                if let Some(run) = this.visuals.running_mut(&item) {
+                                    run.ask(&link, now);
+                                    this.remeasure_visual(&item);
                                     cx.notify();
                                 }
                             });
                         }
                         PageEvent::Escape => {
-                            let _ = workspace.update_in(cx, |this, window, cx| {
-                                this.close_full_visual(window, cx)
+                            let _ = workspace.update_in(cx, |this, window, cx| match in_place {
+                                Some(_) => this.focus_content(window, cx),
+                                None => this.close_full_visual(window, cx),
                             });
-                            return;
+                            if in_place.is_none() {
+                                return;
+                            }
                         }
                         PageEvent::App(message) => {
                             let Some(app) = &app else { continue };
+                            let full = in_place.is_none();
                             // One at a time, so they stay in order.
                             let step =
-                                mcp_apps::read(&engine, &item, app, message, dark, true, cx).await;
+                                mcp_apps::read(&engine, &item, app, message, dark, full, cx).await;
                             if let Some(step) = step {
                                 let _ = workspace.update_in(cx, |this, window, cx| {
                                     this.apply_app_step(&item, step, window, cx)
                                 });
                             }
                         }
-                        PageEvent::Ready(_) | PageEvent::Size(_) | PageEvent::Console { .. } => {}
+                        PageEvent::Size(_) | PageEvent::Console { .. } => {}
                     }
                 }
                 Some(Ok(VisualMessage::Crashed) | Err(_)) => return stop(CRASHED, cx),
+                None if settling => {
+                    hidden = false;
+                    let _ = workspace.update(cx, |this, cx| this.show_visual(&item, cx));
+                }
                 None => {
+                    if hidden && started.elapsed() >= LIMIT {
+                        return stop(LATE, cx);
+                    }
                     let Ok(Some(answer)) = workspace.update(cx, |this, cx| {
-                        let page = this.visuals.full.as_ref()?.page.as_ref()?;
+                        let page = this.visuals.running(&item)?.page.as_ref()?;
                         Some(visual_page::ping(page.view.read(cx).raw()))
                     }) else {
                         return;
@@ -557,20 +656,28 @@ mod native {
         Err(ONLY_MACOS)
     }
 
+    pub(super) async fn last_picture(
+        _: FullPage,
+        _: u32,
+        _: f32,
+        _: &mut gpui_kit::AsyncWindowContext,
+    ) -> Result<Arc<RenderImage>, &'static str> {
+        Err(ONLY_MACOS)
+    }
+
+    #[allow(clippy::too_many_arguments, reason = "as on macOS")]
     pub(super) async fn run(
         workspace: gpui_kit::WeakEntity<Workspace>,
         _: Engine,
-        _: ItemId,
+        item: ItemId,
         _: String,
         _: bool,
         _: Option<McpApp>,
+        _: Option<(u32, f32)>,
         cx: &mut gpui_kit::AsyncWindowContext,
     ) {
-        let _ = workspace.update(cx, |this, cx| {
-            if let Some(full) = &mut this.visuals.full {
-                full.stopped = Some(ONLY_MACOS);
-                cx.notify();
-            }
+        let _ = workspace.update_in(cx, |this, window, cx| {
+            this.stop_visual(&item, ONLY_MACOS, window, cx)
         });
     }
 }
@@ -633,12 +740,30 @@ impl Workspace {
                 .child(format!("Drawing {}…", visual.title))
                 .into_any_element(),
         };
+        let live = self.visuals.inline.get(&item.id);
+        // Over its picture, which shows again whenever the page is hidden.
+        let page_view = (live.filter(|live| live.shown))
+            .and_then(|live| live.run.page.as_ref())
+            .map(|page| page.view.clone());
+        let body = match page_view {
+            Some(view) => div()
+                .size_full()
+                .relative()
+                .child(body)
+                .child(div().absolute().top_0().left_0().size_full().child(view))
+                .into_any_element(),
+            None => body,
+        };
         let seen = drawn.map(|drawn| drawn.look);
         let this = cx.weak_entity();
+        let (watching, watched) = (this.clone(), item.id.clone());
         let wanted = item.id.clone();
         // Asks for a picture once the column's width is known.
         let measure = canvas(
             move |bounds, window, cx| {
+                if inline::PLACES {
+                    inline::painted(&this, &wanted, bounds, cx);
+                }
                 let width = f32::from(bounds.size.width).round().max(0.) as u32;
                 let look = Look {
                     width,
@@ -657,9 +782,15 @@ impl Workspace {
                     let _ = this.update(cx, |this, cx| this.want_visual(want, window, cx));
                 });
             },
-            |_, _, _, _| {},
+            move |bounds, _, window, _| {
+                if inline::PLACES {
+                    inline::watch_pointer(watching, watched, bounds, window);
+                }
+            },
         )
         .absolute()
+        .top_0()
+        .left_0()
         .size_full();
         let group = id("visual");
         let action = |prefix: &str, icon: IconName, label: &'static str| {
@@ -675,62 +806,131 @@ impl Workspace {
         let title = SharedString::from(visual.title.clone());
         // An app has no page of its own to copy or open elsewhere.
         let page = mcp_app_of(item).is_none();
-        div()
-            .id(group.clone())
-            .test_support()
-            .group(group.clone())
-            .relative()
-            .w_full()
-            .h(px(height))
-            .overflow_hidden()
-            .rounded(cx.theme().radius)
-            .aria_label(title.clone())
-            .cursor_pointer()
-            .on_click(cx.listener({
-                let (chat, title, item) = (chat.clone(), title.clone(), item.id.clone());
-                move |this, _, window, cx| {
-                    this.open_full_visual(chat.clone(), item.clone(), title.clone(), window, cx)
-                }
-            }))
-            .child(body)
-            .child(measure)
-            .child(
-                h_flex()
-                    .absolute()
-                    .top_1()
-                    .right_1()
-                    .gap_1()
+        let actions = div()
+            .absolute()
+            .flex()
+            .gap_1()
+            // Where a page runs in place it would cover them: they stand beside.
+            .map(|actions| match inline::PLACES {
+                true => actions.flex_col().top_0().left_full().pl_0p5(),
+                false => actions.top_1().right_1(),
+            })
+            .when(live.is_none(), |actions| {
+                actions
                     .invisible()
-                    .group_hover(group, |actions| actions.visible())
+                    .group_hover(group.clone(), |actions| actions.visible())
+            })
+            .child(
+                action("visual-full", IconName::Maximize2, "Full screen").on_click(cx.listener({
+                    let title = title.clone();
+                    move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        let (chat, item) = (chat.clone(), full.clone());
+                        this.open_full_visual(chat, item, title.clone(), window, cx)
+                    }
+                })),
+            )
+            .when(page, |actions| {
+                let title = title.clone();
+                actions
                     .child(
-                        action("visual-full", IconName::Maximize2, "Full screen").on_click(
-                            cx.listener({
+                        action("visual-browser", IconName::ExternalLink, "Open in browser")
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
                                 let title = title.clone();
-                                move |this, _, window, cx| {
-                                    cx.stop_propagation();
-                                    let (chat, item) = (chat.clone(), full.clone());
-                                    this.open_full_visual(chat, item, title.clone(), window, cx)
-                                }
-                            }),
-                        ),
+                                this.open_visual_in_browser(browser.clone(), title, cx)
+                            })),
                     )
-                    .when(page, |actions| {
-                        actions
-                            .child(
-                                action("visual-browser", IconName::ExternalLink, "Open in browser")
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        cx.stop_propagation();
-                                        let title = title.clone();
-                                        this.open_visual_in_browser(browser.clone(), title, cx)
-                                    })),
-                            )
-                            .child(action("visual-copy", IconName::Copy, "Copy").on_click(
-                                cx.listener(move |this, _, _, cx| {
+                    .child(
+                        action("visual-copy", IconName::Copy, "Copy").on_click(cx.listener(
+                            move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.copy_visual(copy.clone(), cx)
+                            },
+                        )),
+                    )
+            });
+        let chat = open.thread.id.clone();
+        let focus = self.visuals.inline.handle(&item.id, cx);
+        let ring = (self.visuals.inline.focused.as_ref() == Some(&item.id)).then(|| {
+            div()
+                .absolute()
+                .top(px(-2.))
+                .left(px(-2.))
+                .right(px(-2.))
+                .bottom(px(-2.))
+                .border_2()
+                .border_color(cx.theme().ring)
+                .rounded(cx.theme().radius)
+        });
+        let body =
+            div()
+                .id(group.clone())
+                .test_support()
+                .relative()
+                .w_full()
+                .h(px(height))
+                .overflow_hidden()
+                .rounded(cx.theme().radius)
+                .aria_label(title.clone())
+                .cursor_pointer()
+                .when(inline::PLACES, |visual| {
+                    visual
+                        .track_focus(&focus)
+                        // Escape here leaves the visual; it does not stop the turn.
+                        .on_action(cx.listener(|this, _: &StopTurn, window, cx| {
+                            this.focus_content(window, cx)
+                        }))
+                        .on_key_down(cx.listener(
+                            |this, event: &gpui_kit::KeyDownEvent, window, cx| {
+                                if event.keystroke.key == "escape" {
                                     cx.stop_propagation();
-                                    this.copy_visual(copy.clone(), cx)
-                                }),
-                            ))
-                    }),
+                                    this.focus_content(window, cx);
+                                }
+                            },
+                        ))
+                })
+                .on_click(cx.listener({
+                    let (title, item) = (title.clone(), item.id.clone());
+                    move |this, event: &gpui_kit::ClickEvent, window, cx| {
+                        let pictured = (this.visuals.drawn.get(&item))
+                            .is_some_and(|drawn| drawn.picture.is_ok());
+                        if !inline::PLACES || !pictured {
+                            let (chat, title) = (chat.clone(), title.clone());
+                            this.open_full_visual(chat, item.clone(), title, window, cx)
+                        } else if matches!(event, gpui_kit::ClickEvent::Keyboard(_)) {
+                            this.enter_visual(item.clone(), window, cx)
+                        } else {
+                            this.run_visual(item.clone(), true, window, cx)
+                        }
+                    }
+                }))
+                .child(body)
+                .child(measure);
+        // What the running page asks stands above it, as full screen.
+        let asks = live.map(|live| {
+            let stopped = live.run.stopped.map(|why| {
+                div()
+                    .text_xs()
+                    .text_color(palette.text_secondary)
+                    .child(why)
+            });
+            v_flex()
+                .children(self.render_link_prompt(&live.run, cx))
+                .children(self.render_app_ask(&live.run, cx))
+                .children(stopped.filter(|_| std::env::var("NOSTOP").is_err()))
+        });
+        v_flex()
+            .w_full()
+            .children(asks)
+            .child(
+                div()
+                    .relative()
+                    .w_full()
+                    .group(group)
+                    .child(body)
+                    .children(ring)
+                    .child(actions),
             )
             .into_any_element()
     }
@@ -747,7 +947,7 @@ impl Workspace {
         cx.notify();
     }
 
-    fn remeasure_visual(&mut self, item: &ItemId) {
+    pub(super) fn remeasure_visual(&mut self, item: &ItemId) {
         if let Some(open) = &mut self.open
             && let Some(ix) = open.items.iter().position(|other| other.id == *item)
         {
@@ -831,6 +1031,44 @@ impl Workspace {
         self.draw_next_visual(window, cx);
     }
 
+    /// The page can't go on: says why in its place.
+    fn stop_visual(
+        &mut self,
+        item: &ItemId,
+        why: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let full = self
+            .visuals
+            .full
+            .as_ref()
+            .is_some_and(|full| full.item == *item);
+        let Some(run) = self.visuals.running(item) else {
+            return;
+        };
+        // The page had the keys: something of ours takes them, for Escape.
+        let page = run.page.as_ref();
+        if full && run.focus.contains_focused(window, cx) {
+            run.focus.clone().focus(window, cx);
+        } else if !full
+            && page.is_some_and(|page| page.view.read(cx).focus_handle(cx).is_focused(window))
+        {
+            self.focus_content(window, cx);
+        }
+        if let Some(live) = self.visuals.inline.get_mut(item)
+            && !full
+        {
+            live.shown = false;
+        }
+        if let Some(run) = self.visuals.running_mut(item) {
+            run.page = None;
+            run.stopped = Some(why);
+        }
+        self.remeasure_visual(item);
+        cx.notify();
+    }
+
     pub(super) fn open_full_visual(
         &mut self,
         chat: ThreadId,
@@ -839,6 +1077,8 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // One page of a visual at a time.
+        self.retire_visual(&item, window, cx);
         let (css, dark) = (root_css(cx.theme().is_dark(), cx), cx.theme().is_dark());
         let engine = self.engine.clone();
         let before = window.focused(cx);
@@ -847,22 +1087,9 @@ impl Workspace {
         let app = self.app_of(&item);
         let run = cx.spawn_in(window, {
             let item = item.clone();
-            async move |this, cx| native::run(this, engine, item, css, dark, app, cx).await
+            async move |this, cx| native::run(this, engine, item, css, dark, app, None, cx).await
         });
-        self.visuals.full = Some(FullScreen {
-            chat,
-            item,
-            title,
-            page: None,
-            calls: HashMap::new(),
-            ask: None,
-            selected: String::new(),
-            link: None,
-            stopped: None,
-            focus,
-            before,
-            _run: run,
-        });
+        self.visuals.full = Some(Running::new(chat, item, title, focus, before, run));
         cx.notify();
     }
 
@@ -882,7 +1109,7 @@ impl Workspace {
     }
 
     /// Ends full screen and leaves the focus where it is.
-    fn take_full_visual(&mut self, cx: &mut Context<Self>) -> Option<FullScreen> {
+    fn take_full_visual(&mut self, cx: &mut Context<Self>) -> Option<Running> {
         let full = self.visuals.full.take()?;
         if let Some(page) = &full.page {
             page.view.update(cx, |view, _| view.hide());
@@ -1000,70 +1227,7 @@ impl Workspace {
                         cx.listener(|this, _, window, cx| this.close_full_visual(window, cx)),
                     ),
             );
-        let prompt = full.link.clone().map(|(link, asked)| {
-            let address = SharedString::from(link.to_string());
-            let answered = |this: &mut Self, cx: &mut Context<Self>| {
-                if let Some(full) = &mut this.visuals.full {
-                    full.link = None;
-                }
-                cx.notify();
-            };
-            v_flex()
-                .id("visual-link")
-                .test_support()
-                .w_full()
-                .gap_1()
-                .px_3()
-                .py_2()
-                .border_b_1()
-                .border_color(cx.theme().border)
-                .text_sm()
-                .child(
-                    h_flex()
-                        .gap_2()
-                        .child(div().flex_1().min_w_0().child(format!(
-                            "Open link on {}?",
-                            link.host_str().unwrap_or_default()
-                        )))
-                        .child(
-                            Button::new("visual-link-open")
-                                .primary()
-                                .xsmall()
-                                .label("Open link")
-                                .on_click(cx.listener({
-                                    let address = address.clone();
-                                    move |this, _, _, cx| {
-                                        // Meant for the page, or for the link before.
-                                        if cx.background_executor().now() - asked < UNREAD {
-                                            return;
-                                        }
-                                        if let Err(why) = crate::links::open_url(&address, cx) {
-                                            this.notice = Some(why.into());
-                                        }
-                                        answered(this, cx)
-                                    }
-                                })),
-                        )
-                        .child(
-                            Button::new("visual-link-cancel")
-                                .ghost()
-                                .xsmall()
-                                .label("Cancel")
-                                .on_click(cx.listener(move |this, _, _, cx| answered(this, cx))),
-                        ),
-                )
-                .child(
-                    div()
-                        .id("visual-link-address")
-                        .w_full()
-                        .min_w_0()
-                        .line_clamp(3)
-                        .text_xs()
-                        .text_color(palette.text_secondary)
-                        .child(middle_cut(&link, 240))
-                        .tooltip(move |window, cx| Tooltip::new(address.clone()).build(window, cx)),
-                )
-        });
+        let prompt = self.render_link_prompt(full, cx);
         let body = match (&full.page, full.stopped) {
             (Some(page), _) => div().size_full().child(page.view.clone()),
             (None, why) => div()
@@ -1090,7 +1254,7 @@ impl Workspace {
                 .bg(cx.theme().background)
                 .child(header)
                 .children(prompt)
-                .children(self.render_app_ask(cx))
+                .children(self.render_app_ask(full, cx))
                 .child(
                     h_flex()
                         .flex_1()
@@ -1103,9 +1267,93 @@ impl Workspace {
         )
     }
 
+    /// A link a running page asked to open, waiting for the user.
+    fn render_link_prompt(&self, run: &Running, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let palette = theme::palette(cx);
+        run.link
+            .clone()
+            .map(|(link, asked)| {
+                let address = SharedString::from(link.to_string());
+                let item = run.item.clone();
+                let answered = {
+                    let item = item.clone();
+                    move |this: &mut Self, cx: &mut Context<Self>| {
+                        if let Some(run) = this.visuals.running_mut(&item) {
+                            run.link = None;
+                        }
+                        this.remeasure_visual(&item);
+                        cx.notify();
+                    }
+                };
+                let cancelled = answered.clone();
+                v_flex()
+                    .id("visual-link")
+                    .test_support()
+                    .w_full()
+                    .gap_1()
+                    .px_3()
+                    .py_2()
+                    .border_b_1()
+                    .border_color(cx.theme().border)
+                    .text_sm()
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .child(div().flex_1().min_w_0().child(format!(
+                                "Open link on {}?",
+                                link.host_str().unwrap_or_default()
+                            )))
+                            .child(
+                                Button::new("visual-link-open")
+                                    .primary()
+                                    .xsmall()
+                                    .label("Open link")
+                                    .on_click(cx.listener({
+                                        let address = address.clone();
+                                        move |this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            // Meant for the page, or for the link before.
+                                            if cx.background_executor().now() - asked < UNREAD {
+                                                return;
+                                            }
+                                            if let Err(why) = crate::links::open_url(&address, cx) {
+                                                this.notice = Some(why.into());
+                                            }
+                                            answered(this, cx)
+                                        }
+                                    })),
+                            )
+                            .child(
+                                Button::new("visual-link-cancel")
+                                    .ghost()
+                                    .xsmall()
+                                    .label("Cancel")
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        cancelled(this, cx)
+                                    })),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("visual-link-address")
+                            .w_full()
+                            .min_w_0()
+                            .line_clamp(3)
+                            .text_xs()
+                            .text_color(palette.text_secondary)
+                            .child(middle_cut(&link, 240))
+                            .tooltip(move |window, cx| {
+                                Tooltip::new(address.clone()).build(window, cx)
+                            }),
+                    )
+            })
+            .map(IntoElement::into_any_element)
+    }
+
     /// "Cite" and "Ask in side chat" for what is selected on the full screen
     /// page. Only a click here does anything with the page's text.
-    fn visual_selection_actions(&self, full: &FullScreen, cx: &mut Context<Self>) -> Vec<Button> {
+    fn visual_selection_actions(&self, full: &Running, cx: &mut Context<Self>) -> Vec<Button> {
         let too_long = full.selected.chars().count() > MAX_SELECTION;
         let action = |id: &'static str, icon: IconName, label: &'static str, aside: bool| {
             Button::new(id)
@@ -1252,13 +1500,13 @@ pub fn remove_visual_copies(cx: &mut App) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::super::shortcuts::tests::window_with_chats;
     use super::*;
     use gpui_kit::{TestAppContext, test::TestWindowExt as _};
 
     /// A picture of `side` by `side` pixels, last seen at `used`.
-    fn drawn(side: u32, used: u64) -> Drawn {
+    pub(super) fn drawn(side: u32, used: u64) -> Drawn {
         let pixels = image::RgbaImage::new(side, side);
         Drawn {
             picture: Ok(Arc::new(RenderImage::new([image::Frame::new(pixels)]))),
@@ -1319,7 +1567,7 @@ mod tests {
 
     #[gpui_kit::test]
     fn the_first_link_stays_until_it_is_answered(cx: &mut TestAppContext) {
-        let mut full = cx.update(|cx| FullScreen {
+        let mut full = cx.update(|cx| Running {
             chat: ThreadId::generate(),
             item: ItemId::generate(),
             title: "Page".into(),

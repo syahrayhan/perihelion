@@ -1,8 +1,9 @@
 //! The window's side of an MCP app: its messages go to the engine, its page
 //! gets the answers, and what needs the user's word is asked above it.
 //!
-//! In the chat an app is a still picture, like any visual, so there it only
-//! loads its data. Full screen it runs.
+//! In the chat an app is a picture until the user is at it, like any visual:
+//! drawing it only loads its data. It runs in place then, and full screen, and
+//! asks above itself in both.
 
 use super::*;
 use gpui_kit::base::TestSupportExt as _;
@@ -51,10 +52,10 @@ impl Workspace {
     }
 
     fn post_to_app(&self, item: &ItemId, message: serde_json::Value, cx: &App) {
-        let Some(full) = self.visuals.full.as_ref().filter(|f| f.item == *item) else {
+        let Some(run) = self.visuals.running(item) else {
             return;
         };
-        let Some(page) = &full.page else { return };
+        let Some(page) = &run.page else { return };
         for script in scripts(&[message]) {
             if let Err(error) = page.view.read(cx).raw().evaluate_script(&script) {
                 log::warn!("answering an app: {error}");
@@ -62,7 +63,7 @@ impl Workspace {
         }
     }
 
-    /// What a message of the app running full screen came to.
+    /// What a message of a running app came to.
     pub(super) fn apply_app_step(
         &mut self,
         item: &ItemId,
@@ -80,25 +81,32 @@ impl Workspace {
             McpAppStep::Run(request) => self.run_app_request(item.clone(), request, window, cx),
             McpAppStep::Ask(question, request) => {
                 let now = cx.background_executor().now();
-                match &mut self.visuals.full {
+                match self.visuals.running_mut(item) {
                     // One question at a time, so the app cannot swap it.
-                    Some(full) if full.ask.is_none() && full.item == *item => {
-                        full.ask = Some(AppAsk {
+                    Some(run) if run.ask.is_none() => {
+                        run.ask = Some(AppAsk {
                             question: question.into(),
                             request,
                             asked: now,
                             scroll: gpui_kit::ScrollHandle::new(),
                         });
+                        self.remeasure_visual(item);
                         cx.notify();
                     }
                     _ => self.post_to_app(item, request.declined(), cx),
                 }
             }
-            McpAppStep::Close => self.close_full_visual(window, cx),
+            McpAppStep::Close => {
+                if (self.visuals.full.as_ref()).is_some_and(|full| full.item == *item) {
+                    self.close_full_visual(window, cx)
+                } else {
+                    self.retire_visual(item, window, cx)
+                }
+            }
         }
     }
 
-    /// Runs it for the app full screen, which ends the wait when it closes.
+    /// Runs it for a running app, which ends the wait when it closes.
     fn run_app_request(
         &mut self,
         item: ItemId,
@@ -109,13 +117,14 @@ impl Workspace {
         static NUMBERS: AtomicU64 = AtomicU64::new(0);
         let number = NUMBERS.fetch_add(1, Ordering::Relaxed);
         let call = self.engine.mcp_app_start(&item, request);
+        let of = item.clone();
         let task = cx.spawn_in(window, async move |this, cx| {
             let Ok(done) = call.done.recv().await else {
                 return;
             };
             let _ = this.update_in(cx, |this, window, cx| {
-                if let Some(full) = &mut this.visuals.full {
-                    full.calls.remove(&number);
+                if let Some(run) = this.visuals.running_mut(&item) {
+                    run.calls.remove(&number);
                 }
                 if let Some(address) = done.open
                     && let Err(why) = crate::links::open_url(&address, cx)
@@ -129,8 +138,8 @@ impl Workspace {
                 }
             });
         });
-        if let Some(full) = &mut self.visuals.full {
-            full.calls.insert(number, task);
+        if let Some(run) = self.visuals.running_mut(&of) {
+            run.calls.insert(number, task);
         }
     }
 
@@ -142,27 +151,46 @@ impl Workspace {
         cx.notify();
     }
 
-    fn answer_app(&mut self, allow: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(full) = &mut self.visuals.full else {
+    fn answer_app(
+        &mut self,
+        item: &ItemId,
+        allow: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(run) = self.visuals.running_mut(item) else {
             return;
         };
         // A click meant for the page is no answer.
         let read = |ask: &AppAsk| cx.background_executor().now() - ask.asked >= visuals::UNREAD;
-        if allow && !full.ask.as_ref().is_some_and(read) {
+        if allow && !run.ask.as_ref().is_some_and(read) {
             return;
         }
-        let Some(ask) = full.ask.take() else { return };
-        let item = full.item.clone();
+        let Some(ask) = run.ask.take() else { return };
         if allow {
-            self.run_app_request(item, ask.request, window, cx);
+            self.run_app_request(item.clone(), ask.request, window, cx);
         } else {
-            self.post_to_app(&item, ask.request.declined(), cx);
+            self.post_to_app(item, ask.request.declined(), cx);
         }
+        self.remeasure_visual(item);
         cx.notify();
     }
 
-    pub(super) fn render_app_ask(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let ask = self.visuals.full.as_ref()?.ask.as_ref()?;
+    pub(super) fn render_app_ask(
+        &self,
+        run: &visuals::Running,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let ask = run.ask.as_ref()?;
+        let item = run.item.clone();
+        let answer = |allow: bool| {
+            let item = item.clone();
+            cx.listener(move |this, _, window, cx| {
+                cx.stop_propagation();
+                this.answer_app(&item, allow, window, cx)
+            })
+        };
+        let (allow, cancel) = (answer(true), answer(false));
         // The app chooses the order, so what matters can stand below the fold.
         let more = ask.question.lines().count() > 8 || ask.question.len() > 600;
         Some(
@@ -209,18 +237,14 @@ impl Workspace {
                         .primary()
                         .xsmall()
                         .label("Allow")
-                        .on_click(
-                            cx.listener(|this, _, window, cx| this.answer_app(true, window, cx)),
-                        ),
+                        .on_click(allow),
                 )
                 .child(
                     Button::new("visual-app-cancel")
                         .ghost()
                         .xsmall()
                         .label("Cancel")
-                        .on_click(
-                            cx.listener(|this, _, window, cx| this.answer_app(false, window, cx)),
-                        ),
+                        .on_click(cancel),
                 )
                 .into_any_element(),
         )
