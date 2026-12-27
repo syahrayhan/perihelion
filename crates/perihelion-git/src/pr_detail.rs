@@ -550,6 +550,9 @@ const GITHUB_QUERY: &str = "query=query($owner: String!, $repo: String!, $number
     checkSuite { workflowRun { event } } } \
     ... on StatusContext { context isRequired(pullRequestNumber: $number) } } } } } } } } } }";
 
+/// Left out of [`GITHUB_QUERY`] for a GitHub Enterprise server that does not know it.
+const REQUIRED_FIELD: &str = " isRequired(pullRequestNumber: $number)";
+
 /// The merge queue and the maintainer flag, apart from [`GITHUB_QUERY`]: an older GitHub
 /// Enterprise server refuses a whole query over a field it does not know.
 const GITHUB_EXTRA_QUERY: &str = "query=query($owner: String!, $repo: String!, $number: Int!) { \
@@ -1090,7 +1093,14 @@ pub fn pr_detail_in(dir: &Path, other: Option<&RepoId>, number: u64) -> Result<P
                     ],
                 )
             };
-            let mut detail = github_detail(&view, &ask(GITHUB_QUERY)?)?;
+            let answer = ask(GITHUB_QUERY).or_else(|error| {
+                if !error.to_string().contains("isRequired") {
+                    return Err(error);
+                }
+                // No check counts as required there.
+                ask(&GITHUB_QUERY.replace(REQUIRED_FIELD, ""))
+            })?;
+            let mut detail = github_detail(&view, &answer)?;
             if let Err(error) =
                 ask(GITHUB_EXTRA_QUERY).and_then(|answer| github_extra(&mut detail, &answer))
             {

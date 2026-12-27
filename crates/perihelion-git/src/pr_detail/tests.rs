@@ -479,3 +479,23 @@ fn a_read_that_times_out_is_not_an_unsure_change() {
     assert!(!error.unsure(), "{error}");
     assert!(error.to_string().contains("timed out"), "{error}");
 }
+
+#[test]
+fn a_server_without_required_checks_still_reads_the_pull_request() {
+    let script = format!(
+        "case \"$*\" in\n  *'pr view'*) cat <<'JSON'\n{}\nJSON\n  ;;\n  \
+         *isRequired*) echo \"gh: Field 'isRequired' doesn't exist on type 'CheckRun'\" >&2; exit 1 ;;\n  \
+         *mergeQueueEntry*) exit 1 ;;\n  *) cat <<'JSON'\n{}\nJSON\n  ;;\nesac\n",
+        fixture("gh_view.json"),
+        fixture("gh_repo.json"),
+    );
+    let Some(home) = crate::fake_server::in_child(
+        "pr_detail::tests::a_server_without_required_checks_still_reads_the_pull_request",
+        &[("gh", &script)],
+    ) else {
+        return;
+    };
+    let repo = crate::repo_of_remote("git@github.com:o/r.git").unwrap();
+    let detail = pr_detail_in(&home, Some(&repo), 7).unwrap();
+    assert!(detail.required_checks.is_empty());
+}
