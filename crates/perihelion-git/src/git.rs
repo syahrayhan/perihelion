@@ -45,21 +45,72 @@ thread_local! {
 }
 
 thread_local! {
-    static NO_HOOKS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Whether git commands on this thread run hooks; `None` goes by the folder they run in.
+    static HOOKS: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// The folders holding code from outside, told to [`keep_hooks_off`].
+static OUTSIDE: std::sync::RwLock<Vec<PathBuf>> = std::sync::RwLock::new(Vec::new());
+
+/// From now on runs no hook for a git command in `dir` or below, unless the user or an agent
+/// asked for it: the code there is from outside, and a tracked hooks folder would run it.
+pub fn keep_hooks_off(dir: &Path) {
+    let mut outside = OUTSIDE
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    for dir in [Some(dir.to_path_buf()), dir.canonicalize().ok()]
+        .into_iter()
+        .flatten()
+    {
+        if !outside.contains(&dir) {
+            outside.push(dir);
+        }
+    }
+}
+
+/// Sets, until dropped, whether git commands on this thread run hooks.
+pub(crate) struct Hooks(Option<bool>);
+
+impl Hooks {
+    fn set(run: bool) -> Self {
+        Self(HOOKS.replace(Some(run)))
+    }
+
+    /// For what the user or an agent asked for, a commit, a push or a merge: hooks run also
+    /// in a folder of code from outside, unless the caller switched them off.
+    pub(crate) fn asked_for() -> Self {
+        Self::set(HOOKS.get().unwrap_or(true))
+    }
+}
+
+impl Drop for Hooks {
+    fn drop(&mut self) {
+        HOOKS.set(self.0);
+    }
 }
 
 /// Runs `run` with no git hook run by any git command it starts on this thread, those of
 /// `gh` and `glab` too: for code from outside, which a tracked hooks folder would run.
 pub fn without_hooks<T>(run: impl FnOnce() -> T) -> T {
-    let outer = NO_HOOKS.replace(true);
-    let out = run();
-    NO_HOOKS.set(outer);
-    out
+    let _off = Hooks::set(false);
+    run()
 }
 
-/// Whether the step running on this thread is inside [`without_hooks`].
-pub(crate) fn hooks_off() -> bool {
-    NO_HOOKS.get()
+/// Whether a git command in `dir` on this thread runs no hook.
+pub(crate) fn hooks_off(dir: &Path) -> bool {
+    if let Some(run) = HOOKS.get() {
+        return !run;
+    }
+    let outside = OUTSIDE
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if outside.is_empty() {
+        return false;
+    }
+    let real = dir.canonicalize().ok();
+    outside.iter().any(|folder| {
+        dir.starts_with(folder) || real.as_ref().is_some_and(|real| real.starts_with(folder))
+    })
 }
 
 const COUNT: &str = "GIT_CONFIG_COUNT";
@@ -86,13 +137,11 @@ fn hooks_off_env(
     vars
 }
 
-/// The hooks Git's configuration names for `dir`, inside [`without_hooks`].
+/// The hooks Git's configuration names for `dir`, to switch off.
 fn hooks_to_switch_off(dir: &Path) -> Result<Vec<crate::push_hooks::ConfiguredHook>> {
     // Reading them is a git command itself, which runs no hook.
-    NO_HOOKS.set(false);
-    let configured = crate::push_hooks::configured_hooks(dir);
-    NO_HOOKS.set(true);
-    configured
+    let _on = Hooks::set(true);
+    crate::push_hooks::configured_hooks(dir)
 }
 
 /// What a `gh` or `glab` call in `dir` needs, so that its git runs no hook.
@@ -245,7 +294,7 @@ impl<'a> Git<'a> {
     }
 
     pub fn run(mut self) -> Result<Output> {
-        if hooks_off() {
+        if hooks_off(self.dir) {
             let configured = hooks_to_switch_off(self.dir)?;
             self = self.without_hooks(configured);
         }

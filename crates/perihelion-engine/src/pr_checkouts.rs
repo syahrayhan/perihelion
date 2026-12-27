@@ -304,10 +304,12 @@ mod tests {
         let hook = folder.join(".githooks/post-checkout");
         std::fs::write(&hook, format!("#!/bin/sh\ntouch '{}'\n", ran.display())).unwrap();
         std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o700)).unwrap();
-        // It changes a script a hook of the user's own configuration runs, and brings a
-        // hook for the placeholder branch's deletion.
+        // It changes a script a hook of the user's own configuration runs, and brings hooks
+        // for the placeholder branch's deletion and for what the app does there later.
         std::fs::write(&script, format!("touch '{}'\n", ran.display())).unwrap();
-        std::fs::copy(&hook, folder.join(".githooks/reference-transaction")).unwrap();
+        for name in ["reference-transaction", "post-index-change"] {
+            std::fs::copy(&hook, folder.join(".githooks").join(name)).unwrap();
+        }
         git(&folder, &["add", "."]);
         git(&folder, &["commit", "-qm", "hook"]);
         git(&folder, &["switch", "-q", "main"]);
@@ -337,12 +339,53 @@ mod tests {
         assert_eq!(thread.branch.as_deref(), Some("fix-it"));
         assert!(!ran.exists(), "the pull request's hook ran");
         assert_eq!(engine.take_worktree_action(&thread.id).unwrap(), None);
+        // Nor what the app does there by itself: changes, a checkpoint, a fetch.
+        let origin = Path::new(&fake).join("origin.git");
+        let origin = origin.to_str().unwrap();
+        git(&folder, &["clone", "-q", "--bare", ".", origin]);
+        git(&folder, &["remote", "set-url", "origin", origin]);
+        let by_itself = |path: &str| {
+            std::fs::write(Path::new(path).join("a"), "two").unwrap();
+            assert!(!engine.changes(&thread.id).unwrap().is_empty());
+            assert!(!ran.exists(), "a hook ran as the changes were read");
+            perihelion_git::create_checkpoint(Path::new(path), "turn").unwrap();
+            assert!(!ran.exists(), "a hook ran at a checkpoint");
+            engine.fetch_origin(&thread.id).unwrap();
+            assert!(!ran.exists(), "a hook ran at a fetch");
+        };
+        by_itself(thread.worktree_path.as_deref().unwrap());
         // A cleanup took it: making it again runs no hook either.
         let path = thread.worktree_path.clone().unwrap();
         std::fs::remove_dir_all(&path).unwrap();
         engine.restore_worktree(&thread.id).unwrap();
         assert!(Path::new(&path).join("setup.sh").exists());
         assert!(!ran.exists(), "a hook ran as the worktree was made again");
+        by_itself(&path);
+        // What the user asks for runs hooks, as elsewhere.
+        perihelion_git::commit_all(Path::new(&path), "mine").unwrap();
+        assert!(ran.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_later_start_runs_no_hook_in_a_linked_worktree_either() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let tmp = tempfile::tempdir().unwrap();
+        let folder = repo_in(tmp.path(), "repo");
+        let ran = tmp.path().join("ran");
+        let hook = folder.join(".git/hooks/post-index-change");
+        std::fs::write(&hook, format!("#!/bin/sh\ntouch '{}'\n", ran.display())).unwrap();
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let db = tmp.path().join("db");
+        let data = tmp.path().join("data");
+        // As an earlier run left it.
+        let key = format!("outside_worktree:{}", folder.display());
+        let engine = Engine::on_file(&data, &db).unwrap();
+        engine.store().set_setting(&key, "true").unwrap();
+        drop(engine);
+        let _engine = Engine::on_file(&data, &db).unwrap();
+        perihelion_git::create_checkpoint(&folder, "turn").unwrap();
+        assert!(!ran.exists());
     }
 
     // Only the refusals: past them a real host's CLI would run.

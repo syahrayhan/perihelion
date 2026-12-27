@@ -38,6 +38,7 @@ pub struct Pulled {
 /// [`Error::Refused`] for a detached `HEAD`, no upstream, a diverged branch,
 /// changes in the way or a remote that cannot be reached.
 pub fn pull(dir: &Path) -> Result<Pulled> {
+    let _asked = crate::git::Hooks::asked_for();
     let dir = absolute(dir)?;
     let Some(branch) = head_branch(&dir)? else {
         return Err(Error::Refused("Cannot pull from detached HEAD.".into()));
@@ -227,6 +228,7 @@ fn base_ref(dir: &Path, base: &str) -> Result<String> {
 /// [`Error::InvalidInput`] for a bad base name, uncommitted changes to tracked files, or a
 /// base branch that doesn't exist; git's error when the fetch or merge fails otherwise.
 pub fn merge_base_in(dir: &Path, base: &str) -> Result<BaseMerge> {
+    let _asked = crate::git::Hooks::asked_for();
     if base.is_empty() || base.starts_with('-') {
         return Err(Error::InvalidInput(format!(
             "invalid base branch: {base:?}"

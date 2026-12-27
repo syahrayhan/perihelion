@@ -419,7 +419,7 @@ impl Engine {
     }
 
     fn with_store(store: Store, data_dir: &Path, secrets: Secrets) -> Engine {
-        Engine {
+        let engine = Engine {
             inner: Arc::new(Inner {
                 store: Arc::new(store),
                 data_dir: data_dir.to_path_buf(),
@@ -465,7 +465,12 @@ impl Engine {
                 submodule_checkouts: Mutex::default(),
                 agy: crate::provider_usage::AgyHomes::new(data_dir.join("agy-temp")),
             }),
+        };
+        // Before anything runs git there.
+        if let Err(error) = engine.keep_outside_hooks_off() {
+            log::warn!("couldn't read which worktrees hold code from outside: {error}");
         }
+        engine
     }
 
     /// The memory snapshot `(id -> fingerprint)` already accounted for by `session`.

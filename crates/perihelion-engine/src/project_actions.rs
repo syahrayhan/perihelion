@@ -248,7 +248,18 @@ impl Engine {
 
     /// Notes that the worktree at `path` holds code a link from outside named.
     pub(crate) fn note_outside_worktree(&self, path: &str) -> Result<()> {
+        perihelion_git::keep_hooks_off(Path::new(path));
         Ok(self.store().set_setting(&outside_key(path), "true")?)
+    }
+
+    /// Tells git, once per start, of every worktree [`Self::note_outside_worktree`] was told of.
+    pub(crate) fn keep_outside_hooks_off(&self) -> Result<()> {
+        for (key, _) in self.store().settings_with_prefix(&outside_key(""))? {
+            if let Some(path) = key.strip_prefix(&outside_key("")) {
+                perihelion_git::keep_hooks_off(Path::new(path));
+            }
+        }
+        Ok(())
     }
 
     /// Whether [`Self::note_outside_worktree`] was told of `path`.
