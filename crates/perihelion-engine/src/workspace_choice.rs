@@ -10,6 +10,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::engine::{Engine, canonical};
 use crate::error::{Error, Result};
+use crate::folder_worktree::{RepoStart, direct, is_plain_folder, untracking_parent};
+use crate::repos::LinkedRepo;
 use crate::threads::{BRANCH_ID_CHARS, Isolation};
 
 /// What a thread that has not started will work in.
@@ -202,6 +204,10 @@ impl Engine {
             return Ok(false);
         }
         let root = Path::new(&project.root_path);
+        if is_plain_folder(root) {
+            // Inside a repository that does not track it, the refusal comes with the send.
+            return Ok(self.has_repo_to_branch(project)? || untracking_parent(root).is_some());
+        }
         // One that can't be read, or leads nowhere, is there too.
         let has_git = |dir: &Path| {
             let found = dir.join(".git").symlink_metadata();
@@ -317,6 +323,9 @@ impl Engine {
                         "A new worktree needs a Git repository with a commit.".into(),
                     ));
                 }
+                if !(is_plain_folder(root) && self.has_repo_to_branch(&project)?) {
+                    crate::threads::refuse_untracked_folder(root)?;
+                }
                 let base = match base {
                     Some(name) => {
                         if !perihelion_git::list_branches(root)?
@@ -340,6 +349,15 @@ impl Engine {
                     making,
                     kept,
                 });
+            }
+            // A folder of several repositories is no worktree git lists.
+            WorkspaceChoice::Existing {
+                path: wanted,
+                branch: on,
+            } if self.folder_worktree_of(Path::new(&wanted)) == Some(project.id.clone())
+                && Path::new(&wanted).is_dir() =>
+            {
+                (path, branch) = (Some(wanted), on);
             }
             WorkspaceChoice::Existing { path: wanted, .. } => {
                 let found = perihelion_git::Repo::discover(root)?
@@ -518,6 +536,13 @@ impl Engine {
         // A layout's command ran in these: it may have left work at any time.
         let laid = crate::layout::layout_root(&making.dir);
         for (root, dir) in &making.folders {
+            // One reached through a link is the original's, not something the attempt made.
+            if dir
+                .strip_prefix(&making.dir)
+                .is_ok_and(|below| !direct(&making.dir, below))
+            {
+                continue;
+            }
             let root_path = Path::new(root);
             let cleared = perihelion_git::Repo::discover(root).and_then(|repo| {
                 if (earlier || laid.is_some()) && holds_work(root_path, dir, branch) {
@@ -544,6 +569,7 @@ impl Engine {
                 kept.push(format!("the branch {branch} of {root}"));
             }
         }
+        self.clear_folder_worktree(&making.dir);
         if let Some(laid) = laid {
             // Only when empty.
             let _ = std::fs::remove_dir(laid);
@@ -568,9 +594,12 @@ impl Engine {
     /// A folder and branch name nothing has: not on disk, not on git's list of
     /// worktrees (missing ones too) and no branch of the project or its linked
     /// repositories. With it, each repository's root and folder.
-    fn free_place(&self, project: &Project, thread: &Thread) -> Result<Making> {
+    fn free_place(
+        &self,
+        (project, linked): (&Project, &[LinkedRepo]),
+        thread: &Thread,
+    ) -> Result<Making> {
         let (dir, branch) = self.worktree_place(project, &thread.id, &thread.title)?;
-        let linked = self.linked_repos(&project.id)?;
         let mut listed = Vec::new();
         for root in std::iter::once(&project.root_path).chain(linked.iter().map(|r| &r.root_path)) {
             if let Ok(repo) = perihelion_git::Repo::discover(root) {
@@ -592,10 +621,17 @@ impl Engine {
             let flat = dir.with_file_name(format!("{leaf}{tail}"));
             let dir = self.laid_out_dir(project, flat.clone());
             let branch = format!("{branch}{tail}");
-            let mut folders = vec![(project.root_path.clone(), dir.clone())];
+            let plain = is_plain_folder(Path::new(&project.root_path));
+            let mut folders = Vec::new();
+            if !plain {
+                folders.push((project.root_path.clone(), dir.clone()));
+            }
             folders.extend(linked.iter().map(|repo| {
-                let beside = crate::repos::linked_worktree_dir(&dir, &repo.name);
-                (repo.root_path.clone(), beside)
+                let at = match self.inside_project(project, repo) {
+                    Some(relative) if plain => dir.join(relative),
+                    _ => crate::repos::linked_worktree_dir(&dir, &repo.name),
+                };
+                (repo.root_path.clone(), at)
             }));
             let taken = folders.iter().any(|(root, dir)| {
                 flat.symlink_metadata().is_ok()
@@ -648,25 +684,46 @@ impl Engine {
             )));
         }
         let root = Path::new(&project.root_path);
-        let repo = perihelion_git::Repo::discover(root)?;
-        let base = perihelion_git::cancellable(stop.clone(), || self.start_point(root, &pending))?;
+        // A folder of several repositories has no one repository to start in.
+        let repo = if is_plain_folder(root) && self.has_repo_to_branch(&project)? {
+            None
+        } else {
+            Some(perihelion_git::Repo::discover(root)?)
+        };
+        let base = match &repo {
+            Some(_) => {
+                perihelion_git::cancellable(stop.clone(), || self.start_point(root, &pending))?
+            }
+            None => None,
+        };
         if stop.load(Ordering::Relaxed) {
             return Err(stopped());
         }
-        let making = self.free_place(&project, &thread)?;
+        // Once: a repository that left the list between two reads would be linked, not copied.
+        let linked = self.linked_repos(&project.id)?;
+        let making = self.free_place((&project, &linked), &thread)?;
         let (dir, branch) = (making.dir.clone(), making.branch.clone());
         pending.making = Some(making.clone());
         self.save_pending(thread_id, &pending)?;
 
-        let built = perihelion_git::cancellable(stop.clone(), || {
-            self.build_worktree(
+        let built = perihelion_git::cancellable(stop.clone(), || match &repo {
+            Some(repo) => self.build_worktree(
                 &project,
                 thread_id,
-                &repo,
+                repo,
                 (&dir, &branch),
                 base.as_deref(),
                 pending.carry,
-            )
+            ),
+            None => {
+                let start = RepoStart {
+                    branch: pending.base.clone(),
+                    from_origin: pending.from_origin,
+                };
+                let of = (&project, linked.as_slice());
+                let made = self.build_folder_worktree(of, thread_id, (&dir, &branch), &start);
+                made.map(|path| (path, 0))
+            }
         });
         let built = match built {
             _ if stop.load(Ordering::Relaxed) => Err(stopped()),
