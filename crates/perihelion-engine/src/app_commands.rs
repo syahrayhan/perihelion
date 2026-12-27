@@ -148,9 +148,16 @@ impl Engine {
             return Err("The folder must be a full path.".into());
         }
         // All of them looked at first, so a wrong one adds nothing.
+        let own = perihelion_git::Repo::discover(path).ok();
         for folder in track {
-            if perihelion_git::Repo::discover(folder).is_err() {
+            let Ok(repo) = perihelion_git::Repo::discover(folder) else {
                 return Err(format!("{} is not a git repository", folder.display()));
+            };
+            if own.as_ref().is_some_and(|own| own.root() == repo.root()) {
+                return Err(format!(
+                    "{} is this project's own repository",
+                    folder.display()
+                ));
             }
         }
         let project = self.add_project(path).map_err(|error| error.to_string())?;
@@ -455,6 +462,27 @@ mod tests {
         engine.send_named_thread(&id, "again", true).unwrap();
         let queued = engine.pending_agent_requests().unwrap();
         assert!(queued.iter().any(|request| request.fresh && request.user));
+
+        // Nor does one inside the project's own repository.
+        let outer = tempfile::tempdir().unwrap();
+        let root = outer.path().canonicalize().unwrap();
+        std::fs::create_dir(root.join("sub")).unwrap();
+        assert!(
+            std::process::Command::new("git")
+                .args(["init", "-q"])
+                .current_dir(&root)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let before = engine.projects().unwrap().len();
+        let inside = AppCommand::ProjectAdd {
+            path: root.clone(),
+            track: vec![root.join("sub")],
+        };
+        let refused = run(&engine, inside).unwrap_err();
+        assert!(refused.contains("own repository"), "{refused}");
+        assert_eq!(engine.projects().unwrap().len(), before);
     }
 
     #[test]
