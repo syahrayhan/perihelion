@@ -417,7 +417,7 @@ fn github_command(repo: &RepoId, number: u64, action: &PrAction, live: &Live) ->
 }
 
 /// A GraphQL mutation with string variables, each as `name=value`.
-fn graphql_call(repo: &RepoId, query: &str, variables: &[String]) -> CliCall {
+pub(crate) fn graphql_call(repo: &RepoId, query: &str, variables: &[String]) -> CliCall {
     let query = format!("query={query}");
     let mut call = CliCall::new(
         "gh",
@@ -581,7 +581,13 @@ pub(crate) fn run_call(dir: &Path, call: &CliCall) -> Result<CliOutput> {
 }
 
 /// A GraphQL read; `variables` are `-f` / `-F` pairs.
-fn query(dir: &Path, repo: &RepoId, number: u64, query: &str, variables: &[&str]) -> Result<Value> {
+pub(crate) fn query(
+    dir: &Path,
+    repo: &RepoId,
+    number: u64,
+    query: &str,
+    variables: &[&str],
+) -> Result<Value> {
     let query = format!("query={query}");
     let mut args = vec!["api", "--hostname", &repo.domain, "graphql", "-f", &query];
     args.extend_from_slice(variables);

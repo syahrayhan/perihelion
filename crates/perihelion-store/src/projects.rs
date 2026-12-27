@@ -174,6 +174,28 @@ impl Store {
     pub fn set_setting(&self, key: &str, value: &str) -> Result<()> {
         self.with_conn(|conn| set_setting_row(conn, key, value))
     }
+
+    /// Replaces the value under `key` with what `change` makes of it, in one write
+    /// transaction, so no other process writes in between. `change` must not call the store.
+    pub fn update_setting(
+        &self,
+        key: &str,
+        change: impl FnOnce(Option<String>) -> String,
+    ) -> Result<()> {
+        self.with_tx(|tx| {
+            let old: Option<String> = tx
+                .query_row("SELECT value FROM kv WHERE key = ?1", [key], |row| {
+                    row.get(0)
+                })
+                .optional()?;
+            let new = change(old.clone());
+            // An unchanged value is not written: a write wakes the other processes.
+            if old.as_ref() != Some(&new) {
+                set_setting_row(tx, key, &new)?;
+            }
+            Ok(())
+        })
+    }
 }
 
 pub(crate) fn set_setting_row(conn: &Connection, key: &str, value: &str) -> Result<()> {
