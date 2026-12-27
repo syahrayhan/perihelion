@@ -962,3 +962,65 @@ fn a_plan_is_not_left_for_a_build_that_waiting_keys_would_hold(cx: &mut TestAppC
     assert_eq!(draft(&fake, cx), "");
     assert!(fake.prompts().is_empty());
 }
+
+#[gpui_kit::test]
+fn a_workflow_template_calls_no_skill(cx: &mut TestAppContext) {
+    let mut fake = Fake::new(cx);
+    cx.update(crate::workspace::init);
+    let skill = fake.folder.path().join(".claude/skills/zz-tidy");
+    std::fs::create_dir_all(&skill).unwrap();
+    let about = "---\nname: zz-tidy\ndescription: Tidies.\n---\nTidy.\n";
+    std::fs::write(skill.join("SKILL.md"), about).unwrap();
+    // Only Claude is called this way; the fake agent stands in for it.
+    fake.choice.provider = "claude-code".into();
+    fake.key = live_key(&fake.thread, &fake.choice);
+    fake.how("say");
+    fake.act(cx, |ws, _, _| {
+        // With the machine's own Claude left in the list it would be the one picked.
+        ws.agents.retain(|agent| agent.id == fake.choice.id);
+        ws.agents[0].provider = "claude-code".into();
+        ws.agent_ix = 0;
+        ws.settings.thread_popout_windows = true;
+        ws.settings
+            .workflows
+            .push(perihelion_engine::WorkflowConfig {
+                id: "w".into(),
+                name: "Tidy".into(),
+                trigger: "/tidyflow".into(),
+                prompt: "please $zz-tidy it".into(),
+                enabled: true,
+                schedule: None,
+                project_id: None,
+            });
+    });
+    let sent = |cx: &mut TestAppContext, nth: usize| {
+        fake.wait(cx, |ws| fake.prompts().len() == nth && fake.idle(ws));
+        fake.prompts().remove(nth - 1)
+    };
+    // Run from the composer.
+    fake.act(cx, |ws, w, cx| {
+        assert_eq!(ws.agents[ws.agent_ix].id, fake.choice.id);
+        ws.composer
+            .update(cx, |state, cx| state.set_value("/tidyflow", w, cx));
+        ws.submit(w, cx);
+    });
+    let prompt = sent(cx, 1);
+    assert!(!prompt.contains("\"/zz-tidy it\""), "{prompt}");
+    // From the chat's own window.
+    let popped = |cx: &mut TestAppContext, text: &str| {
+        fake.act(cx, |ws, w, cx| {
+            ws.pop_out(&fake.thread, cx);
+            // Before anything is sent: a real agent must not get it.
+            assert_eq!(ws.popped_turn(&fake.thread).unwrap().1.id, fake.choice.id);
+            ws.popout_typed(&fake.thread, text.to_owned(), cx);
+            ws.send_popped(&fake.thread, false, w, cx);
+        });
+    };
+    popped(cx, "/tidyflow");
+    let prompt = sent(cx, 2);
+    assert!(!prompt.contains("\"/zz-tidy it\""), "{prompt}");
+    // The user's own words still call it.
+    popped(cx, "please $zz-tidy it");
+    let prompt = sent(cx, 3);
+    assert!(prompt.contains("\"/zz-tidy it\""), "{prompt}");
+}

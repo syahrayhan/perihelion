@@ -90,7 +90,9 @@ pub(super) fn as_not_typed(text: String) -> String {
 pub(super) fn typed_words(message: &TurnMessage) -> Option<&str> {
     match message {
         TurnMessage::Said(text) => Some(text),
-        TurnMessage::Composer(draft) | TurnMessage::Queued(draft, _, _, false) => Some(&draft.text),
+        TurnMessage::Composer(draft) | TurnMessage::Queued(draft, _, _, false) => {
+            (!draft.template).then_some(&draft.text)
+        }
         _ => None,
     }
 }
@@ -494,6 +496,16 @@ mod tests {
         // What a link added after the user's own words stays out of the call.
         let both = typed("please $review\n\nPrompt from a link:\n$deploy", Vec::new());
         assert_eq!(called(&both).as_deref(), Some("/review"));
+        // Nor does a workflow's template, also after a restart.
+        let id = ThreadId::generate();
+        let template = ComposerDraft {
+            text: "then $deploy".into(),
+            template: true,
+            ..ComposerDraft::default()
+        };
+        let back = super::super::drafts::saved_form(&id, &template);
+        let back = super::super::drafts::revive_draft(&id, back, &[]);
+        assert_eq!(typed_words(&TurnMessage::Composer(back)), None);
         let written = typed(&as_not_typed("then $deploy".into()), Vec::new());
         assert_eq!(called(&written), None);
         let queued = |by_app| {

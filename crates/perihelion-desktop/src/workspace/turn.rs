@@ -149,7 +149,7 @@ impl Workspace {
             .update(cx, |list, _| std::mem::take(list));
         self.composer
             .update(cx, |state, cx| state.set_value(prompt, window, cx));
-        let sent = self.send(window, cx);
+        let sent = self.send_as(true, window, cx);
         self.reply_draft = reply;
         self.review_comments.update(cx, |list, cx| {
             *list = comments;
@@ -161,6 +161,11 @@ impl Workspace {
 
     /// Sends or queues the composer's message. `false` when it stays unsent.
     pub(super) fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.send_as(false, window, cx)
+    }
+
+    /// [`Self::send`], with `template` when the box holds a workflow's filled-in template.
+    fn send_as(&mut self, template: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.dictation_takes_send(dictation::SendAs::Submit, cx) {
             return false;
         }
@@ -178,6 +183,7 @@ impl Workspace {
         let mut draft = self.current_draft(cx);
         // A comment still being typed stays in its box.
         draft.boxes.clear();
+        draft.template = template;
         if !draft.says_something()
             || self.preparing_open()
             || self.holding_send()

@@ -195,6 +195,7 @@ impl Workspace {
         // A skill the typed words name goes last, as when a turn starts.
         let said = (provider == "claude-code"
             && !(item.by_app || item.agent.is_some())
+            && !item.draft.template
             && item.draft.text.contains('$'))
         .then(|| item.draft.text.clone());
         let choice = (self.agents.iter())
