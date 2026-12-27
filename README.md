@@ -138,13 +138,23 @@ perihelion
 
 | Platform | What the project verifies and ships |
 |---|---|
-| macOS | Desktop builds and workspace tests run on the macOS 15 GitHub runner. Releases build a native-architecture DMG on that runner, not a universal binary. The bundle declares macOS 13.0 as its minimum; this does not mean that macOS 13, macOS 14, or Intel Macs are covered by CI. |
+| macOS | Desktop builds and workspace tests run on the macOS 15 GitHub runner. Releases build an Apple silicon DMG on that runner, not a universal binary. It has an ad-hoc signature and is not notarized. The bundle declares macOS 13.0 as its minimum; this does not mean that macOS 13, macOS 14, or Intel Macs are covered by CI. |
 | Linux | The code includes Linux paths for some features, but Linux desktop builds are not covered by CI and there is no official package. Treat source builds as experimental. |
 | Windows | The code includes Windows paths for some features, but Windows desktop builds are not covered by CI and there is no official package. Treat source builds as experimental. |
 
 Existing platform-specific shortcuts and code do not imply feature parity. The embedded browser and visual review, native PDF and media viewers, and iOS Simulator integration use macOS-specific components. Away from macOS, the Browser action opens the default browser instead.
 
+### Install on macOS
+
+1. Download `Perihelion-<version>-arm64.dmg` from the [latest release](https://github.com/syahrayhan/perihelion/releases/latest). It is built for Apple silicon; on an Intel Mac, [build from source](#build--run).
+2. Open the DMG and drag Perihelion to Applications.
+3. Open Perihelion. macOS stops it the first time, because the app is not notarized by Apple. Open **System Settings → Privacy & Security**, scroll down and choose **Open Anyway**.
+
+Each release has a `.sha256` file beside the DMG. With both in one folder, `shasum -a 256 -c Perihelion-<version>-arm64.dmg.sha256` checks the download.
+
 ### Prerequisites
+
+To build Perihelion yourself you need:
 
 - **Rust** toolchain (see [`rust-toolchain.toml`](rust-toolchain.toml))
 - **macOS** for the documented bundle workflow (see [platform support](#platform-support))
