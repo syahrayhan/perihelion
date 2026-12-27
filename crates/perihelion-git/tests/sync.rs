@@ -105,4 +105,16 @@ fn a_fetch_in_the_background_opens_no_password_dialog() {
     t.git(&["remote", "add", "origin", &url]);
     assert!(perihelion_git::fetch_origin(&t.root).is_err());
     assert_eq!(std::fs::read_to_string(&seen).unwrap(), "||never");
+
+    // One the user asked for keeps whatever can ask them.
+    std::fs::remove_file(&seen).unwrap();
+    assert!(perihelion_git::fetch_origin_asking(&t.root).is_err());
+    let kept = |name: &str| std::env::var(name).unwrap_or_else(|_| "unset".to_owned());
+    let asking = std::fs::read_to_string(&seen).unwrap();
+    assert!(asking.ends_with(&format!(
+        "|{}|{}",
+        kept("SSH_ASKPASS"),
+        std::env::var("SSH_ASKPASS_REQUIRE").unwrap_or_default()
+    )));
+    assert_ne!(asking, "||never");
 }

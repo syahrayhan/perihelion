@@ -89,7 +89,7 @@ pub use clone::{
 };
 pub use commit::{
     auto_pull, commit_all, commit_staged, commit_subjects_since, commits_ahead_of_upstream,
-    discard_file, fetch_origin, push_branch, stage_file, unstage_file,
+    discard_file, fetch_origin, fetch_origin_asking, push_branch, stage_file, unstage_file,
 };
 pub use error::{Error, Result};
 pub use feedback::{FeedbackItem, FeedbackKind, parse_github_feedback, pr_feedback};

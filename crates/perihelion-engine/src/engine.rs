@@ -1302,9 +1302,16 @@ impl Engine {
         Ok(self.inner.store.search_memories(query, project_id, limit)?)
     }
 
-    /// Fetches `origin` for the thread's repository.
+    /// Fetches `origin` for the thread's repository, in the background: no password dialog.
     pub fn fetch_origin(&self, thread_id: &perihelion_core::ThreadId) -> Result<()> {
         Ok(perihelion_git::fetch_origin(&self.workdir_of(thread_id)?)?)
+    }
+
+    /// [`Engine::fetch_origin`] when the user asked for it, so git may ask for a password.
+    pub fn fetch_origin_asking(&self, thread_id: &perihelion_core::ThreadId) -> Result<()> {
+        Ok(perihelion_git::fetch_origin_asking(
+            &self.workdir_of(thread_id)?,
+        )?)
     }
 
     /// The directory the thread's agent works in.
