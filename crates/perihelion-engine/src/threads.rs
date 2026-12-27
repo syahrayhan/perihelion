@@ -574,6 +574,14 @@ impl Engine {
             kept.extend(self.made_thread_worktrees(&thread)?);
         }
         self.inner.store.delete_thread(thread_id)?;
+        below.push(thread_id.clone());
+        // The chat is gone by now, so this is not worth failing the delete.
+        let tasks = self.scheduled_tasks_bound_to(&below).and_then(|tasks| {
+            (tasks.iter()).try_for_each(|task| self.delete_scheduled_task(&task.id))
+        });
+        if let Err(error) = tasks {
+            log::warn!("couldn't delete the scheduled tasks of {thread_id}: {error}");
+        }
         self.sweep_kept_files();
         self.forget_answer_files(thread_id);
         Ok(kept)

@@ -125,6 +125,15 @@ pub(super) struct CommitsNote {
 
 /// What to say about commits of the chat `id` that are only on a local branch,
 /// or only in its worktree. Blocking: it runs git.
+/// How many scheduled tasks a delete of `chats` takes with it.
+pub(super) fn tasks_note(engine: &Engine, chats: &[ThreadId], whose: &str) -> Option<String> {
+    match engine.scheduled_tasks_bound_to(chats).ok()?.len() {
+        0 => None,
+        1 => Some(format!("{whose} scheduled task is deleted too.")),
+        count => Some(format!("{whose} {count} scheduled tasks are deleted too.")),
+    }
+}
+
 pub(super) fn local_only_note(engine: &Engine, id: &ThreadId) -> Option<CommitsNote> {
     if let Ok(Some(dir)) = engine.users_worktree(id) {
         return Some(CommitsNote {
@@ -1771,6 +1780,10 @@ impl Workspace {
         window: &mut Window,
         cx: &mut App,
     ) {
+        let tasks = delete
+            .then(|| owner.upgrade())
+            .flatten()
+            .and_then(|this| tasks_note(&this.read(cx).engine, std::slice::from_ref(&id), "Its"));
         crate::dialogs::alert(window, cx, move |alert, _, _| {
             let owner = owner.clone();
             let id = id.clone();
@@ -1778,7 +1791,7 @@ impl Workspace {
                 let mut description = "This permanently deletes the thread history. A clean \
                     worktree is removed; one with uncommitted or unfinished work stays on disk."
                     .to_owned();
-                if let Some(note) = &note {
+                for note in note.iter().chain(&tasks) {
                     description = format!("{description} {note}");
                 }
                 alert

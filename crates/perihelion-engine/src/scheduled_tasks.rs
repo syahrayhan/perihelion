@@ -429,6 +429,14 @@ impl Engine {
         Ok(())
     }
 
+    /// The tasks that run in one of `chats`. Deleting that chat deletes them,
+    /// as in T3 Code; one that only started a chat there is none of them.
+    pub fn scheduled_tasks_bound_to(&self, chats: &[ThreadId]) -> Result<Vec<ScheduledTask>> {
+        let mut tasks = self.scheduled_tasks()?;
+        tasks.retain(|task| task.bound_thread().is_some_and(|id| chats.contains(id)));
+        Ok(tasks)
+    }
+
     pub fn delete_scheduled_task(&self, id: &str) -> Result<()> {
         self.store().delete_scheduled_task(id)?;
         Ok(())
