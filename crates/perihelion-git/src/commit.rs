@@ -299,10 +299,12 @@ pub fn commit_subjects_since(dir: &Path, base: &str, limit: usize) -> Result<Vec
     Ok(subjects)
 }
 
-/// Fetches `origin` and prunes remote-tracking branches that no longer exist there.
+/// Fetches `origin` and prunes remote-tracking branches that no longer exist there. Never
+/// asks for a password: this is for fetches in the background and before a new worktree.
 pub fn fetch_origin(dir: &Path) -> Result<()> {
     let dir = absolute(dir)?;
     Git::new(&dir, ["fetch", "--quiet", "--prune", "origin"])
+        .unprompted()
         .timeout(NETWORK_TIMEOUT)
         .run()?;
     Ok(())

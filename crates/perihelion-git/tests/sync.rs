@@ -83,3 +83,26 @@ fn uncommitted_work_and_bad_names_are_refused() {
     ));
     assert!(matches!(finish_merge(&t.root), Err(Error::InvalidInput(_))));
 }
+
+#[cfg(unix)]
+#[test]
+fn a_fetch_in_the_background_opens_no_password_dialog() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let Some(t) = common::init_with_commit() else {
+        return;
+    };
+    let seen = t.path("seen");
+    let helper = t.path("helper.sh");
+    let script = format!(
+        "#!/bin/sh\nprintf '%s|%s|%s' \"${{GIT_ASKPASS-unset}}\" \"${{SSH_ASKPASS-unset}}\" \
+         \"$SSH_ASKPASS_REQUIRE\" > '{}'\nexit 1\n",
+        seen.display()
+    );
+    std::fs::write(&helper, script).unwrap();
+    std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o755)).unwrap();
+    t.git(&["config", "protocol.ext.allow", "always"]);
+    let url = format!("ext::{}", helper.display());
+    t.git(&["remote", "add", "origin", &url]);
+    assert!(perihelion_git::fetch_origin(&t.root).is_err());
+    assert_eq!(std::fs::read_to_string(&seen).unwrap(), "||never");
+}
