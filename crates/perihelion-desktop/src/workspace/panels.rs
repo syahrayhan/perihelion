@@ -1372,9 +1372,11 @@ impl Workspace {
             let _ = this.update_in(cx, |this, window, cx| {
                 match result {
                     Ok(_) => {
-                        // The words went to memory: their chips stay with the message.
+                        // The words went to memory: their chips stay with the message. What
+                        // was typed meanwhile has marks of its own.
                         if let Some((command, _)) = &restore_composer
-                            && (this.open.as_ref()).is_some_and(|o| o.thread.id == asked_in)
+                            && this.composer_holds(&asked_in)
+                            && this.composer.read(cx).value().is_empty()
                         {
                             this.unmark(command);
                         }
@@ -1383,7 +1385,20 @@ impl Workspace {
                     }
                     Err(error) => {
                         if let Some((text, cites)) = restore_composer {
-                            this.write_with_cites(text, cites, window, cx);
+                            // What was typed since, here or in another chat, is not
+                            // written over.
+                            if this.composer_holds(&asked_in)
+                                && this.composer.read(cx).value().is_empty()
+                            {
+                                this.write_with_cites(text, cites, window, cx);
+                            } else {
+                                let draft = ComposerDraft {
+                                    text,
+                                    references: cites,
+                                    ..Default::default()
+                                };
+                                this.recover_draft(&asked_in, draft, window, cx);
+                            }
                         }
                         if let Some(text) = restore_panel {
                             this.memory_text

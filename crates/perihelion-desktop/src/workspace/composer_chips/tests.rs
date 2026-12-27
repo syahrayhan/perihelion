@@ -541,8 +541,38 @@ fn remember_lets_go_of_its_chips_once_saved(cx: &mut TestAppContext) {
     });
     // Enter comes after the typed mark was heard of.
     act(cx, window, &view, |view, w, cx| {
+        view.composer
+            .update(cx, |state, cx| state.set_value("", w, cx));
         view.run_slash(SlashCommand::Remember, "keep [Thread: Fix]", w, cx);
         assert!(marked(view), "not before the memory is saved");
     });
     cx.update(|app| assert!(!marked(view.read(app))));
+}
+
+#[gpui_kit::test]
+fn a_memory_that_fails_goes_back_to_its_own_chat(cx: &mut TestAppContext) {
+    let (view, window, ids, _dirs) = open(cx, &["A", "B", "Fix"]);
+    act(cx, window, &view, |view, w, cx| {
+        assert!(view.reference_chat(&ids[2], w, cx));
+    });
+    act(cx, window, &view, |view, w, cx| {
+        view.composer
+            .update(cx, |state, cx| state.set_value("", w, cx));
+        // No project of that id: the save fails.
+        view.open.as_mut().unwrap().project.id = perihelion_core::ProjectId::generate();
+        view.run_slash(SlashCommand::Remember, "keep [Thread: Fix]", w, cx);
+        view.open_thread(&ids[1], w, cx);
+        view.composer
+            .update(cx, |state, cx| state.set_value("unsent", w, cx));
+    });
+    assert_eq!(state(cx, &view).0, "unsent");
+    assert!(state(cx, &view).2.is_empty());
+    cx.update(|app| {
+        let view = view.read(app);
+        let kept = (view.drafts.get(&ids[0]).into_iter())
+            .chain(view.spare_drafts.get(&ids[0]).into_iter().flatten())
+            .find(|draft| draft.text == "/remember keep [Thread: Fix]")
+            .expect("the command is kept in its chat");
+        assert_eq!(kept.references[0].source, ids[2]);
+    });
 }

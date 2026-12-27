@@ -2702,7 +2702,14 @@ impl Workspace {
                 } else {
                     // The memory outlives the chips.
                     let written = cite::written_out(note, &self.attached_references);
-                    let cites = self.take_cites(note);
+                    let mut cites = self.take_cites(note);
+                    // The others stay with the message: a copy goes back with the words
+                    // if they can't be saved.
+                    cites.extend(
+                        (self.attached_references.iter())
+                            .filter(|r| r.mark().is_some_and(|mark| note.contains(&*mark)))
+                            .cloned(),
+                    );
                     self.save_memory(
                         written,
                         Some((format!("/remember {note}"), cites)),
