@@ -354,7 +354,7 @@ impl CostByType {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub(super) struct Priced {
+pub(crate) struct Priced {
     pub cost: f64,
     /// Neither a price nor a reported cost.
     pub unpriced: bool,
@@ -399,7 +399,7 @@ fn rates_at(rate: &ModelRate, speed: Speed, tokens: &Tokens) -> Rates {
 /// Prices one record. `overrides` are the user's prices, keyed by model; one
 /// beats both the table and the provider's reported cost. Reasoning tokens are
 /// part of `output` and are not charged twice.
-pub(super) fn price(
+pub(crate) fn price(
     table: &RateTable,
     overrides: &BTreeMap<String, ModelPrice>,
     record: &Record,

@@ -539,6 +539,11 @@ fn delete_rows(tx: &rusqlite::Transaction<'_>, id: &ThreadId) -> Result<bool> {
             format!("fresh_armed:{id}"),
         ],
     )?;
+    tx.execute(
+        "DELETE FROM kv WHERE key >= 'past_native:' AND key < 'past_native;'
+         AND value IN (SELECT id FROM provider_sessions WHERE thread_id = ?1)",
+        [id.as_str()],
+    )?;
     let changed = tx.execute("DELETE FROM threads WHERE id = ?1", [id.as_str()])?;
     Ok(changed > 0)
 }

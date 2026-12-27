@@ -1,7 +1,7 @@
 use perihelion_core::{
     Item, ItemId, ItemKind, ItemStatus, ProviderSession, ProviderSessionId, Run, RunId, RunStatus,
 };
-use perihelion_store::WrappedSession;
+use perihelion_store::{WrappedRows, WrappedRun, WrappedSession};
 
 use super::*;
 use crate::threads::Isolation;
@@ -232,43 +232,72 @@ fn a_workday_longer_than_a_day_and_the_hours() {
     assert_eq!(hour_label(0), "12 AM");
 }
 
-#[test]
-fn spend_counts_what_ran_here_and_beside_it_what_other_tools_did() {
-    let session = WrappedSession {
-        id: "s".into(),
-        thread_id: "t".into(),
-        provider: "claude-code".into(),
-        model: "claude-opus-5-5".into(),
-        native_session_id: Some("native".into()),
-        cost_micros: Some(25_000_000),
-        created_at: at("2026-11-01T00:00:00Z"),
-    };
-    let record = |session: &str, cost| Record {
-        time: at("2026-11-02T12:00:00Z"),
+/// What the agent reported for a session of 1 to 3 November, its history's id "native".
+fn reported(cost: i64, past: &[(&str, &str)]) -> WrappedRows {
+    WrappedRows {
+        sessions: vec![WrappedSession {
+            id: "s".into(),
+            thread_id: "t".into(),
+            provider: "claude-code".into(),
+            model: "claude-opus-5-5".into(),
+            native_session_id: Some("native".into()),
+            cost_micros: Some(cost * 1_000_000),
+            created_at: at("2026-11-01T00:00:00Z"),
+        }],
+        runs: vec![WrappedRun {
+            thread_id: "t".into(),
+            session_id: "s".into(),
+            started_at: at("2026-11-01T00:00:00Z"),
+            finished_at: at("2026-11-03T00:00:00Z"),
+            interrupted: false,
+        }],
+        past_natives: past
+            .iter()
+            .map(|(native, id)| ((*native).into(), (*id).into()))
+            .collect(),
+        ..Default::default()
+    }
+}
+
+fn cost(session: &str, day: &str, usd: f64) -> Record {
+    Record {
+        time: at(&format!("{day}T12:00:00Z")),
         model: "claude-opus-5-5".into(),
         session: session.into(),
         tokens: Tokens {
             output: 1,
             ..Default::default()
         },
-        cost: Some(cost),
+        cost: Some(usd),
         ..Default::default()
-    };
+    }
+}
+
+/// What ran in Perihelion and what other tools did.
+fn here_and_elsewhere(
+    rows: &WrappedRows,
+    records: &[Record],
+    settings: &UsageSettings,
+) -> (f64, f64) {
+    let spent = spent(rows, records, settings, true);
+    (spent.items.iter().map(|item| item.1).sum(), spent.elsewhere)
+}
+
+#[test]
+fn spend_counts_what_ran_here_and_beside_it_what_other_tools_did() {
     // Its own history is counted, and then not what the agent reported as well.
-    let records = [record("native", 30.), record("elsewhere", 70.)];
+    let rows = reported(25, &[]);
+    let records = [
+        cost("native", "2026-11-02", 30.),
+        cost("other", "2026-11-02", 70.),
+    ];
     let mut settings = UsageSettings::default();
-    let spent = spent(
-        std::slice::from_ref(&session),
-        &[],
-        &records,
-        &settings,
-        true,
-    );
+    let spent = spent(&rows, &records, &settings, true);
     assert_eq!(spent.items.len(), 1);
     assert_eq!((spent.items[0].1, spent.elsewhere), (30., 70.));
     assert!(!spent.complete);
     // With no history read, what the agent reported is all there is.
-    let alone = super::spent(&[session], &[], &[], &settings, false);
+    let alone = super::spent(&rows, &[], &settings, false);
     assert_eq!(alone.items[0].1, 25.);
     for provider in UsageProvider::ALL {
         settings.access.insert(provider.id().into(), true);
@@ -292,41 +321,64 @@ fn spend_counts_what_ran_here_and_beside_it_what_other_tools_did() {
 
 #[test]
 fn what_ran_under_an_id_a_session_gave_up_is_still_perihelions() {
-    let session = WrappedSession {
-        id: "s".into(),
-        thread_id: "t".into(),
-        provider: "claude-code".into(),
-        model: "claude-opus-5-5".into(),
-        native_session_id: None,
-        cost_micros: Some(300_000_000),
-        created_at: at("2026-11-01T00:00:00Z"),
-    };
-    let records = [Record {
-        time: at("2026-11-02T12:00:00Z"),
-        model: "claude-opus-5-5".into(),
-        session: "cleared".into(),
-        cost: Some(300.),
-        tokens: Tokens {
-            output: 1,
-            ..Default::default()
-        },
-        ..Default::default()
-    }];
-    let counted = |past: &[(String, String)]| {
-        let spent = spent(
-            std::slice::from_ref(&session),
-            past,
-            &records,
-            &UsageSettings::default(),
-            true,
-        );
-        let here: f64 = spent.items.iter().map(|item| item.1).sum();
-        (here, spent.elsewhere)
-    };
+    let settings = UsageSettings::default();
+    let records = [cost("cleared", "2026-11-02", 300.)];
     // The id was kept when it was given up.
-    assert_eq!(counted(&[("cleared".into(), "s".into())]), (300., 0.));
+    let kept = reported(300, &[("cleared", "s")]);
+    assert_eq!(here_and_elsewhere(&kept, &records, &settings), (300., 0.));
     // It was given up before ids were kept: the report is taken out of the others'.
-    assert_eq!(counted(&[]), (300., 0.));
+    let lost = reported(300, &[]);
+    assert_eq!(here_and_elsewhere(&lost, &records, &settings), (300., 0.));
+    // Two sessions of that time don't take the same record twice.
+    let mut two = reported(200, &[]);
+    let second = WrappedSession {
+        id: "s2".into(),
+        ..two.sessions[0].clone()
+    };
+    two.sessions.push(second);
+    let run = WrappedRun {
+        session_id: "s2".into(),
+        ..two.runs[0].clone()
+    };
+    two.runs.push(run);
+    let records = [cost("cleared", "2026-11-02", 500.)];
+    assert_eq!(here_and_elsewhere(&two, &records, &settings), (400., 100.));
+}
+
+#[test]
+fn a_report_whose_history_is_gone_leaves_other_tools_their_spend() {
+    let settings = UsageSettings::default();
+    let rows = reported(999, &[]);
+    let records = [
+        cost("native", "2026-11-02", 30.),
+        cost("other", "2026-12-22", 70.),
+    ];
+    assert_eq!(here_and_elsewhere(&rows, &records, &settings), (999., 70.));
+}
+
+#[test]
+fn what_a_session_spends_in_the_next_year_is_not_this_years() {
+    let settings = UsageSettings::default();
+    let rows = reported(530, &[]);
+    let records = [
+        cost("native", "2026-11-02", 30.),
+        cost("native", "2027-01-05", 500.),
+        cost("other", "2026-11-02", 70.),
+    ];
+    assert_eq!(here_and_elsewhere(&rows, &records, &settings), (30., 70.));
+}
+
+#[test]
+fn an_excluded_model_does_not_come_back_under_another_name() {
+    let mut settings = UsageSettings::default();
+    let rows = reported(530, &[]);
+    let haiku = Record {
+        model: "claude-haiku-5-5".into(),
+        ..cost("native", "2026-11-02", 500.)
+    };
+    let records = [cost("native", "2026-11-02", 30.), haiku];
+    settings.model_filter.add(false, None, "claude-haiku-5-5");
+    assert_eq!(here_and_elsewhere(&rows, &records, &settings), (30., 0.));
 }
 
 #[test]

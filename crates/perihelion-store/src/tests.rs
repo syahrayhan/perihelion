@@ -2048,6 +2048,16 @@ fn an_id_a_session_gives_up_is_kept_for_the_years_spend() {
     let id = session.id.as_str().to_owned();
     let past: HashSet<_> = rows.past_natives.into_iter().collect();
     assert_eq!(past, [(first, id.clone()), ("second".into(), id)].into());
+    // They go with their chat, or with its project.
+    let other = thread_in(&store, &project(&store), "u", 1_000);
+    let mut session = session_in(&store, &other, "claude-code", "opus", 1_000);
+    session.drop_native();
+    store.upsert_session(&session).unwrap();
+    store.delete_thread(&thread.id).unwrap();
+    let left = || store.settings_with_prefix("past_native:").unwrap().len();
+    assert_eq!(left(), 1);
+    store.delete_project(&other.project_id).unwrap();
+    assert_eq!(left(), 0);
 }
 
 #[test]

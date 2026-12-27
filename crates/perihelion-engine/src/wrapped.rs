@@ -20,7 +20,7 @@ use perihelion_store::{WrappedRows, WrappedRun, WrappedSession};
 
 use crate::engine::Engine;
 use crate::error::Result;
-use crate::usage::{RateTable, Record, UsageProvider, UsageSettings, priced_as};
+use crate::usage::{RateTable, Record, UsageProvider, UsageSettings, price, priced_as};
 
 pub const WRAPPED_YEAR: i16 = 2026;
 /// With fewer prompts than this, a year has nothing to tell.
@@ -1018,41 +1018,48 @@ fn by_native<'a>(
 }
 
 /// Prices what the agents' histories hold of the year.
-fn spent(
-    sessions: &[WrappedSession],
-    past: &[(String, String)],
-    records: &[Record],
-    settings: &UsageSettings,
-    scanned: bool,
-) -> Spent {
-    let by_native = by_native(sessions, past);
+fn spent(rows: &WrappedRows, records: &[Record], settings: &UsageSettings, scanned: bool) -> Spent {
+    let by_native = by_native(&rows.sessions, &rows.past_natives);
     let table = RateTable::built_in();
     let mut spent = Spent::default();
-    let mut priced: HashMap<&str, f64> = HashMap::new();
+    let mut found: HashMap<&str, f64> = HashMap::new();
     let mut elsewhere = Vec::new();
-    for record in records.iter().filter(|r| (FROM..UNTIL).contains(&r.time)) {
+    for record in records {
+        let session = by_native.get(record.session.as_str());
+        if let Some(session) = session {
+            // What the agent reports covers every year and model, at the agent's own prices.
+            *found.entry(session.id.as_str()).or_default() +=
+                price(table, &BTreeMap::new(), record).cost;
+        }
+        if !(FROM..UNTIL).contains(&record.time) {
+            continue;
+        }
         let Some((model, usd)) = priced_as(settings, table, record) else {
             continue;
         };
         if !(usd > 0. && usd.is_finite()) {
             continue;
         }
-        let Some(session) = by_native.get(record.session.as_str()) else {
+        let Some(session) = session else {
             elsewhere.push((record.time, usd, record.provider));
             continue;
         };
-        *priced.entry(session.id.as_str()).or_default() += usd;
         let model = model_of(&session.provider, model);
         spent.items.push((model, usd));
         spent.by_day.push((record.time - record.time % DAY_MS, usd));
         spent.since = Some(spent.since.map_or(record.time, |s| s.min(record.time)));
     }
+    let mut last_run: HashMap<&str, i64> = HashMap::new();
+    for run in &rows.runs {
+        let last = last_run.entry(&run.session_id).or_insert(run.finished_at);
+        *last = run.finished_at.max(*last);
+    }
     // What an agent reported beyond the records found for its session: a history that is gone
     // or may not be read, or one under an id given up before those were kept. The latter's
-    // records are among the others', so the same amount comes out of them.
-    let mut over: HashMap<UsageProvider, f64> = HashMap::new();
-    for session in sessions {
-        let found = priced.get(session.id.as_str()).copied().unwrap_or(0.);
+    // records are among the others', from the session's own time, so the amount comes out of them.
+    // shortcut: a session that goes on in the next year without a history to read counts whole.
+    for session in &rows.sessions {
+        let found = found.get(session.id.as_str()).copied().unwrap_or(0.);
         let usd = session.cost_micros.unwrap_or(0) as f64 / 1e6 - found;
         if usd <= 0.005 || !(FROM..UNTIL).contains(&session.created_at) {
             continue;
@@ -1062,18 +1069,26 @@ fn spent(
             .push((model_of(&session.provider, &session.model), usd));
         let at = session.created_at;
         spent.since = Some(spent.since.map_or(at, |s| s.min(at)));
-        if let Some(provider) = UsageProvider::from_id(&session.provider) {
-            *over.entry(provider).or_default() += usd;
+        let (Some(provider), Some(end)) = (
+            UsageProvider::from_id(&session.provider),
+            last_run.get(session.id.as_str()),
+        ) else {
+            continue;
+        };
+        let mut over = usd;
+        for (time, usd, by) in &mut elsewhere {
+            if *by == provider && (at..=*end).contains(time) {
+                let taken = usd.min(over);
+                *usd -= taken;
+                over -= taken;
+            }
         }
     }
     let since = spent.since.unwrap_or(i64::MAX);
-    let mut others: HashMap<UsageProvider, f64> = HashMap::new();
-    for (_, usd, provider) in elsewhere.iter().filter(|(at, ..)| *at >= since) {
-        *others.entry(*provider).or_default() += usd;
-    }
-    spent.elsewhere = others
+    spent.elsewhere = elsewhere
         .iter()
-        .map(|(provider, usd)| (usd - over.get(provider).unwrap_or(&0.)).max(0.))
+        .filter(|(at, ..)| *at >= since)
+        .map(|(_, usd, _)| usd)
         .sum();
     spent.counts_other_tools = scanned;
     spent.complete = [
@@ -1238,8 +1253,7 @@ impl Engine {
             .collect();
         let mut history = history(&rows, &scan.records, &delegated, settled);
         history.spent = spent(
-            &rows.sessions,
-            &rows.past_natives,
+            &rows,
             &scan.records,
             &settings.usage,
             !scan.sources.is_empty(),
