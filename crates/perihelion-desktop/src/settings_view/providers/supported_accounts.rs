@@ -356,7 +356,15 @@ impl SettingsView {
                     Ok(signed_out) => {
                         this.auth.remove(&finish_key);
                         this.adopt_instances(cx);
-                        this.status = Some(removed_text(&account.label, signed_out).into());
+                        this.status = Some(if account.has_own_folders() {
+                            format!(
+                                "Removed {}. Its folder is as it was, still signed in.",
+                                account.label
+                            )
+                            .into()
+                        } else {
+                            removed_text(&account.label, signed_out).into()
+                        });
                         this.refresh_agents();
                         cx.emit(SettingsEvent::ProvidersChanged);
                     }
@@ -393,8 +401,10 @@ impl SettingsView {
             .provider_profile_busy(&account.provider_id, &account.id)
             .unwrap_or(true);
         let confirming = self.confirm_signout.as_deref() == Some(key.as_str());
+        // A folder of the user's own is only forgotten, which takes no CLI.
+        let own = account.has_own_folders();
         let can_sign_out =
-            cli.is_some() && !using_profile && !overrides && !probing && !signing_out;
+            (own || cli.is_some()) && !using_profile && !overrides && !probing && !signing_out;
         let badge = if signing_out {
             "Signing out…"
         } else if overrides {
@@ -427,21 +437,31 @@ impl SettingsView {
                         .to_owned(),
                 ),
             );
+        if let Some(folder) = account.account_dir.as_ref().or(account.config_dir.as_ref()) {
+            row = row.child(
+                div()
+                    .max_w(px(240.))
+                    .truncate()
+                    .text_xs()
+                    .text_color(look.muted)
+                    .child(folder.display().to_string()),
+            );
+        }
         if confirming {
             let account = account.clone();
             return row
-                .child(
-                    div()
-                        .text_xs()
-                        .child("Remove this named profile? Existing chats stay."),
-                )
+                .child(div().text_xs().child(if own {
+                    "Remove it? Its folder stays as it is, still signed in."
+                } else {
+                    "Remove this named profile? Existing chats stay."
+                }))
                 .child(
                     Button::new(SharedString::from(format!(
                         "supported-confirm-signout-{key}"
                     )))
                     .danger()
                     .small()
-                    .label("Sign out")
+                    .label(if own { "Remove" } else { "Sign out" })
                     .disabled(!can_sign_out)
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.disconnect_supported_account(account.clone(), window, cx)
@@ -490,7 +510,11 @@ impl SettingsView {
             Button::new(SharedString::from(format!("supported-signout-{key}")))
                 .outline()
                 .small()
-                .label(if signed_in { "Sign out" } else { "Discard" })
+                .label(match (own, signed_in) {
+                    (true, _) => "Remove",
+                    (false, true) => "Sign out",
+                    (false, false) => "Discard",
+                })
                 .disabled(!can_sign_out)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.confirm_signout = Some(live_key.clone());

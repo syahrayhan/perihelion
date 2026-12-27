@@ -31,6 +31,7 @@
 //!    changes for the UI. Permission requests surface through
 //!    [`TurnRecorder::pending_permission`].
 
+mod account_folders;
 mod accounts;
 mod agent_browser;
 mod agent_requests;
@@ -287,6 +288,7 @@ pub use voice::{
     speech_only, speech_pieces, spoken_offset, spoken_word_start, wav, word_at,
 };
 
+pub use account_folders::AccountFolders;
 pub use accounts::{
     MANAGED_PROVIDERS, MULTI_ACCOUNT_PROVIDERS, ProviderAccount, ProviderProfileUse, instances,
     is_managed_provider, supported_named_provider, supports_accounts,

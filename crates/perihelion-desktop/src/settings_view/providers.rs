@@ -922,10 +922,12 @@ impl SettingsView {
             self.auth_terminal_target = None;
             self.end_sign_in_status();
         }
-        let was_signed_in = matches!(
-            self.auth.get(&key).map(|p| &p.status),
-            Some(AuthStatus::SignedIn { .. }) | Some(AuthStatus::Unknown { .. })
-        );
+        // A folder of the user's own keeps its sign-in.
+        let was_signed_in = !account.has_own_folders()
+            && matches!(
+                self.auth.get(&key).map(|p| &p.status),
+                Some(AuthStatus::SignedIn { .. }) | Some(AuthStatus::Unknown { .. })
+            );
         let cli = self.known_cli(&account.provider_id);
         let remove_key = key.clone();
         self.signing_out.insert(key.clone());

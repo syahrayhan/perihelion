@@ -92,7 +92,7 @@ pub fn supported_named_provider(provider: &str) -> bool {
 }
 
 /// One Perihelion account of a provider.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProviderAccount {
     /// Stable id, unique within the provider; also the folder name.
     pub id: String,
@@ -100,6 +100,32 @@ pub struct ProviderAccount {
     pub provider_id: String,
     /// Name shown in menus.
     pub label: String,
+    /// Claude's or Codex's config folder, when the user gave one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub config_dir: Option<PathBuf>,
+    /// Codex: the folder with this sign-in, beside the shared config folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_dir: Option<PathBuf>,
+}
+
+impl ProviderAccount {
+    /// Folders the user chose, which Perihelion never deletes or signs out.
+    pub fn has_own_folders(&self) -> bool {
+        self.config_dir.is_some() || self.account_dir.is_some()
+    }
+
+    /// Variables the folders need beside the isolation itself.
+    pub(crate) fn folder_env(&self, launch: &mut perihelion_acp::AgentLaunch) {
+        // The databases stay with the chats, not with the sign-in.
+        if let (Some(config), Some(_)) = (&self.config_dir, &self.account_dir) {
+            let name = "CODEX_SQLITE_HOME";
+            launch.env_remove.retain(|removed| removed != name);
+            launch.env.retain(|(key, _)| key != name);
+            launch
+                .env
+                .push((name.to_owned(), config.to_string_lossy().into_owned()));
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -178,14 +204,22 @@ fn ensure_supports_accounts(provider: &str) -> Result<()> {
     }
 }
 
-/// Config home of `account` under `data_dir`.
-pub(crate) fn account_dir_in(data_dir: &Path, account: &ProviderAccount) -> Option<PathBuf> {
+/// The folder Perihelion makes for `account` under `data_dir`, the only one it
+/// ever deletes.
+fn private_dir_in(data_dir: &Path, account: &ProviderAccount) -> Option<PathBuf> {
     (supports_accounts(&account.provider_id) && is_safe_id(&account.id)).then(|| {
         data_dir
             .join(ACCOUNTS_DIR)
             .join(&account.provider_id)
             .join(&account.id)
     })
+}
+
+/// Config home `account` signs in to and runs on.
+pub(crate) fn account_dir_in(data_dir: &Path, account: &ProviderAccount) -> Option<PathBuf> {
+    let private = private_dir_in(data_dir, account)?;
+    let chosen = account.account_dir.as_ref().or(account.config_dir.as_ref());
+    Some(chosen.cloned().unwrap_or(private))
 }
 
 #[derive(Default)]
@@ -271,8 +305,13 @@ impl Engine {
         match serde_json::from_str::<AccountBook>(&raw) {
             Ok(mut book) => {
                 // Never hand out a path built from a tampered entry.
-                book.accounts
-                    .retain(|a| supports_accounts(&a.provider_id) && is_safe_id(&a.id));
+                book.accounts.retain(|a| {
+                    supports_accounts(&a.provider_id)
+                        && is_safe_id(&a.id)
+                        && [&a.config_dir, &a.account_dir]
+                            .iter()
+                            .all(|dir| dir.as_ref().is_none_or(|dir| dir.is_absolute()))
+                });
                 Ok(book)
             }
             Err(e) => {
@@ -329,12 +368,7 @@ impl Engine {
         let account = book
             .find(provider, id)
             .ok_or_else(|| Error::not_found("provider account", id))?;
-        let home = self.provider_account_dir(account)?;
-        let root = self.inner.data_dir.join(ACCOUNTS_DIR);
-        for path in [&root, &root.join(provider), &home] {
-            isolated_directory(path)
-                .map_err(|e| Error::io("checking the isolated account directory", e))?;
-        }
+        self.check_account_folders(account)?;
         runtime.entry(key.clone()).or_default().in_use += 1;
         Ok(ProviderProfileUse {
             engine: self.clone(),
@@ -417,6 +451,27 @@ impl Engine {
         Ok(lease)
     }
 
+    /// The folders an account runs on are there, and a Codex account folder
+    /// has what the config folder has.
+    fn check_account_folders(&self, account: &ProviderAccount) -> Result<()> {
+        let home = self.provider_account_dir(account)?;
+        let checking = |e| Error::io("checking the isolated account directory", e);
+        if !account.has_own_folders() {
+            let root = self.inner.data_dir.join(ACCOUNTS_DIR);
+            for path in [&root, &root.join(&account.provider_id), &home] {
+                isolated_directory(path).map_err(checking)?;
+            }
+            return Ok(());
+        }
+        // A missing folder is not made again: it may be on an unmounted disk.
+        isolated_directory(&home).map_err(checking)?;
+        if let (Some(config), Some(folder)) = (&account.config_dir, &account.account_dir) {
+            isolated_directory(config).map_err(checking)?;
+            crate::account_folders::link_shared_home(config, folder)?;
+        }
+        Ok(())
+    }
+
     fn reject_managed_account_override(&self, provider: &str, id: &str) -> Result<()> {
         let instance = perihelion_core::provider_scope(provider, Some(id));
         if self.settings()?.override_of(&instance).is_some_and(|o| {
@@ -494,6 +549,7 @@ impl Engine {
                 mode: perihelion_acp::AuthMode::OfficialCli,
             },
         );
+        account.folder_env(&mut preset.launch);
         let worktree_var = |key: &str| {
             let name = key
                 .strip_prefix("PERIHELION_")
@@ -688,6 +744,12 @@ impl Engine {
         }
         let book = self.account_book()?;
         let listed = book.find(provider, id);
+        // The user's own folder, and the sign-in in it, stay as they are.
+        if listed.is_some_and(ProviderAccount::has_own_folders) {
+            let _reservation = self.reserve_disconnect(provider, id)?;
+            self.remove_account_with_fallback(provider, id, Some(preferred))?;
+            return Ok(false);
+        }
         let dir = listed.map(|a| self.provider_account_dir(a)).transpose()?;
         // Signed out and deleted before, by a removal that failed after it.
         if dir.is_some_and(|dir| {
@@ -802,7 +864,7 @@ impl Engine {
     /// An empty `label` becomes `Account N`. The first account of a provider
     /// becomes its active one. The account still has to sign in.
     pub fn add_provider_account(&self, provider: &str, label: &str) -> Result<ProviderAccount> {
-        self.add_account_impl(provider, label, false)
+        self.add_account_impl(provider, label, false, &Default::default())
     }
 
     pub fn add_pending_supported_profile(&self, provider: &str) -> Result<ProviderAccount> {
@@ -811,7 +873,63 @@ impl Engine {
                 "This provider does not use the guided account flow.".into(),
             ));
         }
-        self.add_account_impl(provider, "", true)
+        self.add_account_impl(provider, "", true, &Default::default())
+    }
+
+    /// [`Self::add_pending_supported_profile`] on folders of the user's own.
+    /// Empty `folders` add one in a folder Perihelion makes.
+    pub fn add_pending_profile_in(
+        &self,
+        provider: &str,
+        folders: &crate::AccountFolders,
+    ) -> Result<ProviderAccount> {
+        if !supported_named_provider(provider) {
+            return Err(Error::Invalid(
+                "This provider does not use the guided account flow.".into(),
+            ));
+        }
+        self.add_account_impl(provider, "", true, folders)
+    }
+
+    /// The config folders of `provider` the user chose, where its chats are.
+    pub(crate) fn chosen_config_folders(&self, provider: &str) -> Vec<PathBuf> {
+        self.account_book()
+            .map(|book| {
+                book.accounts
+                    .into_iter()
+                    .filter(|a| a.provider_id == provider)
+                    .filter_map(|a| a.config_dir)
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    fn resolve_account_folders(
+        &self,
+        provider: &str,
+        folders: &crate::AccountFolders,
+        book: &AccountBook,
+    ) -> Result<(Option<PathBuf>, Option<PathBuf>)> {
+        let home = std::env::home_dir().unwrap_or_default();
+        let own = [
+            ("claude-code", "CLAUDE_CONFIG_DIR", ".claude"),
+            ("codex", "CODEX_HOME", ".codex"),
+        ]
+        .map(|(id, name, folder)| {
+            let set = std::env::var_os(name).filter(|v| !v.is_empty());
+            (id, set.map_or_else(|| home.join(folder), PathBuf::from))
+        });
+        let known = crate::account_folders::Known {
+            data_dir: &self.inner.data_dir,
+            home: &home,
+            own: own.to_vec(),
+            accounts: book
+                .accounts
+                .iter()
+                .filter_map(|a| Some((a, account_dir_in(&self.inner.data_dir, a)?)))
+                .collect(),
+        };
+        crate::account_folders::resolve(provider, folders, &known)
     }
 
     fn add_account_impl(
@@ -819,6 +937,7 @@ impl Engine {
         provider: &str,
         label: &str,
         pending: bool,
+        folders: &crate::AccountFolders,
     ) -> Result<ProviderAccount> {
         ensure_supports_accounts(provider)?;
         let _write = self.account_write();
@@ -829,14 +948,29 @@ impl Engine {
             "" => book.next_label(provider),
             text => text.to_owned(),
         };
+        let (config_dir, account_dir) = self.resolve_account_folders(provider, folders, &book)?;
         let account = ProviderAccount {
             id,
             provider_id: provider.to_owned(),
             label,
+            config_dir,
+            account_dir,
         };
-        let dir = self.provider_account_dir(&account)?;
-        perihelion_acp::prepare_profile(provider, &dir, perihelion_acp::AuthMode::OfficialCli)
-            .map_err(|e| Error::io(format!("creating {}", dir.display()), e))?;
+        match (&account.config_dir, &account.account_dir) {
+            (Some(config), Some(folder)) => {
+                crate::account_folders::link_shared_home(config, folder)?;
+            }
+            (Some(config), None) => crate::account_folders::make_folder(config)?,
+            _ => {
+                let dir = self.provider_account_dir(&account)?;
+                perihelion_acp::prepare_profile(
+                    provider,
+                    &dir,
+                    perihelion_acp::AuthMode::OfficialCli,
+                )
+                .map_err(|e| Error::io(format!("creating {}", dir.display()), e))?;
+            }
+        }
         book.accounts.push(account.clone());
         if pending {
             book.pending_supported.push(ActiveAccount {
@@ -898,7 +1032,9 @@ impl Engine {
             .find(provider, id)
             .cloned()
             .ok_or_else(|| Error::not_found("account", id))?;
-        let dir = self.provider_account_dir(&account)?;
+        // Only ever Perihelion's own folder: one the user chose is left alone.
+        let dir = private_dir_in(&self.inner.data_dir, &account)
+            .ok_or_else(|| Error::Invalid(format!("invalid account `{id}`")))?;
         match std::fs::remove_dir_all(&dir) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
                 return Err(Error::io(format!("removing {}", dir.display()), e));
@@ -1301,6 +1437,7 @@ mod tests {
             id: "../x".into(),
             provider_id: "claude-code".into(),
             label: String::new(),
+            ..Default::default()
         };
         assert!(engine.provider_account_dir(&bad).is_err());
     }
@@ -1473,6 +1610,91 @@ mod tests {
             .unwrap();
         assert_eq!(engine.active_provider_account("claude-code").unwrap(), None);
         assert_eq!(claude_ids(&engine)[0], "claude-code");
+    }
+
+    #[test]
+    fn removing_an_account_never_deletes_a_folder_the_user_gave() {
+        let (_dir, engine) = engine();
+        let own = tempfile::tempdir().unwrap();
+        let root = own.path().canonicalize().unwrap();
+        let path = |name: &str| root.join(name).to_string_lossy().into_owned();
+        let add = |provider: &str, config: &str, account: &str| {
+            let folders = crate::AccountFolders {
+                config: config.into(),
+                account: account.into(),
+            };
+            engine.add_pending_profile_in(provider, &folders).unwrap()
+        };
+        // One folder was there with the user's files in it, one was not.
+        std::fs::create_dir_all(root.join("claude")).unwrap();
+        std::fs::write(root.join("claude/history.jsonl"), "mine").unwrap();
+        for disconnect in [false, true] {
+            let claude = add("claude-code", &path("claude"), "");
+            let codex = add("codex", &path("shared"), &path("personal"));
+            std::fs::write(root.join("personal/auth.json"), "login").unwrap();
+            for account in [&claude, &codex] {
+                let (provider, id) = (account.provider_id.as_str(), account.id.as_str());
+                if disconnect {
+                    // No sign-out command runs, so none is needed.
+                    assert!(
+                        !engine
+                            .disconnect_supported_profile(provider, id, None, &[])
+                            .unwrap()
+                    );
+                } else {
+                    engine.remove_provider_account(provider, id).unwrap();
+                }
+                assert!(engine.provider_accounts(provider).unwrap().is_empty());
+            }
+            assert_eq!(
+                std::fs::read_to_string(root.join("claude/history.jsonl")).unwrap(),
+                "mine"
+            );
+            assert_eq!(
+                std::fs::read_to_string(root.join("personal/auth.json")).unwrap(),
+                "login"
+            );
+            assert!(root.join("shared/sessions").is_dir());
+        }
+    }
+
+    #[test]
+    fn an_account_on_folders_of_its_own_runs_on_them() {
+        let (_dir, engine) = engine();
+        let own = tempfile::tempdir().unwrap();
+        let root = own.path().canonicalize().unwrap();
+        let folders = crate::AccountFolders {
+            config: root.join("shared").to_string_lossy().into_owned(),
+            account: root.join("personal").to_string_lossy().into_owned(),
+        };
+        let account = engine.add_pending_profile_in("codex", &folders).unwrap();
+        assert_eq!(
+            engine.provider_account_dir(&account).unwrap(),
+            root.join("personal")
+        );
+        engine
+            .confirm_supported_profile("codex", &account.id)
+            .unwrap();
+        let choice = engine
+            .workspace_agents()
+            .into_iter()
+            .find(|a| a.account.as_ref().is_some_and(|a| a.id == account.id))
+            .unwrap();
+        let home = |name: &str| root.join(name).to_string_lossy().into_owned();
+        assert_eq!(
+            env_of(&choice, "CODEX_HOME"),
+            Some(home("personal").as_str())
+        );
+        assert_eq!(
+            env_of(&choice, "CODEX_SQLITE_HOME"),
+            Some(home("shared").as_str())
+        );
+        engine.validated_account_launch(&choice).unwrap();
+        let _lease = engine.use_provider_profile("codex", &account.id).unwrap();
+        assert!(root.join("personal/sessions").is_symlink());
+        // The folder of an instance is not given to a second one.
+        assert!(engine.add_pending_profile_in("codex", &folders).is_err());
+        assert_eq!(engine.chosen_config_folders("codex"), [root.join("shared")]);
     }
 
     #[test]

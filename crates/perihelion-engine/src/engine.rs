@@ -660,6 +660,9 @@ impl Engine {
                 mode: perihelion_acp::AuthMode::OfficialCli,
             };
             perihelion_acp::isolate(&preset.id, &mut preset.launch, &profile);
+            if let Some(account) = &account {
+                account.folder_env(&mut preset.launch);
+            }
             let enabled = !settings.is_off(&instance);
             AgentChoice {
                 needs_account: managed && account_dir.is_none(),
@@ -795,6 +798,9 @@ impl Engine {
                     mode: perihelion_acp::AuthMode::OfficialCli,
                 };
                 perihelion_acp::isolate(&preset.id, &mut launch, &profile);
+                if let Some(account) = &account {
+                    account.folder_env(&mut launch);
+                }
                 let (id, label) = match (&account, qualified) {
                     (Some(acct), true) => (
                         format!("{}@{}", preset.id, acct.id),

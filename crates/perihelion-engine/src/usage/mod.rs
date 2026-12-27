@@ -405,7 +405,7 @@ impl Engine {
                     && folders.contains(&row.name.as_str())
                     && overridden != Some(row.name.as_str())
             };
-            sources.push(scan::Sources {
+            let mut found = scan::Sources {
                 hidden: rows.iter().any(hides),
                 ..scan::sources(
                     provider,
@@ -413,7 +413,14 @@ impl Engine {
                     &env,
                     &self.data_dir().join("accounts").join(provider.id()),
                 )
-            });
+            };
+            // Folders the user gave an account lie outside the account folders.
+            for folder in self.chosen_config_folders(provider.id()) {
+                if !found.roots.contains(&folder) {
+                    found.roots.push(folder);
+                }
+            }
+            sources.push(found);
         }
         let cutoff = match settings.retention_days {
             0 => i64::MIN,

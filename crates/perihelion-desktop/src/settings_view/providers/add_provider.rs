@@ -8,7 +8,7 @@ use std::rc::Rc;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{Entity, Subscription};
-use perihelion_engine::supported_named_provider;
+use perihelion_engine::{AccountFolders, supported_named_provider};
 
 use super::supported_accounts::{CLAUDE_SETUP_URL, DEVICE_AUTH};
 use super::*;
@@ -47,9 +47,12 @@ pub(in crate::settings_view) struct Wizard {
     problem: Option<SharedString>,
     name: Entity<InputState>,
     key: Entity<InputState>,
+    /// Claude's or Codex's own folders, when the user has them.
+    config_folder: Entity<InputState>,
+    account_folder: Entity<InputState>,
     /// Set once the dialog closes, for what it started and does not await.
     pub(super) cancelled: Rc<Cell<bool>>,
-    _enter: [Subscription; 3],
+    _enter: [Subscription; 5],
 }
 
 impl SettingsView {
@@ -68,7 +71,19 @@ impl SettingsView {
             state.set_masked(true, window, cx);
             state
         });
-        let _enter = [&name, &self.new_program, &self.new_label].map(|input| {
+        let folder = |hint: &'static str, window: &mut Window, cx: &mut Context<Self>| {
+            cx.new(|cx| InputState::new(window, cx).placeholder(hint))
+        };
+        let config_folder = folder("~/.claude_personal", window, cx);
+        let account_folder = folder("~/.codex_personal", window, cx);
+        let _enter = [
+            &name,
+            &self.new_program,
+            &self.new_label,
+            &config_folder,
+            &account_folder,
+        ]
+        .map(|input| {
             cx.subscribe_in(input, window, |this, _, event, window, cx| {
                 if matches!(event, InputEvent::PressEnter { .. }) {
                     this.wizard_next(window, cx);
@@ -84,6 +99,8 @@ impl SettingsView {
             problem: None,
             name,
             key,
+            config_folder,
+            account_folder,
             cancelled: Default::default(),
             _enter,
         });
@@ -194,11 +211,37 @@ impl SettingsView {
                     self.add_custom_provider(window, cx);
                 }
             }
+            (Step::Identity, false, Some(provider)) if !self.wizard_folders(cx).is_empty() => {
+                // The folder may be signed in already: ask before offering to.
+                if let Some(account) = self.wizard_account(provider, cx)
+                    && let Some(target) = self.account_target(&account)
+                {
+                    self.probe_target(target, cx);
+                }
+            }
             (Step::Identity, false, Some("codex")) => self.wizard_go(Step::SignIn, cx),
             (Step::Identity, false, Some(provider)) => {
                 self.create_and_sign_in(provider, window, cx)
             }
             _ => {}
+        }
+    }
+
+    /// The folders typed for the picked agent, empty for one that takes none.
+    fn wizard_folders(&self, cx: &Context<Self>) -> AccountFolders {
+        let Some(wizard) = &self.wizard else {
+            return Default::default();
+        };
+        match wizard.picked {
+            Some("claude-code") => AccountFolders {
+                config: read_text(&wizard.config_folder, cx),
+                account: String::new(),
+            },
+            Some("codex") => AccountFolders {
+                config: read_text(&wizard.config_folder, cx),
+                account: read_text(&wizard.account_folder, cx),
+            },
+            _ => Default::default(),
         }
     }
 
@@ -217,9 +260,10 @@ impl SettingsView {
             return None;
         }
         let name = read_text(&self.wizard.as_ref()?.name, cx);
+        let folders = self.wizard_folders(cx);
         let made = if supported_named_provider(provider) {
             self.engine
-                .add_pending_supported_profile(provider)
+                .add_pending_profile_in(provider, &folders)
                 .and_then(|account| {
                     if !name.is_empty() {
                         self.engine
@@ -595,15 +639,35 @@ impl SettingsView {
             &wizard.name
         };
         let _ = cx;
+        let hint = |text: &'static str| div().text_xs().text_color(look.muted).child(text);
+        let folders = !wizard.manual && matches!(wizard.picked, Some("claude-code" | "codex"));
+        let codex = wizard.picked == Some("codex");
         v_flex()
             .gap_1()
             .child(labeled_field(look, "Label", field))
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(look.muted)
-                    .child("Shown in the provider list."),
-            )
+            .child(hint("Shown in the provider list."))
+            .when(folders, |body| {
+                body.child(labeled_field(
+                    look,
+                    "Config folder (optional)",
+                    &wizard.config_folder,
+                ))
+                .child(hint(
+                    "Leave empty for a folder Perihelion makes. A folder you choose is never \
+                     deleted.",
+                ))
+            })
+            .when(folders && codex, |body| {
+                body.child(labeled_field(
+                    look,
+                    "Account folder (optional)",
+                    &wizard.account_folder,
+                ))
+                .child(hint(
+                    "Keeps only this sign-in, and shares the chats and settings of the config \
+                     folder, or of your terminal's Codex when that is empty.",
+                ))
+            })
             .into_any_element()
     }
 
@@ -928,6 +992,77 @@ mod tests {
             assert_eq!(this.notice, None);
         });
         assert!(!data.path().join("ran").exists(), "the CLI was started");
+    }
+
+    #[gpui_kit::test]
+    fn the_dialog_takes_folders_and_removing_leaves_them(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let data = tempfile::tempdir().unwrap();
+        let own = tempfile::tempdir().unwrap();
+        let config = own.path().canonicalize().unwrap().join("claude");
+        let engine = perihelion_engine::Engine::in_memory(data.path()).unwrap();
+        let folders = AccountFolders {
+            config: config.display().to_string(),
+            account: String::new(),
+        };
+        let account = engine
+            .add_pending_profile_in("claude-code", &folders)
+            .unwrap();
+        std::fs::write(config.join("history.jsonl"), "mine").unwrap();
+        let (view, frame) = opened(&engine, cx);
+        cx.update_window(frame, |_, window, app| {
+            view.update(app, |this, cx| {
+                this.open_wizard(false, false, window, cx);
+                let wizard = this.wizard.as_mut().unwrap();
+                wizard.picked = Some("codex");
+                let inputs = [
+                    (wizard.config_folder.clone(), " ~/.codex "),
+                    (wizard.account_folder.clone(), "~/personal"),
+                ];
+                for (input, text) in inputs {
+                    input.update(cx, |input, cx| input.set_value(text, window, cx));
+                }
+                let typed = this.wizard_folders(cx);
+                assert_eq!(
+                    (typed.config.as_str(), typed.account.as_str()),
+                    ("~/.codex", "~/personal")
+                );
+                // Claude has no account folder, whatever the field still holds.
+                this.wizard.as_mut().unwrap().picked = Some("claude-code");
+                assert_eq!(this.wizard_folders(cx).account, "");
+                this.finish_wizard(window, cx);
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+
+        let key = auth_key("claude-code", Some(&account.id));
+        cx.update_window(frame, |_, _, app| {
+            view.update(app, |this, cx| {
+                this.show_provider(
+                    &perihelion_core::provider_scope("claude-code", Some(&account.id)),
+                    cx,
+                );
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        for id in ["supported-signout", "supported-confirm-signout"] {
+            let id = SharedString::from(format!("{id}-{key}"));
+            cx.update_window(frame, |_, window, app| {
+                window.render_frame(app);
+                window.click(id, app);
+            })
+            .unwrap();
+            cx.run_until_parked();
+        }
+        until(cx, "the account was not removed", |_| {
+            engine.provider_accounts("claude-code").unwrap().is_empty()
+        });
+        assert_eq!(
+            std::fs::read_to_string(config.join("history.jsonl")).unwrap(),
+            "mine"
+        );
     }
 
     #[gpui_kit::test]

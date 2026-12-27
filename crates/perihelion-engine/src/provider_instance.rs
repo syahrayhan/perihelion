@@ -859,6 +859,7 @@ mod tests {
             id: "work".into(),
             provider_id: "claude-code".into(),
             label: "Work".into(),
+            ..Default::default()
         });
         let mut launch = choice.launch.clone();
         launch.env = vec![("CLAUDE_CONFIG_DIR".into(), "/account".into())];
