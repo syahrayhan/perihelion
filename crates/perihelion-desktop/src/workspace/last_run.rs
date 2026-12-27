@@ -5,7 +5,7 @@ use super::*;
 
 /// How the latest turn of a chat was launched. Its permission mode is not
 /// here: the engine keeps that for each chat.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(super) struct LastRun {
     /// The agent and account, as `AgentChoice::provider_scope`.
     pub(super) scope: String,
@@ -18,9 +18,16 @@ impl Workspace {
     /// The plan mode a turn of `id` runs in: the composer's for the open chat,
     /// else what the chat last ran with, else the saved default.
     pub(super) fn interaction_for(&self, id: &ThreadId) -> InteractionMode {
+        // A popped-out chat's window has its mode.
+        if let Some(popout) = self.popouts.get(id) {
+            return popout.interaction;
+        }
         // During a hold the composer is the next draft's, not this chat's.
         if !self.holding_send() && self.open.as_ref().is_some_and(|open| open.thread.id == *id) {
             return self.interaction_mode;
+        }
+        if let Some(mode) = self.window_modes.get(id) {
+            return *mode;
         }
         self.last_runs
             .get(id)
@@ -46,7 +53,16 @@ impl Workspace {
             })
             .and_then(|open| self.last_runs.get(&open.thread.id))
             .map(|run| run.interaction);
-        self.interaction_mode = own.unwrap_or(self.settings.interaction_mode);
+        // What the chat's own window has, or had, goes before its last run.
+        let window = (self.open.as_ref()).filter(|_| !holding).and_then(|open| {
+            let id = &open.thread.id;
+            (self.popouts.get(id).map(|popout| &popout.interaction))
+                .or_else(|| self.window_modes.get(id))
+        });
+        self.interaction_mode = window
+            .copied()
+            .or(own)
+            .unwrap_or(self.settings.interaction_mode);
         self.runtime_mode = match &self.open {
             Some(open) => self
                 .carried_mode

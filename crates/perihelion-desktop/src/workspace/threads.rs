@@ -807,7 +807,7 @@ impl Workspace {
         self.drop_side_chats(|thread_id| doomed.contains(thread_id));
         self.drop_right_panels(|thread_id| doomed.contains(thread_id), cx);
         self.drop_split(|thread_id| doomed.contains(thread_id));
-        self.drop_popouts(|thread_id| doomed.contains(thread_id), cx);
+        self.drop_popouts(|thread_id| doomed.contains(thread_id), window, cx);
         self.forget_chats(|thread_id| doomed.contains(thread_id));
         self.collapsed_projects.remove(&project_id);
         self.reload_projects();
@@ -980,7 +980,7 @@ impl Workspace {
         }
         self.drop_side_chats(went);
         self.drop_split(went);
-        self.drop_popouts(went, cx);
+        self.drop_popouts(went, window, cx);
         // An archived chat keeps what waits in it, so that Undo brings it back.
         if matches!(self.engine.store().get_thread(thread_id), Ok(Some(_))) {
             self.resumes.remove(thread_id);

@@ -78,7 +78,7 @@ impl Workspace {
             let _ = this.update_in(cx, |this, window, cx| {
                 this.attached(&thread);
                 this.attach_to_draft(&thread, std::slice::from_ref(&path), &workdir, true, cx);
-                let on_screen = this.open.as_ref().is_some_and(|o| o.thread.id == thread);
+                let on_screen = this.composer_holds(&thread);
                 let origins = if on_screen {
                     Some(&mut this.attachment_origins)
                 } else {
@@ -263,6 +263,29 @@ mod tests {
         };
         fixture.engine.store().insert_item(&item).unwrap();
         item
+    }
+
+    #[gpui_kit::test]
+    fn a_snapshot_into_a_popped_out_chat_keeps_its_picture(cx: &mut TestAppContext) {
+        let fixture = open(cx);
+        // The main window goes on showing the chat, as a note.
+        fixture.workspace.update(cx, |ws, cx| {
+            ws.settings.thread_popout_windows = true;
+            ws.pop_out(&fixture.thread, cx);
+        });
+        cx.run_until_parked();
+        press(&fixture.fake);
+        cx.run_until_parked();
+        assert!(attached(cx, &fixture.workspace).is_empty());
+        fixture.workspace.read_with(cx, |ws, _| {
+            assert!(ws.open.is_some());
+            let draft = &ws.drafts[&fixture.thread];
+            let [file] = draft.files.as_slice() else {
+                panic!("{:?}", draft.files);
+            };
+            assert!(draft.attachment_origins[file].snap.is_some());
+            assert!(fixture._folders[1].path().join(file).is_file(), "{file}");
+        });
     }
 
     #[gpui_kit::test]

@@ -7,6 +7,7 @@ use perihelion_engine::{
 };
 
 use super::*;
+use perihelion_engine::joined_turn;
 
 /// A split the agent proposed and the user hasn't acted on: the id of the
 /// message that asked for it, the task, and the parts.
@@ -23,7 +24,7 @@ pub(super) fn pending_split(items: &[Item]) -> Option<PendingSplit> {
         .iter()
         .enumerate()
         .rev()
-        .find(|(_, item)| item.kind == ItemKind::UserMessage)?;
+        .find(|(_, item)| item.kind == ItemKind::UserMessage && !joined_turn(item))?;
     let goal = multitask_goal(&user.text)?;
     let answer = items[ix + 1..]
         .iter()

@@ -170,10 +170,6 @@ impl Workspace {
         Some(self.dictation.sessions.remove(at))
     }
 
-    fn composer_holds(&self, thread: &ThreadId) -> bool {
-        self.open.as_ref().is_some_and(|o| &o.thread.id == thread)
-    }
-
     /// The session of the chat on screen.
     fn dictating(&self) -> Option<&Session> {
         self.dictation

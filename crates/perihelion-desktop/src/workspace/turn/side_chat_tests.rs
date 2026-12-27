@@ -210,7 +210,7 @@ fn a_side_chat_asks_for_permission_in_its_own_tab(cx: &mut TestAppContext) {
     fake.act(cx, |ws, w, cx| ws.slash_btw("run it", w, cx));
     let side = shown(&fake, cx);
     fake.wait(cx, |ws| ws.split_state(&side) == (true, true));
-    click(&fake, cx, "side-allow-Allow");
+    click(&fake, cx, "permission-yes");
     fake.wait(cx, |_| !fake.answers().is_empty());
     assert!(
         fake.answers()[0].contains("\"yes\""),

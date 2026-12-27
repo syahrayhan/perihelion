@@ -141,9 +141,7 @@ impl Workspace {
                     self.start_setup_in(&thread.id, path.into(), &scripts, window, cx);
                 }
             }
-            if open {
-                self.dispatch_queued(window, cx);
-            }
+            self.dispatch_queued_in(&thread.id, window, cx);
         }
     }
 
@@ -266,7 +264,7 @@ impl Workspace {
     }
 
     /// Cancels the turn of `chat` alone: what waits in its queue still follows.
-    fn cancel_chat_turn(&mut self, chat: &ThreadId, cx: &mut Context<Self>) {
+    pub(super) fn cancel_chat_turn(&mut self, chat: &ThreadId, cx: &mut Context<Self>) {
         if self
             .open
             .as_ref()
@@ -275,21 +273,12 @@ impl Workspace {
             return self.stop_turn(cx);
         }
         self.engine.stop_browser_requests(chat);
-        for live in self.live.values_mut() {
-            if live.thread_id != *chat || live.recorder.is_none() {
-                continue;
-            }
-            match &live.native {
-                Some(native) => {
-                    if live.connection.cancel(native).is_ok() {
-                        live.stop_requested = true;
-                    }
-                }
-                None => {
-                    live.connection.shutdown();
-                    live.stop_requested = true;
-                }
-            }
+        let keys: Vec<String> = (self.live.iter())
+            .filter(|(_, live)| live.thread_id == *chat && live.recorder.is_some())
+            .map(|(key, _)| key.clone())
+            .collect();
+        for key in keys {
+            self.stop_run(&key, cx);
         }
         self.note_stops(cx);
         cx.notify();

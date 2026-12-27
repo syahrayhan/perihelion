@@ -19,19 +19,13 @@ impl Workspace {
         })
     }
 
-    /// Stop, while the open chat's worktree is being made. `false` when none is.
-    pub(super) fn stop_making(&mut self) -> bool {
-        if let Some(open) = &self.open
-            && let Some(wait) = self.actions.waiting.get(&open.thread.id)
-        {
+    /// Stop, while the worktree of `id` is being made. `false` when none is.
+    pub(super) fn stop_making_of(&mut self, id: &ThreadId) -> bool {
+        if let Some(wait) = self.actions.waiting.get(id) {
             wait.stop.store(true, Ordering::Relaxed);
             return true;
         }
-        let Some((stop, _)) = self
-            .open
-            .as_ref()
-            .and_then(|open| self.strip.making.get(&open.thread.id))
-        else {
+        let Some((stop, _)) = self.strip.making.get(id) else {
             return false;
         };
         stop.store(true, Ordering::Relaxed);
@@ -254,6 +248,8 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // A queued one is the composer's again, no longer on its way.
+        self.queue.take_going(thread_id);
         if task.is_none() {
             self.recover_draft(thread_id, draft, window, cx);
             if self

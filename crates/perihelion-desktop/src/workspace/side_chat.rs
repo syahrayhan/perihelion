@@ -2,7 +2,6 @@
 //! listed under it alone, shown in tabs beside it with a message box of their
 //! own, as in T3 Code.
 
-use super::ci::session_hint;
 use super::drafts::ComposerDraft;
 use super::last_run::LastRun;
 use super::render::details_card::row;
@@ -284,30 +283,6 @@ impl Workspace {
         }
     }
 
-    /// Where a turn of the side chat `id` runs and on which agent: its own
-    /// pick, never the one the composer shows for another chat.
-    fn side_chat_target(&self, id: &ThreadId) -> Option<(TurnTarget, AgentChoice)> {
-        let project = self.side_chat(id)?.project_id.clone();
-        let pick = self.saved_chat_pick(id);
-        let hint = match &pick {
-            Some(pick) if !pick.agent_id.is_empty() => Some((
-                pick.agent_id.clone(),
-                pick.model.clone().unwrap_or_default(),
-            )),
-            _ => session_hint(&self.engine, id),
-        };
-        let (choice, model) = self.agent_for(&project, hint)?;
-        let target = TurnTarget {
-            thread_id: id.clone(),
-            workdir: self.engine.workdir_of(id).ok()?,
-            model,
-            options: pick
-                .map(|pick| pick.options.into_iter().collect())
-                .unwrap_or_default(),
-        };
-        Some((target, choice))
-    }
-
     /// Sends `text` to the side chat `id`, or queues it behind its turn. Says
     /// whether it was taken.
     pub(super) fn say_in_side_chat(
@@ -326,10 +301,10 @@ impl Workspace {
                 text,
                 ..ComposerDraft::default()
             };
-            self.queue.push_draft(id.clone(), draft);
+            self.queue_popped(id, draft, false, true, window, cx);
             return true;
         }
-        let Some((target, choice)) = self.side_chat_target(id) else {
+        let Some((target, choice)) = self.chat_turn(id) else {
             self.notice = Some(
                 "This side chat's agent can't be used now. Open it in the main view to pick another."
                     .into(),
@@ -337,7 +312,7 @@ impl Workspace {
             return false;
         };
         self.queue.resume(id);
-        self.launch_turn(
+        self.launch_hidden_turn(
             target,
             choice,
             TurnMessage::Typed(text),
@@ -345,64 +320,6 @@ impl Workspace {
             window,
             cx,
         )
-    }
-
-    /// Sends what waits in side chats that are not the open chat, whose own
-    /// queue goes the usual way.
-    pub(super) fn dispatch_side_queues(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let open = self.open.as_ref().map(|open| open.thread.id.clone());
-        let waiting: Vec<ThreadId> = self
-            .side_boxes
-            .keys()
-            .filter(|id| Some(*id) != open.as_ref() && !self.thread_busy(id) && self.queue.has(id))
-            .cloned()
-            .collect();
-        for id in waiting {
-            let Some(item) = self.queue.pop_next(&id) else {
-                continue;
-            };
-            let sent = self.side_chat_target(&id).is_some_and(|(target, choice)| {
-                let (images, _) = split_images(&item.draft.files, &target.workdir);
-                let message = TurnMessage::Queued(
-                    item.draft.clone(),
-                    item.fresh,
-                    item.steer,
-                    item.by_app || item.agent.is_some(),
-                );
-                self.launch_turn(target, choice, message, images, window, cx)
-            });
-            if !sent {
-                self.queue.put_back(item);
-                self.queue.pause(id);
-            }
-        }
-    }
-
-    /// Answers what the side chat `id`'s agent asked to do.
-    fn answer_side_permission(
-        &mut self,
-        id: &ThreadId,
-        request: &str,
-        option: Option<String>,
-        cx: &mut Context<Self>,
-    ) {
-        let asking = self.live.values_mut().find(|live| {
-            live.thread_id == *id
-                && live
-                    .permission()
-                    .is_some_and(|permission| permission.request_id == request)
-        });
-        let Some(live) = asking else { return };
-        live.mcp.offers.remove(request);
-        live.answered.insert(request.to_owned());
-        let decision = match option {
-            Some(option) => PermissionDecision::Selected(option),
-            None => PermissionDecision::Cancelled,
-        };
-        if let Err(error) = live.connection.respond_permission(request, decision) {
-            self.notice = Some(format!("Couldn't send your answer: {error}").into());
-        }
-        cx.notify();
     }
 
     /// Deletes, of the side chats `closed`, those nobody wrote in.
@@ -611,6 +528,9 @@ impl Workspace {
             self.pane_body(pane, own, running, false, cx)
         };
 
+        let permission = (self.live.values())
+            .filter(|live| live.thread_id == *id)
+            .find_map(Live::permission);
         v_flex()
             .id("thread-tab")
             .test_support()
@@ -618,54 +538,15 @@ impl Workspace {
             .min_w_0()
             .child(header)
             .child(body)
-            .children(self.render_side_permission(id, cx))
+            .children(permission.map(|permission| {
+                div()
+                    .flex_none()
+                    .p_2()
+                    .child(self.render_permission(&permission, Some(id), cx))
+            }))
             .children(self.pane_question(id))
             .children(self.render_side_box(id, running, cx))
             .into_any_element()
-    }
-
-    /// What the side chat's agent waits to be allowed, with its answers.
-    fn render_side_permission(&self, id: &ThreadId, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let permission = (self.live.values())
-            .filter(|live| live.thread_id == *id)
-            .find_map(Live::permission)?;
-        // shortcut: keeping a tool approval is offered in the main view alone.
-        let mut choices: Vec<(SharedString, Option<String>)> = (permission.options.into_iter())
-            .filter(|(option, _)| option != ALWAYS_ALLOW)
-            .map(|(option, label)| (label, Some(option)))
-            .collect();
-        if choices.is_empty() {
-            choices.push(("Don't allow".into(), None));
-        }
-        let buttons: Vec<_> = choices
-            .into_iter()
-            .map(|(label, option)| {
-                let (chat, request) = (id.clone(), permission.request_id.clone());
-                Button::new(SharedString::from(format!("side-allow-{label}")))
-                    .outline()
-                    .xsmall()
-                    .label(label)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.answer_side_permission(&chat, &request, option.clone(), cx)
-                    }))
-            })
-            .collect();
-        Some(
-            v_flex()
-                .id("side-permission")
-                .flex_none()
-                .min_w_0()
-                .px_3()
-                .py_2()
-                .gap_1()
-                .border_t_1()
-                .border_color(cx.theme().border)
-                .bg(theme::palette(cx).inset)
-                .child(div().text_sm().child(permission.title))
-                .children((permission.hook.into_iter()).map(|row| div().text_xs().child(row)))
-                .child(h_flex().flex_wrap().gap_1().children(buttons))
-                .into_any_element(),
-        )
     }
 
     /// The message box, with what waits to be sent and the turn's Stop.
@@ -677,9 +558,6 @@ impl Workspace {
     ) -> Option<AnyElement> {
         let input = self.side_boxes.get(id)?.input.clone();
         let (send, stop) = (id.clone(), id.clone());
-        let queued: Vec<_> = (self.queue.for_thread(id))
-            .map(|item| (item.id, item.draft.text.clone()))
-            .collect();
         Some(
             v_flex()
                 .flex_none()
@@ -688,32 +566,7 @@ impl Workspace {
                 .gap_1()
                 .border_t_1()
                 .border_color(cx.theme().border)
-                .children(queued.into_iter().map(|(queued, text)| {
-                    h_flex()
-                        .min_w_0()
-                        .gap_1()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .child(format!("Queued: {text}")),
-                        )
-                        .child(
-                            Button::new(("side-unqueue", queued))
-                                .ghost()
-                                .xsmall()
-                                .icon(IconName::X)
-                                .accessibility_label("Remove from queue")
-                                .tooltip("Remove from queue")
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.queue.remove(queued);
-                                    cx.notify();
-                                })),
-                        )
-                }))
+                .children(self.queued_rows(id, cx))
                 .child(Textarea::new(&input).aria_label("Message this side chat"))
                 .child(
                     h_flex()
@@ -727,7 +580,7 @@ impl Workspace {
                                     .icon(IconName::CircleStop)
                                     .label("Stop")
                                     .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.stop_chat_turn(&stop, cx)
+                                        this.press_stop(&stop, cx)
                                     })),
                             )
                         })
@@ -735,7 +588,11 @@ impl Workspace {
                             Button::new("side-send")
                                 .primary()
                                 .xsmall()
-                                .label(if running { "Queue" } else { "Send" })
+                                .label(match (running, self.settings.queue_follow_ups) {
+                                    (false, _) => "Send",
+                                    (true, true) => "Queue",
+                                    (true, false) => "Steer",
+                                })
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     this.send_side_box(&send, window, cx)
                                 })),

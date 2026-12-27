@@ -44,6 +44,7 @@ impl Workspace {
         };
         let repositories = self.review_repositories();
         review.update(cx, |review, cx| {
+            review.set_engine(self.engine.clone());
             review.set_thread(open.thread.id.as_str(), cx);
             review.set_repositories(repositories, cx);
             review.set_pending_comments(self.review_comments.clone(), self.diff_box.clone(), cx);
@@ -111,6 +112,7 @@ impl Workspace {
         self.write_draft_text(text, window, cx);
         self.composer
             .update(cx, |state, cx| state.focus(window, cx));
+        self.stow_composer(window, cx);
     }
 
     /// Toggles the page with the pull requests of every project.
@@ -770,7 +772,10 @@ impl Workspace {
         self.show_chat_modes();
         if plan_changed {
             self.interaction_mode = self.settings.interaction_mode;
-            self.push_mode_to_live();
+            if let Some(chat) = self.open.as_ref().map(|open| open.thread.id.clone()) {
+                self.window_modes.remove(&chat);
+                self.push_mode_to_live(&chat);
+            }
         }
         if perihelion_engine::Background::of(&self.settings).git_fetch_secs != fetched_every {
             self.start_auto_fetch(true, cx);

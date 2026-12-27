@@ -92,7 +92,7 @@ impl Announcer {
         let prompt_at = now
             .items
             .iter()
-            .rposition(|item| item.kind == ItemKind::UserMessage);
+            .rposition(|item| item.kind == ItemKind::UserMessage && !crate::joined_turn(item));
         let prompt = prompt_at.map(|ix| &now.items[ix].id);
         let turn = &now.items[prompt_at.map_or(0, |ix| ix + 1)..];
         let messages = match now.level {

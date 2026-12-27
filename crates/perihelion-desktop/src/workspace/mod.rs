@@ -739,7 +739,7 @@ pub struct Workspace {
     /// The sent message the up arrow brought back into the composer.
     recalled_prompt: Option<prompt_history::Recalled>,
     /// Threads waiting to continue after a usage limit.
-    resumes: HashMap<ThreadId, resume::PendingResume>,
+    resumes: kept::Kept<resume::PendingResume>,
     /// Chats whose last turn Perihelion's closing cut off, until it is continued
     /// or dismissed.
     interrupted: HashMap<ThreadId, perihelion_engine::InterruptedTurn>,
@@ -795,7 +795,7 @@ pub struct Workspace {
     /// The latest check of each thread that ran one.
     checks: HashMap<ThreadId, checks::CheckView>,
     /// Threads in goal mode.
-    goals: HashMap<ThreadId, checks::Goal>,
+    goals: kept::Kept<checks::Goal>,
     rename_input: Entity<InputState>,
     branch_notice: branch_notice::BranchNotice,
     /// Chats whose worktree was not made, with why; `None` after Stop.
@@ -827,6 +827,8 @@ pub struct Workspace {
     /// A second chat shown beside the open one.
     split: Option<split::SplitPane>,
     popouts: HashMap<ThreadId, popout::Popout>,
+    /// The plan mode a chat brought back from its window, until it is set here.
+    window_modes: HashMap<ThreadId, InteractionMode>,
     _subscriptions: Vec<Subscription>,
     /// The call a dialog asks the user about, for an outside MCP client. It goes with the dialog.
     asking_for_client: std::rc::Weak<std::cell::RefCell<Option<perihelion_engine::AppCall>>>,
@@ -919,6 +921,7 @@ mod incoming;
 mod item_tabs;
 mod outside_calls;
 mod popout;
+mod popout_chat;
 pub(crate) use incoming::incoming_window;
 pub use incoming::{Incoming, opening_failed, opening_window, receive, take_incoming};
 mod inline_audio;
@@ -963,6 +966,8 @@ pub(crate) use app_menu::{
     About, BringAllToFront, CheckForUpdates, Hide, HideOthers, ShowAll, ToggleFullScreen,
 };
 pub use opened_pages::opened_page;
+mod goals;
+mod kept;
 mod processes;
 mod project_actions;
 mod project_defaults;
@@ -975,11 +980,13 @@ mod publish_repository;
 mod pull_mentions;
 mod push_hooks;
 mod queue;
+mod queue_store;
 mod quit;
 mod read_aloud;
 mod read_chat_row;
 mod recent_threads;
 mod restart_session;
+mod steer;
 pub(crate) use recent_threads::{RecentThreadNext, RecentThreadPrevious};
 mod cleanup_preview;
 mod key_actions;
@@ -1536,7 +1543,7 @@ impl Workspace {
             paste: Default::default(),
             next_prompt: Default::default(),
             rich_text: Default::default(),
-            resumes: HashMap::new(),
+            resumes: Default::default(),
             interrupted: HashMap::new(),
             scripts_put_off: HashSet::new(),
             scripts_read: Default::default(),
@@ -1568,7 +1575,7 @@ impl Workspace {
             plans_dismissed: HashSet::new(),
             splits_handled: HashSet::new(),
             checks: HashMap::new(),
-            goals: HashMap::new(),
+            goals: Default::default(),
             rename_input,
             branch_notice: Default::default(),
             setup_failed: HashMap::new(),
@@ -1587,6 +1594,7 @@ impl Workspace {
             side_boxes: HashMap::new(),
             split: None,
             popouts: HashMap::new(),
+            window_modes: HashMap::new(),
             settings,
             asking_for_client: Default::default(),
             asking_to_add: Default::default(),
@@ -1600,6 +1608,9 @@ impl Workspace {
         }
         this.reload_projects();
         this.load_saved_drafts();
+        this.load_saved_queues();
+        this.load_goals();
+        this.load_resumes(cx);
         if home {
             this.go_home(window, cx);
         } else if let Some(thread_id) = this.latest_thread_id() {
@@ -1618,6 +1629,9 @@ impl Workspace {
         this.start_agent_browser(window, cx);
         this.start_shortcuts(window, cx);
         cx.observe_self(Self::leave_theme_editor).detach();
+        cx.observe_self(Self::save_queue).detach();
+        cx.observe_self(Self::save_goals).detach();
+        cx.observe_self(Self::save_resumes).detach();
         cx.observe_self(Self::leave_welcome).detach();
         this.watch_window_title(window, cx);
         this.start_snooze_watch(window, cx);
@@ -1739,6 +1753,7 @@ impl Workspace {
     fn open_thread(&mut self, thread_id: &ThreadId, window: &mut Window, cx: &mut Context<Self>) {
         self.open_thread_inner(thread_id, true, window, cx);
         self.settle_model_fallback(cx);
+        self.raise_popout(thread_id, cx);
     }
 
     /// Inspecting an activity should not start queued work. Ordinary chat navigation retains its previous behavior.
@@ -1916,10 +1931,15 @@ impl Workspace {
         if self.blocked_named_scope.is_some() {
             self.agent_ix = usize::MAX;
         }
-        let draft = self
-            .drafts
-            .remove(&view.thread.id)
-            .unwrap_or_else(|| self.restore_composer_draft(&view.thread.id, &view.items));
+        let popped = self.popped(&view.thread.id);
+        let draft = if popped {
+            // Its window has the draft.
+            ComposerDraft::default()
+        } else {
+            self.drafts
+                .remove(&view.thread.id)
+                .unwrap_or_else(|| self.restore_composer_draft(&view.thread.id, &view.items))
+        };
         self.load_spare_drafts(&view.thread.id, &view.items);
         self.revision += 1;
         let previous = self.open.as_ref().map(|open| &open.thread.id);
@@ -2013,7 +2033,13 @@ impl Workspace {
         self.sample_servers(cx);
         self.right.note(thread_id);
         self.sync_browser(cx);
-        self.apply_composer_draft(draft, true, window, cx);
+        self.apply_composer_draft(draft, !popped, window, cx);
+        if popped {
+            self.focus_handle.focus(window, cx);
+        } else {
+            // A secret asked for while the chat had its own window.
+            self.move_secret_cards(thread_id, window, cx);
+        }
         self.refresh_side_data(cx);
         self.start_auto_fetch(false, cx);
         self.scroll_anim = None;

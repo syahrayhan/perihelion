@@ -318,6 +318,19 @@ pub struct AgentCommand {
     pub description: String,
 }
 
+/// What an agent did with a message steered into its turn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SteerOutcome {
+    /// The running turn took it.
+    Injected,
+    /// No turn was running: it is still to be sent.
+    PromptRequired,
+    /// It was not taken.
+    Failed,
+    /// The agent went away before it said: it may have been taken.
+    Unanswered,
+}
+
 /// Events arrive in the order the agent produced them. The last event is
 /// always [`AgentEvent::Exited`]; the channel closes right after it.
 #[derive(Debug, Clone, PartialEq)]
@@ -575,6 +588,15 @@ pub enum AgentEvent {
     QuestionCompleted {
         /// The request.
         request_id: String,
+    },
+    /// What became of a message sent with `AgentConnection::steer`.
+    Steered {
+        /// Session it was sent to.
+        session_id: String,
+        /// The caller's number for it.
+        token: u64,
+        /// Whether the turn took it.
+        outcome: SteerOutcome,
     },
     /// A prompt turn ended.
     PromptFinished {
