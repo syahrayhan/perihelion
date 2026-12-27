@@ -60,6 +60,8 @@ fn new_mark(reference: &ChatReference, taken: &[&ChatReference], text: &str) -> 
 /// Gives what `other` adds to a draft holding `held` marks of its own: one mark never
 /// stands for two things, and one thing keeps one mark. `text` is rewritten to match.
 pub(super) fn fit_marks(held: &[ChatReference], text: &mut String, other: &mut [ChatReference]) {
+    let mut taken: Vec<ChatReference> = held.iter().chain(&*other).cloned().collect();
+    let mut swaps = Vec::new();
     for reference in other {
         let Some(mark) = reference.mark.clone() else {
             continue;
@@ -72,16 +74,30 @@ pub(super) fn fit_marks(held: &[ChatReference], text: &mut String, other: &mut [
         let fitted = match same {
             Some(same) => same.mark.clone(),
             None if clash() => {
-                let taken: Vec<_> = held.iter().collect();
+                let taken: Vec<_> = taken.iter().collect();
                 Some(new_mark(reference, &taken, text))
             }
             None => None,
         };
         if let Some(fitted) = fitted {
-            *text = text.replace(&mark, &fitted);
-            reference.mark = Some(fitted);
+            reference.mark = Some(fitted.clone());
+            taken.push(reference.clone());
+            swaps.push((mark, fitted));
         }
     }
+    // All at once: the new mark of one may be the old mark of another.
+    let (mut done, mut rest) = (String::new(), text.as_str());
+    while let Some((at, old, new)) = swaps
+        .iter()
+        .filter_map(|(old, new)| Some((rest.find(old.as_str())?, old, new)))
+        .min_by_key(|found| found.0)
+    {
+        done.push_str(&rest[..at]);
+        done.push_str(new);
+        rest = &rest[at + old.len()..];
+    }
+    done.push_str(rest);
+    *text = done;
 }
 
 /// `text` with the name alone where a mark stands, for a title or a preview.

@@ -299,3 +299,18 @@ fn one_mark_never_brings_back_two_references(cx: &mut TestAppContext) {
     press(cx, window, &["z"]);
     assert_eq!(state(cx, &view).2, std::slice::from_ref(y));
 }
+
+#[test]
+fn restored_marks_are_all_rewritten_at_once() {
+    let (x, y) = (ThreadId::generate(), ThreadId::generate());
+    let held = [thread_ref(&x, "[Thread: Fix]")];
+    let mut text = "[Thread: Fix 2] then [Thread: Fix]".to_owned();
+    let mut other = [
+        thread_ref(&x, "[Thread: Fix 2]"),
+        thread_ref(&y, "[Thread: Fix]"),
+    ];
+    fit_marks(&held, &mut text, &mut other);
+    assert_eq!(text, "[Thread: Fix] then [Thread: Fix 3]");
+    let marks: Vec<_> = other.iter().filter_map(|r| r.mark.as_deref()).collect();
+    assert_eq!(marks, ["[Thread: Fix]", "[Thread: Fix 3]"]);
+}
