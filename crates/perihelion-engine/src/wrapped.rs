@@ -1040,9 +1040,9 @@ fn spent(rows: &WrappedRows, records: &[Record], settings: &UsageSettings, scann
             } else {
                 own.cost
             };
-            // A left-out model without any price could be all of the rest.
+            // A left-out model without a known price could be all of the rest, whatever the
+            // user makes of it.
             let hidden = own.unpriced
-                && usd == 0.
                 && record.tokens.total() > 0
                 && priced_as(settings, table, record).is_none();
             *found.entry(session.id.as_str()).or_default() +=
