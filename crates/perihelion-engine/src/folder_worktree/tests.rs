@@ -260,3 +260,24 @@ fn a_folder_its_repository_does_not_track_is_refused_with_that_root() {
         .create_thread(&project.id, "t", Isolation::Worktree)
         .unwrap();
 }
+
+/// As in T3 Code: the chat of a monorepo package works at the worktree's root.
+#[test]
+fn a_tracked_package_gets_the_repository_and_works_at_its_root() {
+    let tmp = tempfile::tempdir().unwrap();
+    let parent = tmp.path().join("mono");
+    repo(&parent);
+    let package = parent.join("packages/app");
+    std::fs::create_dir_all(&package).unwrap();
+    std::fs::write(package.join("x"), "x\n").unwrap();
+    git(&parent, &["add", "-A"]);
+    git(&parent, &["commit", "-qm", "two"]);
+    let engine = Engine::in_memory(&tmp.path().join("data")).unwrap();
+    let project = engine.add_project(&package).unwrap();
+    let chat = engine
+        .create_thread(&project.id, "t", Isolation::Worktree)
+        .unwrap();
+    let dir = engine.workdir(&chat).unwrap();
+    assert!(dir.join("a.txt").is_file() && dir.join("packages/app/x").is_file());
+    assert!(dir.join(".git").is_file());
+}
