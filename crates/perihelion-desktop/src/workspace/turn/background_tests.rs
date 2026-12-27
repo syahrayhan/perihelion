@@ -27,15 +27,15 @@ case "$line" in
 *'"method":"session/cancel"'*) say s1 "Too late." ;;
 *'"method":"session/prompt"'*)
   case "$line" in
-  *helpers*) sub running; say a "Looking."; reply "$id" '"result":{"stopReason":"end_turn"}'
+  *helpers*) sub running; say a "Looking."; ended 1; reply "$id" '"result":{"stopReason":"end_turn"}'
     ( go go; say a "Still looking."; go end; sub idle ) & ;;
   *wakes*) reply "$id" '"result":{"stopReason":"end_turn"}'
     ( go go; ended 0; say s1 "The build passed."
       upd s1 '{"sessionUpdate":"tool_call","toolCallId":"t2","title":"cargo test","kind":"execute","status":"completed"}'
       go end; ended 1 ) & ;;
-  *permission*) sub running; reply "$id" '"result":{"stopReason":"end_turn"}'
+  *permission*) sub running; ended 1; reply "$id" '"result":{"stopReason":"end_turn"}'
     ( go go; ask a "rm target" ) & ;;
-  *dies*) sub running; reply "$id" '"result":{"stopReason":"end_turn"}'
+  *dies*) sub running; ended 1; reply "$id" '"result":{"stopReason":"end_turn"}'
     ( go go; say s1 "Half"; go end; kill $$ ) & ;;
   *) say s1 "Plain answer."; reply "$id" '"result":{"stopReason":"end_turn"}' ;;
   esac ;;
@@ -147,7 +147,12 @@ fn what_the_agent_does_by_itself_is_a_turn_of_its_own(cx: &mut TestAppContext) {
     run.0
         .wait(cx, |ws| run.0.idle(ws) && run.shows(ws, "Plain answer."));
     assert_eq!(run.statuses(cx), [RunStatus::Completed; 3]);
+    // The fake sends in plan mode, which says so before the message.
     let said: Vec<_> = run.texts(cx);
+    let said: Vec<&str> = said
+        .iter()
+        .filter_map(|t| t.rsplit("\n\n").next())
+        .collect();
     assert_eq!(
         said,
         [
@@ -242,6 +247,24 @@ fn the_agent_dying_fails_its_own_turn_and_its_subagents(cx: &mut TestAppContext)
     run.0.wait(cx, |ws| !ws.live.contains_key(&run.0.key));
     assert_eq!(run.statuses(cx), [RunStatus::Completed, RunStatus::Failed]);
     assert_eq!(run.child(cx).1, SubagentStatus::Failed);
+}
+
+#[gpui_kit::test]
+fn work_in_the_background_holds_what_would_close_the_agent(cx: &mut TestAppContext) {
+    let run = Run::new(cx, "helpers");
+    let thread = run.0.thread.clone();
+    run.0.act(cx, |ws, window, cx| {
+        assert!(!ws.thread_busy(&thread));
+        assert!(ws.agents_at_work());
+        let refused = ws.start_removal(thread.clone(), false, window, cx);
+        assert_eq!(
+            refused.err().flatten().as_deref(),
+            Some(keep_awake::WORKS_ON)
+        );
+    });
+    run.0.file("go");
+    run.0.file("end");
+    run.0.wait(cx, |ws| !ws.works_in_background(&run.0.thread));
 }
 
 /// Closing the chat's agent leaves no subagent working.

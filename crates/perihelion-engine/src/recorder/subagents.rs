@@ -695,7 +695,7 @@ impl TurnRecorder {
             RunStatus::Failed => SubagentStatus::Failed,
             _ => SubagentStatus::Ended,
         };
-        let keep = turn == RunStatus::Completed;
+        let keep = self.outlive && turn == RunStatus::Completed;
         // What goes on is written out as far as it got.
         for child in self.subagents.children.values_mut() {
             if keep && child.works() {

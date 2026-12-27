@@ -81,7 +81,10 @@ impl Workspace {
     ) {
         // Its side chats work in the same folder.
         let chats = self.with_side_chats(&thread_id);
-        if chats.iter().any(|chat| self.thread_busy(chat)) {
+        if chats
+            .iter()
+            .any(|chat| self.thread_busy(chat) || self.works_in_background(chat))
+        {
             self.notice = merged_notice(pr.number, "", &MergedCleanup::Busy).map(Into::into);
             cx.notify();
             return;

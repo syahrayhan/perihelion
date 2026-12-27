@@ -7,6 +7,10 @@ use perihelion_acp::SubagentState;
 /// How soon the hold follows the work.
 const LOOK_EVERY: Duration = Duration::from_secs(1);
 
+/// Why a step that would close the agent's process waits, with no turn to stop.
+pub(super) const WORKS_ON: &str =
+    "Work in the background is still running. Wait for it, or restart the agent session to end it.";
+
 impl Workspace {
     pub(super) fn start_keep_awake(&mut self, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
@@ -30,9 +34,18 @@ impl Workspace {
         !self.preparing.is_empty() || self.live.values().any(|live| live.recorder.is_some())
     }
 
+    /// Whether the agent of `thread` still works though no turn runs. Closing
+    /// its process would end that work.
+    pub(super) fn works_in_background(&self, thread: &ThreadId) -> bool {
+        self.live
+            .values()
+            .any(|live| live.thread_id == *thread && !live.background.is_empty())
+    }
+
     /// An agent runs for this window, or a chat's check does.
     pub(super) fn agents_at_work(&self) -> bool {
         self.chats_at_work()
+            || self.background_agents_at_work()
             || self
                 .checks
                 .values()
@@ -48,7 +61,7 @@ impl Workspace {
 
     /// An agent's own subagents can outlive its turn. Its events tell of them,
     /// and they go when the process does.
-    fn background_agents_at_work(&self) -> bool {
+    pub(super) fn background_agents_at_work(&self) -> bool {
         self.live.values().any(|live| !live.background.is_empty())
     }
 }

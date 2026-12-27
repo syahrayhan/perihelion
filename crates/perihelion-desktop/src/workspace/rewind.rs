@@ -29,6 +29,11 @@ impl Workspace {
             cx.notify();
             return;
         }
+        if self.works_in_background(&open.thread.id) {
+            self.notice = Some(keep_awake::WORKS_ON.into());
+            cx.notify();
+            return;
+        }
         // Every repository the files can be put back in.
         let mut folders = Vec::new();
         if restore_files {

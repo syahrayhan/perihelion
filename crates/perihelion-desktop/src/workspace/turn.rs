@@ -602,6 +602,7 @@ impl Workspace {
         if self.live.get(&key).is_some_and(|live| {
             plan_hold::acts_unasked(live, chat_mode)
                 || (live.recorder.is_none()
+                    && live.background.is_empty()
                     && self.engine.github_login_changed(live.connection.pid()))
         }) && let Some(live) = self.live.remove(&key)
         {
@@ -1117,6 +1118,9 @@ impl Workspace {
             return false;
         };
         recorder.follow(live.beside.earlier.take());
+        if live.beside.reports_ends {
+            recorder.let_subagents_outlive();
+        }
         live.recorder = Some(recorder);
         live.stop_requested = false;
         live.beside.session = Some(plan.session.id.clone());
@@ -1685,6 +1689,9 @@ impl Workspace {
         if finished {
             live.submitted_draft = None;
             live.beside.keep(live.recorder.take());
+            if live.beside.earlier.is_none() {
+                live.background.clear();
+            }
             // Claude's adapter drops what a cancel cut off by itself.
             live.beside.stopped |= live.stop_requested && !live.beside.reports_ends;
             live.tool_changes.clear();

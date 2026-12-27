@@ -268,7 +268,7 @@ impl Workspace {
                 && perihelion_engine::is_settled(
                     thread,
                     self.settings.settle_marks.get(thread.id.as_str()).copied(),
-                    if self.terminal_at_work(thread) {
+                    if self.terminal_at_work(thread) || self.works_in_background(&thread.id) {
                         0
                     } else {
                         self.engine.quiet_days(&self.settings, &thread.id)

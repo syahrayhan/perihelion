@@ -133,6 +133,9 @@ impl Workspace {
         }
         live.beside.stopped = false;
         live.beside.reports_ends = true;
+        if let Some(recorder) = &mut live.recorder {
+            recorder.let_subagents_outlive();
+        }
         if live.beside.own.is_none() || live.recorder.is_none() {
             return None;
         }
@@ -254,6 +257,9 @@ impl Workspace {
             recorder.prompt_dispatched(native);
         }
         recorder.follow(live.beside.earlier.take());
+        if live.beside.reports_ends {
+            recorder.let_subagents_outlive();
+        }
         live.recorder = Some(recorder);
         live.stop_requested = false;
         live.beside.own = Some(OwnTurn::default());

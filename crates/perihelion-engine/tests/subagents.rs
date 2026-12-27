@@ -255,6 +255,28 @@ fn a_subagent_without_an_end_is_closed_with_its_parents_turn() {
 }
 
 #[test]
+fn a_running_subagent_of_an_agent_that_works_on_outlives_the_turn() {
+    let mut s = setup();
+    s.recorder.let_subagents_outlive();
+    s.feed([running("a"), chunk("a", "Looking."), finished("end_turn")]);
+    let child = s.children(&s.thread)[0].0.clone();
+    assert_eq!(s.children(&s.thread)[0].1, SubagentStatus::Running);
+    let said = |text: &str| vec![(ItemKind::AssistantMessage, text.to_owned())];
+    assert_eq!(s.texts(&child), said("Looking."));
+
+    let mut done = std::mem::replace(&mut s.recorder, turn(&s.fx, &s.thread))
+        .into_lingering()
+        .expect("a subagent still works");
+    assert!(done.claims(&chunk("a", " Found it.")));
+    assert!(!done.claims(&chunk(MAIN, "mine")));
+    done.apply_background(&chunk("a", " Found it."));
+    done.apply_background(&announce(MAIN, "a", Some(SubagentState::Idle(None))));
+    assert!(!done.lingers());
+    assert_eq!(s.texts(&child), said("Looking. Found it."));
+    assert_eq!(s.children(&s.thread)[0].1, SubagentStatus::Completed);
+}
+
+#[test]
 fn requests_of_subagents_wait_beside_each_other_and_keep_their_name() {
     let mut s = setup();
     s.feed([running("a"), running("b")]);

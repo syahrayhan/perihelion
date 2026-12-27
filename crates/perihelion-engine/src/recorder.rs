@@ -147,6 +147,8 @@ pub struct TurnRecorder {
     subagents: Subagents,
     /// The finished turn of this chat whose subagents still work, see [`Self::follow`].
     earlier: Option<Box<TurnRecorder>>,
+    /// Whether a running subagent goes on after the turn.
+    outlive: bool,
     /// Open questions, the oldest first, each with its item.
     questions: Vec<(PendingQuestion, usize)>,
     diagnostic_turn: Option<Stopwatch>,
@@ -235,6 +237,7 @@ impl TurnRecorder {
             pending: VecDeque::new(),
             subagents: Subagents::default(),
             earlier: None,
+            outlive: false,
             questions: Vec::new(),
             diagnostic_turn: None,
             diagnostic_response: None,
@@ -660,6 +663,12 @@ impl TurnRecorder {
 
     /// Takes over the finished turn whose subagents still work, so that their
     /// events go on into their chats while this turn records.
+    /// The agent says when its model turns end, so what it leaves running
+    /// goes on after them. Without that a subagent ends with its turn.
+    pub fn let_subagents_outlive(&mut self) {
+        self.outlive = true;
+    }
+
     pub fn follow(&mut self, earlier: Option<TurnRecorder>) {
         self.earlier = earlier.map(Box::new);
     }
