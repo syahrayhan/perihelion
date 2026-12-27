@@ -915,6 +915,8 @@ mod import;
 mod incoming;
 mod outside_calls;
 mod popout;
+#[cfg(target_os = "macos")]
+mod preview_window;
 pub(crate) use incoming::incoming_window;
 pub use incoming::{Incoming, opening_failed, opening_window, receive, take_incoming};
 mod inline_media;

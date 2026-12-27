@@ -40,7 +40,7 @@ const DEVICE_FLOAT_W: f32 = 316.;
 type Key = (ThreadId, u8);
 
 /// What floats over a chat.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Float {
     /// One of the user's browser tabs, by its slot.
     Pane(u8),
@@ -62,6 +62,9 @@ pub(super) struct AgentBrowsers {
     /// The tab each chat's agent used last.
     current: HashMap<ThreadId, u8>,
     floating: HashMap<ThreadId, Float>,
+    /// The previews popped into a window of their own.
+    #[cfg(target_os = "macos")]
+    pub(super) popped: super::preview_window::Popped,
     /// Takes the requests; dropped with the window, which hands them back.
     calls: Option<Task<()>>,
 }
@@ -936,6 +939,11 @@ impl Workspace {
                                 .text_color(cx.theme().muted_foreground),
                         )
                         .child(div().flex_1().min_w_0().truncate().text_xs().child(title))
+                        .map(|bar| {
+                            #[cfg(target_os = "macos")]
+                            let bar = bar.child(self.preview_window_button(&chat, float, cx));
+                            bar
+                        })
                         .child(
                             Button::new("browser-float-dock")
                                 .ghost()

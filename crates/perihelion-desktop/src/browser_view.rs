@@ -28,6 +28,8 @@ pub(crate) mod empty;
 #[cfg(target_os = "macos")]
 mod find;
 pub(crate) mod keys;
+#[cfg(target_os = "macos")]
+mod mirror;
 mod more;
 #[cfg(target_os = "macos")]
 mod native_js;
@@ -44,6 +46,8 @@ mod unreachable;
 mod windows;
 #[cfg(target_os = "macos")]
 pub(crate) use record::finish_recordings_on_quit;
+#[cfg(target_os = "macos")]
+pub(crate) use video::Picture as Bitmap;
 pub(crate) mod size_fields;
 #[cfg(target_os = "macos")]
 mod video;
@@ -347,6 +351,12 @@ pub struct BrowserView {
     panel_guard: Option<objc2::rc::Retained<agent_native::PanelGuard>>,
     /// The page floats over the chat.
     floating: bool,
+    /// The page is shown in a window of its own too.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    mirrored: bool,
+    /// Its secrets are hidden, so it may be pictured for that window.
+    #[cfg(target_os = "macos")]
+    mirror_dressed: Rc<Cell<bool>>,
     /// Focus the address bar at the next render.
     pending_focus_address: bool,
     /// Page zoom in percent, and the setting it started from.
@@ -447,6 +457,9 @@ impl BrowserView {
             #[cfg(target_os = "macos")]
             panel_guard: None,
             floating: false,
+            mirrored: false,
+            #[cfg(target_os = "macos")]
+            mirror_dressed: Rc::default(),
             pending_focus_address: false,
             zoom: 100,
             default_zoom: 100,
@@ -629,8 +642,9 @@ impl BrowserView {
 
     /// Shows or hides the native page to match [`Self::shown`] and the phase.
     fn sync_native(&mut self, cx: &mut Context<Self>) {
-        // An agent's page is moved off screen instead, so it keeps drawing.
-        if self.agent.is_some() && !self.shown {
+        // An agent's page, and one with a window of its own, is moved off screen instead,
+        // so it keeps drawing.
+        if (self.agent.is_some() || self.mirrored) && !self.shown {
             return self.sync_hidden(cx);
         }
         #[cfg(target_os = "macos")]
@@ -733,7 +747,7 @@ impl BrowserView {
                 #[cfg(target_os = "macos")]
                 self.find_in_page("start", cx);
                 #[cfg(target_os = "macos")]
-                self.recording_page_loaded(cx);
+                self.redress(cx);
                 self.came_to(url, cx);
             }
             PageMessage::Title(title) => {

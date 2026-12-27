@@ -160,6 +160,7 @@ impl BrowserView {
         #[cfg(target_os = "macos")]
         {
             self.stop_recording(cx);
+            self.mirror_dressed.set(false);
             self.page = None;
             self.panel_guard = None;
             self.navigation_guard = None;
