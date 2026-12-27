@@ -324,6 +324,12 @@ impl Engine {
             .iter()
             .filter_map(|repo| Some(root.join(self.inside_project(project, repo)?)))
             .collect();
+        // The branches this attempt makes: only those go should it fail.
+        let fresh: Vec<&Path> = repos
+            .iter()
+            .map(|repo| Path::new(&repo.root_path))
+            .filter(|root| perihelion_git::branch_exists(root, branch).is_ok_and(|there| !there))
+            .collect();
         let made = |error| Error::io(format!("creating {}", dir.display()), error);
         std::fs::create_dir_all(dir).map_err(made)?;
         let dir = canonical(dir);
@@ -340,6 +346,14 @@ impl Engine {
             });
         if let Err(error) = built {
             self.remove_linked_worktrees(&project.id, &dir);
+            for root in fresh {
+                // Fails while a worktree that could not go holds it.
+                if perihelion_git::branch_exists(root, branch).unwrap_or(false)
+                    && let Err(error) = perihelion_git::delete_branch(root, branch)
+                {
+                    log::warn!("the branch {branch} of {} stays: {error}", root.display());
+                }
+            }
             clear_links(&dir, &mut MAX_ENTRIES.clone());
             if !dir.exists() {
                 self.forget_folder_worktree(&dir);

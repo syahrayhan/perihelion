@@ -281,3 +281,35 @@ fn a_tracked_package_gets_the_repository_and_works_at_its_root() {
     assert!(dir.join("a.txt").is_file() && dir.join("packages/app/x").is_file());
     assert!(dir.join(".git").is_file());
 }
+
+/// Fails the worktree of `repo` once git has made it and its branch.
+#[cfg(unix)]
+fn refuse_checkout(repo: &Path) {
+    use std::os::unix::fs::PermissionsExt as _;
+    let hook = repo.join(".git/hooks/post-checkout");
+    std::fs::write(&hook, "#!/bin/sh\nexit 1\n").unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_attempt_leaves_no_branch_of_its_own() {
+    let shop = shop();
+    refuse_checkout(&shop.root.join("packages/web"));
+    let branches = |repo: &str| {
+        git(
+            &shop.root.join(repo),
+            &["branch", "--format=%(refname:short)"],
+        )
+    };
+
+    let made = shop
+        .engine
+        .create_thread(&shop.project.id, "t", Isolation::Worktree);
+
+    assert!(made.is_err(), "{made:?}");
+    for repo in ["api", "packages/web"] {
+        assert_eq!(branches(repo), "main", "{repo}");
+        assert_eq!(shop.worktrees(repo), 0, "{repo}");
+    }
+}
