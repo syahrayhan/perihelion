@@ -775,4 +775,28 @@ mod tests {
             assert_eq!(view.open.as_ref().unwrap().thread.id, ids[1]);
         });
     }
+
+    #[cfg(unix)]
+    #[gpui_kit::test]
+    fn deleting_a_chat_does_not_cancel_the_change_its_tab_asked_for(cx: &mut TestAppContext) {
+        let name = "workspace::item_tabs::tests::\
+                    deleting_a_chat_does_not_cancel_the_change_its_tab_asked_for";
+        let Some(fake) = crate::pr_view::tests::fork_clone(name) else {
+            return;
+        };
+        let (owner, window, ids, _dirs) = window_with_chats(cx, &["One"]);
+        let calls = || std::fs::read_to_string(fake.join("calls")).unwrap_or_default();
+        let issue = Item::Issue(IssueKey::Repository(repo(), 5));
+        update(&owner, window, cx, |view, window, cx| {
+            view.open_thread(&ids[0], window, cx);
+            view.open_item(issue.clone(), window, cx);
+        });
+        std::fs::write(fake.join("calls"), "").unwrap();
+        update(&owner, window, cx, |view, _, cx| {
+            let close = Some(perihelion_git::IssueAction::Close);
+            view_of(view, &issue, cx).update(cx, |tab, cx| tab.change_issue(close, cx));
+            view.drop_right_panels(|chat| *chat == ids[0], cx);
+        });
+        assert!(calls().contains("PATCH"), "{}", calls());
+    }
 }

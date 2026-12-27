@@ -904,7 +904,13 @@ impl Workspace {
     }
 
     /// Forgets the panels of chats that are gone.
-    pub(super) fn drop_right_panels(&mut self, gone: impl Fn(&ThreadId) -> bool) {
+    pub(super) fn drop_right_panels(&mut self, gone: impl Fn(&ThreadId) -> bool, cx: &App) {
+        // An item view still writing lives on, or its change would be cancelled.
+        for (chat, tabs) in self.right.tabs.iter_mut().filter(|(chat, _)| gone(chat)) {
+            for (_, tab) in std::mem::take(&mut tabs.items) {
+                Self::retire_item(&mut self.right.kept, chat, tab, cx);
+            }
+        }
         self.right.tabs.retain(|thread, _| !gone(thread));
         self.agent_browsers.drop_chats(&gone);
         self.browsers.drop_chats(&gone);

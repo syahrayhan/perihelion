@@ -355,7 +355,9 @@ mod tests {
                 view.devices.floating.insert(ids[0].clone(), 1);
             });
             window.render_frame(app);
-            owner.update(app, |view, _| view.drop_right_panels(|id| *id == ids[0]));
+            owner.update(app, |view, cx| {
+                view.drop_right_panels(|id| *id == ids[0], cx)
+            });
         })
         .unwrap();
         cx.read(|app| {
