@@ -853,6 +853,8 @@ impl BrowserView {
             PageMessage::External(url) => self.ask_to_leave(url, cx),
             PageMessage::Human => self.human_input(),
             PageMessage::LeaveAsked => cx.emit(BrowserEvent::LeaveAsked),
+            // While the user's move is checked, only the page's own can have been kept.
+            PageMessage::Stayed if self.asks.is_checking() => {}
             PageMessage::Stayed => self.stayed_here(cx),
             PageMessage::SiteWanted => self.site_wanted(cx),
             PageMessage::MediaRefused(devices) => self.media_refused(devices, cx),
@@ -864,6 +866,7 @@ impl BrowserView {
 
     /// The page was not left: the address bar, the title and the loading line say so.
     fn stayed_here(&mut self, cx: &mut Context<Self>) {
+        self.asks.checked();
         #[cfg(target_os = "macos")]
         let (url, title) = (self.address_on_show(cx), self.title_on_show(cx));
         #[cfg(not(target_os = "macos"))]

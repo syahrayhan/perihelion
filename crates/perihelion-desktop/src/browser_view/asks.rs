@@ -144,10 +144,18 @@ impl Asks {
         self.checking.set(Some(Instant::now()));
     }
 
+    /// The page stayed: no move waits for its check.
+    pub(super) fn checked(&self) {
+        self.checking.set(None);
+    }
+
+    pub(super) fn is_checking(&self) -> bool {
+        (self.checking.get()).is_some_and(|at| at.elapsed() < PENDING)
+    }
+
     /// Whether a move of the user's is pending: no other one of the page's may replace it.
     pub(super) fn user_moving(&self) -> bool {
-        self.leave.borrow().is_some()
-            || (self.checking.get()).is_some_and(|at| at.elapsed() < PENDING)
+        self.asking_to_leave() || self.is_checking()
     }
 
     pub(super) fn asking_to_leave(&self) -> bool {

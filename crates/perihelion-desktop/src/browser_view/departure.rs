@@ -164,6 +164,7 @@ mod tests {
 
     use gpui_kit::TestAppContext;
 
+    use super::super::PageMessage;
     use super::*;
 
     #[gpui_kit::test]
@@ -237,5 +238,21 @@ mod tests {
             view.answer_leave(true, cx);
         });
         assert_eq!(*given.borrow(), [true], "\"Leave\" still leaves");
+    }
+
+    #[gpui_kit::test]
+    fn a_stay_ends_the_users_move_but_the_pages_own_does_not(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::component::init);
+        let (view, cx) = cx.add_window_view(BrowserView::new);
+        view.update(cx, |view, cx| {
+            view.asks.checking();
+            view.stayed_here(cx);
+            assert!(!view.asks.user_moving(), "the next jump is not held back");
+            // A jump of the page's own that WebKit kept says nothing of the user's move.
+            view.asks.checking();
+            view.loading = true;
+            view.on_message(PageMessage::Stayed, cx);
+            assert!(view.asks.user_moving() && view.loading);
+        });
     }
 }
