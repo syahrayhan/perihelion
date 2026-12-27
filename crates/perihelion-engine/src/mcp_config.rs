@@ -281,6 +281,14 @@ impl Engine {
             };
         }
         let old = servers.iter().find(|m| m.id == server.id);
+        // An edit can rename; two servers of one name would reach agents as one.
+        if old.is_some_and(|m| m.name != server.name)
+            && replaced_by(&servers, &server.name, server.project.as_deref()).is_some()
+        {
+            return Err(Error::Invalid(
+                "Another server already has this name.".into(),
+            ));
+        }
         // Set by its own switch, not by the form that replaces a server.
         server.eager = old.is_some_and(|m| m.eager);
         // A saved secret was entered for one destination; never send it to another.
@@ -292,13 +300,27 @@ impl Engine {
                 .as_ref()
                 .map_or_else(Vec::new, |o| o.client_secret.clone())
         };
-        if moved
-            && let Some(var) = server
-                .env
-                .iter()
-                .chain(&server.headers)
-                .chain(server.oauth.iter().flat_map(|o| &o.client_secret))
-                .find(|v| v.keep_saved && v.value.is_empty())
+        // The client secret is also sent to the addresses its sign-in names.
+        let addresses = |m: &McpServerConfig| {
+            m.oauth.as_ref().map(|o| {
+                (
+                    o.issuer.trim().to_owned(),
+                    o.token_endpoint.trim().to_owned(),
+                )
+            })
+        };
+        let readdressed = old.is_some_and(|m| addresses(m) != addresses(&server));
+        let kept = |v: &&EnvVar| v.keep_saved && v.value.is_empty();
+        let in_environment = server.env.iter().chain(&server.headers);
+        let client = server.oauth.iter().flat_map(|o| &o.client_secret);
+        if let Some(var) = (moved.then_some(in_environment).into_iter().flatten())
+            .chain(
+                (moved || readdressed)
+                    .then_some(client)
+                    .into_iter()
+                    .flatten(),
+            )
+            .find(kept)
         {
             return Err(Error::Invalid(format!(
                 "The URL or command changed. Enter a value for {} again.",
@@ -349,7 +371,8 @@ impl Engine {
             })
             .flatten();
         // A sign-in is for one address.
-        let left_behind = old.filter(|m| !m.url.is_empty() && m.url != server.url);
+        let left_behind =
+            old.filter(|m| !m.url.is_empty() && (&m.url, &m.name) != (&server.url, &server.name));
         let saved = self.update_settings(|s| {
             s.mcp_servers.retain(|m| m.id != server.id);
             s.mcp_servers.push(server);
@@ -829,6 +852,37 @@ mod tests {
         ];
         assert!(engine.save_mcp_server(web).is_err());
         assert_eq!(engine.fake_secret_count(), 1);
+    }
+
+    #[test]
+    fn an_edit_renames_in_place_and_asks_again_before_a_secret_moves() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(dir.path()).unwrap();
+        let mut web = server("web");
+        web.url = "https://example.test/mcp".into();
+        web.oauth = Some(crate::settings::McpOauthClient {
+            client_id: "id".into(),
+            client_secret: vec![var("client_secret", "very-secret", true)],
+            ..Default::default()
+        });
+        engine.save_mcp_server(web).unwrap();
+        let mut other = server("other");
+        other.command = "run".into();
+        engine.save_mcp_server(other).unwrap();
+
+        // As the form edits it: the secret field left empty.
+        let mut edit = engine.settings().unwrap().mcp_servers[0].clone();
+        edit.oauth.as_mut().unwrap().client_secret[0].keep_saved = true;
+        edit.name = "other".into();
+        assert!(engine.save_mcp_server(edit.clone()).is_err(), "name taken");
+        edit.name = "site".into();
+        let saved = engine.save_mcp_server(edit.clone()).unwrap();
+        assert_eq!(saved.mcp_servers.len(), 2);
+        assert_eq!(engine.fake_secret_count(), 1);
+
+        // Another token endpoint would receive it.
+        edit.oauth.as_mut().unwrap().token_endpoint = "https://elsewhere.test/token".into();
+        assert!(engine.save_mcp_server(edit).is_err());
     }
 
     #[test]

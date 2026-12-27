@@ -109,9 +109,14 @@ impl SettingsView {
     pub(super) fn set_scope(
         &mut self,
         project: Option<ProjectId>,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // An edit of a saved server is not carried to another scope.
+        if self.mcp.editing.is_some() {
+            self.reset_mcp_form(window, cx);
+            self.show_add_mcp = false;
+        }
         // What the form for a server holds stays with the project it was
         // typed for.
         self.mcp.only = project.as_ref().map(ToString::to_string);
