@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-28
+
 ### Fixed
 - Antigravity no longer asks to sign in again after a finished sign-in. Current versions of `agy` kept a Google sign-in in the Keychain item of the terminal's `agy`, where Perihelion did not look; the account now keeps its own. Sign in once more after this update.
 - Codex can be updated from Perihelion when it is a single program in `~/.local/bin`, instead of only showing the upgrade guide.
