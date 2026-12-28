@@ -4,6 +4,7 @@
 use super::*;
 use crate::find_bar::menu_search;
 use crate::workspace::multi_model::ModelPick;
+use crate::workspace::turn::presets_beside;
 use crate::workspace::ultrathink::{self, Ultrathink};
 use gpui_kit::ClickEvent;
 use perihelion_engine::AgentChoice;
@@ -240,7 +241,8 @@ impl Workspace {
             self.model_choices()
         } else {
             let mut models = self.known_models(choice);
-            for preset in &choice.models {
+            let custom = self.settings.custom_models_of(&choice.provider_scope());
+            for preset in presets_beside(choice, custom, !models.is_empty()) {
                 if !models.iter().any(|(id, _)| *id == preset.id) {
                     models.push((preset.id.clone(), preset.label.clone()));
                 }

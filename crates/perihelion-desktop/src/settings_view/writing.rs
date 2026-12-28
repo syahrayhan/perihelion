@@ -183,7 +183,7 @@ impl WritingPanel {
     }
 
     pub(super) fn refresh_agents(&mut self, engine: &Engine) {
-        self.agents = engine.workspace_agents();
+        self.agents = crate::workspace::with_kept_models(engine, engine.workspace_agents());
     }
 }
 

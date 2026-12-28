@@ -405,7 +405,8 @@ impl SettingsView {
             "Edit scheduled task"
         };
         let owner = cx.entity().downgrade();
-        let (engine, agents) = (self.engine.clone(), self.agents.clone());
+        let engine = self.engine.clone();
+        let agents = crate::workspace::with_kept_models(&engine, self.agents.clone());
         let project = self.current_project.clone();
         let editor = cx.new(|cx| TaskEditor::new(owner, engine, agents, task, project, window, cx));
         crate::dialogs::form(window, cx, move |form, window, cx| {

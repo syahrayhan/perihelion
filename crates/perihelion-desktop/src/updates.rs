@@ -203,6 +203,7 @@ fn merged(old: Option<&ReleaseCheck>, mut new: ReleaseCheck) -> ReleaseCheck {
     if new.installed.is_none() && new.command.is_none() {
         new.command = old.command.clone();
         new.update = old.update.clone();
+        new.replaces = old.replaces;
     }
     new.release = new.release.or_else(|| old.release.clone());
     new
@@ -559,7 +560,7 @@ impl Updates {
                 .get(&vendor)
                 .filter(|a| a.updatable())
                 .and_then(|a| a.check.as_ref())
-                .filter(|(_, c)| c.is_newer())
+                .filter(|(_, c)| c.is_newer() && !c.replaces)
                 .and_then(|(_, c)| c.release.clone());
             if let Some(release) = release
                 && self
@@ -873,6 +874,7 @@ pub(crate) mod tests {
             latest_channel: false,
             installed: installed.parse().ok(),
             release: release.parse().ok(),
+            replaces: false,
             command: Some("brew upgrade --cask codex".into()),
             update: Some(UpdateCommand {
                 program: "/fake/brew".into(),
@@ -1045,7 +1047,23 @@ pub(crate) mod tests {
         assert!(ran.lock().expect("ran").is_empty(), "not again at once");
         // Counted by the real clock, so a day from now is past it.
         let later = now_ms() + day + 1;
-        updates.update(cx, |this, cx| this.update_by_itself(later, cx));
+        let replaces = |this: &mut Updates, replaces| {
+            let codex = this.agents.get_mut(&Vendor::Codex).expect("codex");
+            codex.check.as_mut().expect("checked").1.replaces = replaces;
+        };
+        updates.update(cx, |this, cx| {
+            replaces(this, true);
+            this.update_by_itself(later, cx);
+        });
+        cx.run_until_parked();
+        assert!(
+            ran.lock().expect("ran").is_empty(),
+            "a program is only replaced on a click"
+        );
+        updates.update(cx, |this, cx| {
+            replaces(this, false);
+            this.update_by_itself(later, cx);
+        });
         cx.run_until_parked();
         assert_eq!(ran.lock().expect("ran").len(), 1);
     }
