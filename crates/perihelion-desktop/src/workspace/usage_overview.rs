@@ -715,7 +715,12 @@ impl Workspace {
                         .is_some_and(|before| before != *status);
                 if changed || *asked && extract_email(status).is_none() {
                     self.replace_limits(provider, cx);
+                }
+                if changed {
                     self.forget_models(Some(provider));
+                } else if *asked {
+                    // Asked by the user: read the list again, but keep this one.
+                    self.models_ask_after.clear();
                 }
                 if provider == "codex" {
                     self.read_wanted_codex(cx);
