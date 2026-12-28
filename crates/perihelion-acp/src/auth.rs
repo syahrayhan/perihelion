@@ -36,6 +36,12 @@ const AGY_UNIFIED_MARKER: &str = "antigravity-oauth-token-unified-session";
 /// Names the method of the last sign-in, also of one kept in the Keychain.
 const AGY_AUTH_STATE: &str = "cache/acp-auth-state.json";
 
+/// What makes `agy` keep a Google sign-in in a file.
+const AGY_FILE_TOKEN: [(&str, &str); 2] = [
+    ("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "1"),
+    ("SSH_CONNECTION", "127.0.0.1 0 127.0.0.1 0"),
+];
+
 /// Variables that leak the host session into a child agent.
 const SESSION_VARS: [&str; 2] = ["CLAUDECODE", "ELECTRON_RUN_AS_NODE"];
 /// Every variable with this prefix is session state of a Claude Code host.
@@ -227,8 +233,7 @@ fn isolation(provider: &str, dir: &Path) -> (Vec<(String, String)>, Vec<String>)
             // Google sign-in in the one Keychain item of the terminal's `agy`.
             // As T3 Code does; the first 1.5 releases take only the second.
             if antigravity_sign_in(dir).method == ANTIGRAVITY_METHODS[0].0 {
-                env.push(pair("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "1"));
-                env.push(pair("SSH_CONNECTION", "127.0.0.1 0 127.0.0.1 0"));
+                env.extend(AGY_FILE_TOKEN.map(|(name, value)| pair(name, value)));
             }
             let args = ["--gemini-dir", &d, "--app-data-dir", AGY_APP_DATA];
             (env, args.map(str::to_owned).to_vec())
@@ -298,6 +303,16 @@ pub fn isolate(provider: &str, launch: &mut AgentLaunch, profile: &Profile<'_>) 
             set_env(&mut launch.env, k, v);
         }
         launch.args.extend(args);
+    }
+}
+
+/// Fits an Antigravity `launch` made earlier to the sign-in method the account
+/// in `dir` has now. With the wrong one `agy` uses the terminal's sign-in.
+pub fn refit_antigravity(launch: &mut AgentLaunch, dir: &Path) {
+    let file_token = |name: &str| AGY_FILE_TOKEN.iter().any(|(known, _)| *known == name);
+    launch.env.retain(|(name, _)| !file_token(name));
+    for (name, value) in isolation("antigravity", dir).0 {
+        set_env(&mut launch.env, name, value);
     }
 }
 

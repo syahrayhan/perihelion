@@ -963,6 +963,11 @@ impl TaskEditor {
                     models.push((model.label.clone().into(), Some(model.id.clone())));
                 }
             }
+            // The agent may go by another id for the saved one now.
+            let saved = self.draft.agent.as_ref().and_then(|a| a.model.clone());
+            if saved.is_some() && !models.iter().any(|(_, id)| *id == saved) {
+                models.push((saved.clone().unwrap_or_default().into(), saved));
+            }
             fields.push(self.choose(
                 "task-model",
                 "Model",

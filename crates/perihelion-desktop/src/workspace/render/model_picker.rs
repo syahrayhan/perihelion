@@ -112,6 +112,7 @@ impl Workspace {
         for ix in self.pickable_agents() {
             self.load_kept_models(ix);
         }
+        self.ensure_model_list(cx);
         self.model_menu_open = true;
         cx.notify();
     }

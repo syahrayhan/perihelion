@@ -777,8 +777,8 @@ impl Updates {
             .clone()
             .or_else(|| removed.and_then(|c| c.update.clone()));
         let check = merged(known, found);
-        let allowed =
-            self.eligible(vendor) && (due.is_none() || (!paused && self.may_update_by_itself(cx)));
+        let by_itself = || !paused && !check.replaces && self.may_update_by_itself(cx);
+        let allowed = self.eligible(vendor) && (due.is_none() || by_itself());
         let count = |this: &Self| {
             this.engine
                 .auto_update_attempted(provider_id(vendor), now_ms())
@@ -1060,8 +1060,20 @@ pub(crate) mod tests {
             ran.lock().expect("ran").is_empty(),
             "a program is only replaced on a click"
         );
+        // The program came after the last check.
         updates.update(cx, |this, cx| {
             replaces(this, false);
+            this.tools.inspect = Arc::new(|_| ReleaseCheck {
+                replaces: true,
+                ..release("1.0.0", "2.0.0")
+            });
+            this.update_by_itself(later, cx);
+        });
+        cx.run_until_parked();
+        assert!(ran.lock().expect("ran").is_empty(), "nor when found late");
+        updates.update(cx, |this, cx| {
+            replaces(this, false);
+            this.tools.inspect = Arc::new(|_| release("1.0.0", "2.0.0"));
             this.update_by_itself(later, cx);
         });
         cx.run_until_parked();

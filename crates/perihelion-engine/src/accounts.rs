@@ -523,7 +523,11 @@ impl Engine {
         &self,
         choice: &crate::AgentChoice,
     ) -> Result<perihelion_acp::AgentLaunch> {
-        let launch = choice.launch.clone();
+        let mut launch = choice.launch.clone();
+        if let ("antigravity", Some(account)) = (choice.provider.as_str(), &choice.account) {
+            let home = self.provider_account_dir(account)?;
+            perihelion_acp::refit_antigravity(&mut launch, &home);
+        }
         let managed = supported_named_provider(&choice.provider);
         let Some(account) = choice.account.as_ref().filter(|_| managed) else {
             return Ok(launch);

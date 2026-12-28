@@ -2174,16 +2174,25 @@ impl Workspace {
         };
         self.probing_models.insert(provider.clone());
         let engine = self.engine.clone();
+        let epoch = self.models_epoch;
         cx.spawn(async move |this, cx| {
             let config = cx
                 .background_spawn(async move { probe(&engine, &choice) })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.probing_models.remove(&provider);
+                if this.models_epoch != epoch {
+                    this.ensure_model_list(cx);
+                    return;
+                }
                 let wait = config.as_ref().map_or(MODELS_RETRY, |_| MODELS_FRESH);
                 this.models_ask_after
                     .insert(provider.clone(), Instant::now() + wait);
+                let known = listed_models(this.known_configs.get(&provider));
                 match config {
+                    // Options alone never take a known list away.
+                    Some(config)
+                        if listed_models(Some(&config)).is_empty() && !known.is_empty() => {}
                     Some(config) => this.remember_config(&provider, &config),
                     None => log::warn!("{provider} reported no model list"),
                 }
@@ -2191,6 +2200,42 @@ impl Workspace {
             });
         })
         .detach();
+    }
+
+    /// A sign-in of `only` changed, or any: the models listed for the earlier
+    /// one say nothing about this one.
+    pub(super) fn forget_models(&mut self, only: Option<&str>) {
+        self.models_epoch += 1;
+        for choice in &self.agents {
+            if only.is_some_and(|only| only != choice.provider) {
+                continue;
+            }
+            let scope = catalog_scope(choice);
+            self.known_configs.remove(&scope);
+            self.models_ask_after.remove(&scope);
+            if let Err(error) = self.engine.store().delete_setting(&model_cache_key(&scope)) {
+                log::warn!("forgetting the {scope} model list: {error}");
+            }
+        }
+    }
+
+    /// The config whose models are on offer: the running agent's, else the
+    /// account's list, else what the chat kept, which can be older. A chat that
+    /// picks a provider of its own has a list only it knows.
+    fn models_config(&self) -> Option<&SessionConfig> {
+        let shown = self.composer_config();
+        let own = |config: &SessionConfig| config.config_options.iter().any(|o| o.id == "provider");
+        let live = self
+            .active_live()
+            .and_then(|live| live.session_config.as_ref());
+        if live.is_some() || shown.is_some_and(own) {
+            return shown;
+        }
+        let choice = self.agents.get(self.agent_ix)?;
+        self.known_configs
+            .get(&catalog_scope(choice))
+            .filter(|catalog| !listed_models(Some(catalog)).is_empty())
+            .or(shown)
     }
 
     /// Models to offer: what the agent reports, else the preset's list.
@@ -2201,7 +2246,8 @@ impl Workspace {
                 out.push((id.to_string(), label.to_string()));
             }
         };
-        if let Some(config) = self.composer_config() {
+        let config = self.models_config();
+        if let Some(config) = config {
             for model in &config.available_models {
                 push(&model.id, &model.name);
             }
@@ -2215,24 +2261,18 @@ impl Workspace {
             }
         }
         if let Some(choice) = self.agents.get(self.agent_ix) {
-            // The chat may have kept its list before the newest models came.
-            // One that picks a provider of its own lists only that one's.
-            let own_provider = self
-                .composer_config()
-                .is_some_and(|config| config.config_options.iter().any(|o| o.id == "provider"));
-            let catalog = self.known_models(choice);
-            for (id, label) in catalog.iter().filter(|_| !own_provider) {
-                push(id, label);
-            }
             let custom = self.settings.custom_models_of(&choice.provider_scope());
-            let listed = !catalog.is_empty() || !listed_models(self.composer_config()).is_empty();
+            let listed = !listed_models(config).is_empty();
             for model in presets_beside(choice, custom, listed) {
                 push(&model.id, &model.label);
             }
+            if !listed {
+                push(&choice.model, &model_label(&choice.model));
+            }
             // The pick stays on show when the agent goes by another id for it.
-            let pick = self.selected_model.as_ref().filter(|_| listed);
-            let pick = pick.unwrap_or(&choice.model);
-            push(pick, &model_label(pick));
+            if let Some(active) = self.active_model() {
+                push(&active, &model_label(&active));
+            }
         }
         out
     }
@@ -2930,16 +2970,19 @@ pub(super) fn catalog_scope(choice: &AgentChoice) -> String {
 }
 
 /// The models `choice` came with that belong next to the ones its agent
-/// listed itself: all while it listed none, else only the user's `custom` ids.
+/// listed itself: all while it listed none, else only the user's `custom` ids
+/// and the one model a provider the user added was given.
 pub(super) fn presets_beside<'a>(
     choice: &'a AgentChoice,
     custom: &'a [String],
     listed: bool,
 ) -> impl Iterator<Item = &'a PresetModel> {
+    let own = |m: &PresetModel| m.id == "default" || custom.contains(&m.id);
+    let single = choice.models.iter().filter(|m| !own(m)).count() == 1;
     choice
         .models
         .iter()
-        .filter(move |m| !listed || m.id == "default" || custom.contains(&m.id))
+        .filter(move |m| !listed || single || own(m))
 }
 
 /// `agents`, each with the models it last reported in place of the built-in ones.

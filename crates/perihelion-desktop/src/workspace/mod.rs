@@ -610,6 +610,8 @@ pub struct Workspace {
     probing_models: HashSet<String>,
     /// When each provider may be asked for its model list again.
     models_ask_after: HashMap<String, Instant>,
+    /// Bumped when a sign-in changes, so an answer to the earlier one is dropped.
+    models_epoch: u64,
     /// Asks an agent for its models; `None` in tests, which start no agent.
     model_probe: Option<turn::ModelProbe>,
     /// The search box of the model picker, its lower-cased text, and whether
@@ -1482,6 +1484,7 @@ impl Workspace {
             skills: Default::default(),
             probing_models: HashSet::new(),
             models_ask_after: HashMap::new(),
+            models_epoch: 0,
             model_probe: (!cfg!(test)).then_some(turn::probe_session_config as turn::ModelProbe),
             model_search,
             project_picker: render::draft_hero::ProjectPicker::new(window, cx),

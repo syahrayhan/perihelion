@@ -238,4 +238,41 @@ fn an_agents_own_list_takes_the_place_of_the_built_in_models(cx: &mut gpui_kit::
     let codex = settings.iter().find(|a| a.id == "codex").unwrap();
     let ids: Vec<_> = codex.models.iter().map(|m| m.id.as_str()).collect();
     assert_eq!(ids, ["brand-new", "mine"]);
+
+    // Another login starts from the built-in list, also when the answer to the
+    // earlier one is still on its way.
+    let acted = crate::settings_view::AccountStatus::Acted(Some("codex".into()));
+    workspace.update(cx, |ws, cx| {
+        ws.selected_model = None;
+        ws.models_ask_after.clear();
+        ws.load_models(ws.agent_ix, cx);
+        ws.account_status_changed(&acted, cx);
+        ws.model_probe = None;
+    });
+    cx.run_until_parked();
+    assert_eq!(offered(cx), built_in);
+    assert!(kept_models(&engine, "codex").is_empty());
+    workspace.read_with(cx, |ws, _| assert!(ws.probing_models.is_empty()));
+}
+
+#[test]
+fn the_model_a_provider_was_added_with_stays() {
+    let model = |id: &str| PresetModel {
+        id: id.to_owned(),
+        label: id.to_owned(),
+    };
+    let mut choice = perihelion_engine::Engine::in_memory(tempfile::tempdir().unwrap().path())
+        .unwrap()
+        .agents()
+        .remove(0);
+    let shown = |choice: &AgentChoice, listed| -> Vec<String> {
+        presets_beside(choice, &["mine".to_owned()], listed)
+            .map(|m| m.id.clone())
+            .collect()
+    };
+    choice.models = vec![model("my-model"), model("mine")];
+    assert_eq!(shown(&choice, true), ["my-model", "mine"]);
+    choice.models.insert(0, model("other"));
+    assert_eq!(shown(&choice, true), ["mine"]);
+    assert_eq!(shown(&choice, false), ["other", "my-model", "mine"]);
 }
