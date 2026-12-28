@@ -1,12 +1,18 @@
-Perihelion is a native Rust desktop app for coding agents: Claude Code, Codex, Gemini CLI, Antigravity, OpenCode, Cursor, Kiro, Fx, Pi, Muse Code and any other agent that speaks ACP. This is its first packaged release, for Macs with Apple silicon.
+Perihelion is a native Rust desktop app for coding agents: Claude Code, Codex, Gemini CLI, Antigravity, OpenCode, Cursor, Kiro, Fx, Pi, Muse Code and any other agent that speaks ACP. This release is for Macs with Apple silicon.
 
 ### Install
 
-1. Download `Perihelion-0.2.0-arm64.dmg` below, open it and drag Perihelion to Applications.
+1. Download `Perihelion-0.2.1-arm64.dmg` below, open it and drag Perihelion to Applications.
 2. Open Perihelion. macOS stops it the first time, because Apple has not notarized it.
 3. Open **System Settings → Privacy & Security**, scroll down, choose **Open Anyway** and confirm.
 
 On an Intel Mac, build it from source as the README says.
+
+### Fixed in 0.2.1
+
+- Antigravity no longer asks to sign in again after a finished sign-in. Sign in once more after this update.
+- **Update now** works for a Codex program in `~/.local/bin`, instead of only the upgrade guide.
+- Codex and Claude Code offer their newest models, asked from the agents themselves.
 
 ### Highlights
 
