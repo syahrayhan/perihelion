@@ -5,7 +5,7 @@
 
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{WindowExt as _, menu::PopupMenu};
-use gpui_kit::{Context, WeakEntity, Window};
+use gpui_kit::{Context, Hsla, WeakEntity, Window};
 use perihelion_core::{Thread, now_ms};
 use perihelion_engine::{
     ProjectIcon, SidebarList, ThreadGroup, thread_group_icon, thread_group_name,
@@ -360,6 +360,24 @@ impl Workspace {
         cx.notify();
     }
 
+    /// The colour a group and its chats are tinted with, when that is on.
+    pub(super) fn group_tint(&self, id: &str, cx: &App) -> Option<Hsla> {
+        if !self.settings.thread_group_tint {
+            return None;
+        }
+        let theme = cx.theme();
+        let colors = [
+            theme.chart_1,
+            theme.chart_2,
+            theme.chart_3,
+            theme.chart_4,
+            theme.chart_5,
+        ];
+        // The same group keeps its colour: its id decides.
+        let sum: usize = id.bytes().map(usize::from).sum();
+        Some(colors[sum % colors.len()].opacity(0.09))
+    }
+
     /// What a folded heading says in place of its count: the most urgent thing
     /// one of its chats is up to.
     fn group_status(&self, members: &[ThreadId], cx: &App) -> Option<RowStatus> {
@@ -389,6 +407,7 @@ impl Workspace {
         let ring = cx.theme().ring;
         let muted = theme::palette(cx).sidebar_muted;
         let hover = theme::palette(cx).row_hover;
+        let tint = self.group_tint(&head.id, cx);
         let line = cx.theme().primary.opacity(0.12);
         let status = (!head.open)
             .then(|| self.group_status(&head.members, cx))
@@ -448,6 +467,7 @@ impl Workspace {
             .rounded(cx.theme().radius)
             .cursor_pointer()
             .text_sm()
+            .when_some(tint, |this, tint| this.bg(tint))
             .hover(move |style| style.bg(hover))
             .when_some(moves, |row, dragged| {
                 row.on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
@@ -1300,8 +1320,10 @@ mod tests {
         });
         assert_eq!(lines(cx, &owner)[..3], ["[Ship 2]", "Two", "Three"]);
 
-        // What the heading's own menu offers.
+        // What the heading's own menu offers, and its tint.
         change(cx, window, &owner, |view, _, cx| {
+            view.settings.thread_group_tint = true;
+            assert!(view.group_tint(&group, cx).is_some());
             let head = (GroupList::Active, group.as_str(), &ids[..2]);
             let rows = outline(&view.group_head_entries(&cx.weak_entity(), head));
             let rows: Vec<_> = rows

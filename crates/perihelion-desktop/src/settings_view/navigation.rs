@@ -52,7 +52,6 @@ pub(super) enum Group {
     Mcp,
     OutsideAgents,
     Labs,
-    Hidden,
     NewProjects,
     Threads,
     Rules,
@@ -168,7 +167,7 @@ impl Group {
             Self::Interface => (
                 SettingsTab::Appearance,
                 "Interface",
-                "contrast colors colours borders shared right panel width chat column html preview width effort composer context branch worktree math latex panel animations",
+                "contrast colors colours borders shared right panel width chat column html preview width effort composer context branch worktree math latex panel animations thread groups color background",
             ),
             Self::Motion => (
                 SettingsTab::Appearance,
@@ -479,12 +478,7 @@ impl Group {
             Self::Labs => (
                 SettingsTab::Labs,
                 "Labs",
-                "beta experimental pop out popout thread chat window sidebar",
-            ),
-            Self::Hidden => (
-                SettingsTab::Labs,
-                "Slop",
-                "collapse hide subagent review pull request watch status replies chat",
+                "beta experimental pop out popout thread chat window sidebar collapse hide subagent pull request watch status replies",
             ),
             Self::Licenses => (
                 SettingsTab::About,
@@ -759,11 +753,12 @@ impl Group {
             ],
             Self::Labs => &[
                 "Thread groups",
+                "Group color background",
                 "Broadcast mode",
                 "Thread pop-out windows",
+                "Fold background updates",
                 "Delete old tool calls",
             ],
-            Self::Hidden => &["Fold background updates"],
             Self::Licenses => &["Open source licenses"],
             Self::Processes => &["Running processes", "Resource history"],
             Self::Diagnostics => &[
@@ -793,9 +788,7 @@ impl Group {
             "perihelion command" => "cli terminal shell path install command line tool",
             "Only when a thread needs you" => "task completed finished quiet",
             "Failed" => "task failed",
-            "Group threads by project" => {
-                "group chats by project boring sidebar folders tree classic"
-            }
+            "Group threads by project" => "group chats by project folders tree classic",
             "Separate fonts" => "prompt font code font terminal font",
             "Interface font" | "Prompt font" | "Code font" | "Monospace font" | "Terminal font" => {
                 "font family size"
@@ -823,7 +816,7 @@ impl Group {
             "Submodules" => "git submodule recursive top level skip",
             "Worktree location" => "worktrees folder directory disk",
             "Fast worktree checkout" => "apfs clone copy on write speed",
-            "Two-line folder rows" => "boring sidebar multiline branch pull request details",
+            "Two-line folder rows" => "multiline branch pull request details",
             "Delete now" => "storage cleanup run now results report removed kept failed",
             "Delete inactive worktrees" => "worktree cleanup retention days disk",
             "Thread title instructions" => "rename regenerate style prompt",
@@ -922,7 +915,6 @@ impl Group {
         Self::Processes,
         Self::Diagnostics,
         Self::Labs,
-        Self::Hidden,
         Self::About,
         Self::Licenses,
         Self::Archived,
@@ -1095,11 +1087,12 @@ impl Group {
             },
             Self::Labs => restore! {
                 thread_groups_enabled => "Thread groups",
+                thread_group_tint => "Group color background",
                 broadcast_mode => "Broadcast mode",
                 thread_popout_windows => "Thread pop-out windows",
+                fold_background_updates => "Fold background updates",
                 delete_old_tool_calls => "Delete old tool calls",
             },
-            Self::Hidden => restore! { fold_background_updates => "Fold background updates" },
             Self::PullRequests => restore! {
                 open_pr_in_browser => "Open new pull requests in the browser",
             },
@@ -1357,7 +1350,6 @@ mod tests {
         ] {
             assert_eq!(Group::search(query)[0].group.tab(), tab, "{query}");
         }
-        assert!(Group::search("group color background").is_empty());
     }
 
     #[test]

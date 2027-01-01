@@ -45,7 +45,6 @@ pub(crate) use provider_usage::VerifiedCodex;
 pub(crate) use providers::{WelcomeAgent, WelcomeState, extract_email};
 mod github;
 mod health_interval;
-mod hidden;
 mod idle_compaction;
 mod providers;
 mod registry;
@@ -736,9 +735,6 @@ impl SettingsView {
                     this.picked = 0;
                     this.secrets.forget_saved();
                     escape_clears(&this.search, cx);
-                    if hidden::is_hidden_phrase(&read_text(&this.search, cx)) {
-                        this.open_hidden_settings(window, cx);
-                    }
                     cx.notify();
                 }
                 InputEvent::PressEnter { .. } => {
@@ -1394,11 +1390,7 @@ impl SettingsView {
     }
 
     fn search_results(&self, cx: &App) -> Vec<Found> {
-        let mut found = Group::search(&read_text(&self.search, cx));
-        if !self.hidden_settings_visible() {
-            found.retain(|found| found.group != Group::Hidden);
-        }
-        found
+        Group::search(&read_text(&self.search, cx))
     }
 
     /// Up and Down move through the results while the search box has the keyboard.
@@ -1848,45 +1840,6 @@ mod changed_settings_ui_tests {
     }
 
     #[gpui_kit::test]
-    fn the_hidden_settings_open_with_their_phrase_and_hide_again(
-        cx: &mut gpui_kit::TestAppContext,
-    ) {
-        let (_data, engine, view, window) = open(&AppSettings::default(), cx);
-        frame(window, cx, |w, app| {
-            view.update(app, |view, cx| view.focus_surface(w, cx));
-            w.press("/", app);
-            w.input("fold background", app);
-        });
-        frame(window, cx, |_, app| {
-            assert!(view.read(app).search_results(app).is_empty());
-        });
-        frame(window, cx, |w, app| {
-            view.update(app, |view, cx| {
-                view.search
-                    .update(cx, |search, cx| search.set_value("", w, cx));
-            });
-            w.input("I love  slop", app);
-        });
-        frame(window, cx, |w, app| {
-            assert!(view.read(app).tab == SettingsTab::Labs);
-            assert_eq!(view.read(app).search.read(app).value().as_ref(), "");
-            assert!(engine.settings().unwrap().hidden_settings_unlocked);
-            w.click("fold-background-updates", app);
-        });
-        // While it is on, the section cannot be hidden.
-        frame(window, cx, |w, app| {
-            assert!(engine.settings().unwrap().fold_background_updates);
-            assert!(w.try_find("hide-hidden-settings").is_none());
-            w.click("fold-background-updates", app);
-        });
-        frame(window, cx, |w, app| w.click("hide-hidden-settings", app));
-        frame(window, cx, |w, _| {
-            assert!(!engine.settings().unwrap().hidden_settings_unlocked);
-            assert!(w.try_find("fold-background-updates").is_none());
-        });
-    }
-
-    #[gpui_kit::test]
     fn restore_defaults_asks_first_and_leaves_agents_alone(cx: &mut gpui_kit::TestAppContext) {
         let settings = AppSettings {
             always_reduce_motion: true,
@@ -1915,7 +1868,7 @@ mod changed_settings_ui_tests {
             browser_search_engine: perihelion_engine::BrowserSearchEngine::Custom,
             // Shows the advanced background rows.
             auto_fetch_secs: Some(0),
-            hidden_settings_unlocked: true,
+            // Shows the row under it.
             project_folders: true,
             ..AppSettings::default()
         };

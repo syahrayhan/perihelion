@@ -321,7 +321,6 @@ fn rows_per_project(group: Group) -> bool {
             | Group::Writing
             | Group::Updates
             | Group::Labs
-            | Group::Hidden
             | Group::OwnTools
             | Group::ScheduledTasks
             | Group::Archived

@@ -30,6 +30,20 @@ impl SettingsView {
             |s, v| s.thread_groups_enabled = v,
             cx,
         )];
+        if s.thread_groups_enabled {
+            let tint = self.switch_row(
+                &look,
+                "thread-group-tint",
+                "Group color background",
+                "Tint a thread group and its threads with the group's color.",
+                s.thread_group_tint,
+                |s, v| s.thread_group_tint = v,
+                cx,
+            );
+            // Under the switch it belongs to.
+            let under = div().ml_4().border_l_2().border_color(look.border);
+            rows.push(under.child(tint).into_any_element());
+        }
         if cfg!(target_os = "macos") {
             rows.push(self.switch_row(
                 &look,
@@ -52,6 +66,15 @@ impl SettingsView {
         ));
         rows.push(self.switch_row(
             &look,
+            "fold-background-updates",
+            "Fold background updates",
+            "Fold short subagent and pull request updates once a newer reply replaces them. Expand the work duration to see them again.",
+            s.fold_background_updates,
+            |s, v| s.fold_background_updates = v,
+            cx,
+        ));
+        rows.push(self.switch_row(
+            &look,
             "delete-old-tool-calls",
             "Delete old tool calls",
             self.tool_call_pruning_text(),
@@ -64,11 +87,7 @@ impl SettingsView {
             .gap_6()
             .children((!s.labs_warning_accepted).then(|| self.labs_warning(cx)))
             .child(section);
-        let mut sections = vec![(group, body.into_any_element())];
-        if self.hidden_settings_visible() {
-            sections.push(self.hidden_section(&look, cx));
-        }
-        sections
+        vec![(group, body.into_any_element())]
     }
 
     /// What the switch does, and what its last pass removed.

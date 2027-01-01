@@ -744,13 +744,20 @@ impl Workspace {
                             .iter()
                             .any(|(of, id)| *of == section && *id == chat.0.id),
                     };
-                    let grouped = kind != RowKind::Draft && self.group_of(&chat.0.id).is_some();
+                    let group = (kind != RowKind::Draft)
+                        .then(|| self.group_of(&chat.0.id))
+                        .flatten()
+                        .map(|group| self.group_tint(&group.id, cx));
                     let row = self.render_thread_row(chat, place, cx);
-                    if grouped {
+                    match group {
                         // Set in under its heading.
-                        div().flex_none().pl_3().child(row).into_any_element()
-                    } else {
-                        row
+                        Some(tint) => div()
+                            .flex_none()
+                            .pl_3()
+                            .when_some(tint, |this, tint| this.bg(tint))
+                            .child(row)
+                            .into_any_element(),
+                        None => row,
                     }
                 }
                 Entry::Header(id, label, count, open) => {
