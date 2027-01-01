@@ -446,12 +446,16 @@ impl Engine {
         Ok(())
     }
 
-    /// The chats that go when `chat` is deleted: the tasks it delegated into another project,
-    /// with everything those delegated. Nearest first.
-    pub fn tasks_deleted_with(&self, chat: &ThreadId) -> Result<Vec<ThreadId>, String> {
+    /// The chats that go when `chats` are deleted: the tasks they delegated into another
+    /// project, with everything those delegated. Nearest first.
+    pub fn tasks_deleted_with<'a>(
+        &self,
+        chats: impl IntoIterator<Item = &'a ThreadId>,
+    ) -> Result<Vec<ThreadId>, String> {
         let tasks = self.delegated_tasks()?;
+        let chats: HashSet<&ThreadId> = chats.into_iter().collect();
         let mut found: Vec<ThreadId> = (tasks.iter())
-            .filter(|task| task.own_project && task.parent == *chat)
+            .filter(|task| task.own_project && chats.contains(&task.parent))
             .map(|task| task.child.clone())
             .collect();
         let mut at = 0;
@@ -475,13 +479,8 @@ impl Engine {
             let sides = self.store().side_chats_of(chat).ok()?;
             all.extend(sides.into_iter().map(|side| side.id));
         }
-        let tasks = self.delegated_tasks().ok()?;
-        let gone: HashSet<ThreadId> = (all.iter())
-            // Spares a look through every task for each chat of a large project.
-            .filter(|chat| (tasks.iter()).any(|t| t.own_project && t.parent == **chat))
-            .flat_map(|chat| self.tasks_deleted_with(chat).unwrap_or_default())
-            .filter(|task| !all.contains(task))
-            .collect();
+        let mut gone = self.tasks_deleted_with(&all).ok()?;
+        gone.retain(|task| !all.contains(task));
         match gone.len() {
             0 => None,
             1 => Some(format!(

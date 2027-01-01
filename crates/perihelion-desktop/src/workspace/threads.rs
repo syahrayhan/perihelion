@@ -780,8 +780,9 @@ impl Workspace {
             )
             .collect();
         // What its chats delegated into other projects goes with them.
-        let elsewhere: Vec<ThreadId> = (doomed.iter())
-            .flat_map(|id| self.engine.tasks_deleted_with(id).unwrap_or_default())
+        let elsewhere: Vec<ThreadId> = (self.engine.tasks_deleted_with(&doomed))
+            .unwrap_or_default()
+            .into_iter()
             .flat_map(|id| self.with_side_chats(&id))
             .collect();
         doomed.extend(elsewhere);
@@ -929,9 +930,9 @@ impl Workspace {
                         .map(|chat| engine.stop_delegated_tasks(chat))
                         .collect();
                     // Deleted along with it, so the window lets go of them too.
-                    let elsewhere: Vec<ThreadId> = (chats.iter().filter(|_| delete))
-                        .flat_map(|chat| engine.tasks_deleted_with(chat).unwrap_or_default())
-                        .collect();
+                    let elsewhere = engine
+                        .tasks_deleted_with(chats.iter().filter(|_| delete))
+                        .unwrap_or_default();
                     let result = if delete {
                         engine.delete_thread(&target, takes_folder)
                     } else {

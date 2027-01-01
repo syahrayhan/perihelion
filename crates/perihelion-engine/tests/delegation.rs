@@ -1933,7 +1933,7 @@ fn a_task_elsewhere_goes_with_its_parent_but_does_not_move_with_it() {
         )
         .unwrap();
     assert_eq!(
-        engine.tasks_deleted_with(&setup.parent.id).unwrap(),
+        engine.tasks_deleted_with([&setup.parent.id]).unwrap(),
         [away.clone(), below.clone()]
     );
     // Moving is refused mid-turn, so the parent's turn is over by then.
