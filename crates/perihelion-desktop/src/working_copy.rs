@@ -168,7 +168,7 @@ impl WorkingCopy {
             cx.on_release(|this, cx| {
                 // With no window left the app is on its way out, and background work
                 // would be lost with it.
-                if cx.windows().is_empty() {
+                if crate::snapshot::no_windows(cx) {
                     this.save_now_or_keep(cx);
                 } else {
                     this.flush(cx).detach();

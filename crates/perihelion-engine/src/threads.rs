@@ -374,6 +374,7 @@ impl Engine {
     ) -> Result<(PathBuf, usize)> {
         let root = Path::new(&project.root_path);
         refuse_untracked_folder(root)?;
+        checkout_starts();
         // With a layout, the project's command makes every checkout.
         let laid =
             crate::layout::layout_root(dir).is_some() && self.project_layout(project).is_some();
@@ -405,8 +406,10 @@ impl Engine {
             };
             let repos = self.linked_repos(&project.id)?;
             self.create_linked_worktrees((project, &repos), id, &path, branch, &start);
+            checkout_ends();
             self.init_worktree_submodules(&project.id, &path);
         }
+        checkout_ends();
         Ok((path, carried))
     }
 
@@ -963,6 +966,22 @@ fn default_base(repo: &perihelion_git::Repo, root: &Path) -> Option<String> {
     perihelion_git::remote_branch_exists(root, &remote)
         .is_ok_and(|there| there)
         .then(|| format!("refs/remotes/{remote}"))
+}
+
+/// Tells a watched setup that the files are being written.
+pub(crate) fn checkout_starts() {
+    crate::setup_progress::report(|setup| {
+        setup.set(crate::SetupStep::Checkout, crate::StepState::Running, None);
+    });
+}
+
+/// Tells a watched setup that the files are written.
+pub(crate) fn checkout_ends() {
+    crate::setup_progress::report(|setup| {
+        if setup.state(crate::SetupStep::Checkout) == Some(crate::StepState::Running) {
+            setup.set(crate::SetupStep::Checkout, crate::StepState::Done, None);
+        }
+    });
 }
 
 #[cfg(test)]

@@ -59,8 +59,8 @@ pub fn opening_failed(cx: &mut App) {
 /// Hands `what` to the app's window, or keeps it until there is one. True when there is
 /// none, neither here nor on its way: the caller opens one.
 pub fn receive(what: Incoming, cx: &mut App) -> bool {
-    // The window that shows a capture's flash is not one to take anything.
-    let none = (cx.windows().iter()).all(|window| crate::snapshot::is_overlay(*window));
+    // A capture's flash and the permission helper are not windows to take anything.
+    let none = crate::snapshot::no_windows(cx);
     let inbox = cx.default_global::<Inbox>();
     // The browser shows one page, so a later one takes an earlier one's place.
     if matches!(what, Incoming::Page(_)) {

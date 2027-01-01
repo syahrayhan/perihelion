@@ -290,10 +290,20 @@ impl Workspace {
                     let model = Some(pick.model.clone()).filter(|model| !model.is_empty());
                     (model, HashMap::new())
                 };
+                let setup = perihelion_engine::SetupProgress::new(&setup_card::NEW_WORKTREE);
+                let watched = setup.clone();
                 let thread = cx
                     .background_spawn(async move {
-                        let thread =
-                            engine.create_worktree_thread(&project, &name, Some(&from_chat))?;
+                        let thread = watched.watch(|| {
+                            engine.create_worktree_thread(&project, &name, Some(&from_chat))
+                        })?;
+                        if let Some(path) = &thread.worktree_path {
+                            watched.set_path(path);
+                        }
+                        if let Some(branch) = &thread.branch {
+                            watched.set_branch(branch);
+                        }
+                        watched.worktree_made();
                         // Before the setup scripts are read: the mode decides
                         // whether they ask.
                         let ready = (engine.set_chat_runtime_mode(&thread.id, mode))
@@ -314,7 +324,8 @@ impl Workspace {
                 // write in: the message is on its way, and who opens it sees
                 // what it runs with.
                 if let Ok((thread, ..)) = &thread {
-                    let _ = this.update(cx, |this, _| {
+                    let _ = this.update(cx, |this, cx| {
+                        this.add_setup_card(&thread.id, setup, cx);
                         this.preparing.insert(thread.id.clone());
                         this.thread_models.insert(
                             thread.id.clone(),
@@ -369,6 +380,8 @@ impl Workspace {
                         options: options.into_iter().collect(),
                     };
                     this.take_late_picks(&mut target, &choice);
+                    // An action is the setup script, and takes the step itself.
+                    let scripts_ran = scripts.as_ref();
                     if this.launch_turn(
                         target,
                         choice,
@@ -379,11 +392,15 @@ impl Workspace {
                     ) {
                         started += 1;
                         sent.push(thread.id.clone());
+                        this.setup_script_planned(&thread.id, scripts_ran);
                         if let Some(scripts) = &scripts {
+                            let dir = workdir.clone();
                             this.start_setup_in(&thread.id, workdir, scripts, window, cx);
+                            this.setup_tab_started(&thread.id, &dir, cx);
                         }
                     } else {
                         let why = this.notice.take().unwrap_or_default();
+                        this.setup_not_sent(&thread.id, Some(why.as_ref()));
                         failed.push((pick, why.to_string()));
                         this.drop_unused(thread.id, window, cx);
                     }

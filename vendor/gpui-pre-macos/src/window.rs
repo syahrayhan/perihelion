@@ -2546,6 +2546,9 @@ impl PlatformWindow for MacWindow {
                     .extension()
                     .and_then(|extension| extension.to_str())
                     .map(String::from);
+                // Added by Perihelion: an app bundle is dragged with its own icon.
+                let app = (extension.as_deref() == Some("app"))
+                    .then(|| path.to_string_lossy().into_owned());
                 let provider = RcBlock::new(move || {
                     let component = NSDraggingImageComponent::draggingImageComponentWithKey(
                         NSDraggingImageComponentIconKey,
@@ -2561,7 +2564,10 @@ impl PlatformWindow for MacWindow {
                             })
                             .unwrap_or_else(|| UTTypeData.retain())
                     };
-                    let icon = workspace.iconForContentType(&content_type);
+                    let icon = match &app {
+                        Some(app) => workspace.iconForFile(&NSString::from_str(app)),
+                        None => workspace.iconForContentType(&content_type),
+                    };
                     component.setContents(Some(&icon));
                     // Component frames are relative to the item's dragging frame.
                     component.setFrame(NSRect::new(NSPoint::new(0., 0.), NSSize::new(32., 32.)));

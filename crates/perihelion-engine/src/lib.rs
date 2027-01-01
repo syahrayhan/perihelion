@@ -114,6 +114,7 @@ pub use codex_marks::{
 pub use copilot_account::CopilotAccount;
 pub use find::visible_markdown;
 pub use link_card::{CardState, LinkCard, previews_link};
+pub use setup_progress::{SetupPhase, SetupProgress, SetupSnapshot, SetupStep, Stage, StepState};
 mod managed_policy;
 pub mod math;
 mod mcp_config;
@@ -179,6 +180,7 @@ mod secrets;
 mod servers;
 mod settings;
 mod settle;
+mod setup_progress;
 mod sha256;
 mod ship;
 mod side_chat;

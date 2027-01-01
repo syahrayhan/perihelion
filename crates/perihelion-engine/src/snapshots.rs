@@ -3,6 +3,7 @@
 //! `apps/desktop/src/snapShot`).
 
 mod capture;
+mod helper;
 mod shortcut;
 mod source;
 mod text;
@@ -12,6 +13,9 @@ use serde::{Deserialize, Serialize};
 pub use capture::{
     Bounds, CaptureError, MAX_HEIGHT, MAX_WIDTH, SCREENCAPTURE, Window, captured_window,
     front_window, most_of, screenshot, sweep_captures,
+};
+pub use helper::{
+    HELPER_HEIGHT, HELPER_WIDTH, SettingsWindow, app_bundle, helper_bounds, settings_window,
 };
 pub use shortcut::{COOLDOWN, Chord, PairWatch, chord, system_conflict};
 pub use source::{SnapShotSource, with_captures};

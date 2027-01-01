@@ -495,8 +495,33 @@ impl Engine {
             .ok()
             .flatten()
             .and_then(|(_, config)| config.worktree_submodules);
+        // Only a repository with submodules has the step.
+        let has_some = perihelion_git::committed_file(dir, "HEAD", ".gitmodules")
+            .is_ok_and(|file| file.is_some());
+        let tell = |state, detail: Option<&str>| {
+            if has_some {
+                crate::setup_progress::report(|setup| {
+                    // One repository's warning stays when the next goes well.
+                    let warned = setup.state(crate::SetupStep::Submodules)
+                        == Some(crate::StepState::Warning);
+                    if !warned || state == crate::StepState::Warning {
+                        setup.set(crate::SetupStep::Submodules, state, detail);
+                    }
+                });
+            }
+        };
         let made = self.submodules_for(id, file).and_then(|mode| {
-            if mode.value != Submodules::None {
+            if mode.value == Submodules::None {
+                let by = match mode.source {
+                    Source::ProjectFile => PROJECT_CONFIG_FILE,
+                    _ => "settings",
+                };
+                tell(
+                    crate::StepState::Skipped,
+                    Some(&format!("disabled in {by}")),
+                );
+            } else {
+                tell(crate::StepState::Running, None);
                 // A server that never answers would hold the chat for minutes.
                 let stop = Arc::new(AtomicBool::new(false));
                 self.submodule_checkouts().push(stop.clone());
@@ -506,10 +531,12 @@ impl Engine {
                 self.submodule_checkouts()
                     .retain(|running| !Arc::ptr_eq(running, &stop));
                 done?;
+                tell(crate::StepState::Done, None);
             }
             Ok(())
         });
         if let Err(error) = made {
+            tell(crate::StepState::Warning, Some(&error.to_string()));
             log::warn!("submodules of {}: {error}", dir.display());
             let folder = dir.file_name().unwrap_or(dir.as_os_str()).to_string_lossy();
             let warning = format!(
@@ -827,15 +854,21 @@ mod tests {
 
         let worker = engine.clone();
         let id = project.id.clone();
-        let making =
-            std::thread::spawn(move || worker.create_thread(&id, "t", Isolation::Worktree));
+        let setup = crate::SetupProgress::new(&[crate::SetupStep::Submodules]);
+        let watching = setup.clone();
+        let making = std::thread::spawn(move || {
+            watching.watch(|| worker.create_thread(&id, "t", Isolation::Worktree))
+        });
         // Git has reached the server, which says nothing.
         let _held = server.accept().unwrap();
         assert!(engine.submodules_running());
+        let submodules = || setup.state(crate::SetupStep::Submodules);
+        assert_eq!(submodules(), Some(crate::StepState::Running));
         engine.stop_submodule_checkouts();
         let thread = making.join().unwrap().unwrap();
         assert!(!engine.submodules_running());
         let dir = PathBuf::from(thread.worktree_path.unwrap());
         assert!(engine.take_worktree_warning(&dir).is_some());
+        assert_eq!(submodules(), Some(crate::StepState::Warning));
     }
 }

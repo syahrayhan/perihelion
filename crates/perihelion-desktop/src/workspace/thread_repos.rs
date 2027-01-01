@@ -39,7 +39,12 @@ impl Workspace {
                     .await;
                 let pending = this.update(cx, |this, cx| {
                     let running = this.engine.submodules_running();
-                    if running && this.notice.is_none() {
+                    // The card of the chat on screen says it, with its own Cancel.
+                    let said = this.open_card_says_submodules();
+                    if said && this.notice.as_deref() == Some(SUBMODULES_NOTICE) {
+                        this.notice = None;
+                        cx.notify();
+                    } else if running && !said && this.notice.is_none() {
                         this.progress(SUBMODULES_NOTICE);
                         cx.notify();
                     } else if !running && this.notice.as_deref() == Some(SUBMODULES_NOTICE) {
