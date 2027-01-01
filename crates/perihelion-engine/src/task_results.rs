@@ -175,7 +175,10 @@ impl Engine {
         ]
         .iter()
         .any(|list| list.contains(&id));
-        Ok(!waits && !kept && !self.ci_autofix_enabled(thread_id)?)
+        Ok(!waits
+            && !kept
+            && !self.watches_any(thread_id)
+            && !self.ci_autofix_enabled(thread_id)?)
     }
 }
 
@@ -409,6 +412,18 @@ mod tests {
         assert!(due.iter().all(|claim| claim.task.id != saved.id), "{due:?}");
         f.engine.finish_scheduled_runs(&none()).unwrap();
         assert_eq!(stored(&f).state, RunState::Succeeded);
+    }
+
+    #[test]
+    fn a_watched_pull_request_keeps_the_chat() {
+        let f = fixture();
+        let (_, thread, run) = started(&f, save(&f, task(&f.project)));
+        let url = "https://github.com/me/repo/pull/7";
+        f.engine.auto_link(&thread, url, "");
+        f.engine.watch_item(&thread, url).unwrap();
+        finish(&f, &thread, &run, RunStatus::Completed);
+        assert!(!f.engine.finish_task_turn(&thread, 1, &none()).unwrap());
+        assert!(!settled(&f, &thread));
     }
 
     #[test]
