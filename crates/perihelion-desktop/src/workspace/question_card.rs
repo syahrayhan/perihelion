@@ -124,7 +124,6 @@ impl QuestionCard {
     pub(super) fn new(
         message: String,
         elicitation: Elicitation,
-        composer: Option<FocusHandle>,
         resize: bool,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -147,12 +146,18 @@ impl QuestionCard {
             shown: HashMap::new(),
             focus: cx.focus_handle(),
             acted: false,
-            composer,
+            composer: None,
             advance: None,
             sent: false,
             opened: false,
             ended_by_agent: false,
         }
+    }
+
+    /// The input of the window that draws it, which it stands in for: only from there
+    /// does it take the focus.
+    pub(super) fn stands_for(&mut self, composer: FocusHandle) {
+        self.composer = Some(composer);
     }
 
     /// Whether the user has opened the link it asks about.

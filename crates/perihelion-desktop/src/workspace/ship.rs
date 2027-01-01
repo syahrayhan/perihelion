@@ -62,18 +62,28 @@ impl Workspace {
 
     /// Asks before shipping the open chat, since shipping ends in a merge.
     pub(super) fn confirm_ship(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(open) = &self.open else {
+        let Some(thread) = self.open.as_ref().map(|open| open.thread.clone()) else {
             self.notice = Some("Open a chat to ship it.".into());
             return;
         };
-        if open.thread.worktree_path.is_none() {
+        self.confirm_ship_of(&thread, window, cx);
+    }
+
+    /// [`Self::confirm_ship`] for `thread`, asked in `window`.
+    pub(super) fn confirm_ship_of(
+        &mut self,
+        thread: &Thread,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if thread.worktree_path.is_none() {
             self.notice = Some(
                 "Ship it needs a chat with its own worktree. Start one with New chat (Worktree)."
                     .into(),
             );
             return;
         }
-        let thread_id = open.thread.id.clone();
+        let thread_id = thread.id.clone();
         let owner = cx.entity().downgrade();
         crate::dialogs::alert(window, cx, move |alert, _, _| {
             let owner = owner.clone();
@@ -89,9 +99,13 @@ impl Workspace {
                 )
                 .confirm()
                 .ok_text("Ship it")
-                .on_ok(move |_, window, cx| {
+                .on_ok(move |_, _, cx| {
                     let _ = owner.update(cx, |this, cx| {
-                        this.start_shipping(thread_id.clone(), window, cx)
+                        // Turns belong to the main window, which outlives this one.
+                        let thread_id = thread_id.clone();
+                        this.in_main(cx, move |this, window, cx| {
+                            this.start_shipping(thread_id, window, cx)
+                        });
                     });
                     true
                 })
@@ -116,8 +130,13 @@ impl Workspace {
 
     /// Stops shipping the open chat.
     pub(super) fn stop_shipping(&mut self, cx: &mut Context<Self>) {
-        let Some(open) = &self.open else { return };
-        match self.engine.stop_ship(&open.thread.id) {
+        if let Some(id) = self.open.as_ref().map(|open| open.thread.id.clone()) {
+            self.stop_shipping_of(&id, cx);
+        }
+    }
+
+    pub(super) fn stop_shipping_of(&mut self, id: &ThreadId, cx: &mut Context<Self>) {
+        match self.engine.stop_ship(id) {
             Ok(()) => self.notice = Some("Stopped shipping. The pull request stays open.".into()),
             Err(error) => self.fail("Couldn't stop shipping", error),
         }
@@ -300,6 +319,7 @@ impl Workspace {
 
     /// Shows the open chat's shipping state in the pull request panel.
     pub(super) fn refresh_ship_status(&self, cx: &mut Context<Self>) {
+        self.refresh_popped_ship(cx);
         let Some((view, _)) = &self.pr_view else {
             return;
         };
@@ -310,9 +330,12 @@ impl Workspace {
     /// `(shipping, note)` for the open chat; `None` hides the Ship it button
     /// (no worktree of its own).
     pub(super) fn ship_status(&self) -> Option<(bool, SharedString)> {
-        let open = self.open.as_ref()?;
-        open.thread.worktree_path.as_ref()?;
-        let state = self.engine.ship_state(&open.thread.id).ok().flatten();
+        self.ship_status_of(&self.open.as_ref()?.thread)
+    }
+
+    pub(super) fn ship_status_of(&self, thread: &Thread) -> Option<(bool, SharedString)> {
+        thread.worktree_path.as_ref()?;
+        let state = self.engine.ship_state(&thread.id).ok().flatten();
         Some(match state {
             Some(state) => (state.active, state.note.into()),
             None => (false, SharedString::default()),

@@ -1222,6 +1222,7 @@ impl Workspace {
         live.beside.session = Some(plan.session.id.clone());
         live.beside.own = None;
         live.beside.stopped = false;
+        live.beside.halted = false;
         live.answered.clear();
         // What the composer shows by now.
         if let Some(late) = late {
@@ -1816,6 +1817,7 @@ impl Workspace {
             }
             // Claude's adapter drops what a cancel cut off by itself.
             live.beside.stopped |= live.stop_requested && !live.beside.reports_ends;
+            live.beside.halted = live.stop_requested;
             live.tool_changes.clear();
             live.mcp.calls.clear();
             live.mcp.approvals.clear();
@@ -1955,6 +1957,7 @@ impl Workspace {
                 self.reload_split();
             }
             self.reload_popouts();
+            self.refresh_popped_panel(&thread_id, cx);
             self.reload_projects();
             self.refresh_side_data(cx);
             if let Some((review, _)) = &self.review {
@@ -2976,7 +2979,7 @@ impl Workspace {
     }
 
     /// Writes the open thread as Markdown to `~/Downloads` and says where.
-    fn export_thread(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn export_thread(&mut self, cx: &mut Context<Self>) {
         let Some(open) = &self.open else {
             self.notice = Some("Open a chat to export it.".into());
             return;

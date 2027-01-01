@@ -132,17 +132,22 @@ pub(super) fn pasted_image_path(dir: &std::path::Path, stamp: i64, n: usize, ext
 impl Workspace {
     /// Starts listing the open checkout's files for `@` suggestions, once
     /// per checkout unless asked to list `again`.
-    pub(super) fn load_mention_files(&mut self, again: bool, cx: &mut Context<Self>) {
-        let Some(open) = &self.open else { return };
-        let workdir = open.workdir.clone();
-        let fresh = self
-            .mention_files
-            .as_ref()
-            .is_some_and(|(dir, _)| *dir == workdir);
-        if (fresh && !again) || self.mention_loading.as_ref() == Some(&workdir) {
+    pub(super) fn load_mention_files(
+        &mut self,
+        of: Option<&ThreadId>,
+        again: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((.., workdir)) = self.box_chat(of) else {
+            return;
+        };
+        let (files, loading) = self.mention_files_mut(of);
+        let fresh = files.as_ref().is_some_and(|(dir, _)| *dir == workdir);
+        if (fresh && !again) || loading.as_ref() == Some(&workdir) {
             return;
         }
-        self.mention_loading = Some(workdir.clone());
+        *loading = Some(workdir.clone());
+        let of = of.cloned();
         cx.spawn(async move |this, cx| {
             let files = cx
                 .background_spawn({
@@ -151,10 +156,11 @@ impl Workspace {
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                if this.mention_loading.as_ref() == Some(&workdir) {
-                    this.mention_loading = None;
+                let (kept, loading) = this.mention_files_mut(of.as_ref());
+                if loading.as_ref() == Some(&workdir) {
+                    *loading = None;
                 }
-                this.mention_files = Some((workdir, Rc::new(files)));
+                *kept = Some((workdir, Rc::new(files)));
                 cx.notify();
             });
         })

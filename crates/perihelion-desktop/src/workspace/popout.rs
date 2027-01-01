@@ -4,12 +4,15 @@
 // shortcut: turns and the background loops belong to the one Workspace, which
 // this window calls by the chat's id.
 
+use super::popout_panel::PopoutPanel;
+use super::right_panel::Surface;
 use super::*;
 use gpui_kit::base::TestSupportExt as _;
+use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::input::{Textarea, TextareaState};
 use gpui_kit::{
-    AnyWindowHandle, FocusHandle, KeyDownEvent, TaskExt as _, TitlebarOptions, WindowBounds,
-    WindowOptions, size,
+    AnyWindowHandle, FocusHandle, KeyDownEvent, ModifiersChangedEvent, TaskExt as _,
+    TitlebarOptions, WindowBounds, WindowOptions, size,
 };
 
 /// A chat with a window of its own.
@@ -20,6 +23,18 @@ pub(super) struct Popout {
     pub(super) interaction: InteractionMode,
     /// Why the last message did not go.
     pub(super) error: Option<SharedString>,
+    /// The views of its side panel, made when the panel is first shown.
+    pub(super) panel: Option<popout_panel::PopoutPanel>,
+    /// Its message box, and what completes in it.
+    pub(super) boxed: popout_box::PopBox,
+    /// Set once its terminal tab is shown.
+    pub(super) shells: Option<popout_terminal::Shells>,
+    /// The thread details card, while it is open.
+    pub(super) details: Option<popout_details::Details>,
+    /// Find in its transcript, while its bar is open.
+    pub(super) find: Option<thread_find::PopFind>,
+    /// The quoted message its transcript is yet to show.
+    pub(super) quoted: std::rc::Rc<std::cell::RefCell<Option<ItemId>>>,
 }
 
 struct PopoutView {
@@ -30,7 +45,11 @@ struct PopoutView {
     /// The draft's words as the box last had them.
     shown: String,
     focus: FocusHandle,
-    _subscriptions: [gpui_kit::Subscription; 4],
+    /// The message box was drawn last: no panel over it, no question in its place.
+    box_shown: bool,
+    /// It came back in the last draw.
+    box_back: bool,
+    _subscriptions: [gpui_kit::Subscription; 6],
 }
 
 impl Workspace {
@@ -73,6 +92,9 @@ impl Workspace {
             if let Some(popout) = self.popouts.remove(&id) {
                 // An archive can be undone.
                 self.window_modes.insert(id.clone(), popout.interaction);
+                let boxes = popout.panel.as_ref().map(PopoutPanel::boxes);
+                self.end_window_dictation(&id, boxes, cx);
+                self.release_popped_panel(&id, popout.panel, cx);
             }
             if self.open.as_ref().is_some_and(|open| open.thread.id == id) {
                 // The composer has it all again, to be left like any chat's.
@@ -137,8 +159,15 @@ impl Workspace {
                 window: None,
                 interaction,
                 error: None,
+                panel: None,
+                boxed: Default::default(),
+                shells: None,
+                details: None,
+                find: None,
+                quoted: Default::default(),
             },
         );
+        self.rehome_items(thread_id, cx);
         cx.notify();
         let (owner, thread_id) = (cx.entity(), thread_id.clone());
         let (main, weak) = (self.window_handle, cx.weak_entity());
@@ -148,6 +177,10 @@ impl Workspace {
                 let _ = weak.update(cx, |this, cx| {
                     // What is typed moves with the chat.
                     if open {
+                        // Its window makes views of its own; those holding text
+                        // are kept and go along.
+                        this.review = None;
+                        this.pr_view = None;
                         this.stow_composer(window, cx);
                         this.focus_handle.focus(window, cx);
                     }
@@ -189,6 +222,9 @@ impl Workspace {
         cx.notify();
         self.window_modes
             .insert(thread_id.clone(), popout.interaction);
+        let boxes = popout.panel.as_ref().map(PopoutPanel::boxes);
+        self.end_window_dictation(thread_id, boxes, cx);
+        self.release_popped_panel(thread_id, popout.panel, cx);
         let shown = self
             .open
             .as_ref()
@@ -211,6 +247,7 @@ impl Workspace {
             let mut draft = this.drafts.remove(&thread_id).unwrap_or_default();
             draft.merge(this.current_draft(cx));
             this.apply_composer_draft(draft, true, window, cx);
+            this.ensure_surface(window, cx);
         });
     }
 
@@ -276,6 +313,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         self.move_secret_cards(thread_id, window, cx);
+        self.popouts.get_mut(thread_id)?.boxed.input = Some(composer.clone());
         let popout = self.popouts.get(thread_id)?;
         let pane = &popout.pane;
         // The main window's copy is the fresher one while the chat is open there.
@@ -297,6 +335,8 @@ impl Workspace {
             ""
         };
         let back = thread_id.clone();
+        let panel_shown = self.right.tabs.get(thread_id).is_some_and(|tabs| tabs.open);
+        let toggle = thread_id.clone();
         let header = h_flex()
             .flex_none()
             .min_w_0()
@@ -322,13 +362,37 @@ impl Workspace {
                     .flex_none()
                     .label("Return to main window")
                     .on_click(cx.listener(move |this, _, _, cx| this.return_popout(&back, cx))),
+            )
+            .child({
+                let chat = thread_id.clone();
+                let shown = (self.popouts.get(thread_id)).is_some_and(|p| p.details.is_some());
+                header::icon_button("popout-details-toggle", IconName::Info)
+                    .toggled(shown)
+                    .selected(shown)
+                    .accessibility_label("Thread details")
+                    .tooltip("Thread details")
+                    .on_click(
+                        cx.listener(move |this, _, _, cx| this.popped_toggle_details(&chat, cx)),
+                    )
+            })
+            .child(
+                header::icon_button("popout-panel-toggle", IconName::PanelRight)
+                    .toggled(panel_shown)
+                    .selected(panel_shown)
+                    .accessibility_label("Toggle right panel")
+                    .tooltip_with_action("Toggle right panel", &ToggleRightPanel, Some(KEY_CONTEXT))
+                    .on_click(
+                        cx.listener(move |this, _, _, cx| this.popped_toggle_panel(&toggle, cx)),
+                    ),
             );
-        let body = self.pane_body(pane, items, running, true, cx);
+        let body = self.pane_body(pane, items, running, Some(window), cx);
         let cards = self.popped_cards(thread_id, items, cx);
         let question = self.question_card_of(thread_id);
         let composer = match question {
             // The question's card stands where the box does, as in the main window.
             Some(card) => {
+                let of_box = composer.focus_handle(cx);
+                card.update(cx, |card, _| card.stands_for(of_box));
                 let stop = thread_id.clone();
                 v_flex()
                     .gap_1()
@@ -351,31 +415,48 @@ impl Workspace {
             None => self.render_popped_composer(thread_id, composer, busy, cx),
         };
         let drop_on = thread_id.clone();
+        let chat = v_flex()
+            // Find has a key of its own here, as in the main window's chat.
+            .key_context("PerihelionChat")
+            .relative()
+            .size_full()
+            .min_w_0()
+            .min_h_0()
+            .pt(self.find_room(thread_id))
+            .on_drop(
+                cx.listener(move |this, paths: &gpui_kit::ExternalPaths, _, cx| {
+                    this.drop_on_popped(&drop_on, paths, cx)
+                }),
+            )
+            .child(body)
+            .child(
+                v_flex()
+                    .flex_none()
+                    .min_w_0()
+                    .px_3()
+                    .pb_3()
+                    .pt_2()
+                    .gap_2()
+                    .children(cards)
+                    .child(composer),
+            )
+            .children(self.render_popped_find(thread_id, items, cx))
+            .into_any_element();
+        let below = self.render_popped_body(thread_id, chat, window, cx);
+        let details = self.render_popped_details(thread_id, cx);
+        let recording = self.render_popped_recording_away(thread_id, window, cx);
         Some(
             v_flex()
                 .id("popout-chat")
+                .relative()
                 .size_full()
                 .min_w_0()
                 .bg(cx.theme().background)
                 .text_color(cx.theme().foreground)
-                .on_drop(
-                    cx.listener(move |this, paths: &gpui_kit::ExternalPaths, _, cx| {
-                        this.drop_on_popped(&drop_on, paths, cx)
-                    }),
-                )
                 .child(header)
-                .child(body)
-                .child(
-                    v_flex()
-                        .flex_none()
-                        .min_w_0()
-                        .px_3()
-                        .pb_3()
-                        .pt_2()
-                        .gap_2()
-                        .children(cards)
-                        .child(composer),
-                )
+                .child(v_flex().flex_1().min_h_0().w_full().child(below))
+                .children(details)
+                .children(recording)
                 .into_any_element(),
         )
     }
@@ -524,41 +605,50 @@ impl Workspace {
         let draft = self.drafts.get(thread_id);
         let files = draft.map_or(&[][..], |draft| &draft.files);
         let quotes = draft.map_or(0, |draft| {
-            draft.references.len() + draft.comments.len() + usize::from(draft.reply.is_some())
+            draft.references.len() + usize::from(draft.reply.is_some())
         });
-        let chips =
-            h_flex()
-                .flex_wrap()
-                .gap_1()
-                .px_3()
-                .pt_2()
-                .children(files.iter().enumerate().map(|(ix, file)| {
-                    let (chat, file) = (thread_id.clone(), file.clone());
-                    let name = composer_attachments::file_name(&file);
-                    Button::new(("popout-file", ix))
+        let comments = draft.map_or(&[][..], |draft| &draft.comments);
+        let chips = h_flex()
+            .flex_wrap()
+            .gap_1()
+            .px_3()
+            .pt_2()
+            .children(files.iter().enumerate().map(|(ix, file)| {
+                let (chat, file) = (thread_id.clone(), file.clone());
+                let name = composer_attachments::file_name(&file);
+                Button::new(("popout-file", ix))
+                    .outline()
+                    .xsmall()
+                    .icon(IconName::X)
+                    .label(name.clone())
+                    .accessibility_label(format!("Remove {name}"))
+                    .on_click(
+                        cx.listener(move |this, _, _, cx| {
+                            this.remove_popped_file(&chat, &file, cx)
+                        }),
+                    )
+            }))
+            .when(quotes > 0, |row| {
+                let chat = thread_id.clone();
+                row.child(
+                    Button::new("popout-quotes")
                         .outline()
                         .xsmall()
                         .icon(IconName::X)
-                        .label(name.clone())
-                        .accessibility_label(format!("Remove {name}"))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.remove_popped_file(&chat, &file, cx)
-                        }))
-                }))
-                .when(quotes > 0, |row| {
-                    let chat = thread_id.clone();
-                    row.child(
-                        Button::new("popout-quotes")
-                            .outline()
-                            .xsmall()
-                            .icon(IconName::X)
-                            .label(format!("{quotes} quoted"))
-                            .accessibility_label("Remove quotes and comments")
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.remove_popped_quotes(&chat, cx)
-                            })),
-                    )
-                });
+                        .label(format!("{quotes} quoted"))
+                        .accessibility_label("Remove quotes")
+                        .on_click(
+                            cx.listener(move |this, _, _, cx| this.remove_popped_quotes(&chat, cx)),
+                        ),
+                )
+            })
+            .children(comments.iter().map(|comment| {
+                let (chat, id) = (thread_id.clone(), comment.id);
+                let delete = review_comments::delete_button(comment).on_click(
+                    cx.listener(move |this, _, _, cx| this.remove_popped_comment(&chat, id, cx)),
+                );
+                review_comments::comment_chip(comment, cx).child(delete)
+            }));
         let paste = {
             let (owner, chat) = (cx.entity().downgrade(), thread_id.clone());
             let composer = composer.clone();
@@ -591,6 +681,8 @@ impl Workspace {
             )
             .children(self.popped_controls(thread_id, cx))
             .child(div().flex_1())
+            .children(self.compaction_chip_of(thread_id, busy, cx))
+            .children(self.render_dictation_of(Some(thread_id), cx))
             .when(busy, |row| {
                 row.child(
                     Button::new("popout-stop")
@@ -625,28 +717,32 @@ impl Workspace {
             .test_support()
             .gap_1()
             .child(
-                v_flex()
-                    .rounded(px(16.))
-                    .border_1()
-                    .border_color(palette.outline)
-                    .bg(palette.surface)
-                    .child(chips)
-                    .child(
-                        div()
-                            .key_context("PerihelionComposer")
-                            .px_1()
-                            .pt_1()
-                            .font_family(theme::prompt_font(cx))
-                            .child(
-                                Textarea::new(composer)
-                                    .appearance(false)
-                                    .when_some(theme::prompt_font_size(), |input, size| {
-                                        input.text_size(size)
-                                    })
-                                    .on_paste(paste),
-                            ),
-                    )
-                    .child(row),
+                self.with_suggestions_of(
+                    Some(thread_id),
+                    v_flex()
+                        .rounded(px(16.))
+                        .border_1()
+                        .border_color(palette.outline)
+                        .bg(palette.surface)
+                        .child(chips)
+                        .child(
+                            div()
+                                .key_context("PerihelionComposer")
+                                .px_1()
+                                .pt_1()
+                                .font_family(theme::prompt_font(cx))
+                                .child(
+                                    Textarea::new(composer)
+                                        .appearance(false)
+                                        .when_some(theme::prompt_font_size(), |input, size| {
+                                            input.text_size(size)
+                                        })
+                                        .on_paste(paste),
+                                ),
+                        )
+                        .child(row),
+                    cx,
+                ),
             )
             .children(error.map(|error| {
                 div()
@@ -904,6 +1000,27 @@ impl PopoutView {
                     _ => {}
                 },
             ),
+            // What had the focus went away, a comment box say. With none at all
+            // the window's shortcuts would be dead.
+            cx.on_focus_lost(window, |this, window, cx| {
+                // The kit looks after its own.
+                if window.has_active_dialog(cx) || window.has_active_sheet(cx) {
+                    return;
+                }
+                // Only the box that just came back: an Enter meant for a field that
+                // closed must not send what the box holds.
+                if this.box_back {
+                    this.composer.focus_handle(cx).focus(window, cx);
+                } else {
+                    this.focus.focus(window, cx);
+                }
+            }),
+            // Keys let go over another window never come up in this one.
+            cx.observe_window_activation(window, |this, window, cx| {
+                if !window.is_window_active() {
+                    this.dictation_key_released(cx);
+                }
+            }),
             // Closing it gives the chat up.
             cx.on_release(|this, cx| {
                 let _ = this.owner.update(cx, |owner, cx| {
@@ -917,8 +1034,27 @@ impl PopoutView {
             composer,
             shown: String::new(),
             focus: cx.focus_handle(),
+            box_shown: true,
+            box_back: false,
             _subscriptions: subscriptions,
         }
+    }
+
+    /// Runs `act` in the workspace for this window's chat.
+    fn on_chat(
+        &self,
+        cx: &mut Context<Self>,
+        act: impl FnOnce(&mut Workspace, &ThreadId, &mut Context<Workspace>),
+    ) {
+        let _ = self
+            .owner
+            .update(cx, |owner, cx| act(owner, &self.thread, cx));
+    }
+
+    fn dictation_key_released(&self, cx: &mut Context<Self>) {
+        self.on_chat(cx, |owner, chat, cx| {
+            owner.dictation_key_released(Some(chat), cx)
+        });
     }
 
     /// Quits as the main window does, which comes forward for its hint or question.
@@ -964,6 +1100,15 @@ impl Render for PopoutView {
                 state.set_selected_range(end..end, cx);
             });
         }
+        // The box that comes back takes the keyboard back.
+        let box_shown = (self.owner)
+            .read_with(cx, |owner, _| owner.popped_box_shown(&thread, window))
+            .unwrap_or(false);
+        self.box_back = box_shown && !self.box_shown;
+        self.box_shown = box_shown;
+        if self.box_back && self.focus.is_focused(window) {
+            self.composer.focus_handle(cx).focus(window, cx);
+        }
         let composer = self.composer.clone();
         let body = self.owner.update(cx, |owner, cx| {
             owner.render_popout(&thread, &composer, window, cx)
@@ -1000,7 +1145,61 @@ impl Render for PopoutView {
                 }
             }))
             .on_action(cx.listener(|this, _: &QuitApp, _, cx| this.quit(quit::key_press(), cx)))
-            .on_action(|_: &CloseTab, window, _| window.remove_window())
+            // A tab of the panel first, then the window.
+            .on_action(cx.listener(|this, _: &CloseTab, window, cx| {
+                let chat = this.thread.clone();
+                let closed = this
+                    .owner
+                    .update(cx, |owner, cx| owner.popped_close_shown(&chat, cx));
+                if !closed.unwrap_or(false) {
+                    window.remove_window();
+                }
+            }))
+            .on_action(cx.listener(|this, _: &ToggleRightPanel, _, cx| {
+                this.on_chat(cx, |owner, chat, cx| owner.popped_toggle_panel(chat, cx))
+            }))
+            .on_action(cx.listener(|this, _: &TogglePanelSize, _, cx| {
+                this.on_chat(cx, |owner, chat, cx| owner.popped_toggle_size(chat, cx))
+            }))
+            .on_action(cx.listener(|this, _: &ToggleTerminal, _, cx| {
+                this.on_chat(cx, |owner, chat, cx| {
+                    owner.popped_toggle(chat, Surface::Terminal, cx)
+                })
+            }))
+            .on_action(cx.listener(|this, _: &ToggleDiff, _, cx| {
+                this.on_chat(cx, |owner, chat, cx| {
+                    owner.popped_toggle(chat, Surface::Diff, cx)
+                })
+            }))
+            .on_action(cx.listener(|this, _: &ToggleFileExplorer, _, cx| {
+                this.on_chat(cx, |owner, chat, cx| {
+                    owner.popped_toggle(chat, Surface::Files, cx)
+                })
+            }))
+            .on_action(cx.listener(|this, _: &Dictate, window, cx| {
+                this.on_chat(cx, |owner, chat, cx| {
+                    owner.toggle_dictation_in(Some(chat), true, window, cx)
+                })
+            }))
+            .on_modifiers_changed(cx.listener(|this, event: &ModifiersChangedEvent, _, cx| {
+                if !(event.modifiers.platform || event.modifiers.control) {
+                    this.dictation_key_released(cx);
+                }
+            }))
+            .on_key_up(cx.listener(|this, _, _, cx| this.dictation_key_released(cx)))
+            .on_action(cx.listener(|this, _: &CiteSelection, window, cx| {
+                this.on_chat(cx, |owner, _, cx| owner.cite_selection(window, cx))
+            }))
+            .on_action(cx.listener(|this, _: &OpenThreadFind, window, cx| {
+                this.on_chat(cx, |owner, chat, cx| {
+                    owner.popped_open_find(chat, window, cx)
+                })
+            }))
+            .on_action(cx.listener(|this, _: &OpenRootThreadFind, window, cx| {
+                this.on_chat(cx, |owner, chat, cx| {
+                    owner.popped_open_find(chat, window, cx)
+                })
+            }))
             .on_action(|_: &MinimizeWindow, window, _| window.minimize_window());
         forwards!(
             root,

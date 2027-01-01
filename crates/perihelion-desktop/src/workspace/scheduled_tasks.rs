@@ -235,6 +235,9 @@ impl Workspace {
                 || task.destination == TaskDestination::FreshSession
                     && self.works_in_background(thread)
         }) {
+            if let Some(chat) = bound.filter(|chat| self.task_joins(&dispatch, chat).is_some()) {
+                return self.join_task_run(dispatch, chat, window, cx);
+            }
             let result = self.engine.requeue_task_run(&dispatch);
             self.log_task_error(result);
             self.redraw_task_page(cx);
@@ -275,6 +278,45 @@ impl Workspace {
                     Ok(None) => this.redraw_task_page(cx),
                     Err(error) => this.task_run_failed(&dispatch, &error.to_string(), cx),
                 }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Takes a claimed run into the running turn of `chat`, once its gate has
+    /// passed and the turn is no compaction.
+    fn join_task_run(
+        &mut self,
+        dispatch: TaskDispatch,
+        chat: ThreadId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let engine = self.engine.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let (dispatch, chat, checked) = cx
+                .background_spawn(async move {
+                    let checked = engine.pass_task_gate(&dispatch).and_then(|passed| {
+                        let items = engine.store().list_items(&chat)?;
+                        Ok(passed.then(|| super::send_keys::compacts(&items)))
+                    });
+                    (dispatch, chat, checked)
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                match checked {
+                    // Else it waits: the turn ended or changed meanwhile.
+                    Ok(Some(compacting)) => {
+                        if compacting || !this.join_task_turn(&dispatch, &chat, cx) {
+                            let result = this.engine.requeue_task_run(&dispatch);
+                            this.log_task_error(result);
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(error) => this.task_run_failed(&dispatch, &error.to_string(), cx),
+                }
+                this.redraw_task_page(cx);
                 cx.notify();
             });
         })

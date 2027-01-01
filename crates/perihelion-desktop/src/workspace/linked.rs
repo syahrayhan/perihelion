@@ -301,7 +301,12 @@ impl Workspace {
 
     /// The card's linked items, and the row that adds one.
     pub(super) fn linked_rows(&self, open: &OpenThread, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let thread_id = open.thread.id.clone();
+        self.linked_rows_of(&open.thread.id, cx)
+    }
+
+    /// [`Self::linked_rows`] of the chat `id`, for the card of either window.
+    pub(super) fn linked_rows_of(&self, id: &ThreadId, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let thread_id = id.clone();
         let items = self.engine.linked_items(&thread_id).unwrap_or_default();
         // The card stays short; the tab has them all.
         let hidden = items.len().saturating_sub(CARD_LINES);
@@ -316,8 +321,12 @@ impl Workspace {
             rows.push(
                 details_row("linked-more-row", IconName::Ellipsis, &label, cx)
                     .w_full()
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.open_surface(Surface::Linked, window, cx)
+                    .on_click(cx.listener({
+                        let id = thread_id.clone();
+                        move |this, _, window, cx| match this.popped(&id) {
+                            true => this.popped_show(&id, Surface::Linked, cx),
+                            false => this.open_surface(Surface::Linked, window, cx),
+                        }
                     }))
                     .into_any_element(),
             );
@@ -356,9 +365,13 @@ impl Workspace {
         let open_row = details_row(("linked-item", ix), icon, &text, cx)
             .flex_1()
             .tooltip(item.url.clone())
-            .on_click(
-                cx.listener(move |this, _, window, cx| this.open_link(&url, false, window, cx)),
-            );
+            .on_click(cx.listener({
+                let id = id.clone();
+                move |this, _, window, cx| match this.popped(&id) {
+                    true => this.popped_link(&id, &url, cx),
+                    false => this.open_link(&url, false, window, cx),
+                }
+            }));
         let unwatchable = item.issue || item.plain;
         let watch = (!unwatchable).then(|| {
             let (url, id) = (item.url.clone(), id.clone());

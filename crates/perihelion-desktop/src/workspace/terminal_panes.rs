@@ -191,6 +191,10 @@ impl Workspace {
 
     pub(super) fn render_terminal(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let cwd = self.terminal_dir();
+        // One shell can't be on screen twice.
+        if let Some(holder) = self.terminals_held_by(&cwd) {
+            return Some(self.render_terminals_away(&holder.clone(), cx));
+        }
         let Some(active) = self.active_terminal_view().map(Entity::entity_id) else {
             return self.render_no_terminal(cx);
         };

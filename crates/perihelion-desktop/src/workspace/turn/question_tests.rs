@@ -21,7 +21,7 @@ esac
 done"#;
 
 /// A chat whose agent has just asked.
-fn asked(cx: &mut TestAppContext) -> Fake {
+pub(super) fn asked(cx: &mut TestAppContext) -> Fake {
     asked_by(cx, ASKS)
 }
 

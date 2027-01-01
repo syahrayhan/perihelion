@@ -96,29 +96,32 @@ fn read(dir: &std::path::Path) -> Result<(RepoId, Vec<PullPick>), PullError> {
 }
 
 impl Workspace {
-    pub(super) fn pulls_are_for_open(&self) -> bool {
-        self.open
-            .as_ref()
-            .is_some_and(|open| open.workdir == self.pulls.dir)
+    /// Whether the list of the box of `of` is of its chat's checkout.
+    pub(super) fn pulls_are_for(&self, of: Option<&ThreadId>) -> bool {
+        self.box_chat(of)
+            .is_some_and(|(.., dir)| dir == self.pulls_of(of).dir)
     }
 
-    /// Reads the open checkout's pull requests, unless a fresh list is here or on its way.
-    pub(super) fn load_pulls(&mut self, cx: &mut Context<Self>) {
-        let Some(open) = &self.open else { return };
-        let dir = open.workdir.clone();
-        if self.pulls.dir == dir {
-            let fresh = self.pulls.read_at.is_some_and(|at| at.elapsed() < FRESH);
-            if self.pulls.loading || fresh {
+    /// Reads the checkout's pull requests, unless a fresh list is here or on its way.
+    pub(super) fn load_pulls(&mut self, of: Option<&ThreadId>, cx: &mut Context<Self>) {
+        let Some((.., dir)) = self.box_chat(of) else {
+            return;
+        };
+        let pulls = self.pulls_mut(of);
+        if pulls.dir == dir {
+            let fresh = pulls.read_at.is_some_and(|at| at.elapsed() < FRESH);
+            if pulls.loading || fresh {
                 return;
             }
         } else {
             // Another repository's list must not show meanwhile.
-            self.pulls = PullMentions {
+            *pulls = PullMentions {
                 dir: dir.clone(),
                 ..PullMentions::default()
             };
         }
-        self.pulls.loading = true;
+        pulls.loading = true;
+        let of = of.cloned();
         cx.spawn(async move |this, cx| {
             let read = cx
                 .background_spawn({
@@ -127,38 +130,40 @@ impl Workspace {
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                if this.pulls.dir == dir {
-                    this.pulls_read(read, cx);
+                if this.pulls_of(of.as_ref()).dir == dir {
+                    this.pulls_read(of.as_ref(), read, cx);
                 }
             });
         })
         .detach();
     }
 
-    /// Takes what a read of the open checkout came back with.
+    /// Takes what a read of the checkout came back with.
     fn pulls_read(
         &mut self,
+        of: Option<&ThreadId>,
         read: Result<(RepoId, Vec<PullPick>), PullError>,
         cx: &mut Context<Self>,
     ) {
+        let pulls = self.pulls_mut(of);
         match read {
             Ok((repo, list)) => {
-                self.pulls.repo = Some(repo);
-                self.pulls.list = list;
-                self.pulls.error = None;
-                self.pulls.asked.clear();
-                self.pulls.loading = false;
-                self.pulls.read_at = Some(Instant::now());
+                pulls.repo = Some(repo);
+                pulls.list = list;
+                pulls.error = None;
+                pulls.asked.clear();
+                pulls.loading = false;
+                pulls.read_at = Some(Instant::now());
                 // It may have asked another repository.
-                self.pulls.lookup = None;
-                self.pulls.searching = false;
-                self.look_up_pulls(cx);
+                pulls.lookup = None;
+                pulls.searching = false;
+                self.look_up_pulls(of, cx);
             }
             // The repository or the account may have changed: nothing read before stays,
             // and a running search goes with it.
             Err(error) => {
-                self.pulls = PullMentions {
-                    dir: std::mem::take(&mut self.pulls.dir),
+                *pulls = PullMentions {
+                    dir: std::mem::take(&mut pulls.dir),
                     error: Some(error),
                     read_at: Some(Instant::now()),
                     ..PullMentions::default()
@@ -169,32 +174,34 @@ impl Workspace {
     }
 
     /// Asks the host for the typed number or words, for what is older than the recent ones.
-    pub(super) fn look_up_pulls(&mut self, cx: &mut Context<Self>) {
-        let Some(trigger) = self.suggestion_trigger(cx) else {
+    pub(super) fn look_up_pulls(&mut self, of: Option<&ThreadId>, cx: &mut Context<Self>) {
+        let Some(trigger) = self.trigger_of(of, cx) else {
             return;
         };
         let query = trigger.query;
-        let Some(repo) = self.pulls.repo.clone() else {
+        let chat = of.cloned();
+        let pulls = self.pulls_mut(of);
+        let Some(repo) = pulls.repo.clone() else {
             return;
         };
-        if trigger.kind != TriggerKind::Pull || query.is_empty() || self.pulls.asked == query {
+        if trigger.kind != TriggerKind::Pull || query.is_empty() || pulls.asked == query {
             return;
         }
-        self.pulls.asked = query.clone();
-        self.pulls.searching = false;
-        self.pulls.search_failed = false;
+        pulls.asked = query.clone();
+        pulls.searching = false;
+        pulls.search_failed = false;
         // An older search must not answer for this one.
-        self.pulls.lookup = None;
-        let dir = self.pulls.dir.clone();
+        pulls.lookup = None;
+        let dir = pulls.dir.clone();
         let number = query
             .parse::<u64>()
             .ok()
-            .filter(|number| !self.pulls.list.iter().any(|pr| pr.number == *number));
+            .filter(|number| !pulls.list.iter().any(|pr| pr.number == *number));
         if number.is_none() && query.chars().all(|c| c.is_ascii_digit()) {
             return;
         }
-        self.pulls.searching = true;
-        self.pulls.lookup = Some(cx.spawn(async move |this, cx| {
+        pulls.searching = true;
+        pulls.lookup = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(SETTLED).await;
             let found = cx
                 .background_spawn({
@@ -211,8 +218,8 @@ impl Workspace {
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                if this.pulls.dir == dir {
-                    this.pulls_found(found.map_err(pull_error), cx);
+                if this.pulls_of(chat.as_ref()).dir == dir {
+                    this.pulls_found(chat.as_ref(), found.map_err(pull_error), cx);
                 }
             });
         }));
@@ -221,39 +228,32 @@ impl Workspace {
     /// Takes the answer of a search for older pull requests.
     fn pulls_found(
         &mut self,
+        of: Option<&ThreadId>,
         found: Result<Vec<PullRequestInfo>, PullError>,
         cx: &mut Context<Self>,
     ) {
-        self.pulls.searching = false;
-        self.pulls.search_failed = found.is_err();
+        let pulls = self.pulls_mut(of);
+        pulls.searching = false;
+        pulls.search_failed = found.is_err();
         for pr in &found.unwrap_or_default() {
-            if !self
-                .pulls
-                .list
-                .iter()
-                .any(|known| known.number == pr.number)
-            {
-                self.pulls.list.push(pr.into());
+            if !pulls.list.iter().any(|known| known.number == pr.number) {
+                pulls.list.push(pr.into());
             }
         }
         cx.notify();
     }
 
     /// The rows of the `#` list.
-    pub(super) fn pull_rows(&self, query: &str) -> Vec<Suggestion> {
-        let Some(open) = self.open.as_ref().filter(|_| self.pulls_are_for_open()) else {
+    pub(super) fn pull_rows(&self, of: Option<&ThreadId>, query: &str) -> Vec<Suggestion> {
+        let Some((thread, ..)) = self.box_chat(of).filter(|_| self.pulls_are_for(of)) else {
             return Vec::new();
         };
-        let Some(repo) = &self.pulls.repo else {
+        let Some(repo) = &self.pulls_of(of).repo else {
             return Vec::new();
         };
-        let mut pulls = self.pulls.list.clone();
+        let mut pulls = self.pulls_of(of).list.clone();
         let mut linked = HashSet::new();
-        for item in self
-            .engine
-            .linked_items(&open.thread.id)
-            .unwrap_or_default()
-        {
+        for item in self.engine.linked_items(&thread).unwrap_or_default() {
             let here = ItemRef::parse(&item.url).is_some_and(|of| of.repo.same(repo));
             if item.issue || !here {
                 continue;
@@ -291,9 +291,9 @@ impl Workspace {
     }
 
     /// What the `#` list says when it has no rows.
-    pub(super) fn no_pulls(&self, query: &str) -> SharedString {
-        let pulls = &self.pulls;
-        if pulls.loading || !self.pulls_are_for_open() {
+    pub(super) fn no_pulls(&self, of: Option<&ThreadId>, query: &str) -> SharedString {
+        let pulls = self.pulls_of(of);
+        if pulls.loading || !self.pulls_are_for(of) {
             return "Finding pull request...".into();
         }
         match pulls.error {
@@ -371,7 +371,7 @@ mod tests {
                     view.engine.link_item(&ids[0], url, title).unwrap();
                 }
                 let numbers: Vec<String> = view
-                    .pull_rows("")
+                    .pull_rows(None, "")
                     .into_iter()
                     .map(|row| row.label)
                     .collect();
@@ -422,12 +422,12 @@ mod tests {
                     (PullError::SignedOut, "Sign in"),
                     (PullError::Failed, "could not be read"),
                 ] {
-                    view.pulls_read(Ok((repo.clone(), vec![pull(9, "Newest")])), cx);
-                    assert_eq!(view.pull_rows("").len(), 1);
-                    view.pulls_read(Err(error), cx);
+                    view.pulls_read(None, Ok((repo.clone(), vec![pull(9, "Newest")])), cx);
+                    assert_eq!(view.pull_rows(None, "").len(), 1);
+                    view.pulls_read(None, Err(error), cx);
                     assert!(view.pulls.repo.is_none() && view.pulls.list.is_empty());
-                    assert!(view.pull_rows("").is_empty());
-                    assert!(view.no_pulls("").contains(says), "{error:?}");
+                    assert!(view.pull_rows(None, "").is_empty());
+                    assert!(view.no_pulls(None, "").contains(says), "{error:?}");
                 }
             });
         })
@@ -456,14 +456,17 @@ mod tests {
         // The clock has not moved, so the host has not been asked yet.
         cx.update(|app| {
             view.update(app, |view, cx| {
-                assert_eq!(view.no_pulls("999999"), "Searching pull requests...");
-                view.pulls_found(Err(PullError::Failed), cx);
+                assert_eq!(view.no_pulls(None, "999999"), "Searching pull requests...");
+                view.pulls_found(None, Err(PullError::Failed), cx);
                 assert_eq!(
-                    view.no_pulls("999999"),
+                    view.no_pulls(None, "999999"),
                     "Pull requests could not be searched."
                 );
-                view.pulls_found(Ok(Vec::new()), cx);
-                assert_eq!(view.no_pulls("999999"), "No pull request matches 999999.");
+                view.pulls_found(None, Ok(Vec::new()), cx);
+                assert_eq!(
+                    view.no_pulls(None, "999999"),
+                    "No pull request matches 999999."
+                );
             });
         });
     }

@@ -28,18 +28,12 @@ impl Workspace {
     pub(super) fn new_card(
         &mut self,
         asker: Asker,
-        thread: &ThreadId,
         question: PendingQuestion,
         cx: &mut Context<Self>,
     ) -> Card {
-        // Only the chat on screen may move the focus to its card, and only from
-        // the input the card stands in for.
-        let composer = (self.open.as_ref())
-            .is_some_and(|open| open.thread.id == *thread)
-            .then(|| self.composer.focus_handle(cx));
         let resize = self.settings.resize_image_attachments;
         let (message, elicitation) = (question.message, question.elicitation);
-        let view = cx.new(|cx| QuestionCard::new(message, elicitation, composer, resize, cx));
+        let view = cx.new(|cx| QuestionCard::new(message, elicitation, resize, cx));
         let request = question.request_id;
         let events = {
             let (asker, request) = (asker.clone(), request.clone());
@@ -92,7 +86,7 @@ impl Workspace {
                 .iter()
                 .any(|card| card.asker == asker && card.request == question.request_id);
             if !known {
-                let card = self.new_card(asker.clone(), &thread, question, cx);
+                let card = self.new_card(asker.clone(), question, cx);
                 self.cards.push(card);
                 asked = Some(thread.clone());
             }
@@ -112,8 +106,7 @@ impl Workspace {
             return;
         };
         let asker = Asker::Turn(key.to_owned(), live.generation);
-        let thread = live.thread_id.clone();
-        let mut card = self.new_card(asker, &thread, question, cx);
+        let mut card = self.new_card(asker, question, cx);
         card.after_turn = true;
         self.cards.push(card);
     }
@@ -200,6 +193,8 @@ impl Workspace {
         card: Entity<QuestionCard>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let composer = self.composer.focus_handle(cx);
+        card.update(cx, |card, _| card.stands_for(composer));
         v_flex()
             .w_full()
             .min_w_0()
