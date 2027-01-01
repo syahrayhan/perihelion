@@ -363,7 +363,7 @@ impl Engine {
             .map(|pick| pick.options.clone())
             .unwrap_or_default();
         let options = options_of(&selection["options"])?.unwrap_or_else(|| held.clone());
-        self.check_options(caller, agent, &options, &held)?;
+        self.check_options(caller, agent, &options, &held, None)?;
         if let Some(caller) = caller
             && let Some(refusal) = self.agent_turn_refusal(Some(caller), chat, &agent.provider)
         {

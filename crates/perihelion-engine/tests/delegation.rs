@@ -1719,6 +1719,101 @@ fn a_task_elsewhere_holds_to_that_projects_limits() {
     );
 }
 
+/// Gives `project` its own permission mode.
+fn hold_project(setup: &Setup, project: &perihelion_core::ProjectId, mode: Option<RuntimeMode>) {
+    let engine = &setup.fx.engine;
+    let mut own = engine.project_defaults(project).unwrap();
+    own.runtime_mode = mode;
+    engine.save_project_defaults(project, &own).unwrap();
+}
+
+#[test]
+fn a_projects_mode_holds_the_agents_own_mode_options_too() {
+    let setup = Setup::new();
+    setup.share_chats(true);
+    let engine = &setup.fx.engine;
+    engine
+        .set_chat_runtime_mode(&setup.parent.id, RuntimeMode::FullAccess)
+        .unwrap();
+    let there = setup.other_project("there");
+    let option = |id: &str, category: &str| perihelion_acp::ConfigOption {
+        id: id.into(),
+        category: Some(category.into()),
+        ..Default::default()
+    };
+    let pair = |id: &str, value: &str| (id.to_owned(), value.to_owned());
+    // Kiro's `mode` picks an agent, which may have tools trusted of its own.
+    let mut catalog = setup.catalog();
+    catalog.agents[0].options = vec![option("mode", "agent"), option("effort", "thought_level")];
+    catalog.caller_options = vec![pair("mode", "yolo"), pair("effort", "high")];
+    let ask = |target: Value| {
+        let args = json!({"task": "t", "target": target});
+        let reply = engine
+            .agent_tool(&setup.parent.id, "delegate_task", &args, &catalog)?
+            .reply;
+        let child = reply["childThreadId"].as_str().unwrap();
+        let waiting = engine.pending_agent_requests().unwrap();
+        let request = waiting.into_iter().find(|r| r.thread_id.as_str() == child);
+        Ok::<_, String>(request.unwrap().options)
+    };
+    let explicit = json!({"projectId": there.id.to_string(),
+        "options": [{"id": "mode", "value": "yolo"}]});
+    let inherited = json!({"projectId": there.id.to_string()});
+
+    // A project without a mode of its own is as it was.
+    assert_eq!(ask(explicit.clone()).unwrap(), [pair("mode", "yolo")]);
+    assert_eq!(ask(inherited.clone()).unwrap(), catalog.caller_options);
+
+    hold_project(&setup, &there.id, Some(RuntimeMode::ApprovalRequired));
+    let refused = ask(explicit).unwrap_err();
+    assert!(refused.contains("That project's mode"), "{refused}");
+    assert_eq!(ask(inherited).unwrap(), [pair("effort", "high")]);
+    // The parent's own project is not held by it.
+    assert_eq!(ask(json!({})).unwrap(), catalog.caller_options);
+}
+
+#[test]
+fn a_projects_mode_holds_its_worktrees_command_and_actions_too() {
+    let setup = Setup::new();
+    setup.share_chats(true);
+    let engine = &setup.fx.engine;
+    engine
+        .set_chat_runtime_mode(&setup.parent.id, RuntimeMode::FullAccess)
+        .unwrap();
+    let action = perihelion_engine::ProjectAction {
+        id: "up".into(),
+        name: "Up".into(),
+        command: "true".into(),
+        run_on_worktree_create: true,
+        run_on_settle: true,
+        ..Default::default()
+    };
+    engine
+        .update_settings(|s| s.project_actions = vec![action])
+        .unwrap();
+    let there = setup.other_project("there");
+    let ask = json!({"task": "t", "isolation": "worktree",
+        "target": {"projectId": there.id.to_string()}});
+    for (mode, runs) in [(None, true), (Some(RuntimeMode::ApprovalRequired), false)] {
+        hold_project(&setup, &there.id, mode);
+        let reply = setup.tool("delegate_task", ask.clone()).unwrap();
+        let child = ThreadId::from(reply["childThreadId"].as_str().unwrap().to_owned());
+        let made = engine.take_worktree_action(&child).unwrap();
+        assert_eq!(made.is_some(), runs, "{mode:?}");
+        let chat = setup.thread(&child).unwrap();
+        assert_eq!(engine.settle_action(&chat).unwrap().is_some(), runs);
+    }
+
+    let layout = r#"{"worktreeLayout": {"create": "true", "remove": "true"}}"#;
+    std::fs::write(
+        std::path::Path::new(&there.root_path).join("perihelion.json"),
+        layout,
+    )
+    .unwrap();
+    let refused = setup.tool("delegate_task", ask).unwrap_err();
+    assert!(refused.contains("from a chat in Full access"), "{refused}");
+}
+
 #[test]
 fn a_task_elsewhere_goes_with_its_parent_but_does_not_move_with_it() {
     let setup = Setup::new();

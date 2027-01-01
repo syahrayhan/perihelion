@@ -138,7 +138,7 @@ impl Engine {
             .of_driver(provider)
             .or_else(|| catalog.of_driver(&provider.to_ascii_lowercase()))
             .ok_or_else(|| format!("Provider {provider} is not available."))?;
-        self.check_options(None, agent, options, &[])?;
+        self.check_options(None, agent, options, &[], None)?;
         self.start_command(command)
     }
 

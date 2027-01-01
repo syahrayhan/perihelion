@@ -157,6 +157,19 @@ pub(crate) fn may_be_tuning(id: &str) -> bool {
         || id.starts_with("fast")
 }
 
+const FULL: RuntimeMode = RuntimeMode::FullAccess;
+
+/// Whether option `id` of `agent` may set the agent's own mode. One that is not listed
+/// could be anything.
+fn sets_mode(agent: &AgentEntry, id: &str) -> bool {
+    (agent.options.iter().find(|option| option.id == id)).is_none_or(|option| {
+        let kind = option.category.as_deref().unwrap_or(&option.id);
+        !matches!(kind, "model" | "thought_level")
+            && !kind.contains("effort")
+            && !kind.contains("reasoning")
+    })
+}
+
 /// Where a task stands.
 #[derive(Debug)]
 pub(crate) struct TaskState {
@@ -528,17 +541,20 @@ impl Engine {
             .filter(|id| *id != parent.project.id)
             .map(|id| self.task_project(caller, &id))
             .transpose()?;
-        let choice = self.child_agent(caller, &args["target"], catalog, parent.active_session)?;
         // That project's own permission mode holds too, when it has one.
         let cap = match &elsewhere {
             Some(project) => {
-                self.check_agent_there(&project.id, &choice.agent)?;
                 self.project_defaults(&project.id)
                     .map_err(|e| e.to_string())?
                     .runtime_mode
             }
             None => None,
         };
+        let session = parent.active_session;
+        let choice = self.child_agent(caller, &args["target"], catalog, session, cap)?;
+        if let Some(project) = &elsewhere {
+            self.check_agent_there(&project.id, &choice.agent)?;
+        }
         let mode = self.child_mode(caller, text("runtimeMode"), &choice.agent, cap)?;
         let planning = self.chat_planning(caller)?;
         let plan = match text("interactionMode") {
@@ -714,13 +730,15 @@ impl Engine {
         Ok(mode)
     }
 
-    /// The agent, model and options a `target` names, else the caller's.
+    /// The agent, model and options a `target` names, else the caller's. `cap` is the
+    /// own permission mode of another project the task is for.
     pub(crate) fn child_agent(
         &self,
         caller: &ThreadId,
         target: &Value,
         catalog: &AgentCatalog,
         session: Option<perihelion_core::ProviderSession>,
+        cap: Option<RuntimeMode>,
     ) -> Result<ChildAgent, String> {
         // Some providers send the whole object as JSON text.
         let parsed;
@@ -766,10 +784,19 @@ impl Engine {
         };
         let options = match options_of(&target["options"])? {
             Some(options) => {
-                self.check_options(Some(caller), agent, &options, &catalog.caller_options)?;
+                let held = &catalog.caller_options;
+                self.check_options(Some(caller), agent, &options, held, cap)?;
                 options
             }
-            None if same => catalog.caller_options.clone(),
+            None if same => {
+                // Under another project's mode, the caller's own mode is not taken along.
+                let drop_modes =
+                    cap.is_some_and(|cap| cap.min(self.chat_runtime_mode(caller)) != FULL);
+                (catalog.caller_options.iter())
+                    .filter(|(id, _)| !(drop_modes && sets_mode(agent, id)))
+                    .cloned()
+                    .collect()
+            }
             None => Vec::new(),
         };
         Ok(ChildAgent {
@@ -787,12 +814,14 @@ impl Engine {
         agent: &AgentEntry,
         picked: &[(String, String)],
         held: &[(String, String)],
+        cap: Option<RuntimeMode>,
     ) -> Result<(), String> {
         // No calling chat: the user, whom only the policy limits.
-        let limit = caller.map_or_else(
-            || self.cap_runtime_mode(RuntimeMode::FullAccess),
+        let own = caller.map_or_else(
+            || self.cap_runtime_mode(FULL),
             |caller| self.chat_runtime_mode(caller),
         );
+        let limit = cap.map_or(own, |cap| cap.min(own));
         let there: Vec<&str> = agent
             .options
             .iter()
@@ -811,15 +840,11 @@ impl Engine {
                     agent.id, pick.0
                 ));
             }
-            // One that is not listed could be anything.
-            let is_mode = option.is_none_or(|option| {
-                let kind = option.category.as_deref().unwrap_or(&option.id);
-                !matches!(kind, "model" | "thought_level")
-                    && !kind.contains("effort")
-                    && !kind.contains("reasoning")
-            });
-            if limit != RuntimeMode::FullAccess && is_mode && !held.contains(pick) {
+            // Under another project's mode, what the caller has already excuses nothing.
+            let excused = cap.is_none() && held.contains(pick);
+            if limit != FULL && sets_mode(agent, &pick.0) && !excused {
                 let who = match caller {
+                    Some(_) if limit != own => "That project's mode allows no more",
                     Some(_) => "Only a full-access caller may set it",
                     None => "The managed policy allows no more",
                 };
