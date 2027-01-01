@@ -27,6 +27,42 @@ pub(super) fn build_summary() -> String {
     )
 }
 
+/// The release a build of `channel` came from; only a release build has one.
+fn release_page(channel: &str) -> Option<String> {
+    (channel == "Release build").then(|| {
+        format!(
+            "{}/releases/tag/v{}",
+            env!("CARGO_PKG_REPOSITORY"),
+            env!("CARGO_PKG_VERSION")
+        )
+    })
+}
+
+/// [`build_summary`] as About shows it: the version of a release opens its page.
+fn build_line(channel: &str) -> AnyElement {
+    let Some(page) = release_page(channel) else {
+        return div().child(build_summary()).into_any_element();
+    };
+    let version = env!("CARGO_PKG_VERSION");
+    let summary = build_summary();
+    let rest = summary.split_once(version).map_or("", |(_, rest)| rest);
+    h_flex()
+        .flex_wrap()
+        .items_center()
+        .child("Perihelion ")
+        .child(
+            Button::new("about-release")
+                .link()
+                .xsmall()
+                .label(version)
+                .accessibility_label(format!("{version}, View release on GitHub"))
+                .tooltip("View release on GitHub")
+                .on_click(move |_, _, cx| cx.open_url(&page)),
+        )
+        .child(rest.to_owned())
+        .into_any_element()
+}
+
 impl SettingsView {
     // ----- Integrations ------------------------------------------------------
 
@@ -386,7 +422,12 @@ impl SettingsView {
                     .min_w_0()
                     .gap_0p5()
                     .child(div().text_base().font_semibold().child("Perihelion"))
-                    .child(div().text_xs().text_color(muted).child(build_summary())),
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(muted)
+                            .child(build_line(env!("PERIHELION_CHANNEL"))),
+                    ),
             )
             .child(
                 h_flex()
@@ -623,5 +664,24 @@ mod notification_tests {
             assert!(settings.read(app).settings.in_app_notifications);
         })
         .unwrap();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_release_build_links_to_its_release() {
+        let page = release_page("Release build").unwrap();
+        assert_eq!(
+            page,
+            format!(
+                "https://github.com/syahrayhan/perihelion/releases/tag/v{}",
+                env!("CARGO_PKG_VERSION")
+            )
+        );
+        assert_eq!(release_page("CI"), None);
+        assert_eq!(release_page("Local"), None);
     }
 }

@@ -52,6 +52,8 @@ impl QueuedPrompt {
 pub(super) struct FollowUpQueue {
     items: Vec<QueuedPrompt>,
     next_id: u64,
+    /// What skills mean for what waits.
+    pub skills: queued_skill::QueuedSkills,
     /// Threads whose queue waits for the user (after a plain Stop).
     paused: HashSet<ThreadId>,
     /// Threads whose long queue shows every row.
@@ -354,6 +356,7 @@ impl FollowUpQueue {
         self.steering.retain(|s| !gone(&s.item.thread_id));
         self.paused.retain(|id| !gone(id));
         self.unfolded.retain(|id| !gone(id));
+        self.skills.forget(gone);
     }
 
     pub fn pause(&mut self, thread_id: ThreadId) {
@@ -647,6 +650,7 @@ impl Workspace {
                 .bg(palette.inset)
                 .child(header)
                 .children(rows)
+                .children(self.skill_question(thread_id, cx))
                 .when(collapsible, |this| {
                     let thread = thread_id.clone();
                     this.child(

@@ -691,7 +691,9 @@ impl Engine {
 
     /// Deletes what `thread_id` delegated into other projects. Their worktrees stay on disk.
     pub(crate) fn delete_tasks_elsewhere(&self, thread_id: &ThreadId) -> Result<()> {
-        let tasks = self.tasks_deleted_with(thread_id).map_err(Error::Invalid)?;
+        let tasks = self
+            .tasks_deleted_with([thread_id])
+            .map_err(Error::Invalid)?;
         // Deepest first, so that a second try still finds the rest.
         for task in tasks.iter().rev() {
             if self.inner.store.get_thread(task)?.is_some() {

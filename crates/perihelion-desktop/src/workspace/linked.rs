@@ -463,7 +463,13 @@ impl Workspace {
             });
             let sent = !self.thread_busy(&wake.thread)
                 && target.is_some_and(|(target, choice)| {
-                    let message = TurnMessage::App(prompt);
+                    let message = TurnMessage::Request {
+                        asked: prompt.clone(),
+                        text: prompt,
+                        fresh: false,
+                        by_app: true,
+                        news: true,
+                    };
                     self.launch_turn(target, choice, message, Vec::new(), window, cx)
                 });
             if !sent {

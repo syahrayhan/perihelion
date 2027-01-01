@@ -118,8 +118,10 @@ pub(super) enum TurnMessage {
         fresh: bool,
         /// An agent or the app asked, not the user with the `perihelion` command.
         by_app: bool,
+        /// It brings news of a subagent or a watched pull request.
+        news: bool,
     },
-    /// A prompt Perihelion sends without the user, such as the news of a watched pull request.
+    /// A prompt Perihelion sends without the user, such as the one that fixes failed checks.
     App(String),
     /// Perihelion's own message that carries the chat on without the user.
     CarryOn(String),

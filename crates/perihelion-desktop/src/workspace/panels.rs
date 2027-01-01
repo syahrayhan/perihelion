@@ -1157,6 +1157,7 @@ impl Workspace {
                 | PaletteEvent::SetTheme(_)
                 | PaletteEvent::ToggleSidebar
                 | PaletteEvent::CopyChatLink
+                | PaletteEvent::CopyThreadLink(_)
                 | PaletteEvent::CopyPromptLink(_)
                 | PaletteEvent::ToggleThreadGrouping
                 | PaletteEvent::FocusArea(_)
@@ -1237,6 +1238,7 @@ impl Workspace {
             PaletteEvent::CopyChatLink => {
                 self.copy_reference(false, cx);
             }
+            PaletteEvent::CopyThreadLink(id) => self.copy_thread_link(id, cx),
             PaletteEvent::PopOut => self.pop_out_open(cx),
             PaletteEvent::CopyPromptLink(with_context) => self.copy_prompt_link(*with_context, cx),
             PaletteEvent::ToggleThreadGrouping => self.toggle_thread_grouping(cx),

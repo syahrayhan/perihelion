@@ -220,6 +220,16 @@ impl Workspace {
     }
 }
 
+impl Workspace {
+    /// What a chat's "Copy link" puts on the clipboard.
+    pub(super) fn copy_thread_link(&mut self, id: &ThreadId, cx: &mut Context<Self>) {
+        let link = format!("{}{id}", references::THREAD_LINK);
+        cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(link));
+        self.notice = Some("Copied thread link.".into());
+        cx.notify();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::shortcuts::tests::window_with_chats;
@@ -295,5 +305,58 @@ mod tests {
                 assert_eq!(this.agent_ix, offline);
             });
         });
+    }
+}
+
+#[cfg(test)]
+mod copy_tests {
+    use super::super::shortcuts::tests::window_with_chats;
+    use super::*;
+    use gpui_kit::{TestAppContext, test::TestWindowExt as _};
+
+    #[gpui_kit::test]
+    fn the_copy_key_takes_the_highlighted_chat_unless_search_text_is_selected(
+        cx: &mut TestAppContext,
+    ) {
+        let (owner, window, ids, _dirs) = window_with_chats(cx, &["Zebra"]);
+        cx.update(crate::workspace::init);
+        let main = if cfg!(target_os = "macos") {
+            "cmd"
+        } else {
+            "ctrl"
+        };
+        let (copy, all) = (format!("{main}-c"), format!("{main}-a"));
+        let press = |cx: &mut TestAppContext, key: &str| {
+            cx.update_window(window, |_, w, app| w.press(key, app))
+                .unwrap();
+            cx.run_until_parked();
+        };
+        let open = |cx: &mut TestAppContext| {
+            cx.update_window(window, |_, w, app| {
+                owner.update(app, |this, cx| this.open_command_palette(w, cx));
+            })
+            .unwrap();
+            cx.run_until_parked();
+            for key in ["z", "e", "b", "r", "a"] {
+                press(cx, key);
+            }
+            cx.executor().advance_clock(Duration::from_secs(1));
+            cx.run_until_parked();
+        };
+        let clipboard =
+            |cx: &mut TestAppContext| cx.read_from_clipboard().and_then(|item| item.text());
+
+        open(cx);
+        press(cx, &all);
+        press(cx, &copy);
+        assert_eq!(clipboard(cx).as_deref(), Some("zebra"));
+        owner.read_with(cx, |this, _| assert!(this.palette.is_some()));
+
+        // The caret alone selects nothing.
+        press(cx, "right");
+        press(cx, &copy);
+        let link = format!("{}{}", references::THREAD_LINK, ids[0]);
+        assert_eq!(clipboard(cx), Some(link));
+        owner.read_with(cx, |this, _| assert!(this.palette.is_none()));
     }
 }

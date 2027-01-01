@@ -31,7 +31,8 @@ case "$line" in
 *'"id":99,'*cancelled*) if [ -e "$log.silent" ]; then again; else say s1 "Not answered."; fi ;;
 *'"id":99,'*) say s1 "Answered."; ended 1 ;;
 *'"method":"session/cancel"'*) if [ -n "$open" ]; then
-    ended 1; reply "$open" '"result":{"stopReason":"cancelled"}'; open=; again
+    [ -e "$log.mute" ] || ended 1
+    reply "$open" '"result":{"stopReason":"cancelled"}'; open=; again
   elif [ ! -e "$log.silent" ]; then say s1 "Too late."; fi ;;
 *'"method":"session/prompt"'*)
   case "$line" in
@@ -65,9 +66,11 @@ case "$line" in
   *launches*) open=$id
     ( go go; upd s1 '{"sessionUpdate":"subagent_update","sessionId":"b","title":"Agent b","state":{"state":"running"}}'
       say b "Looking." ) & ;;
+  *rouses*) open=$id
+    ( go go; say s1 "Woke up."; ask s1 "rm target" ) & ;;
   *consults*) open=$id; sub running; ask a "rm target" ;;
   *inquires*) ended 1; reply "$id" '"result":{"stopReason":"end_turn"}'
-    ( go go; ask s1 "rm target" ) & ;;
+    ( go go; ask s1 "rm target"; go again; ask s1 "rm target" ) & ;;
   # Two subagents; `a` ends and is then taken up again, with no word of it.
   *resumes*) two; ended 1; reply "$id" '"result":{"stopReason":"end_turn"}'
     ( go go; sub idle; go again; ask a "rm target"; say b "B." ) & ;;
@@ -440,6 +443,66 @@ fn a_new_subagent_after_a_stopped_turn_is_followed(cx: &mut TestAppContext) {
     });
     assert_eq!(run.child(cx).1, SubagentStatus::Running);
     assert_eq!(run.statuses(cx)[1], RunStatus::Interrupted);
+}
+
+/// What the agent asks in a turn it takes up by itself after a Stop is a new question.
+#[gpui_kit::test]
+fn a_request_of_a_turn_after_a_stopped_one_is_asked(cx: &mut TestAppContext) {
+    let run = Run::new(cx, "plain");
+    run.0.send(cx, TurnMessage::Typed("rouses".into()));
+    run.0.wait(cx, |_| run.0.prompts().len() == 2);
+    run.0.act(cx, |ws, _, cx| ws.stop(cx));
+    run.0.wait(cx, |ws| !run.running(ws));
+    run.0.file("go");
+    run.0.wait(cx, |ws| {
+        run.running(ws) && ws.live[&run.0.key].permission().is_some()
+    });
+    run.0.act(cx, |ws, _, cx| {
+        ws.answer_permission(Some("allow".into()), cx)
+    });
+    run.0.wait(cx, |ws| {
+        run.shows(ws, "Woke up.Answered.") && !run.running(ws)
+    });
+    assert!(run.0.answers()[0].contains("\"allow\""));
+}
+
+/// A turn that opened with its request has not ended with a word that trails in.
+#[gpui_kit::test]
+fn a_stopped_turn_that_opened_with_a_request_asks_no_more(cx: &mut TestAppContext) {
+    let run = Run::new(cx, "inquires");
+    run.0.file("go");
+    run.0.wait(cx, |ws| {
+        run.running(ws) && ws.live[&run.0.key].permission().is_some()
+    });
+    run.0.act(cx, |ws, _, cx| ws.stop(cx));
+    run.0
+        .wait(cx, |_| !run.0.requests("session/cancel").is_empty());
+    // "Too late." and "Not answered." are on their way.
+    std::thread::sleep(Duration::from_millis(100));
+    run.0.file("again");
+    run.0.wait(cx, |ws| {
+        assert!(ws.live[&run.0.key].permission().is_none());
+        run.0.answers().len() == 2
+    });
+    assert!(run.0.answers()[1].contains("cancelled"));
+    assert_eq!(run.statuses(cx).len(), 2);
+}
+
+/// Without a word of its turns' ends, the stopped one may still be going on.
+#[gpui_kit::test]
+fn a_request_after_a_stop_of_an_agent_that_tells_no_ends_is_refused(cx: &mut TestAppContext) {
+    let run = Run::new(cx, "plain");
+    run.0.file("mute");
+    run.0.send(cx, TurnMessage::Typed("rouses".into()));
+    run.0.wait(cx, |_| run.0.prompts().len() == 2);
+    run.0.act(cx, |ws, _, cx| ws.stop(cx));
+    run.0.wait(cx, |ws| !run.running(ws));
+    run.0.file("go");
+    run.0.wait(cx, |ws| {
+        assert!(ws.live[&run.0.key].permission().is_none());
+        !run.0.answers().is_empty()
+    });
+    assert!(run.0.answers()[0].contains("cancelled"));
 }
 
 #[gpui_kit::test]

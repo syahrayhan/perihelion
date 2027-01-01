@@ -108,6 +108,7 @@ fn nothing_but_the_users_message_signs_out(cx: &mut gpui_kit::TestAppContext) {
             asked: "/logout".into(),
             fresh: false,
             by_app: false,
+            news: false,
         },
         TurnMessage::Queued(queued, false, None, true),
     ] {

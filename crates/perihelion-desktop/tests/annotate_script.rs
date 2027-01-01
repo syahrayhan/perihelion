@@ -71,6 +71,18 @@ fn main() {
         }
     }
 
+    /// Lets WebKit work until `condition` holds in the page, however busy the machine is.
+    fn until(page: &WKWebView, condition: &str) {
+        let end = Instant::now() + Duration::from_secs(30);
+        while js(page, &format!("String({condition})")) != "true" {
+            assert!(Instant::now() < end, "never came: {condition}");
+            run_loop_for(Duration::from_millis(10));
+        }
+    }
+
+    const LOADED: &str = r#"location.href === "https://example.invalid/"
+        && document.readyState === "complete""#;
+
     /// The script's body run as Perihelion runs it, with these arguments.
     fn script(page: &WKWebView, op: &str, token: &str) -> String {
         js(
@@ -103,11 +115,11 @@ fn main() {
         js(
             page,
             &format!(
-                r#"window.got = ""; Promise.resolve(perihelionAnnotation.run({run}))
+                r#"window.got = null; Promise.resolve(perihelionAnnotation.run({run}))
                     .then((reply) => (window.got = reply ?? "")); """#
             ),
         );
-        run_loop_for(Duration::from_millis(200));
+        until(page, "window.got !== null");
         js(page, "window.got")
     }
 
@@ -128,7 +140,7 @@ fn main() {
         );
         page
     };
-    run_loop_for(Duration::from_secs(1));
+    until(&page, LOADED);
     let url = url::Url::parse("https://example.invalid/sign-in?from=a").unwrap();
     let mut session = AnnotationSession::default();
     let token = session.token().to_owned();
@@ -218,8 +230,7 @@ fn main() {
 
     // Leaving the address ends it, with the page as it was.
     js(&page, r#"location.hash = "elsewhere"; """#);
-    run_loop_for(Duration::from_secs(1));
-    assert_eq!(js(&page, "typeof perihelionAnnotation"), "undefined");
+    until(&page, r#"typeof perihelionAnnotation === "undefined""#);
     assert_eq!(js(&page, tried), "||");
     assert_eq!(
         js(&page, &format!(r#"{form}.style.cssText"#)),

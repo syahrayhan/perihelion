@@ -38,7 +38,8 @@ pub(super) struct Beside {
     /// The last turn was stopped. A subagent may say once more that it runs,
     /// when a stop refused what it asked: that alone starts no turn either.
     // shortcut: one the agent takes up again by itself says just the same, so
-    // it is followed only once the agent speaks.
+    // it is followed only once the agent speaks. And a new one announced just
+    // as the user stops opens one more short turn.
     pub(super) halted: bool,
     /// The agent says it has commands or monitors running.
     pub(super) tasks: bool,

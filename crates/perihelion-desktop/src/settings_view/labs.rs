@@ -21,15 +21,6 @@ impl SettingsView {
     pub(super) fn labs_page(&self, cx: &mut Context<Self>) -> Sections {
         let look = self.look(cx);
         let s = &self.settings;
-        // A row under the switch it belongs to.
-        let under = |row| {
-            div()
-                .ml_4()
-                .border_l_2()
-                .border_color(look.border)
-                .child(row)
-                .into_any_element()
-        };
         let mut rows = vec![self.switch_row(
             &look,
             "thread-groups",
@@ -40,7 +31,7 @@ impl SettingsView {
             cx,
         )];
         if s.thread_groups_enabled {
-            rows.push(under(self.switch_row(
+            let tint = self.switch_row(
                 &look,
                 "thread-group-tint",
                 "Group color background",
@@ -48,27 +39,10 @@ impl SettingsView {
                 s.thread_group_tint,
                 |s, v| s.thread_group_tint = v,
                 cx,
-            )));
-        }
-        rows.push(self.switch_row(
-            &look,
-            "project-folders",
-            "Group threads by project",
-            "Folders in place of one list with the newest thread first.",
-            s.project_folders,
-            |s, v| s.project_folders = v,
-            cx,
-        ));
-        if s.project_folders {
-            rows.push(under(self.switch_row(
-                &look,
-                "two-line-folder-rows",
-                "Two-line folder rows",
-                "Show folder threads on two lines: the title, then the items you place on the sidebar thread card in Appearance.",
-                s.two_line_folder_rows,
-                |s, v| s.two_line_folder_rows = v,
-                cx,
-            )));
+            );
+            // Under the switch it belongs to.
+            let under = div().ml_4().border_l_2().border_color(look.border);
+            rows.push(under.child(tint).into_any_element());
         }
         if cfg!(target_os = "macos") {
             rows.push(self.switch_row(
@@ -90,17 +64,15 @@ impl SettingsView {
             |s, v| s.thread_popout_windows = v,
             cx,
         ));
-        if cfg!(target_os = "macos") {
-            rows.push(self.switch_row(
-                &look,
-                "fast-worktree-checkout",
-                "Fast worktree checkout",
-                "Clone unchanged files from the project's checkout copy-on-write (APFS). Sparse checkouts and repositories with filters check out as usual.",
-                s.fast_worktree_checkout,
-                |s, v| s.fast_worktree_checkout = v,
-                cx,
-            ));
-        }
+        rows.push(self.switch_row(
+            &look,
+            "fold-background-updates",
+            "Fold background updates",
+            "Fold short subagent and pull request updates once a newer reply replaces them. Expand the work duration to see them again.",
+            s.fold_background_updates,
+            |s, v| s.fold_background_updates = v,
+            cx,
+        ));
         rows.push(self.switch_row(
             &look,
             "delete-old-tool-calls",

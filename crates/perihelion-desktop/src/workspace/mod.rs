@@ -1018,6 +1018,7 @@ mod push_approval;
 mod push_hooks;
 mod queue;
 mod queue_store;
+mod queued_skill;
 mod quit;
 mod read_aloud;
 mod read_chat_row;

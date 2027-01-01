@@ -438,7 +438,9 @@ impl Workspace {
 
     fn apply_tool_calls(&self) {
         if let Some(open) = &self.open {
-            open.transcript.show(self.shown_tool_calls(&open.thread.id));
+            let fold_updates = self.settings.fold_background_updates;
+            open.transcript
+                .show(self.shown_tool_calls(&open.thread.id), fold_updates);
         }
     }
 

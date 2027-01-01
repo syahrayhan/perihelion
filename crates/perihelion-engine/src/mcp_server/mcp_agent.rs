@@ -244,13 +244,13 @@ fn all() -> Vec<Value> {
         tool(
             "chat_queue",
             false,
-            "Manage a chat's queued messages. Omit `chat_id` for this chat. list: send order, paged by `cursor` and `limit`. read: up to 16,000 chars of one. edit: replace its `text`; attachments stay. cancel. reorder: before `beforeRunId` (null: end). promote_to_steer: stop the running turn and send it now. Writes fail after it leaves the queue.",
+            "Manage a chat's queued messages. Omit `chat_id` for this chat. list: send order, paged by `cursor` and `limit`. read: up to 16,000 chars of one. edit: replace its `text`; attachments stay. cancel. reorder: before `beforeRunId` (null: end). promote_to_steer: send it now. Only if asked to interrupt for a skill, pass list's targetRunId and restartForSkillAttemptId. Writes fail after it leaves the queue.",
             json!({
                 "action": {"type": "string", "enum": ["list", "read", "edit", "cancel", "reorder", "promote_to_steer"]},
                 "chat_id": id(), "queuedRunId": id(),
                 "text": {"type": "string", "maxLength": 100000},
                 "beforeRunId": {"type": ["string", "null"]},
-                "targetRunId": id(),
+                "targetRunId": id(), "restartForSkillAttemptId": id(),
                 "cursor": {"type": "integer", "minimum": 0},
                 "limit": {"type": "integer", "minimum": 1, "maximum": 100},
             }),
