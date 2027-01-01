@@ -836,6 +836,31 @@ fn session_message(session_id: String, update: &Value) -> Option<AgentEvent> {
     })
 }
 
+/// What a raw message of Claude's SDK says, which its adapter forwards when
+/// asked (`_claude/sdkMessage`).
+pub(crate) fn sdk_message_event(params: &Value) -> Option<AgentEvent> {
+    let session_id = params.get("sessionId")?.as_str()?.to_owned();
+    let message = params.get("message")?;
+    match message.get("type")?.as_str()? {
+        "result" => {
+            let failed = message["is_error"] == true;
+            // A placeholder comes before the turn that answers it.
+            (failed || message["num_turns"] != 0)
+                .then_some(AgentEvent::TurnEnded { session_id, failed })
+        }
+        "system" if message["subtype"] == "background_tasks_changed" => {
+            let tasks = message.get("tasks")?.as_array()?;
+            Some(AgentEvent::BackgroundTasks {
+                session_id,
+                running: !tasks.is_empty(),
+                // Monitors are of this type too.
+                awaited: tasks.iter().any(|task| task["task_type"] != "local_bash"),
+            })
+        }
+        _ => None,
+    }
+}
+
 /// Returns an empty list for unknown update kinds and malformed payloads.
 pub(crate) fn session_update_events(params: &Value) -> Vec<AgentEvent> {
     let Ok(UpdateParams { session_id, update }) =

@@ -56,6 +56,24 @@ fn a_cut_off_turn_is_remembered_until_a_new_turn_or_a_dismissal() {
 }
 
 #[test]
+fn a_cut_off_turn_of_the_agents_own_is_ended_and_not_offered_again() {
+    let fx = Fixture::new();
+    let thread = fx.thread("Docs", Isolation::ProjectRoot);
+    let mut driver = fx.driver();
+    driver.turn(&thread, &fx.a, "write the docs");
+    let view = fx.engine.thread_view(&thread.id).unwrap();
+    let session = view.runs[0].session_id.clone();
+    fx.engine.begin_agent_turn(&thread.id, &session).unwrap();
+
+    assert_eq!(fx.engine.recover_interrupted_runs().unwrap(), 1);
+    let view = fx.engine.thread_view(&thread.id).unwrap();
+    assert_eq!(view.runs[1].status, perihelion_core::RunStatus::Interrupted);
+    assert!(view.items.iter().any(perihelion_engine::is_background_turn));
+    // There is no message of the user's to send again.
+    assert!(fx.engine.interrupted_turns().unwrap().is_empty());
+}
+
+#[test]
 fn a_long_request_is_cut_in_the_prompt() {
     let turn = perihelion_engine::InterruptedTurn {
         thread_id: "t".to_owned().into(),

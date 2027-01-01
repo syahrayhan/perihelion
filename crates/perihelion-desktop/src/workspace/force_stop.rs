@@ -141,6 +141,12 @@ impl Workspace {
             self.engine.stop_browser_requests(chat);
             self.stop_delegated(chat, cx);
         }
+        // One agent's end would else start a turn from what another said.
+        for (key, ..) in &mine {
+            if let Some(live) = self.live.get_mut(key) {
+                live.beside.held.clear();
+            }
+        }
         for (key, generation, _) in &mine {
             let Some(live) = self.live.get_mut(key) else {
                 continue;

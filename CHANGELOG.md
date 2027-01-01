@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A chat in its own window has a side panel, its terminals and its thread details; its message box has the `@`, `/` and `$` menus, dictation, quoting and compaction.
 - In such a window you can find in the transcript, remove one review comment at a time, and follow a quote to the window that shows it.
 - A scheduled task set to "Steer or start" joins the running turn where the agent can take it.
+- What an agent does after its turn has ended is kept in the chat, under "Background activity updated".
+- Usage limits of Claude and Codex offer "Resume at reset" and "Snooze until reset".
 - Annotate any page in your own browser tab: pick elements, draw regions and strokes, try other styles and write a comment. It all goes into the chat's draft with a picture.
 - On macOS an HTML file of the workspace is shown as a page in the file viewer; its source is one click away.
 - Agents over ACP, GitHub Copilot and Antigravity included, can write titles, branch names, commit messages and pull request text.
@@ -28,6 +30,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - The Find bar no longer covers what it jumps to.
+- Work an agent leaves running is known: the chat shows as working while the agent waits for it. Commands and monitors, which may be servers left on, only keep the agent from being closed.
 - A browser recording runs for up to two hours, stops before the disk is full, and says why when it ended by itself.
 - A `$skill` inside a workflow's template does not call the skill.
 - Claude runs a skill named with `$` on any line of a message, not only at its start.

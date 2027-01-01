@@ -235,7 +235,7 @@ impl Workspace {
 
     /// Without the user asking, also not in a chat put away, in a subagent's
     /// chat, or where something is being written.
-    fn may_compact_unasked(&self, thread: &Thread, cx: &App) -> bool {
+    pub(super) fn may_compact_unasked(&self, thread: &Thread, cx: &App) -> bool {
         let id = &thread.id;
         let flags = self.thread_flags(thread);
         let subagent = thread.parent_thread_id.is_some() && thread.forked_from_item_id.is_none();
@@ -247,7 +247,12 @@ impl Workspace {
                 && (self.current_draft(cx).says_something()
                     || self.recording()
                     || self.holding_send()));
-        self.can_compact(thread) && !flags.settled && !flags.snoozed && !subagent && !writing
+        self.can_compact(thread)
+            && !self.works_in_background(id)
+            && !flags.settled
+            && !flags.snoozed
+            && !subagent
+            && !writing
     }
 
     /// The agent the chat would send with, when it is still the one whose

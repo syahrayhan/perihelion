@@ -48,6 +48,8 @@ const QUEUE_NO_AGENT: &str =
 #[cfg(test)]
 mod account_tests;
 #[cfg(test)]
+mod background_tests;
+#[cfg(test)]
 mod force_stop_tests;
 #[cfg(test)]
 mod goal_tests;
@@ -554,6 +556,20 @@ impl Workspace {
             self.launch_after_action(action, target, choice, message, images, window, cx);
             return true;
         }
+        let fresh = match &message {
+            TurnMessage::Composer(_) => self.fresh_session_due(&target.thread_id),
+            TurnMessage::Queued(_, fresh, ..) | TurnMessage::Request { fresh, .. } => *fresh,
+            TurnMessage::Task(dispatch) => {
+                dispatch.task.destination == perihelion_engine::TaskDestination::FreshSession
+            }
+            _ => false,
+        };
+        // A fresh session closes the agent, and with it what still works.
+        if fresh && self.works_in_background(&target.thread_id) {
+            self.notice = Some(keep_awake::WORKS_ON.into());
+            cx.notify();
+            return false;
+        }
         let task = match &message {
             TurnMessage::Task(dispatch) => Some(dispatch.clone()),
             _ => None,
@@ -613,14 +629,6 @@ impl Workspace {
         } = target;
         let turn_choice = choice.with_model(model.clone().unwrap_or_else(|| choice.model.clone()));
         let key = live_key(&thread_id, &choice);
-        let fresh = match &message {
-            TurnMessage::Composer(_) => self.fresh_session_due(&thread_id),
-            TurnMessage::Queued(_, fresh, ..) | TurnMessage::Request { fresh, .. } => *fresh,
-            TurnMessage::Task(dispatch) => {
-                dispatch.task.destination == perihelion_engine::TaskDestination::FreshSession
-            }
-            _ => false,
-        };
         if fresh {
             self.end_thread_agents(&thread_id);
         }
@@ -630,6 +638,7 @@ impl Workspace {
         if self.live.get(&key).is_some_and(|live| {
             plan_hold::acts_unasked(live, chat_mode)
                 || (live.recorder.is_none()
+                    && !live.works_on()
                     && self.engine.github_login_changed(live.connection.pid()))
         }) && let Some(live) = self.live.remove(&key)
         {
@@ -990,6 +999,7 @@ impl Workspace {
                         }
                     }
                 }
+                this.replay_held(&thread_id, cx);
                 if restore && let Some(warning) = this.engine.take_worktree_warnings(&thread_id) {
                     this.notice_about(&thread_id, warning);
                 }
@@ -1106,6 +1116,7 @@ impl Workspace {
                         pending_images: Vec::new(),
                         answered: HashSet::new(),
                         background: Default::default(),
+                        beside: Default::default(),
                         provider,
                         mcp: Default::default(),
                         tool_changes: HashMap::new(),
@@ -1167,8 +1178,13 @@ impl Workspace {
             );
             return false;
         };
+        recorder.follow(live.beside.earlier.take());
+        live.let_work_outlive(&mut recorder);
         live.recorder = Some(recorder);
         live.stop_requested = false;
+        live.beside.session = Some(plan.session.id.clone());
+        live.beside.own = None;
+        live.beside.stopped = false;
         live.answered.clear();
         // What the composer shows by now.
         if let Some(late) = late {
@@ -1315,6 +1331,12 @@ impl Workspace {
         }
         // Events are routed by key, and a restarted agent reuses its key: the
         // generation tells a dead process's last words from the live one's.
+        if (self.live.get(key)).is_none_or(|live| live.generation != generation) {
+            return;
+        }
+        let Some(event) = self.model_turn_ended(key, event) else {
+            return;
+        };
         let Some(live) = self
             .live
             .get_mut(key)
@@ -1328,6 +1350,10 @@ impl Workspace {
             return;
         }
         live.follow_background(&event);
+        if matches!(event, AgentEvent::BackgroundTasks { .. }) {
+            cx.notify();
+            return;
+        }
         if let AgentEvent::SessionStarted { session_id } = &event {
             live.native = Some(session_id.clone());
             // The session's config arrives before this event, so the mode and
@@ -1371,6 +1397,13 @@ impl Workspace {
             return;
         }
         live.mode.on_event(&event, live.session_config.as_mut());
+        if self.beside_turn(key, &event, cx) {
+            return;
+        }
+        let Some(live) = self.live.get_mut(key) else {
+            return;
+        };
+        live.beside.note(&event, live.native.as_deref());
         let in_turn = live.recorder.is_some();
         let mut changes = Vec::new();
         let mut subagents = Vec::new();
@@ -1718,7 +1751,12 @@ impl Workspace {
             .flatten();
         if finished {
             live.submitted_draft = None;
-            live.recorder = None;
+            live.beside.keep(live.recorder.take());
+            if live.beside.earlier.is_none() {
+                live.background.clear();
+            }
+            // Claude's adapter drops what a cancel cut off by itself.
+            live.beside.stopped |= live.stop_requested && !live.beside.reports_ends;
             live.tool_changes.clear();
             live.mcp.calls.clear();
             live.mcp.approvals.clear();
@@ -1914,6 +1952,10 @@ impl Workspace {
         if let Some(reason) = refused {
             self.drop_held_command(key, reason, cx);
         }
+        // What another agent of the chat said while this turn ran.
+        if finished {
+            self.replay_held(&thread_id, cx);
+        }
         if let Some(why) = unpicked {
             self.abandon_unpicked(key, Some(why), cx);
         }
@@ -2043,6 +2085,7 @@ impl Workspace {
                 live.stop_requested = true;
             }
         }
+        self.stop_own_turn(key, cx);
     }
 
     pub(super) fn answer_permission(&mut self, option_id: Option<String>, cx: &mut Context<Self>) {

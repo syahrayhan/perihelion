@@ -229,10 +229,12 @@ impl Workspace {
             .clone()
             .filter(|_| task.destination != TaskDestination::NewThread);
         // The user's own follow-ups go first, and a paused queue stays paused.
-        if bound
-            .as_ref()
-            .is_some_and(|thread| self.thread_busy(thread) || self.queue.has(thread))
-        {
+        if bound.as_ref().is_some_and(|thread| {
+            self.thread_busy(thread)
+                || self.queue.has(thread)
+                || task.destination == TaskDestination::FreshSession
+                    && self.works_in_background(thread)
+        }) {
             if let Some(chat) = bound.filter(|chat| self.task_joins(&dispatch, chat).is_some()) {
                 return self.join_task_run(dispatch, chat, window, cx);
             }

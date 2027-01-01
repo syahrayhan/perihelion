@@ -12,7 +12,7 @@ use perihelion_core::{
 use perihelion_store::{Store, Subagent, SubagentStatus};
 use serde_json::json;
 
-use super::{ItemChange, TurnRecorder};
+use super::{ItemChange, QuestionOutcome, TurnRecorder};
 use crate::error::Result;
 use crate::threads::Isolation;
 
@@ -38,6 +38,22 @@ struct Child {
     row: usize,
     name: String,
     status: SubagentStatus,
+    /// The agent said it works, so its turn may end without it.
+    stated: bool,
+}
+
+impl Child {
+    /// Whether the agent will still report on it, its own turn over or not.
+    fn works(&self) -> bool {
+        self.stated && self.status.is_live() && !self.recorder.finished
+    }
+
+    /// Whether `session` is this subagent or one under it, and either at work.
+    /// One under it that had ended may go on without saying so.
+    fn holds_working(&self, id: &str, session: &str) -> bool {
+        (self.works() && (id == session || self.recorder.is_subagent(session)))
+            || self.recorder.holds_working(session)
+    }
 }
 
 /// The session an event that adds to a history belongs to.
@@ -79,6 +95,10 @@ impl TurnRecorder {
                 .children
                 .values()
                 .any(|child| child.recorder.is_subagent(session))
+            || self
+                .earlier
+                .as_ref()
+                .is_some_and(|earlier| earlier.is_subagent(session))
     }
 
     /// The name of the subagent that runs `session`.
@@ -89,13 +109,104 @@ impl TurnRecorder {
                 .subagents
                 .children
                 .values()
-                .find_map(|child| child.recorder.subagent_name(session)),
+                .find_map(|child| child.recorder.subagent_name(session))
+                .or_else(|| self.earlier.as_ref()?.subagent_name(session)),
+        }
+    }
+
+    /// Whether a subagent of this turn, or of an earlier one, still works.
+    pub fn lingers(&self) -> bool {
+        self.subagents
+            .children
+            .values()
+            .any(|child| child.works() || child.recorder.lingers())
+            || self.earlier.as_ref().is_some_and(|e| e.lingers())
+            || self.runs_commands()
+    }
+
+    fn holds_working(&self, session: &str) -> bool {
+        self.subagents
+            .children
+            .iter()
+            .any(|(id, child)| child.holds_working(id, session))
+            || self
+                .earlier
+                .as_ref()
+                .is_some_and(|e| e.holds_working(session))
+    }
+
+    /// Whether `event` is about a subagent that still works.
+    pub fn claims(&self, event: &AgentEvent) -> bool {
+        if self.claims_command(event) {
+            return true;
+        }
+        match event {
+            AgentEvent::Subagent {
+                session_id,
+                subagent_id,
+                ..
+            } => self.holds_working(subagent_id) || self.holds_working(session_id),
+            // Written in the chat of its session, or on the sender's row here.
+            AgentEvent::SessionMessage {
+                session_id, sender, ..
+            } => match self.is_own(session_id) {
+                true => (sender.as_ref()).is_some_and(|sender| self.holds_working(sender)),
+                false => self.holds_working(session_id),
+            },
+            _ => event_session(event).is_some_and(|session| self.holds_working(session)),
+        }
+    }
+
+    /// Records what an earlier turn's subagent says during this one. What it
+    /// asks stays with this turn, whose card shows it.
+    pub(super) fn earlier_event(&mut self, event: &AgentEvent) -> Option<Vec<ItemChange>> {
+        if matches!(
+            event,
+            AgentEvent::PermissionRequest { .. }
+                | AgentEvent::Question { .. }
+                | AgentEvent::PromptFinished { .. }
+                | AgentEvent::Exited { .. }
+        ) {
+            return None;
+        }
+        let earlier = self.earlier.as_mut()?;
+        if !earlier.claims(event) {
+            return None;
+        }
+        Some(earlier.apply_background(event))
+    }
+
+    /// The earlier turn in which the subagent `id` still works.
+    fn earlier_with(&mut self, id: &str) -> Option<&mut TurnRecorder> {
+        let earlier = self.earlier.as_deref_mut()?;
+        earlier.holds_working(id).then_some(earlier)
+    }
+
+    /// What a subagent asked goes with its end, and with that of one above it.
+    pub(super) fn forget_asked(&mut self, changes: &mut Vec<ItemChange>) {
+        let mut pending = std::mem::take(&mut self.pending);
+        let asked = pending.len();
+        pending.retain(|asked| !self.has_ended(&asked.session_id));
+        self.pending = pending;
+        if self.pending.len() < asked {
+            self.restore_status();
+        }
+        let over: Vec<String> = (self.questions())
+            .filter(|asked| (asked.session_id.as_deref()).is_some_and(|by| self.has_ended(by)))
+            .map(|asked| asked.request_id.clone())
+            .collect();
+        for request in over {
+            changes.extend(self.close_question(&request, QuestionOutcome::Withdrawn));
         }
     }
 
     /// The items of the subagents' chats changed since the last call.
     pub fn take_subagent_changes(&mut self) -> Vec<ItemChange> {
-        std::mem::take(&mut self.subagents.changes)
+        let mut changes = std::mem::take(&mut self.subagents.changes);
+        if let Some(earlier) = &mut self.earlier {
+            changes.extend(earlier.take_subagent_changes());
+        }
+        changes
     }
 
     /// The direct subagent that is, or leads to, `session`.
@@ -129,14 +240,19 @@ impl TurnRecorder {
     }
 
     /// Whether the subagent that runs `session` is over.
-    fn has_ended(&self, session: &str) -> bool {
-        match self.subagents.children.get(session) {
-            Some(child) => child.recorder.finished,
-            None => self
-                .subagents
-                .children
-                .values()
-                .any(|child| child.recorder.has_ended(session)),
+    pub fn has_ended(&self, session: &str) -> bool {
+        self.child_finished(session) == Some(true)
+    }
+
+    /// Whether the subagent's latest run is over: one that an earlier turn saw
+    /// end may have gone on in this one. `None` for a session not known here.
+    fn child_finished(&self, session: &str) -> Option<bool> {
+        let children = &self.subagents.children;
+        match children.get(session) {
+            Some(child) => Some(child.recorder.finished),
+            None => (children.values())
+                .find_map(|child| child.recorder.child_finished(session))
+                .or_else(|| self.earlier.as_ref()?.child_finished(session)),
         }
     }
 
@@ -196,10 +312,14 @@ impl TurnRecorder {
                     // A subagent an earlier turn started may speak again; any
                     // other stranger must not write into this chat.
                     None => match self.stored_holder(session) {
-                        Some(id) => match self.open_child(&id, None, &mut changes) {
-                            Ok(()) => self.forward(&id, event),
-                            Err(error) => log::warn!("could not record a subagent: {error}"),
-                        },
+                        Some(id) => {
+                            if let Some(earlier) = self.earlier_with(&id) {
+                                return Some(earlier.apply_background(event));
+                            }
+                            if self.take_up(&id, &mut changes) {
+                                self.forward(&id, event);
+                            }
+                        }
                         None => log::debug!("ignoring an event of an unknown session"),
                     },
                 }
@@ -256,13 +376,6 @@ impl TurnRecorder {
         let mut changed = child.recorder.apply(event);
         changed.extend(child.recorder.take_subagent_changes());
         self.subagents.changes.extend(changed);
-        // What one under it asked goes with its end.
-        let asked = self.pending.len();
-        self.pending
-            .retain(|asked| !child.recorder.has_ended(&asked.session_id));
-        if self.pending.len() < asked {
-            self.restore_status();
-        }
         // It goes on, so whatever it waited for is answered.
         if self.subagents.children[id].status == SubagentStatus::Waiting
             && event_session(event) == Some(id)
@@ -277,18 +390,16 @@ impl TurnRecorder {
         if self.is_own(session) {
             return;
         }
-        // Or an earlier turn's.
         let Some(id) = self
             .child_holding(session)
             .or_else(|| self.stored_holder(session))
         else {
             return;
         };
-        let child = self.subagents.children.get(&id);
-        if child.is_none_or(|child| child.recorder.finished)
-            && let Err(error) = self.open_child(&id, None, changes)
-        {
-            log::warn!("could not record a subagent: {error}");
+        if let Some(earlier) = self.earlier_with(&id) {
+            return earlier.subagent_waits(session, changes);
+        }
+        if !self.take_up(&id, changes) {
             return;
         }
         if id == session {
@@ -353,6 +464,9 @@ impl TurnRecorder {
             self.open_child(id, title, changes)?;
         }
         self.label_child(id, title, description, changes)?;
+        if wanted && let Some(child) = self.subagents.children.get_mut(id) {
+            child.stated = true;
+        }
         match state {
             Some(SubagentState::Running) => {
                 self.save_status(id, Some(SubagentStatus::Running), None)
@@ -372,6 +486,20 @@ impl TurnRecorder {
             None => {}
         }
         Ok(())
+    }
+
+    /// Records the subagent `id` again unless it is still recorded. `false`
+    /// when that fails.
+    fn take_up(&mut self, id: &str, changes: &mut Vec<ItemChange>) -> bool {
+        let child = self.subagents.children.get(id);
+        if child.is_some_and(|child| !child.recorder.finished) {
+            return true;
+        }
+        let opened = self.open_child(id, None, changes);
+        if let Err(error) = &opened {
+            log::warn!("could not record a subagent: {error}");
+        }
+        opened.is_ok()
     }
 
     /// Starts recording the subagent `id`, in its own chat from an earlier
@@ -472,6 +600,7 @@ impl TurnRecorder {
                 row,
                 name: thread.title,
                 status: SubagentStatus::Running,
+                stated: false,
             },
         );
         Ok(())
@@ -570,12 +699,10 @@ impl TurnRecorder {
             session_id: id.to_owned(),
             stop_reason: stop_reason.to_owned(),
         });
+        // Nothing under an ended one is heard of again.
+        child.recorder.close_subagents(status, &mut changed);
         changed.extend(child.recorder.take_subagent_changes());
         let row = child.row;
-        // Those under it ended with it, and so did what they asked.
-        self.pending.retain(|asked| {
-            asked.session_id != id && !child.recorder.is_subagent(&asked.session_id)
-        });
         self.subagents.changes.extend(changed);
         self.save_status(id, Some(status), None);
         let ended = match status {
@@ -583,25 +710,64 @@ impl TurnRecorder {
             _ => ItemStatus::Failed,
         };
         self.complete(row, ended, changes);
-        self.restore_status();
     }
 
     /// Ends the subagents still at work when the turn that runs them ends.
+    /// Those the agent said it runs go on after a turn that went well.
     pub(super) fn end_subagents(&mut self, turn: RunStatus, changes: &mut Vec<ItemChange>) {
         let status = match turn {
             RunStatus::Interrupted => SubagentStatus::Stopped,
             RunStatus::Failed => SubagentStatus::Failed,
             _ => SubagentStatus::Ended,
         };
+        let keep = self.outlive && turn == RunStatus::Completed;
+        // What goes on is written out as far as it got.
+        for child in self.subagents.children.values_mut() {
+            if keep && child.works() {
+                let mut written = Vec::new();
+                child.recorder.flush_streaming(&mut written);
+                self.subagents.changes.extend(written);
+            }
+        }
         let open: Vec<String> = self
             .subagents
             .children
             .iter()
+            .filter(|(_, child)| !child.recorder.finished || child.status.is_live())
+            .filter(|(_, child)| !(keep && child.works()))
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in open {
+            self.end_child(&id, status, changes);
+        }
+        if let Some(earlier) = &mut self.earlier {
+            earlier.end_subagents(turn, changes);
+            changes.extend(earlier.take_subagent_changes());
+        }
+    }
+
+    /// Ends every subagent below this one, which has ended as `status`.
+    fn close_subagents(&mut self, status: SubagentStatus, changes: &mut Vec<ItemChange>) {
+        let open: Vec<String> = (self.subagents.children.iter())
             .filter(|(_, child)| !child.recorder.finished || child.status.is_live())
             .map(|(id, _)| id.clone())
             .collect();
         for id in open {
             self.end_child(&id, status, changes);
         }
+    }
+
+    /// Ends what still works once nothing reports on it any more.
+    pub(super) fn stop_subagents(&mut self) {
+        let mut changes = Vec::new();
+        self.end_subagents(RunStatus::Interrupted, &mut changes);
+    }
+
+    /// The rows of the subagents that go on after this turn.
+    pub(super) fn working_rows(&self) -> Vec<usize> {
+        (self.subagents.children.values())
+            .filter(|child| child.works())
+            .map(|child| child.row)
+            .collect()
     }
 }
