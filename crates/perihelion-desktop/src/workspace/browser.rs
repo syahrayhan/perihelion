@@ -268,22 +268,23 @@ impl Workspace {
     pub(super) fn note_popups(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // Asked before any frame was drawn, the focus has no contexts to list.
         let drawn = self.popup_open.is_some();
-        self.popup_open = Some(
-            gpui_kit::base::GlobalState::is_in_deferred_context(cx)
-            || window.has_active_dialog(cx)
+        self.popup_over_dialog = gpui_kit::base::GlobalState::is_in_deferred_context(cx)
             || window.has_active_sheet(cx)
             // A context menu registers nowhere but takes the keyboard.
             || drawn
                 && window
                     .context_stack()
                     .iter()
-                    .any(|context| context.contains("PopupMenu"))
-            || self.composer_menu_open(window)
-            || self.suggestion_trigger(cx).is_some()
-            || self.reference_picker.is_some()
-            || self.branch_bar_open
-            || self.delegate_bar_open
-            || self.compare_bar_open,
+                    .any(|context| context.contains("PopupMenu"));
+        self.popup_open = Some(
+            self.popup_over_dialog
+                || window.has_active_dialog(cx)
+                || self.composer_menu_open(window)
+                || self.suggestion_trigger(cx).is_some()
+                || self.reference_picker.is_some()
+                || self.branch_bar_open
+                || self.delegate_bar_open
+                || self.compare_bar_open,
         );
     }
 
@@ -295,18 +296,34 @@ impl Workspace {
 
     /// Hides the pages of shown HTML files that this frame does not paint or
     /// that something has to show above. Once a frame, from `render`.
-    pub(super) fn sweep_html_pages(&self, cx: &mut Context<Self>) {
+    pub(super) fn sweep_html_pages(&self, window: &mut Window, cx: &mut Context<Self>) {
         #[cfg(target_os = "macos")]
-        {
-            let covered = self.native_views_covered();
-            let over_dialog = self.panel == Panel::Settings
-                || self.palette.is_some()
-                || self.link_menu.is_some()
-                || self.recent.lists();
-            cx.defer(move |cx| crate::preview_view::html_page::sweep(covered, over_dialog, cx));
-        }
+        cx.defer_in(window, |this, window, cx| {
+            let (covered, over_dialog) = this.html_pages_covered(window, cx);
+            crate::preview_view::html_page::sweep(covered, over_dialog, cx);
+        });
         #[cfg(not(target_os = "macos"))]
-        let _ = cx;
+        let _ = (window, cx);
+    }
+
+    /// Whether something lies over the pages of the panel, and over those of the
+    /// file dialog. Asked once the frame is drawn.
+    #[cfg(target_os = "macos")]
+    pub(super) fn html_pages_covered(&self, window: &Window, cx: &App) -> (bool, bool) {
+        // What `native_views_covered` counts, but for the dialog the page is in.
+        let over_dialog = self.panel == Panel::Settings
+            || self.palette.is_some()
+            || self.recent.lists()
+            || self.link_menu.is_some()
+            || self.right.menu_open()
+            || self.popup_over_dialog
+            || self.visuals.full.is_some()
+            || self.toasts.over_page
+            // A dialog opened over the file's has the keyboard.
+            || (self.file_dialog.as_ref())
+                .and_then(|dialog| dialog.focus.as_ref())
+                .is_some_and(|focus| !focus.contains_focused(window, cx));
+        (self.native_views_covered(), over_dialog)
     }
 
     /// The native page draws above everything in its bounds, so it is hidden

@@ -337,6 +337,10 @@ impl RightPanel {
         }
     }
 
+    pub(super) fn menu_open(&self) -> bool {
+        self.menu.is_some()
+    }
+
     /// Whether something of ours is drawn where the browser's page may be.
     pub(super) fn covers_browser(&self) -> bool {
         self.menu.is_some() || self.dialog

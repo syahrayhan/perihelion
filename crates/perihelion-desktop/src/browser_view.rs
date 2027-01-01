@@ -54,6 +54,8 @@ mod windows;
 pub(crate) use record::finish_recordings_on_quit;
 #[cfg(target_os = "macos")]
 pub(crate) use video::Picture as Bitmap;
+#[cfg(target_os = "macos")]
+pub(crate) mod file_page;
 pub(crate) mod size_fields;
 #[cfg(target_os = "macos")]
 mod video;

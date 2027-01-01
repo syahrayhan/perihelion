@@ -657,7 +657,10 @@ impl Workspace {
                     *status != ToastTransitionStatus::Ending && toast.left.get().is_some()
                 });
         // A visual in full screen is such a view over the whole window.
-        let under = self.visuals.full.is_some() || native && self.chat_covered(window);
+        // So is the page of an HTML file in a dialog.
+        let under = self.visuals.full.is_some()
+            || window.has_active_dialog(cx)
+            || native && self.chat_covered(window);
         // In a window that is not the active one the time stands still, so
         // the view would stay away.
         self.toasts.over_page = under && passing && window.is_window_active();

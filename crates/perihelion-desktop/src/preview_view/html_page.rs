@@ -16,12 +16,15 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, Global, InteractiveElement as _,
-    IntoElement as _, ParentElement as _, Styled as _, Task, WeakEntity, Window, canvas, div,
+    IntoElement as _, ParentElement as _, StatefulInteractiveElement as _, Styled as _, Task,
+    WeakEntity, Window, canvas, div,
 };
 use gpui_webview::{WebView, WebViewHandle};
+use objc2::rc::Retained;
 use perihelion_engine::{PageEvent, PageFolder};
 
 use super::PreviewView;
+use crate::browser_view::file_page::{self, TopGuard};
 use crate::browser_view::visual_page::{self, Hardened, VisualMessage};
 use crate::theme::Palette;
 
@@ -36,10 +39,17 @@ struct Shown {
     view: Entity<WebView>,
     /// Set by every frame that paints the page.
     painted: Rc<Cell<bool>>,
-    /// A web link the page asked for, waiting for the user's yes.
+    /// A web link the user clicked in the page, waiting for their yes.
     link: Option<String>,
+    _top: Retained<TopGuard>,
     _held: Hardened,
     _heard: Task<()>,
+}
+
+/// The question that is open keeps its address until it is answered, so no later link
+/// takes its place under the user's click.
+fn ask(open: &mut Option<String>, link: String) {
+    open.get_or_insert(link);
 }
 
 #[derive(Default)]
@@ -118,10 +128,13 @@ impl PreviewView {
                         .border_b_1()
                         .border_color(cx.theme().border)
                         .child(
+                            // Whole: what is shown is what opens.
                             div()
+                                .id("preview-html-link-address")
                                 .flex_1()
                                 .min_w_0()
-                                .truncate()
+                                .max_h_24()
+                                .overflow_y_scroll()
                                 .text_xs()
                                 .text_color(palette.text_secondary)
                                 .child(format!("Open {link}?")),
@@ -169,8 +182,15 @@ impl PreviewView {
     ) -> Result<Shown, String> {
         let (messages, heard) = async_channel::bounded(16);
         let address = folder.url();
-        let builder = visual_page::file_builder(messages, folder);
+        let crashed = messages.clone();
+        let builder = file_page::builder(folder, move || {
+            let _ = crashed.try_send(VisualMessage::Crashed);
+        });
         let view = WebView::build(builder, window, cx).map_err(|error| error.to_string())?;
+        let top = file_page::guard(view.handle().raw(), move |link| {
+            let _ = messages.try_send(VisualMessage::Page(PageEvent::Link(link)));
+        })
+        .ok_or("the page's navigation can't be held")?;
         let held = visual_page::harden(
             view.handle(),
             WebViewHandle::raw,
@@ -191,7 +211,7 @@ impl PreviewView {
                     match message {
                         VisualMessage::Page(PageEvent::Link(link)) => {
                             if let Some(shown) = page.shown.as_mut() {
-                                shown.link = Some(link);
+                                ask(&mut shown.link, link);
                             }
                         }
                         VisualMessage::Crashed => {
@@ -211,6 +231,7 @@ impl PreviewView {
             view,
             painted,
             link: None,
+            _top: top,
             _held: held,
             _heard,
         })
@@ -226,5 +247,18 @@ impl PreviewView {
             self.status = Some(reason);
         }
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_open_question_keeps_its_address() {
+        let mut open = None;
+        ask(&mut open, "https://example.com/a".into());
+        ask(&mut open, "https://elsewhere.example/b".into());
+        assert_eq!(open.as_deref(), Some("https://example.com/a"));
     }
 }

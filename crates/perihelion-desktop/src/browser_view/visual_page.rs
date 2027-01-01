@@ -16,13 +16,12 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{NSArray, NSError, NSObjectNSKeyValueCoding as _, NSString, ns_string};
 use objc2_web_kit::{WKContentRuleList, WKContentRuleListStore, WKWebView};
-use wry::{WebViewBuilderExtDarwin as _, WebViewExtMacOS as _};
+use wry::WebViewExtMacOS as _;
 
 use super::Picture;
 use super::agent_native::{self, PanelGuard};
-use perihelion_engine::{
-    PAGE_SCHEME, PageEvent, PageFolder, content_rules, page_event, public_proxy_port,
-};
+use super::file_page::{closed, is_own_address};
+use perihelion_engine::{PageEvent, content_rules, page_event, public_proxy_port};
 
 /// What a visual's web view reports.
 #[derive(Debug)]
@@ -32,101 +31,25 @@ pub(crate) enum VisualMessage {
     Crashed,
 }
 
-/// Runs before the page, in every frame: WebRTC reaches the network without
-/// the proxy or the content rules.
-const NO_RAW_SOCKETS: &str = "delete window.RTCPeerConnection; \
-    delete window.webkitRTCPeerConnection; delete window.RTCDataChannel; \
-    delete window.WebTransport;";
-
 /// The builder of a visual's web view; [`harden`] it before loading anything.
 pub(crate) fn builder(messages: Sender<VisualMessage>) -> wry::WebViewBuilder<'static> {
     let (posted, windows, crashed) = (messages.clone(), messages.clone(), messages);
-    wry::WebViewBuilder::new()
-        .with_incognito(true)
-        .with_focused(false)
-        .with_initialization_script_for_main_only(NO_RAW_SOCKETS, false)
-        .with_ipc_handler(move |request| {
-            if let Some(event) = page_event(request.body()) {
-                let _ = posted.try_send(VisualMessage::Page(event));
-            }
-        })
-        .with_navigation_handler(|url| is_own_address(&url))
-        .with_new_window_req_handler(move |url, _| {
-            let message = serde_json::json!({"kind": "link", "url": url}).to_string();
-            if let Some(event) = page_event(&message) {
-                let _ = windows.try_send(VisualMessage::Page(event));
-            }
-            wry::NewWindowResponse::Deny
-        })
-        .with_permission_handler(|_| wry::PermissionResponse::Deny)
-        .with_download_started_handler(|_, _| false)
-        .with_on_web_content_process_terminate_handler(move || {
-            let _ = crashed.try_send(VisualMessage::Crashed);
-        })
-}
-
-/// Tells the app a web link the user clicked in an HTML file; it asks first.
-const LINKS: &str = r#"window.addEventListener("click", (event) => {
-  if (!event.isTrusted) return;
-  const link = event.composedPath().find((node) => node.matches?.("a[href]"));
-  if (!link) return;
-  let url;
-  try { url = new URL(link.getAttribute("href"), document.baseURI); } catch (_) { return; }
-  if (url.protocol !== "http:" && url.protocol !== "https:") return;
-  event.preventDefault();
-  window.ipc.postMessage(JSON.stringify({ kind: "link", url: url.href }));
-}, true);"#;
-
-/// [`builder`] for an HTML file: it loads and goes to what `folder` serves.
-pub(crate) fn file_builder(
-    messages: Sender<VisualMessage>,
-    folder: PageFolder,
-) -> wry::WebViewBuilder<'static> {
-    // One reader, so a page that asks for thousands of files starts no more.
-    let (asked, asks) = std::sync::mpsc::channel::<(String, wry::RequestAsyncResponder)>();
-    std::thread::spawn(move || {
-        for (path, answer) in asks {
-            answer.respond(file_response(&folder, &path));
+    closed(move || {
+        let _ = crashed.try_send(VisualMessage::Crashed);
+    })
+    .with_ipc_handler(move |request| {
+        if let Some(event) = page_event(request.body()) {
+            let _ = posted.try_send(VisualMessage::Page(event));
         }
-    });
-    builder(messages)
-        .with_initialization_script_for_main_only(LINKS, false)
-        .with_asynchronous_custom_protocol(PAGE_SCHEME.to_owned(), move |_, request, answer| {
-            let _ = asked.send((request.uri().path().to_owned(), answer));
-        })
-        .with_navigation_handler(|url| is_own_address(&url) || is_file_address(&url))
-}
-
-fn is_file_address(url: &str) -> bool {
-    url.strip_prefix(PAGE_SCHEME)
-        .is_some_and(|rest| rest.starts_with("://folder.page/"))
-}
-
-fn file_response(folder: &PageFolder, path: &str) -> wry::http::Response<Vec<u8>> {
-    let respond = wry::http::Response::builder()
-        .header("Cache-Control", "no-store")
-        .header("X-Content-Type-Options", "nosniff")
-        // The page has no origin, so its own fonts and modules need this.
-        .header("Access-Control-Allow-Origin", "*");
-    let response = match folder.file(path) {
-        Some(file) => {
-            let respond = respond.header("Content-Type", file.mime);
-            match file.policy {
-                Some(policy) => respond.header("Content-Security-Policy", policy),
-                None => respond,
-            }
-            .body(file.body)
+    })
+    .with_navigation_handler(|url| is_own_address(&url))
+    .with_new_window_req_handler(move |url, _| {
+        let message = serde_json::json!({"kind": "link", "url": url}).to_string();
+        if let Some(event) = page_event(&message) {
+            let _ = windows.try_send(VisualMessage::Page(event));
         }
-        None => respond.status(404).body(Vec::new()),
-    };
-    response.unwrap_or_default()
-}
-
-/// Only what the page itself holds: nothing else is ever loaded in it.
-fn is_own_address(url: &str) -> bool {
-    ["about:", "data:", "blob:"]
-        .iter()
-        .any(|own| url.starts_with(own))
+        wry::NewWindowResponse::Deny
+    })
 }
 
 /// The web view and whether its page was ended.
@@ -320,7 +243,9 @@ pub(crate) fn ping(page: &wry::WebView) -> Receiver<()> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::file_page::{file_response, is_file_address};
     use super::*;
+    use perihelion_engine::PageFolder;
 
     #[test]
     fn an_html_file_is_answered_with_its_policy_or_not_at_all() {
