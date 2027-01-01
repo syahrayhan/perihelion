@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- A delegated subagent's side tab has its own message box: send, queue and steer without leaving the main chat.
+- A chat dropped on another project's folder opens "Move to project…" with that project first.
+- `/logout` in an Antigravity chat asks and then signs its account out.
+- Side chats, Automations and Agent tasks can be switched on and off in thread details.
+- Kiro runs with its V3 engine where the version has it, and its agents can be picked in the composer.
+
+### Changed
+- Permission modes an agent does not have are no longer offered. A chat that has one runs as Supervised and says so.
+- Kiro runs Autopilot only in Full access.
+- Antigravity gets audio in every format and size it accepts, not only WAV.
+- An agent that unsettles its chat before it merges a pull request keeps the chat open.
+
+### Fixed
+- A chat started in the background keeps the base branch, "from origin" and the worktree you chose.
+- "Unpin group" also unpins the group's snoozed chats.
+
 ## [0.2.1] - 2026-12-28
 
 ### Fixed
