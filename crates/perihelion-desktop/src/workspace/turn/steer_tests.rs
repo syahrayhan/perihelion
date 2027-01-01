@@ -654,3 +654,46 @@ fn a_turn_that_news_started_is_marked_as_an_update(cx: &mut TestAppContext) {
         assert!(perihelion_engine::is_update(&said(ws, &fake)[0]));
     });
 }
+
+/// As in T3 Code: another agent's message never joins the turn. An agent that
+/// T3 can restart is stopped for it; Claude's and Muse's go on, and it follows.
+#[gpui_kit::test]
+fn a_steer_after_another_agent_was_picked_never_joins_the_turn(cx: &mut TestAppContext) {
+    for (provider, stops) in [("claude-code", false), ("muse", false), ("other", true)] {
+        let fake = steerable(cx);
+        working(&fake, cx);
+        answer(&fake, "injected");
+        let (other, _) = super::send_tests::add_other(&fake, cx);
+        fake.act(cx, |ws, w, cx| {
+            ws.reload_agents();
+            ws.live.get_mut(&fake.key).unwrap().provider = provider.to_owned();
+            let theirs = ws.agents.iter().position(|a| a.provider == other).unwrap();
+            ws.select_agent(theirs, cx);
+            assert!(!ws.joins_turn());
+            assert_eq!(ws.steer_waits(), !stops);
+            ws.composer
+                .update(cx, |state, cx| state.set_value("theirs", w, cx));
+            ws.steer(w, cx);
+            assert_eq!(queued(ws, &fake), ["theirs"]);
+            assert_eq!(ws.live[&fake.key].stop_requested, stops, "{provider}");
+        });
+        cx.run_until_parked();
+        assert!(fake.requests("_session/steering").is_empty(), "{provider}");
+    }
+}
+
+/// The same agent takes it: its new model counts from the next turn.
+#[gpui_kit::test]
+fn a_steer_after_another_model_was_picked_joins_the_turn(cx: &mut TestAppContext) {
+    let fake = steerable(cx);
+    working(&fake, cx);
+    answer(&fake, "injected");
+    fake.act(cx, |ws, w, cx| {
+        ws.select_model("another".into(), cx);
+        ws.composer
+            .update(cx, |state, cx| state.set_value("also", w, cx));
+        ws.steer(w, cx);
+        assert!(!ws.live[&fake.key].stop_requested);
+    });
+    fake.wait(cx, |_| fake.requests("_session/steering").len() == 1);
+}

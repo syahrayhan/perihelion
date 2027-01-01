@@ -247,7 +247,7 @@ impl Workspace {
         if open.running.is_some() {
             let thread = open.thread.id.clone();
             let fresh = self.fresh_session_due(&thread);
-            let id = self.queue.push_draft(thread, draft);
+            let id = self.queue_typed(thread, draft);
             if fresh {
                 self.queue.mark_fresh(id);
             }
@@ -299,13 +299,27 @@ impl Workspace {
         {
             return;
         }
-        let hidden = if on_screen {
+        // What was picked when the message was queued, when the chat has
+        // another pick by now.
+        let now = self.pick_of(&thread_id);
+        let own = (self.queue.for_thread(&thread_id).next())
+            .and_then(|item| item.pick.clone())
+            .filter(|pick| now.as_ref() != Some(pick));
+        let other = if on_screen && own.is_none() {
             None
         } else {
             let stored = self.engine.store().get_thread(&thread_id).ok().flatten();
             let Some(thread) = stored else { return };
             let turn = (thread.status != ThreadStatus::Archived)
-                .then(|| self.chat_turn(&thread_id))
+                .then(|| match own {
+                    Some(pick) => self.turn_of(
+                        &thread_id,
+                        &pick.agent_id,
+                        pick.model,
+                        pick.options.into_iter().collect(),
+                    ),
+                    None => self.chat_turn(&thread_id),
+                })
                 .flatten();
             let Some(turn) = turn else {
                 self.queue.pause(thread_id.clone());
@@ -325,7 +339,7 @@ impl Workspace {
             self.engine
                 .agent_write_refusal(agent, &thread_id)
                 .or_else(|| {
-                    let provider = match &hidden {
+                    let provider = match &other {
                         Some((_, choice)) => &choice.provider,
                         None => &self.agents.get(self.agent_ix)?.provider,
                     };
@@ -345,7 +359,7 @@ impl Workspace {
             self.queue.pause(thread_id);
             return;
         }
-        let workdir = match &hidden {
+        let workdir = match &other {
             Some((target, _)) => target.workdir.clone(),
             None => match &self.open {
                 Some(open) => open.workdir.clone(),
@@ -359,7 +373,10 @@ impl Workspace {
             item.steer,
             item.by_app || item.agent.is_some(),
         );
-        let started = match hidden {
+        let started = match other {
+            Some((target, choice)) if on_screen => {
+                self.launch_turn(target, choice, message, images, window, cx)
+            }
             Some((target, choice)) => {
                 self.launch_hidden_turn(target, choice, message, images, window, cx)
             }
@@ -2361,6 +2378,30 @@ impl Workspace {
         let Some(choice) = self.agents.get(agent).cloned() else {
             return;
         };
+        let off = self.off_here(&choice);
+        self.ask_models(choice, off, cx);
+    }
+
+    /// [`Self::load_models`] for the picker of `of`: a window's chat asks with
+    /// what its own project turns on.
+    pub(super) fn load_models_of(
+        &mut self,
+        of: Option<&ThreadId>,
+        agent: usize,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(popout) = of.and_then(|id| self.popouts.get(id)) else {
+            return self.load_models(agent, cx);
+        };
+        let mut agents = self.agents_of_project(&popout.pane.thread.project_id);
+        if agent < agents.len() {
+            let (choice, on) = agents.swap_remove(agent);
+            self.load_kept_models(agent);
+            self.ask_models(choice, !on, cx);
+        }
+    }
+
+    fn ask_models(&mut self, choice: AgentChoice, off: bool, cx: &mut Context<Self>) {
         // Restore a real chat's last options only in that chat. A probe opens
         // a fresh scratch session, so its defaults can be shared by this
         // account's chats but never by another account.
@@ -2370,7 +2411,7 @@ impl Workspace {
             || wait.is_some_and(|after| Instant::now() < *after)
             || !choice.available
             || choice.needs_account
-            || self.off_here(&choice)
+            || off
             || self.signed_out(&choice)
         {
             return;
@@ -2601,10 +2642,21 @@ impl Workspace {
         }
         let was_blocked = self.blocked_named_scope.take().is_some();
         if was_blocked || ix != self.agent_ix {
+            let chat = (self.open.as_ref())
+                .filter(|_| !was_blocked && !self.holding_send())
+                .map(|open| open.thread.id.clone());
+            let from = self.composer_pick();
             // Model ids and option values belong to one provider.
             self.agent_ix = ix;
             self.selected_model = None;
             self.selected_options.clear();
+            let to = self.agents[ix].provider_scope();
+            if let Some(chat) = chat
+                && let Some(back) = self.switch_agent_pick(&chat, from, &to)
+            {
+                self.selected_model = back.model;
+                self.selected_options = back.options;
+            }
             self.ensure_model_list(cx);
             if !self.carry_pick() {
                 self.drop_resume();
@@ -2706,7 +2758,10 @@ impl Workspace {
         key: String,
         pick: Pick,
     ) -> Result<(), perihelion_acp::AcpError> {
-        if self.record_pick(chat, key.clone(), pick.clone()) {
+        self.record_pick(chat, key.clone(), pick.clone());
+        // The turn under way keeps what it began with: the next message sends
+        // the pick, and waits for it.
+        if self.running_key(chat).is_some() {
             return Ok(());
         }
         let Some(live) = self.live.get(&key) else {
@@ -3292,7 +3347,7 @@ pub(super) fn chat_pick_key(thread_id: &ThreadId) -> String {
     format!("chat_model:{thread_id}")
 }
 
-fn encode_chat_pick(choice: &ChatModelChoice) -> String {
+pub(super) fn encode_chat_pick(choice: &ChatModelChoice) -> String {
     serde_json::json!({
         "agent_id": choice.agent_id,
         "model": choice.model,
@@ -3302,7 +3357,7 @@ fn encode_chat_pick(choice: &ChatModelChoice) -> String {
 }
 
 /// `None` for anything unreadable: the chat then falls back to its session.
-fn decode_chat_pick(raw: &str) -> Option<ChatModelChoice> {
+pub(super) fn decode_chat_pick(raw: &str) -> Option<ChatModelChoice> {
     let value: serde_json::Value = serde_json::from_str(raw).ok()?;
     Some(ChatModelChoice {
         agent_id: value.get("agent_id")?.as_str()?.to_owned(),

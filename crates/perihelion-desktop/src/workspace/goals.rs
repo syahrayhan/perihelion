@@ -52,7 +52,11 @@ impl Workspace {
         // A message of its own: what is in the composer stays there.
         let paused = self.queue.is_paused(&thread_id);
         let fresh = self.fresh_session_due(&thread_id);
-        let id = self.queue.push(thread_id.clone(), command);
+        let draft = ComposerDraft {
+            text: command,
+            ..ComposerDraft::default()
+        };
+        let id = self.queue_typed(thread_id.clone(), draft);
         if fresh {
             self.queue.mark_fresh(id);
         }

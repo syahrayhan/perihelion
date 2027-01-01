@@ -28,6 +28,9 @@ pub(super) struct QueuedPrompt {
     pub by_app: bool,
     /// The agent may already have it: it goes only when the user says so.
     pub maybe_sent: bool,
+    /// The agent, model and options picked when the user queued it, which it
+    /// goes with, as in T3 Code. `None` follows the chat's pick.
+    pub pick: Option<ChatModelChoice>,
 }
 
 impl QueuedPrompt {
@@ -107,6 +110,7 @@ impl FollowUpQueue {
             steer: None,
             by_app: false,
             maybe_sent: false,
+            pick: None,
         });
         id
     }
@@ -126,6 +130,13 @@ impl FollowUpQueue {
             (item.fresh, item.agent, item.steer, item.by_app) = (fresh, agent, steer, by_app);
         }
         id
+    }
+
+    pub fn set_pick(&mut self, id: u64, pick: Option<ChatModelChoice>) {
+        if let Some(item) = self.items.iter_mut().find(|item| item.id == id) {
+            item.pick = pick;
+            self.dirty.insert(item.thread_id.clone());
+        }
     }
 
     /// Sets or lifts the hold on a follow-up the agent may already have.
@@ -379,6 +390,26 @@ impl FollowUpQueue {
 }
 
 impl Workspace {
+    /// The agent, model and options a message of `chat` goes with now.
+    pub(super) fn pick_of(&self, chat: &ThreadId) -> Option<ChatModelChoice> {
+        if self.popped(chat) {
+            let thread = self.popped_thread(chat)?;
+            return self.popped_pick(&thread).map(|(_, pick)| pick);
+        }
+        if self.shows(chat) && !self.holding_send() {
+            return self.picked_agent().map(|_| self.composer_pick());
+        }
+        self.saved_chat_pick(chat)
+    }
+
+    /// Queues what the user wrote, with what is picked for it now.
+    pub(super) fn queue_typed(&mut self, chat: ThreadId, draft: ComposerDraft) -> u64 {
+        let pick = self.pick_of(&chat);
+        let id = self.queue.push_draft(chat, draft);
+        self.queue.set_pick(id, pick);
+        id
+    }
+
     /// Edits a waiting follow-up: its words go back into the composer.
     pub(super) fn edit_queued(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
         let Some(open) = &self.open else { return };
@@ -402,6 +433,16 @@ impl Workspace {
                 .or_default()
                 .push_back(current);
             self.persist_spare_drafts(&item.thread_id);
+        }
+        // Its pick comes back with its words, as in T3 Code.
+        if let Some(pick) = item.pick
+            && let Some(ix) =
+                (self.agents.iter()).position(|agent| agent.provider_scope() == pick.agent_id)
+        {
+            self.select_agent(ix, cx);
+            self.selected_model = pick.model;
+            self.selected_options = pick.options;
+            self.save_chat_pick();
         }
         self.apply_composer_draft(item.draft, true, window, cx);
         cx.notify();
@@ -446,7 +487,7 @@ impl Workspace {
             return;
         }
         let Some(open) = &self.open else { return };
-        let id = self.queue.push_draft(open.thread.id.clone(), draft);
+        let id = self.queue_typed(open.thread.id.clone(), draft);
         self.clear_composer(window, cx);
         self.send_now(id, Steer::Composer, window, cx);
     }
@@ -808,6 +849,7 @@ mod tests {
             steer: None,
             by_app: false,
             maybe_sent: false,
+            pick: None,
             draft: ComposerDraft {
                 comments: vec![comment],
                 ..ComposerDraft::default()
@@ -828,6 +870,7 @@ mod tests {
             steer: None,
             by_app: false,
             maybe_sent: false,
+            pick: None,
             draft: ComposerDraft {
                 text: "\n\n  fix the test  \nmore".into(),
                 ..ComposerDraft::default()

@@ -303,7 +303,11 @@ impl Workspace {
         let Ok(workdir) = self.engine.workdir(&thread) else {
             return self.refuse_popped(id, "Couldn't find the chat's folder.", cx);
         };
-        let refusal = if self.paste.attaching.contains_key(id) {
+        let refusal = if self.shows(id) && self.holding_send() && self.multi_models.contains_key(id)
+        {
+            // Sent now it would go to one model, not to those picked.
+            Some("This chat is busy. Try again in a moment.".to_owned())
+        } else if self.paste.attaching.contains_key(id) {
             Some("Still adding the attachment. Send again in a moment.".to_owned())
         } else if self.dictates_in(id) {
             Some("Stop the dictation first, then send.".to_owned())
@@ -427,7 +431,7 @@ impl Workspace {
         let fresh = self.fresh_session_due(id);
         let wanted = self.settings.queue_follow_ups == other || self.declinable(id).is_some();
         let steer = wanted && allowed && !fresh;
-        let queued = self.queue.push_draft(id.clone(), draft);
+        let queued = self.queue_typed(id.clone(), draft);
         if fresh {
             self.queue.mark_fresh(queued);
         }

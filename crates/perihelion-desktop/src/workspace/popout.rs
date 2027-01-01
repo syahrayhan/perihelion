@@ -689,7 +689,7 @@ impl Workspace {
                         this.attach_popped(&attach, false, window, cx)
                     })),
             )
-            .children(self.popped_controls(thread_id, busy, cx))
+            .children(self.popped_controls(thread_id, cx))
             .child(div().flex_1())
             .children(self.compaction_chip_of(thread_id, busy, cx))
             .children(self.render_dictation_of(Some(thread_id), cx))
@@ -765,12 +765,7 @@ impl Workspace {
     }
 
     /// The model, effort, permissions and plan mode of the window's chat.
-    fn popped_controls(
-        &self,
-        thread_id: &ThreadId,
-        busy: bool,
-        cx: &mut Context<Self>,
-    ) -> Vec<AnyElement> {
+    fn popped_controls(&self, thread_id: &ThreadId, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut out = Vec::new();
         let thread = self
             .popouts
@@ -781,7 +776,7 @@ impl Workspace {
             .as_ref()
             .map_or_else(String::new, |(choice, _)| choice.provider.clone());
         if let Some((choice, pick)) = picked {
-            out.extend(self.popped_model_picker(thread_id, busy, cx));
+            out.extend(self.popped_model_picker(thread_id, cx));
             for spec in self.popped_specs(thread_id, &choice, &pick) {
                 let option = spec.id.clone();
                 let label = (spec.values.iter())

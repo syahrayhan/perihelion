@@ -10,13 +10,18 @@ use perihelion_engine::{
 
 use super::composer_attachments::AttachmentSelection;
 use super::queue::QueuedPrompt;
-use super::turn::{autopilot_unsaid, live_key};
+use super::turn::autopilot_unsaid;
 use super::*;
 
 /// How long after its turn ended a steer may still be answered.
 const ANSWER_WAIT: Duration = Duration::from_secs(5);
 const UNANSWERED: &str = "The agent didn't answer the steer. It may already have the message, \
     which waits in the queue, paused.";
+/// Agents whose turn T3 Code does not restart for another agent's message.
+fn outlasts(provider: &str) -> bool {
+    matches!(provider, "claude-code" | "muse")
+}
+
 /// A running turn and the prompt that can go into it.
 pub(super) type TaskWay = (String, QueuedPrompt);
 const REFUSED: &str = "Couldn't steer the running turn. The message waits in the queue.";
@@ -49,12 +54,34 @@ impl Workspace {
     pub(super) fn joins_turn(&self) -> bool {
         let Some(open) = &self.open else { return false };
         let live = open.running.as_ref().and_then(|key| self.live.get(key));
-        !send_keys::compacts(&open.items) && live.is_some_and(|live| live.connection.can_steer())
+        !send_keys::compacts(&open.items)
+            && live.is_some_and(|live| live.connection.can_steer())
+            && !self.picked_another_agent()
+    }
+
+    /// Whether the open chat's next message goes to another agent than the one
+    /// that runs.
+    fn picked_another_agent(&self) -> bool {
+        let Some(open) = &self.open else { return false };
+        let scope = self.pick_of(&open.thread.id).map(|pick| pick.agent_id);
+        let key = scope.map(|scope| format!("{}:{scope}", open.thread.id));
+        open.running.is_some() && key != open.running
+    }
+
+    /// Whether a Steer waits for the turn to end, as the agent that runs can't
+    /// be restarted for another agent's message.
+    pub(super) fn steer_waits(&self) -> bool {
+        let running = (self.open.as_ref())
+            .and_then(|open| open.running.as_ref())
+            .and_then(|key| self.live.get(key));
+        self.picked_another_agent() && running.is_some_and(|live| outlasts(&live.provider))
     }
 
     pub(super) fn steer_tooltip(&self) -> &'static str {
         if self.joins_turn() {
             "Send into the running turn"
+        } else if self.steer_waits() {
+            "Send after the running turn"
         } else {
             "Stop the agent and send this now"
         }
@@ -73,24 +100,19 @@ impl Workspace {
         let asking = live.permission().is_some()
             || (live.recorder.as_ref()).is_some_and(|r| r.questions().next().is_some());
         let interrupt = if asking { Way::Wait } else { Way::Interrupt };
-        if !live.connection.can_steer() {
-            return interrupt;
+        // Another agent was picked: the running turn has the old one, so the
+        // message never joins it. Another model or effort of the same agent
+        // does, and counts from the next turn on, as in T3 Code.
+        let picked = (item.pick.clone().or_else(|| self.pick_of(chat)))
+            .map(|pick| format!("{chat}:{}", pick.agent_id));
+        if picked.as_deref() != Some(key) {
+            return if picked.is_some() && outlasts(&live.provider) {
+                Way::Wait
+            } else {
+                interrupt
+            };
         }
-        // Another agent, model or mode was picked: the running turn has the old.
-        let picked = if self
-            .open
-            .as_ref()
-            .is_some_and(|open| open.thread.id == *chat)
-        {
-            (self.agents.get(self.agent_ix))
-                .map(|choice| (choice.clone(), self.selected_model.clone()))
-        } else {
-            (self.chat_turn(chat)).map(|(target, choice)| (choice, target.model))
-        };
-        if picked
-            .is_none_or(|(choice, model)| live_key(chat, &choice) != key || model != live.model)
-            || self.interaction_for(chat) != live.mode.interaction
-        {
+        if !live.connection.can_steer() || self.interaction_for(chat) != live.mode.interaction {
             return interrupt;
         }
         let ready = live.native.is_some()

@@ -104,11 +104,11 @@ impl Workspace {
     }
 
     /// The model picker, and the permissions in the widest form that fits.
-    pub(super) fn picker_and_permissions(&self, busy: bool, cx: &mut Context<Self>) -> FitBeside {
+    pub(super) fn picker_and_permissions(&self, cx: &mut Context<Self>) -> FitBeside {
         FitBeside {
             lead: h_flex()
                 .w_full()
-                .child(self.model_picker(busy, cx))
+                .child(self.model_picker(cx))
                 .into_any_element(),
             // A chat not started has them on the line under the composer.
             forms: if self.shows_permission_chip() && !self.strip_has_permissions() {
