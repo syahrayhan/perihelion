@@ -396,9 +396,20 @@ pub(crate) enum NoAnswer {
 // Keep the child alive until both requests are answered. Closing stdin immediately
 // after writing would race app-server shutdown against the HTTP rate-limit read.
 pub(crate) fn converse<T: Send + 'static>(
-    mut cmd: Command,
+    cmd: Command,
     timeout: Duration,
     talk: impl FnOnce(&mut ChildStdin, &mut Input) -> T + Send + 'static,
+) -> Result<T, NoAnswer> {
+    converse_once_up(cmd, timeout, timeout, |stdin, input, _| talk(stdin, input))
+}
+
+/// As [`converse`], for a command that can take `start` until it is up, which
+/// `talk` tells by calling its last argument. `timeout` counts from there.
+pub(crate) fn converse_once_up<T: Send + 'static>(
+    mut cmd: Command,
+    start: Duration,
+    timeout: Duration,
+    talk: impl FnOnce(&mut ChildStdin, &mut Input, &dyn Fn()) -> T + Send + 'static,
 ) -> Result<T, NoAnswer> {
     #[cfg(unix)]
     {
@@ -415,12 +426,17 @@ pub(crate) fn converse<T: Send + 'static>(
     };
     let stdout = child.stdout.take().expect("piped stdout");
     let mut stdin = child.stdin.take().expect("piped stdin");
-    let (tx, rx) = mpsc::sync_channel(1);
+    let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
         let mut input = BufReader::new(stdout.take(MAX_RESPONSE_BYTES));
-        let _ = tx.send(talk(&mut stdin, &mut input));
+        let up = || drop(tx.send(None));
+        let _ = tx.send(Some(talk(&mut stdin, &mut input, &up)));
     });
-    let result = rx.recv_timeout(timeout).map_err(|_| NoAnswer::TimedOut);
+    let result = match rx.recv_timeout(start) {
+        Ok(None) => rx.recv_timeout(timeout),
+        ended => ended,
+    };
+    let result = result.ok().flatten().ok_or(NoAnswer::TimedOut);
     // Always reap our child; a wrapper may have started a helper which still owns the pipes.
     limits::kill(&mut child);
     result

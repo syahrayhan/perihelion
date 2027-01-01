@@ -12,17 +12,21 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use crate::provider_usage::{Input, MAX_RESPONSE_BYTES, converse};
+use crate::provider_usage::{Input, MAX_RESPONSE_BYTES, converse_once_up};
 use crate::{Engine, ProviderUsage, UsageAmount, UsageProvider, UsageWindow};
 
 /// T3 Code's limit for a status check.
 const TIMEOUT: Duration = Duration::from_secs(20);
 const SIGN_OUT_TIMEOUT: Duration = Duration::from_secs(30);
+/// For `npx` to answer first: it may have to download the CLI, and to end it
+/// midway can leave a package that no longer starts.
+const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(600);
 /// The only protocol version the SDK speaks.
 const PROTOCOL_VERSION: i64 = 4;
 /// A token under one of these names, inherited by the app, would override the
-/// saved login. The variables set for the agent in Settings still pass.
-const GITHUB_TOKENS: [&str; 3] = ["COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"];
+/// saved login, so neither a chat nor this gets it. The variables set for the
+/// agent in Settings still pass.
+pub(crate) const GITHUB_TOKENS: [&str; 3] = ["COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"];
 /// Never passed: Copilot refuses to start with the first one outside its prompt
 /// mode, and the second makes an Electron program run as plain Node.
 const WITHHELD: [&str; 2] = ["COPILOT_ASSISTED_APPROVAL", "ELECTRON_RUN_AS_NODE"];
@@ -164,17 +168,22 @@ fn read_message(input: &mut impl BufRead) -> Result<Value, Failure> {
 }
 
 fn ask<T: Send + 'static>(
-    command: Command,
+    cli: Cli,
     timeout: Duration,
     talk: impl FnOnce(&mut Rpc) -> Result<T, Failure> + Send + 'static,
 ) -> Result<T, Failure> {
-    converse(command, timeout, move |out, input| {
+    let start = match cli.downloads {
+        true => DOWNLOAD_TIMEOUT,
+        false => timeout,
+    };
+    converse_once_up(cli.command, start, timeout, move |out, input, up| {
         let mut rpc = Rpc {
             out,
             input,
             next: 0,
         };
         rpc.connect()?;
+        up();
         talk(&mut rpc)
     })
     .map_err(|no| match no {
@@ -186,19 +195,11 @@ fn ask<T: Send + 'static>(
 /// The Copilot CLI as the agent of the ACP Registry starts it, in headless mode.
 struct Cli {
     command: Command,
+    /// A package runner, which fetches the CLI where it is missing.
+    downloads: bool,
     /// Copilot's folder, which holds the login it could not give a keychain.
     home: Option<String>,
     own_token: bool,
-}
-
-/// The inherited variables of `names` that are left out.
-fn left_out(names: impl IntoIterator<Item = String>) -> impl Iterator<Item = String> {
-    names.into_iter().filter(|name| {
-        GITHUB_TOKENS
-            .iter()
-            .chain(&WITHHELD)
-            .any(|out| name.eq_ignore_ascii_case(out))
-    })
 }
 
 impl Engine {
@@ -235,14 +236,16 @@ impl Engine {
             .args(["--headless", "--no-auto-update", "--stdio"])
             .current_dir(dir)
             .env("PATH", perihelion_acp::login_path());
-        let inherited = std::env::vars_os().filter_map(|(k, _)| k.into_string().ok());
-        for name in left_out(inherited).chain(launch.env_remove) {
+        for name in launch.env_remove {
             command.env_remove(name);
         }
-        let withheld = |name: &String| WITHHELD.iter().any(|out| name.eq_ignore_ascii_case(out));
-        command.envs(launch.env.into_iter().filter(|(name, _)| !withheld(name)));
+        command.envs(launch.env);
+        for name in WITHHELD {
+            command.env_remove(name);
+        }
         Some(Ok(Cli {
             command,
+            downloads: crate::runs_packages(&launch.program),
             home,
             own_token,
         }))
@@ -263,7 +266,7 @@ impl Engine {
             Err(reason) => return Some(Err(reason)),
         };
         let own_token = cli.own_token;
-        let account = ask(cli.command, timeout, read_account);
+        let account = ask(cli, timeout, read_account);
         Some(match account {
             Ok(account) => Ok(CopilotAccount {
                 own_token,
@@ -285,14 +288,14 @@ impl Engine {
             Some(Err(reason)) => return unavailable(reason),
             None => return ProviderUsage::Unsupported,
         };
-        let read = ask(cli.command, timeout, |rpc| {
+        let read = ask(cli, timeout, |rpc| {
             if !signed_in(&rpc.call("auth.getStatus", json!({}))?)? {
                 return Ok(None);
             }
             let quota = rpc.call("account.getQuota", json!({}))?;
             // Only for a reset date the quota has not: its failure loses that alone.
             let auth = rpc.call("account.getCurrentAuth", json!({}));
-            let user = auth.map(|mut a| a["authInfo"]["copilotUser"].take());
+            let user = auth.ok().map(|a| a["authInfo"]["copilotUser"].clone());
             Ok(Some((quota, user.unwrap_or_default())))
         });
         match read {
@@ -324,8 +327,9 @@ impl Engine {
 
     fn copilot_sign_out_within(&self, timeout: Duration) -> Result<(), String> {
         const FAILED: &str = "GitHub Copilot could not sign out. Try again.";
-        let cli = self.copilot_cli().ok_or(FAILED)??;
-        ask(cli.command, timeout, |rpc| {
+        let mut cli = self.copilot_cli().ok_or(FAILED)??;
+        let home = cli.home.take().filter(|home| !home.is_empty());
+        ask(cli, timeout, |rpc| {
             rpc.call("account.logoutCurrent", json!({}))
         })
         .map(|_| ())
@@ -337,7 +341,6 @@ impl Engine {
                     .iter()
                     .any(|word| message.to_ascii_lowercase().contains(word)) =>
             {
-                let home = cli.home.filter(|home| !home.is_empty());
                 format!(
                     "GitHub Copilot cannot remove its saved login on a computer without a system \
                      keychain. Remove it from config.json in Copilot's folder ({}).",

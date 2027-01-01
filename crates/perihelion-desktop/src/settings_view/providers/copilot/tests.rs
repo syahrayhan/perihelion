@@ -1,5 +1,7 @@
+use std::cell::RefCell;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
+use std::rc::Rc;
 use std::time::Duration;
 
 use gpui_kit::{Entity, TestAppContext};
@@ -22,7 +24,8 @@ while IFS= read -r head; do
   case $body in
     *'"method":"connect"'*) result='{"protocolVersion":4}' ;;
     *'"method":"auth.getStatus"'*)
-      result='{"isAuthenticated":true,"authType":"user","login":"octocat"}'
+      login=octocat; [ ! -f "$dir/other" ] || login=hubot
+      result="{\"isAuthenticated\":true,\"authType\":\"user\",\"login\":\"$login\"}"
       [ ! -f "$dir/out" ] || result='{"isAuthenticated":false}' ;;
     *'"method":"account.getCurrentAuth"'*)
       result='{"authInfo":{"copilotUser":{"copilot_plan":"business"}}}' ;;
@@ -111,6 +114,52 @@ fn a_sign_in_of_the_registry_row_reads_the_account_again(cx: &mut TestAppContext
             this.run_sign_in(COPILOT, method, window, cx);
         })
         .unwrap();
+    settle(&view, cx, signed_in);
+}
+
+#[gpui_kit::test]
+fn another_login_or_agent_is_not_taken_for_the_earlier_one(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let data = tempfile::tempdir().unwrap();
+    let engine = engine(data.path());
+    let config = engine.custom_providers().unwrap().remove(0);
+    cx.update(gpui_kit::init);
+    let window = cx.add_window(|window, cx| {
+        let mut this = SettingsView::new_unprobed(engine.clone(), None, window, cx);
+        this.after_registry_change(cx);
+        this
+    });
+    let view = window.root(cx).unwrap();
+    // Whether each reading has the limits read again.
+    let again = Rc::new(RefCell::new(Vec::new()));
+    let heard = again.clone();
+    let _events = cx.update(|app| {
+        app.subscribe(&view, move |_, event, _| {
+            if let SettingsEvent::AccountStatusChanged(AccountStatus::Probed { asked, .. }) = event
+            {
+                heard.borrow_mut().push(*asked);
+            }
+        })
+    });
+    settle(&view, cx, signed_in);
+    let read = |cx: &mut TestAppContext| {
+        view.update(cx, |this, cx| this.probe_copilot(cx));
+        settle(&view, cx, signed_in);
+    };
+    read(cx);
+    std::fs::write(data.path().join("other"), "").unwrap();
+    read(cx);
+    read(cx);
+    assert_eq!(*again.borrow(), [false, false, true, false]);
+
+    view.update(cx, |this, cx| this.remove_registry_agent(COPILOT, cx));
+    settle(&view, cx, |view| view.removing.is_empty());
+    view.update(cx, |this, cx| {
+        assert!(this.copilot.is_none());
+        this.engine.upsert_custom_provider(config).unwrap();
+        this.after_registry_change(cx);
+        assert!(this.probing.contains(COPILOT));
+    });
     settle(&view, cx, signed_in);
 }
 

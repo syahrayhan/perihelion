@@ -276,22 +276,63 @@ fn nothing_runs_without_a_copilot_agent_that_is_on() {
 }
 
 #[test]
-fn inherited_tokens_are_left_out() {
-    let names = ["GH_TOKEN", "github_token", "COPILOT_GITHUB_TOKEN", "HOME"];
-    let more = [
-        "COPILOT_ASSISTED_APPROVAL",
-        "ELECTRON_RUN_AS_NODE",
-        "COPILOT_HOME",
-    ];
-    let out: Vec<String> = left_out(names.iter().chain(&more).map(|n| (*n).to_owned())).collect();
-    assert_eq!(
-        out,
-        [
-            "GH_TOKEN",
-            "github_token",
-            "COPILOT_GITHUB_TOKEN",
-            "COPILOT_ASSISTED_APPROVAL",
-            "ELECTRON_RUN_AS_NODE"
-        ]
+fn inherited_tokens_reach_neither_a_chat_nor_the_account() {
+    let fx = Fixture::new(&[]);
+    fx.set_env(&[("GITHUB_TOKEN", "own")]);
+    let mut agents = fx.engine.agents().into_iter();
+    let chat = agents
+        .find(|c| c.id == UsageProvider::Copilot.id())
+        .unwrap();
+    assert_eq!(chat.launch.env_remove, GITHUB_TOKENS);
+
+    let cli = fx.engine.copilot_cli().unwrap().unwrap();
+    let value = |name: &str| {
+        let mut vars = cli.command.get_envs();
+        vars.find(|(key, _)| *key == name).unwrap().1
+    };
+    assert_eq!(value("GITHUB_TOKEN"), Some("own".as_ref()));
+    for name in ["GH_TOKEN", "COPILOT_GITHUB_TOKEN"].iter().chain(&WITHHELD) {
+        assert_eq!(value(name), None, "{name}");
+    }
+}
+
+/// `npx` may have to fetch the CLI before it answers.
+fn through_npx(script: &str, answers: &[&str]) -> Fixture {
+    let fx = Fixture::running(script, answers);
+    let npx = fx.dir.path().join("npx");
+    std::fs::rename(fx.dir.path().join("copilot"), &npx).unwrap();
+    fx.add(&npx);
+    fx
+}
+
+#[test]
+fn a_download_before_the_first_answer_is_not_cut_short() {
+    let slow = FAKE.replacen("set -eu", "set -eu\nsleep 6", 1);
+    let fx = through_npx(&slow, &[CONNECT, USER, PRO]);
+    let account = fx.engine.copilot_account_within(Duration::from_secs(5));
+    assert!(account.unwrap().unwrap().signed_in);
+}
+
+#[test]
+fn a_cli_through_npx_that_goes_silent_is_ended_in_time() {
+    let silent = FAKE.replacen(
+        "  answer=$(sed",
+        "  [ \"$method\" = connect ] || sleep 60\n  answer=$(sed",
+        1,
     );
+    let fx = through_npx(&silent, &[CONNECT, USER]);
+    let before = Instant::now();
+    let account = fx.engine.copilot_account_within(Duration::from_secs(2));
+    assert_eq!(account, Some(Err(Failure::TimedOut.said())));
+    assert!(before.elapsed() < Duration::from_secs(40));
+}
+
+#[test]
+fn an_odd_account_answer_loses_only_its_reset() {
+    let odd = r#"account.getCurrentAuth="result":["odd"]"#;
+    let fx = Fixture::new(&[CONNECT, USER, odd, QUOTA]);
+    let ProviderUsage::Reported { windows, .. } = fx.engine.copilot_limits() else {
+        panic!("no limits");
+    };
+    assert_eq!(windows[0].resets_at, None);
 }

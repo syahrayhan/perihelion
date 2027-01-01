@@ -244,7 +244,7 @@ impl SettingsView {
         cx.notify();
     }
 
-    fn remove_registry_agent(&mut self, provider_id: &str, cx: &mut Context<Self>) {
+    pub(super) fn remove_registry_agent(&mut self, provider_id: &str, cx: &mut Context<Self>) {
         self.remove_provider(
             provider_id,
             perihelion_engine::Engine::remove_registry_agent,
@@ -252,6 +252,13 @@ impl SettingsView {
             |this, id, cx| {
                 this.status = None;
                 this.registry.sign_in.remove(id);
+                // Added again it is asked again.
+                this.auth.remove(id);
+                this.auth_tasks.remove(id);
+                this.probing.remove(id);
+                if id == super::providers::COPILOT {
+                    this.copilot = None;
+                }
                 this.after_registry_change(cx);
             },
             cx,

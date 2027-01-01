@@ -43,6 +43,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - With proactive panels on, the Subagents tab opens when a subagent starts, without taking the place of a tab you opened.
 
 ### Changed
+- GitHub Copilot keeps its own account: it no longer signs in with a GitHub token from your shell or with the GitHub account chosen in Settings. Set `COPILOT_GITHUB_TOKEN` in its variables to use a token.
 - The model picker in a chat's own window is the main window's: every agent, search and starred models.
 - Settings: "Group threads by project" and "Two-line folder rows" are under General and "Fast worktree checkout" is under Worktrees, no longer in Labs.
 - The Find bar no longer covers what it jumps to.

@@ -95,13 +95,18 @@ impl SettingsView {
                         return;
                     }
                 };
+                let before = this.copilot.take();
                 this.copilot = account.and_then(Result::ok);
+                // Another account with the same plan leaves the status as it was.
+                let login = |account: &Option<CopilotAccount>| account.as_ref()?.login.clone();
+                let was = login(&before);
+                let other = was.is_some() && was != login(&this.copilot);
                 // Limits shown may belong to an earlier login.
                 cx.emit(SettingsEvent::AccountStatusChanged(AccountStatus::Probed {
                     provider: COPILOT.to_owned(),
                     key: COPILOT.to_owned(),
                     status: status.clone(),
-                    asked: this.asked.remove(COPILOT),
+                    asked: this.asked.remove(COPILOT) || other,
                 }));
                 this.auth
                     .insert(COPILOT.to_owned(), AuthProbe { cli, status });
