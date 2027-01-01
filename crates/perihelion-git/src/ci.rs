@@ -301,9 +301,14 @@ pub fn failed_check_logs(
     sections.join("\n\n")
 }
 
-/// Runs the checks at `links` again. One answer for each: `None` when it started, else why
-/// it did not. Jobs of one run start with one call.
-pub fn rerun_checks(dir: &Path, repo: &RepoId, links: &[String]) -> Vec<Option<String>> {
+/// Runs the checks at `links` of the pull request at `head` again. One answer for each: `None`
+/// when it started, else why it did not. Jobs of one run start with one call.
+pub fn rerun_checks(
+    dir: &Path,
+    repo: &RepoId,
+    head: &str,
+    links: &[String],
+) -> Vec<Option<String>> {
     const NOT_HERE: &str = "Perihelion cannot run this check again; run it on the host.";
     let dir = match absolute(dir) {
         Ok(dir) => dir,
@@ -323,7 +328,7 @@ pub fn rerun_checks(dir: &Path, repo: &RepoId, links: &[String]) -> Vec<Option<S
             told.entry(path)
                 .or_insert_with(|| {
                     let started = match crate::forge::forge_for(repo) {
-                        Some(forge) => forge.rerun(repo, path),
+                        Some(forge) => forge.rerun(repo, path, head),
                         None => run_call(&dir, &CliCall::api(repo, "POST", path, None)).map(drop),
                     };
                     started.err().map(|error| error.to_string())

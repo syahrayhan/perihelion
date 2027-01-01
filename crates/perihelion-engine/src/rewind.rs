@@ -28,6 +28,8 @@ pub struct Rewind {
     /// that the chat has no worktree of, so they keep their changes. Submodules
     /// that had none and differ from what was pinned then, too.
     pub left_alone: Vec<String>,
+    /// Submodules whose folder was removed since, so nothing was put back into it.
+    pub gone: Vec<String>,
     /// Repositories whose restore failed, with why: they may be partly back.
     pub failed: Vec<(String, String)>,
 }
@@ -229,6 +231,7 @@ impl Engine {
         let mut files_restored = false;
         let mut left_alone = Vec::new();
         let mut failed = Vec::new();
+        let mut removed = Vec::new();
         if restore_files {
             // Asked again: the folder may have changed since the dialog opened.
             if let Some(why) = self.file_rewind_blocker(thread_id, item_id)? {
@@ -335,8 +338,10 @@ impl Engine {
             for (name, path) in gone {
                 // A link in its place leads to some other repository.
                 let lost = path.is_symlink() || path.join(".git").symlink_metadata().is_err();
-                if lost && !left_alone.contains(&name) {
-                    left_alone.push(name);
+                if lost {
+                    // It may be here for want of a snapshot: a link in its place.
+                    left_alone.retain(|other| *other != name);
+                    removed.push(name);
                 }
             }
         }
@@ -368,6 +373,7 @@ impl Engine {
             runs_removed,
             files_restored,
             left_alone,
+            gone: removed,
             failed,
         })
     }

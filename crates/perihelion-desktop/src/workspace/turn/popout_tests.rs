@@ -785,12 +785,21 @@ fn a_question_takes_the_keyboard_from_the_box_and_gives_it_back(cx: &mut TestApp
     fake.wait(cx, |ws| !ws.cards.is_empty());
     found(cx, window, "question-stop");
     cx.run_until_parked();
+    let writes = |cx: &mut TestAppContext| {
+        cx.update_window(window, |_, w, app| {
+            let ws = fake.workspace.read(app);
+            ws.template_box(Some(&fake.thread), w).is_some()
+        })
+        .unwrap()
+    };
+    assert!(!writes(cx));
     // Escape is the card's, as in the main window.
     assert_eq!(cancels_after_escape(&fake, window, cx), 0);
     click(cx, window, "question-stop");
     fake.wait(cx, |ws| ws.cards.is_empty());
     found(cx, window, "question-stop");
     cx.run_until_parked();
+    assert!(writes(cx));
     write(cx, window, "after", "");
     assert_eq!(draft(&fake, cx), "after");
 }

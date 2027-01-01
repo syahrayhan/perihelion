@@ -1090,7 +1090,7 @@ impl Workspace {
         }
         self.native_subagents.contains_key(&thread.id)
             || self.awaits_background(&thread.id)
-            || self.engine.watches_any(&thread.id)
+            || self.engine.watch_holds(&thread.id)
             || self.projects.iter().any(|entry| {
                 entry.threads.iter().any(|child| {
                     child.parent_thread_id.as_ref() == Some(&thread.id)

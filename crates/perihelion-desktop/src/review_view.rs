@@ -1286,6 +1286,7 @@ impl ReviewView {
         let worktree = self.worktree.clone();
         // A commit takes what is on disk, so what was just typed has to be there first.
         let saves = (!push).then(|| save_pending(&worktree, cx));
+        let chat = self.engine.clone().zip(self.thread.clone());
         let (busy, claimed) = (self.git_busy.clone(), worktree.clone());
         let window = window.window_handle();
         cx.spawn(async move |this, cx| {
@@ -1299,7 +1300,7 @@ impl ReviewView {
                 Err(error) => (Some(false), Err(error), None, None),
                 Ok(()) => {
                     cx.background_spawn(async move {
-                        perihelion_git::cancellable(cancel, || {
+                        let done = perihelion_git::cancellable(cancel, || {
                             // The subject of a message written here, to show it.
                             let mut subject = None;
                             let namer = writer.clone();
@@ -1335,7 +1336,14 @@ impl ReviewView {
                                 run_git_action(&worktree, action, asked.as_deref(), write)
                             };
                             (committed, result, subject, branch)
-                        })
+                        });
+                        if matches!(action, GitAction::Push | GitAction::CommitAndPush)
+                            && done.1.is_ok()
+                            && let Some((engine, thread)) = chat
+                        {
+                            engine.reopen_watched_checks(&ThreadId::from(thread));
+                        }
+                        done
                     })
                     .await
                 }
@@ -3105,6 +3113,42 @@ mod tests {
             assert!(w.try_find("review-push").is_some());
         })
         .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn a_push_from_the_panel_waits_for_the_watched_checks_again(cx: &mut gpui_kit::TestAppContext) {
+        let repo = feature_repo();
+        let remote = tempfile::tempdir().unwrap();
+        git_out(remote.path(), &["init", "-q", "--bare"]);
+        let url = remote.path().to_str().unwrap();
+        git_out(repo.path(), &["remote", "add", "origin", url]);
+        let data = tempfile::tempdir().unwrap();
+        let engine = perihelion_engine::Engine::in_memory(data.path()).unwrap();
+        // A watched pull request whose checks are over.
+        let watch = r#"[{"thread":"one","url":"https://github.com/o/r/pull/1",
+            "state":{"seeded":true,"checks_pending":false}}]"#;
+        engine.store().set_setting("pr_watches", watch).unwrap();
+        let chat = ThreadId::from("one".to_owned());
+        assert!(!engine.watch_holds(&chat));
+        let (window, view) = open_review(repo.path(), cx);
+        cx.update_window(window, |_, w, app| {
+            view.update(app, |review, cx| {
+                review.set_engine(engine.clone());
+                review.set_thread("one", cx);
+                review.run_git_on(GitAction::Push, false, None, w, cx);
+            });
+        })
+        .unwrap();
+        for _ in 0..5 {
+            cx.run_until_parked();
+            cx.executor()
+                .advance_clock(std::time::Duration::from_millis(20));
+        }
+        view.read_with(cx, |review, _| {
+            let (failed, text) = review.commit_status.clone().unwrap();
+            assert!(!failed, "{text}");
+        });
+        assert!(engine.watch_holds(&chat));
     }
 
     #[gpui_kit::test]
