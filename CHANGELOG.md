@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- What an agent does after its turn has ended is kept in the chat, under "Background activity updated".
+- Usage limits of Claude and Codex offer "Resume at reset" and "Snooze until reset".
+- A link with `pr=` opens the chat linked to that pull request, or asks to check it out in a new worktree, without running setup scripts, Git hooks or actions.
+- Drag a thread group's heading to move the whole group, and give a group an icon in Edit group; agents can set the icon too.
+- With proactive panels on, the Subagents tab opens when a subagent starts, without taking the place of a tab you opened.
+
+### Changed
+- Commands and monitors an agent leaves running count as work until they end: the chat shows as working, does not settle, and its agent is not closed.
+- A `$skill` inside a workflow's template does not call the skill.
+- Claude runs a skill named with `$` on any line of a message, not only at its start.
+- A rule in `keybindings.json` can take the keys of Find, close, hide and minimize.
+
+### Fixed
+- Recalling a sent message brings its thread mentions back.
+- Words of an issue, a spec, a failed check or a tour call no `$skill`.
+- The up arrow brings back only messages you sent, not those of the app or an agent.
+- A project's switch for an MCP server goes away with the server, and a new server of that name starts switched on.
+
 ## [0.2.1] - 2026-12-28
 
 ### Fixed

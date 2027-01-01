@@ -99,6 +99,11 @@ pub fn joined_turn(item: &Item) -> bool {
         .is_some_and(|detail| detail[JOINED_DETAIL_KEY] == true)
 }
 
+/// Whether the app or an agent wrote the user message `item`.
+pub fn by_app(item: &Item) -> bool {
+    (item.detail.as_ref()).is_some_and(|detail| detail[BY_APP_DETAIL_KEY] == true)
+}
+
 /// Explicit metadata for the current user message, separate from its text.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct UserMessageContext {

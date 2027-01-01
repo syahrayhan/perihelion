@@ -50,6 +50,9 @@ pub struct SavedComposerDraft {
     /// serializes them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub references: Vec<serde_json::Value>,
+    /// The text is a workflow's template, which calls no skill.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub template: bool,
 }
 
 /// A follow-up waiting in a chat's queue.

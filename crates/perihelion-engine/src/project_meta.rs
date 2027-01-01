@@ -55,6 +55,35 @@ const ICON_EDGE: u32 = 256;
 /// was refused.
 pub(crate) type FileIcons = Mutex<HashMap<ProjectId, (String, Option<PathBuf>)>>;
 
+/// An emoji or monogram as it may be stored, trimmed. A picture is not one of them.
+pub(crate) fn checked_icon(icon: Option<ProjectIcon>) -> Result<Option<ProjectIcon>> {
+    Ok(match icon {
+        Some(ProjectIcon::Emoji(emoji)) => {
+            let emoji = emoji.trim().to_string();
+            // Plain ASCII is never an emoji, and a long string isn't one.
+            if emoji.is_empty() || emoji.is_ascii() || emoji.chars().count() > 16 {
+                return Err(Error::Invalid("Enter one emoji.".into()));
+            }
+            Some(ProjectIcon::Emoji(emoji))
+        }
+        Some(ProjectIcon::Monogram { letters, color }) => {
+            let letters = letters.trim().to_string();
+            if !(1..=2).contains(&letters.chars().count())
+                || !letters.chars().all(char::is_alphanumeric)
+            {
+                return Err(Error::Invalid(
+                    "Enter one or two letters or numbers.".into(),
+                ));
+            }
+            Some(ProjectIcon::Monogram { letters, color })
+        }
+        Some(ProjectIcon::Image(_)) => {
+            return Err(Error::Invalid("Choose an image file.".into()));
+        }
+        None => None,
+    })
+}
+
 fn settings_key(project_id: &ProjectId) -> String {
     format!("project_meta.{}", project_id.as_str())
 }
@@ -201,31 +230,7 @@ impl Engine {
         project_id: &ProjectId,
         icon: Option<ProjectIcon>,
     ) -> Result<()> {
-        let icon = match icon {
-            Some(ProjectIcon::Emoji(emoji)) => {
-                let emoji = emoji.trim().to_string();
-                // Plain ASCII is never an emoji, and a long string isn't one.
-                if emoji.is_empty() || emoji.is_ascii() || emoji.chars().count() > 16 {
-                    return Err(Error::Invalid("Enter one emoji.".into()));
-                }
-                Some(ProjectIcon::Emoji(emoji))
-            }
-            Some(ProjectIcon::Monogram { letters, color }) => {
-                let letters = letters.trim().to_string();
-                if !(1..=2).contains(&letters.chars().count())
-                    || !letters.chars().all(char::is_alphanumeric)
-                {
-                    return Err(Error::Invalid(
-                        "Enter one or two letters or numbers.".into(),
-                    ));
-                }
-                Some(ProjectIcon::Monogram { letters, color })
-            }
-            Some(ProjectIcon::Image(_)) => {
-                return Err(Error::Invalid("Choose an image file.".into()));
-            }
-            None => None,
-        };
+        let icon = checked_icon(icon)?;
         self.replace_project_icon(project_id, icon)
     }
 

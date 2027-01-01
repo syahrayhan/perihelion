@@ -71,7 +71,8 @@ impl Workspace {
                     Ok(Some(batch)) if still_open => {
                         let running = this.open.as_ref().is_some_and(|o| o.running.is_some());
                         let sent = if running || this.preparing.contains(&thread_id) {
-                            this.queue.push(thread_id.clone(), batch.prompt.clone());
+                            this.queue
+                                .push_by_app(thread_id.clone(), batch.prompt.clone());
                             true
                         } else {
                             this.start_turn(batch.prompt.clone(), Vec::new(), window, cx)

@@ -225,6 +225,7 @@ impl Workspace {
                         return;
                     };
                     let text = item.text.clone();
+                    let by_app = perihelion_engine::by_app(item);
                     this.reply_draft = perihelion_core::ReplyContext::from_detail(
                         item.detail.as_ref(),
                     )
@@ -232,7 +233,7 @@ impl Workspace {
                         thread: thread.clone(),
                         source,
                     });
-                    this.put_back_in_composer(&text, window, cx);
+                    this.put_back_in_composer(&text, by_app, window, cx);
                     cx.notify();
                 })),
         )
