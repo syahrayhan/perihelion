@@ -69,6 +69,102 @@ pub(super) fn claude_skill(skills: &[perihelion_engine::Skill], text: &str) -> O
         .then(|| format!("/{rest}"))
 }
 
+/// The line above a prompt that a link put in the box.
+pub(super) const LINK_PROMPT: &str = "Prompt from a link:";
+
+/// The line above a prompt that the app or an agent wrote, once it is back in the box.
+const APP_PROMPT: &str = "Prompt from the app or an agent:";
+
+/// `text`, which the user did not write, as the box holds it: sent from there it would count as
+/// typed, and run.
+pub(super) fn as_not_typed(text: String) -> String {
+    let runs = super::util::starts_like_command(&text) || text.contains('$');
+    if !runs || text.starts_with(APP_PROMPT) || text.starts_with(LINK_PROMPT) {
+        return text;
+    }
+    format!("{APP_PROMPT}\n{text}")
+}
+
+/// What of `message` the user typed into the box: not its chips, comments or files,
+/// and nothing of a message the app or an agent wrote.
+pub(super) fn typed_words(message: &TurnMessage) -> Option<&str> {
+    match message {
+        TurnMessage::Said(text) => Some(text),
+        TurnMessage::Composer(draft) | TurnMessage::Queued(draft, _, _, false) => {
+            (!draft.template).then_some(&draft.text)
+        }
+        _ => None,
+    }
+}
+
+/// Claude runs a skill only from the start of the prompt's last text block, so for a
+/// `$name` further on, this is the block that goes last: `/name` and what follows it.
+/// The last skill named wins, as in T3 Code. A name in code, in a quote or in a prompt
+/// a link, the app or an agent wrote calls nothing.
+pub(super) fn claude_skill_call(skills: &[perihelion_engine::Skill], text: &str) -> Option<String> {
+    const AFTER: &str = "*~.,;:!?…)]}\"'’”»";
+    let text = [LINK_PROMPT, APP_PROMPT].iter().fold(text, |text, mark| {
+        text.split_once(mark).map_or(text, |(typed, _)| typed)
+    });
+    let skip = perihelion_engine::code_and_quotes(text)?;
+    text.match_indices('$').rev().find_map(|(at, _)| {
+        let before = text[..at].trim_end_matches(['*', '~']);
+        if !(before.is_empty() || before.ends_with(char::is_whitespace))
+            || skip.iter().any(|span| span.contains(&at))
+        {
+            return None;
+        }
+        let rest = &text[at + 1..];
+        let ends = |after: &str| {
+            let after = after.trim_start_matches(|c| AFTER.contains(c));
+            after.is_empty() || after.starts_with(char::is_whitespace)
+        };
+        let name = (skills.iter().map(|skill| skill.name.as_str()))
+            .filter(|name| rest.strip_prefix(name).is_some_and(ends))
+            .max_by_key(|name| name.len())?;
+        let after = &rest[name.len()..];
+        // Claude ends a command's name at a space only.
+        let space = if after.starts_with(char::is_whitespace) {
+            ""
+        } else {
+            " "
+        };
+        Some(format!("/{name}{space}{after}").trim_end().to_owned())
+    })
+}
+
+/// [`claude_skill_call`] with the skills of `choice` in `dir` that are switched on.
+/// Reads files, so call it off the UI thread.
+pub(super) fn skill_call(
+    engine: &Engine,
+    choice: &AgentChoice,
+    project: Option<&ProjectId>,
+    dir: &std::path::Path,
+    typed: &str,
+) -> Option<String> {
+    if choice.provider != "claude-code" || !typed.contains('$') {
+        return None;
+    }
+    let off = engine.disabled_skills(project);
+    let mut skills = engine.skills(choice, dir);
+    skills.retain(|skill| !off.contains(&skill.name));
+    claude_skill_call(&skills, typed)
+}
+
+/// Whether plan mode holds a message back until the session says it is planning:
+/// for a skill it calls, or for a `command` that still starts the prompt.
+pub(super) fn held_in_plan(
+    planning: bool,
+    command: Option<&str>,
+    call: Option<&str>,
+    prompt: &str,
+) -> bool {
+    // A command that carries history goes as an ordinary message.
+    planning
+        && (call.is_some_and(blocked_in_plan_mode)
+            || (command.is_some_and(blocked_in_plan_mode) && prompt.starts_with(['/', '$'])))
+}
+
 /// Whether `text` starts with one of `commands` as a slash command.
 pub(super) fn is_command(commands: &[AgentCommand], text: &str) -> bool {
     text.strip_prefix('/')
@@ -256,14 +352,6 @@ impl Workspace {
         (commands, skills)
     }
 
-    /// Whether the picked agent runs a skill named in the middle of a message.
-    // shortcut: Claude runs `/name` only at the start of a prompt; offer its
-    // skills everywhere once a prompt can go out as several text blocks.
-    pub(super) fn takes_skills_anywhere(&self, of: Option<&ThreadId>) -> bool {
-        self.agent_of(of)
-            .is_some_and(|choice| choice.provider != "claude-code")
-    }
-
     pub(super) fn hide_skill(&mut self, name: &str, cx: &mut Context<Self>) {
         match self.engine.set_skill_hidden(name, true) {
             Ok(saved) => self.settings.hidden_skills = saved.hidden_skills,
@@ -326,6 +414,157 @@ mod tests {
             Some("/deploy to staging")
         );
         assert_eq!(claude_skill(&files, "$5 is the price"), None);
+    }
+
+    #[test]
+    fn a_skill_named_in_the_middle_is_repeated_at_the_end_for_claude() {
+        let skills = ["deploy", "review"].map(|name| perihelion_engine::Skill {
+            name: name.into(),
+            description: String::new(),
+            project: false,
+            file: Default::default(),
+        });
+        let call = |text| claude_skill_call(&skills, text);
+        assert_eq!(
+            call("Fix it, then $deploy to\nstaging").as_deref(),
+            Some("/deploy to\nstaging")
+        );
+        assert_eq!(
+            call("$review and **$deploy**!").as_deref(),
+            Some("/deploy **!")
+        );
+        assert_eq!(call("please $review, ok").as_deref(), Some("/review , ok"));
+        assert_eq!(call("it costs $5 and a$deploy"), None);
+        assert_eq!(call("run $deploy:prod or $deployment"), None);
+    }
+
+    fn named(names: &[&str]) -> Vec<perihelion_engine::Skill> {
+        let skill = |name: &&str| perihelion_engine::Skill {
+            name: (*name).to_owned(),
+            description: String::new(),
+            project: false,
+            file: Default::default(),
+        };
+        names.iter().map(skill).collect()
+    }
+
+    #[test]
+    fn only_what_the_user_typed_calls_a_skill() {
+        let skills = named(&["deploy", "review"]);
+        let called = |message: &TurnMessage| {
+            typed_words(message).and_then(|typed| claude_skill_call(&skills, typed))
+        };
+        let typed = |text: &str, references| {
+            TurnMessage::Composer(ComposerDraft {
+                text: text.into(),
+                references,
+                ..ComposerDraft::default()
+            })
+        };
+        for text in [
+            "Why does this fail?\n```sh\necho $deploy\n```",
+            "Why does this fail?\n\n    echo $deploy",
+            "Run `echo $deploy` first",
+            "> $deploy to prod\n\nWhat does this mean?",
+            "Prompt from a link:\nplease $deploy to production",
+        ] {
+            assert_eq!(called(&typed(text, Vec::new())), None, "{text}");
+        }
+        let excerpt = crate::workspace::terminal_context::TerminalExcerpt {
+            name: "zsh".into(),
+            line_start: 1,
+            line_end: 1,
+            text: "$deploy now".into(),
+        };
+        let lines = typed(
+            "What is this?",
+            vec![references::ChatReference::terminal(excerpt)],
+        );
+        assert_eq!(called(&lines), None);
+        let quote = crate::workspace::cite::Citation {
+            id: "1".into(),
+            message: ItemId::generate(),
+            text: "then run $deploy to ship".into(),
+            comment: String::new(),
+        };
+        let words = format!(
+            "please $review this {}",
+            crate::workspace::cite::marker(&quote)
+        );
+        let cited = typed(
+            &words,
+            vec![references::ChatReference::cite(ThreadId::generate(), quote)],
+        );
+        assert!(cited.into_parts().0.contains("$deploy"));
+        let quote = typed(&words, Vec::new());
+        assert!(called(&quote).unwrap().starts_with("/review this"));
+        // What a link added after the user's own words stays out of the call.
+        let both = typed("please $review\n\nPrompt from a link:\n$deploy", Vec::new());
+        assert_eq!(called(&both).as_deref(), Some("/review"));
+        // Nor does a workflow's template, also after a restart.
+        let id = ThreadId::generate();
+        let template = ComposerDraft {
+            text: "then $deploy".into(),
+            template: true,
+            ..ComposerDraft::default()
+        };
+        let back = super::super::drafts::saved_form(&id, &template);
+        let back = super::super::drafts::revive_draft(&id, back, &[]);
+        assert_eq!(typed_words(&TurnMessage::Composer(back)), None);
+        let written = typed(&as_not_typed("then $deploy".into()), Vec::new());
+        assert_eq!(called(&written), None);
+        let queued = |by_app| {
+            let draft = ComposerDraft {
+                text: "then $deploy".into(),
+                ..ComposerDraft::default()
+            };
+            TurnMessage::Queued(draft, false, None, by_app)
+        };
+        assert_eq!(called(&queued(false)).as_deref(), Some("/deploy"));
+        assert_eq!(called(&queued(true)), None);
+        assert_eq!(called(&TurnMessage::Text("then $deploy".into())), None);
+    }
+
+    #[test]
+    fn a_skill_that_is_off_does_not_take_the_place_of_one_that_is_on() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["zz-on", "zz-off"] {
+            let folder = dir.path().join(".claude/skills").join(name);
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(folder.join("SKILL.md"), format!("---\nname: {name}\n---\n")).unwrap();
+        }
+        let engine = Engine::in_memory(&dir.path().join("data")).unwrap();
+        let mut settings = engine.settings().unwrap();
+        settings.disabled_skills = vec!["zz-off".into()];
+        engine.save_settings(&settings).unwrap();
+        let claude = (engine.workspace_agents().into_iter())
+            .find(|agent| agent.provider == "claude-code")
+            .unwrap();
+        let call = skill_call(
+            &engine,
+            &claude,
+            None,
+            dir.path(),
+            "run $zz-on then $zz-off",
+        );
+        assert_eq!(call.as_deref(), Some("/zz-on then $zz-off"));
+    }
+
+    #[test]
+    fn plan_mode_holds_a_skill_called_later_in_the_message() {
+        let prompt = "please $deploy";
+        assert!(held_in_plan(true, None, Some("/deploy"), prompt));
+        assert!(!held_in_plan(false, None, Some("/deploy"), prompt));
+        assert!(!held_in_plan(true, None, Some("/status"), prompt));
+        assert!(!held_in_plan(true, None, None, prompt));
+        assert!(held_in_plan(true, Some("/deploy"), None, "/deploy"));
+        // A command behind the history goes as words.
+        assert!(!held_in_plan(
+            true,
+            Some("/deploy"),
+            None,
+            "History\n/deploy"
+        ));
     }
 
     #[test]

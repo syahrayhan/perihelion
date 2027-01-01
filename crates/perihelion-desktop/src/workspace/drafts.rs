@@ -18,6 +18,8 @@ pub(super) struct ComposerDraft {
     pub(super) comments: Vec<crate::review_comment::ReviewComment>,
     /// Comments still being typed: the lines and the text so far.
     pub(super) boxes: Vec<crate::review_comment::ReviewComment>,
+    /// The text is a workflow's template, filled in: a `$name` further on calls no skill.
+    pub(super) template: bool,
 }
 
 impl ComposerDraft {
@@ -33,6 +35,7 @@ impl ComposerDraft {
     /// Adds what `other` holds after what is here.
     pub(super) fn merge(&mut self, mut other: Self) {
         composer_chips::join(&mut self.references, &mut other.text, other.references);
+        self.template |= other.template;
         if !other.text.is_empty() {
             if !self.text.is_empty() {
                 self.text.push_str("\n\n");
@@ -104,6 +107,8 @@ pub(super) enum TurnMessage {
     Text(String),
     /// Words the user wrote somewhere else than the chat's composer.
     Typed(String),
+    /// [`Self::Typed`] with nothing added to it, so a `$name` anywhere in it calls a skill.
+    Said(String),
     /// What was queued for the chat: `text` as it is sent, `asked` as it was
     /// queued.
     Request {
@@ -155,6 +160,7 @@ impl TurnMessage {
         match self {
             Self::Text(text)
             | Self::Typed(text)
+            | Self::Said(text)
             | Self::App(text)
             | Self::CarryOn(text)
             | Self::Request { text, .. } => (text, None, true),
@@ -192,6 +198,7 @@ pub(super) fn saved_form(id: &ThreadId, draft: &ComposerDraft) -> SavedComposerD
             .filter(|reference| reference.is_pointer())
             .filter_map(|reference| serde_json::to_value(reference).ok())
             .collect(),
+        template: draft.template,
     }
 }
 
@@ -233,6 +240,7 @@ pub(super) fn revive_draft(
             .collect(),
         comments: comments(saved.comments),
         boxes: comments(saved.comment_boxes),
+        template: saved.template,
         ..ComposerDraft::default()
     }
 }
@@ -499,6 +507,7 @@ impl Workspace {
 
     pub(super) fn current_draft(&self, cx: &App) -> ComposerDraft {
         ComposerDraft {
+            template: false,
             text: self.composer.read(cx).value().to_string(),
             files: self.attached_files.clone(),
             attachment_origins: self.attachment_origins.clone(),
@@ -548,12 +557,13 @@ impl Workspace {
             .into_iter()
             .filter_map(|comment_box| {
                 let draft = comment_box.read(cx).draft(cx);
-                comment_box.update(cx, |comment_box, cx| comment_box.cancel(cx));
+                comment_box.update(cx, |comment_box, cx| comment_box.leave(cx));
                 draft
             })
             .collect();
         let Some(open) = &self.open else { return };
         let draft = ComposerDraft {
+            template: false,
             text: self.composer.read(cx).value().to_string(),
             files: std::mem::take(&mut self.attached_files),
             attachment_origins: std::mem::take(&mut self.attachment_origins),

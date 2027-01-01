@@ -258,7 +258,7 @@ impl SettingsView {
         );
     }
 
-    fn after_registry_change(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn after_registry_change(&mut self, cx: &mut Context<Self>) {
         self.custom_providers = self.engine.custom_providers().unwrap_or_default();
         self.refresh_agents();
         self.rebuild_registry_entries();

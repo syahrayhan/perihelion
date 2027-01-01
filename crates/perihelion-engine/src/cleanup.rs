@@ -1270,9 +1270,22 @@ impl Engine {
             return std::fs::create_dir_all(&dir)
                 .map_err(|e| Error::io(format!("creating {}", dir.display()), e));
         }
-        let Some((thread, path, branch)) = self.missing_worktree(thread_id)? else {
+        let Some(missing) = self.missing_worktree(thread_id)? else {
             return Ok(());
         };
+        // Checking a pull request of a link out again runs no more than the first time.
+        if self.is_outside_worktree(&missing.1.to_string_lossy())? {
+            perihelion_git::without_hooks(|| self.remake_worktree(thread_id, missing))
+        } else {
+            self.remake_worktree(thread_id, missing)
+        }
+    }
+
+    fn remake_worktree(
+        &self,
+        thread_id: &ThreadId,
+        (thread, path, branch): (Thread, PathBuf, String),
+    ) -> Result<()> {
         let project = self.project_of(&thread.project_id)?;
         if crate::folder_worktree::is_plain_folder(Path::new(&project.root_path)) {
             return self.restore_folder_worktree(&project, thread_id, (&path, &branch));

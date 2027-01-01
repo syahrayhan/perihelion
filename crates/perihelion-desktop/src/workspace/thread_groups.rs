@@ -7,7 +7,9 @@ use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{WindowExt as _, menu::PopupMenu};
 use gpui_kit::{Context, Hsla, WeakEntity, Window};
 use perihelion_core::{Thread, now_ms};
-use perihelion_engine::{ThreadGroup, thread_group_name};
+use perihelion_engine::{
+    ProjectIcon, SidebarList, ThreadGroup, thread_group_icon, thread_group_name,
+};
 
 use super::header::icon_button;
 use super::sidebar::{Entry as Line, Listed, rows};
@@ -45,6 +47,7 @@ pub(super) struct GroupHead {
     pub(super) list: GroupList,
     pub(super) id: String,
     name: SharedString,
+    icon: Option<ProjectIcon>,
     /// Its chats in this list, those a folded heading keeps out of sight too.
     members: Vec<ThreadId>,
     /// "4", or "4+" when more are behind "Show more".
@@ -55,6 +58,32 @@ pub(super) struct GroupHead {
 impl GroupHead {
     pub(super) fn key(&self) -> SharedString {
         format!("group-{}-{}", self.list.key(), self.id).into()
+    }
+}
+
+/// A heading of Pinned or Active while it is dragged: its whole group moves.
+#[derive(Clone)]
+pub(super) struct DraggedGroup {
+    list: GroupList,
+    id: String,
+    name: SharedString,
+    members: Vec<ThreadId>,
+}
+
+impl Render for DraggedGroup {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .max_w(px(240.))
+            .px_2p5()
+            .py_1()
+            .rounded(cx.theme().radius)
+            .border_1()
+            .border_color(cx.theme().border)
+            .bg(cx.theme().popover)
+            .text_color(cx.theme().popover_foreground)
+            .text_sm()
+            .truncate()
+            .child(self.name.clone())
     }
 }
 
@@ -146,10 +175,100 @@ impl Workspace {
                 _ => rest.push(chat),
             }
         }
-        for (group, members) in self.thread_groups.iter().zip(grouped) {
+        for at in self.group_order() {
+            let members = std::mem::take(&mut grouped[at]);
+            let group = &self.thread_groups[at];
             self.push_group(out, group, members, list, section, kind, false);
         }
         rest
+    }
+
+    /// The places in `thread_groups`, as Active lists them.
+    fn group_order(&self) -> Vec<usize> {
+        let mut order: Vec<usize> = (0..self.thread_groups.len()).collect();
+        order.sort_by_key(|at| {
+            let id = &self.thread_groups[*at].id;
+            self.settings
+                .group_order
+                .iter()
+                .position(|other| other == id)
+        });
+        order
+    }
+
+    /// A heading dropped on the group `onto`, in the list it came from.
+    fn drop_group(
+        &mut self,
+        dragged: &DraggedGroup,
+        list: GroupList,
+        onto: &str,
+        members: &[ThreadId],
+        cx: &mut Context<Self>,
+    ) {
+        if dragged.list != list || dragged.id == onto {
+            return;
+        }
+        if list == GroupList::Pinned {
+            return self.move_pinned_group(dragged, members, cx);
+        }
+        let order: Vec<String> = (self.group_order().into_iter())
+            .map(|at| self.thread_groups[at].id.clone())
+            .collect();
+        let order = drag::moved_to(order, &dragged.id, onto);
+        match self
+            .engine
+            .update_settings(|s| s.group_order = order.clone())
+        {
+            Ok(settings) => self.settings = settings,
+            Err(error) => self.fail("Couldn't move the group", error),
+        }
+        cx.notify();
+    }
+
+    /// Moves a pinned group's chats, as one block, to where `target` is: after it
+    /// when moving down the list, before it when moving up.
+    pub(super) fn move_pinned_group(
+        &mut self,
+        dragged: &DraggedGroup,
+        target: &[ThreadId],
+        cx: &mut Context<Self>,
+    ) {
+        if dragged.list != GroupList::Pinned {
+            return;
+        }
+        let order = self.list_order(SidebarList::Pinned);
+        let among = |ids: &[ThreadId], id: &str| ids.iter().any(|other| other.as_str() == id);
+        let block: Vec<String> = (order.iter())
+            .filter(|id| among(&dragged.members, id))
+            .cloned()
+            .collect();
+        let at = |ids: &[ThreadId]| order.iter().position(|id| among(ids, id));
+        let (Some(from), Some(to)) = (at(&dragged.members), at(target)) else {
+            return;
+        };
+        let mut rest: Vec<String> = order.clone();
+        rest.retain(|id| !among(&dragged.members, id));
+        let anchor = if from < to {
+            rest.iter()
+                .rposition(|id| among(target, id))
+                .map(|ix| ix + 1)
+        } else {
+            rest.iter().position(|id| among(target, id))
+        };
+        let Some(anchor) = anchor else { return };
+        rest.splice(anchor..anchor, block.iter().cloned());
+        for ix in anchor..anchor + block.len() {
+            let above = ix.checked_sub(1).map(|ix| rest[ix].as_str());
+            let below = rest.get(anchor + block.len()).map(String::as_str);
+            match self
+                .engine
+                .place_thread(&rest[ix], SidebarList::Pinned, false, above, below)
+            {
+                Ok(settings) => self.settings = settings,
+                Err(error) => return self.fail("Couldn't move the group", error),
+            }
+        }
+        cx.notify();
     }
 
     /// Lists `chats` in their order, a group standing where its first chat does.
@@ -205,6 +324,7 @@ impl Workspace {
             list,
             id: group.id.clone(),
             name: group.name.clone().into(),
+            icon: thread_group_icon(group),
             members: members
                 .iter()
                 .map(|(thread, _)| thread.id.clone())
@@ -313,6 +433,7 @@ impl Workspace {
             list,
             id,
             name,
+            icon,
             members,
             count,
             open,
@@ -321,6 +442,13 @@ impl Workspace {
         let (menu_owner, menu_id, menu_members) = (owner.clone(), id.clone(), members.clone());
         let (more_id, more_members) = (id.clone(), members.clone());
         let (toggle_id, drop_id) = (id.clone(), id.clone());
+        let moves = matches!(list, GroupList::Pinned | GroupList::Active).then(|| DraggedGroup {
+            list,
+            id: id.clone(),
+            name: name.clone(),
+            members: members.clone(),
+        });
+        let (over_id, over_members) = (id.clone(), members.clone());
         h_flex()
             .id(key.clone())
             .test_support()
@@ -341,6 +469,13 @@ impl Workspace {
             .text_sm()
             .when_some(tint, |this, tint| this.bg(tint))
             .hover(move |style| style.bg(hover))
+            .when_some(moves, |row, dragged| {
+                row.on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
+            })
+            .drag_over::<DraggedGroup>(move |style, _, _, _| style.bg(line))
+            .on_drop(cx.listener(move |this, dragged: &DraggedGroup, _, cx| {
+                this.drop_group(dragged, list, &over_id, &over_members, cx)
+            }))
             .drag_over::<drag::DraggedThread>(move |style, _, _, _| style.bg(line))
             .on_drop(
                 cx.listener(move |this, dragged: &drag::DraggedThread, _, cx| {
@@ -359,6 +494,7 @@ impl Workspace {
                 .size_3()
                 .text_color(muted),
             )
+            .children(icon.map(|icon| identity::project_tile(&name, Some(&icon), 16., cx)))
             .child(
                 div()
                     .flex_1()
@@ -836,9 +972,24 @@ impl Workspace {
         crate::dialogs::form(window, cx, move |form, _, _| {
             let (owner, id, value) = (owner.clone(), id.clone(), input.clone());
             form.title("Edit group")
-                .description("Change the group's name.")
+                .description("Change the group's name and icon.")
                 .width(px(440.))
                 .child(Input::new(&input).id("group-name-input"))
+                .child(h_flex().mt_3().child({
+                    let (owner, id, value) = (owner.clone(), id.clone(), value.clone());
+                    Button::new("group-icon")
+                        .outline()
+                        .small()
+                        .label("Choose icon…")
+                        .on_click(move |_, window, cx| {
+                            let typed = value.read(cx).value().to_string();
+                            let _ = owner.update(cx, |this, cx| {
+                                // The name typed so far is kept.
+                                this.rename_group(&id, &typed, window, cx);
+                                this.open_group_icon(&id, window, cx);
+                            });
+                        })
+                }))
                 .footer(
                     h_flex()
                         .gap_2()
@@ -1018,6 +1169,100 @@ mod tests {
         })
         .unwrap();
         cx.run_until_parked();
+    }
+
+    #[gpui_kit::test]
+    fn a_group_takes_an_icon_from_the_picker(cx: &mut TestAppContext) {
+        let (owner, window, ids, _dirs) = window_with_chats(cx, &["One"]);
+        turn_on(cx, window, &owner);
+        change(cx, window, &owner, |view, _, _| {
+            view.engine.create_thread_group("Ship", &ids).unwrap();
+            view.load_thread_groups();
+        });
+        change(cx, window, &owner, |view, window, cx| {
+            let id = view.thread_groups[0].id.clone();
+            view.open_group_icon(&id, window, cx);
+        });
+        cx.update_window(window, |_, window, app| {
+            window.render_frame(app);
+            assert!(window.try_find("icon-tab-image").is_none());
+            window.click("icon-tab-monogram", app);
+            window.render_frame(app);
+            window.click("icon-letters", app);
+            window.press("q", app);
+            window.render_frame(app);
+            window.click("icon-save", app);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let icon = owner.read_with(cx, |view, _| thread_group_icon(&view.thread_groups[0]));
+        assert_eq!(
+            icon,
+            Some(ProjectIcon::Monogram {
+                letters: "q".into(),
+                color: None
+            })
+        );
+    }
+
+    #[gpui_kit::test]
+    fn a_dragged_heading_moves_its_whole_group(cx: &mut TestAppContext) {
+        let (owner, window, ids, _dirs) = window_with_chats(cx, &["One", "Two", "Three", "Four"]);
+        turn_on(cx, window, &owner);
+        change(cx, window, &owner, |view, _, _| {
+            view.engine.create_thread_group("Old", &ids[..2]).unwrap();
+            view.engine.create_thread_group("New", &ids[2..3]).unwrap();
+            view.load_thread_groups();
+        });
+        assert_eq!(
+            lines(cx, &owner)[..5],
+            ["[New 1]", "Three", "[Old 2]", "One", "Two"]
+        );
+        let drag = |cx: &mut TestAppContext, name: &str, list: GroupList, onto: &str| {
+            change(cx, window, &owner, |view, _, cx| {
+                let head = |name: &str| {
+                    view.sidebar_entries()
+                        .into_iter()
+                        .find_map(|line| match line {
+                            Line::Group(head) if head.name == name && head.list == list => {
+                                Some((head.id, head.members))
+                            }
+                            _ => None,
+                        })
+                };
+                let (id, members) = head(name).unwrap();
+                let (onto, over) = head(onto).unwrap();
+                let dragged = DraggedGroup {
+                    list,
+                    id,
+                    name: name.to_owned().into(),
+                    members,
+                };
+                view.drop_group(&dragged, list, &onto, &over, cx);
+            });
+        };
+        drag(cx, "Old", GroupList::Active, "New");
+        assert_eq!(
+            lines(cx, &owner)[..5],
+            ["[Old 2]", "One", "Two", "[New 1]", "Three"]
+        );
+        // Pinned keeps the order of its chats, so the block moves in it.
+        change(cx, window, &owner, |view, _, _| {
+            for id in &ids {
+                view.engine.toggle_pin_thread(id.as_str()).unwrap();
+            }
+            view.settings = view.engine.settings().unwrap();
+        });
+        drag(cx, "New", GroupList::Pinned, "Old");
+        assert_eq!(
+            lines(cx, &owner)[..6],
+            ["[New 1]", "Three", "[Old 2]", "One", "Two", "Four"]
+        );
+        drag(cx, "New", GroupList::Pinned, "Old");
+        assert_eq!(
+            lines(cx, &owner)[..6],
+            ["[Old 2]", "One", "Two", "[New 1]", "Three", "Four"]
+        );
     }
 
     #[gpui_kit::test]

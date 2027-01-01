@@ -51,6 +51,25 @@ impl std::fmt::Debug for ClientToken {
 pub enum AppCommand {
     /// The managed policy the app loaded, as `perihelion policy show` asks.
     Policy,
+    /// `perihelion usage limits`: what the app has read of them.
+    UsageLimits,
+    /// `perihelion usage tokens` and `usage cost`.
+    Usage {
+        cost: bool,
+        since: Option<String>,
+        until: Option<String>,
+    },
+    /// `perihelion theme set`: a theme's id, or a theme file to publish and set.
+    ThemeSet {
+        theme: String,
+        id: Option<String>,
+    },
+    /// `perihelion browser open` from a chat's terminal. The answer says whether
+    /// its browser took the page.
+    BrowserOpen {
+        url: String,
+        chat: String,
+    },
     /// Come to the front: the app was started again.
     Activate,
     /// Open a `perihelion://` link.
@@ -83,6 +102,9 @@ pub enum AppCommand {
         /// The agent's options, such as `effort=high`.
         #[serde(default)]
         options: Vec<(String, String)>,
+        /// Have the title written from the message.
+        #[serde(default)]
+        generate_title: bool,
     },
     ThreadSend {
         id: String,

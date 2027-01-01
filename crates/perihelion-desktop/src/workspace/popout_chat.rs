@@ -77,7 +77,10 @@ impl Workspace {
             return;
         };
         popout.error = None;
-        self.drafts.entry(id.clone()).or_default().text = text.clone();
+        let draft = self.drafts.entry(id.clone()).or_default();
+        // Typed into, it is the user's own text and no template any more.
+        draft.template &= draft.text == text;
+        draft.text = text.clone();
         self.sync_popped_marks(id, &text);
         self.word_changed(Some(id), cx);
         self.schedule_composer_draft_save(cx);
@@ -344,6 +347,7 @@ impl Workspace {
             // next message stays.
             (reply, comments) = (draft.reply.take(), std::mem::take(&mut draft.comments));
             draft.text = prompt;
+            draft.template = true;
             ran = Some(name);
         }
         let sent = if self.thread_busy(id) {

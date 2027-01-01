@@ -967,7 +967,7 @@ fn paired(themes: Vec<CustomTheme>, id: impl Fn(&str, &str) -> String) -> Vec<Cu
             dark: dark.dark.clone(),
             light_syntax: light.light_syntax.clone(),
             dark_syntax: dark.dark_syntax.clone(),
-            collection: None,
+            ..CustomTheme::default()
         };
         slots[a.min(b)] = Some(pair);
         slots[a.max(b)] = None;

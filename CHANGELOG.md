@@ -7,6 +7,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- A chat in its own window has a side panel, its terminals and its thread details; its message box has the `@`, `/` and `$` menus, dictation, quoting and compaction.
+- In such a window you can find in the transcript, remove one review comment at a time, and follow a quote to the window that shows it.
+- A scheduled task set to "Steer or start" joins the running turn where the agent can take it.
+- Agents over ACP, GitHub Copilot and Antigravity included, can write titles, branch names, commit messages and pull request text.
+- Dictate into the comment boxes of citations, diffs, files, pull requests and issues; a box's send waits for the words.
+- The secret card takes a 1Password reference (`op://…`), and Settings holds several 1Password accounts with a source picker on secret fields.
+- `request_secret` can hand a secret to the app's own tools as a one-use `secretRef`, so the agent never sees it. This is the new default; a file is asked for with `delivery`.
+- Update fx, OpenCode and Pi from the app; agents from the ACP Registry update by themselves.
+- Muse Code's session and weekly limits show on the Usage page.
+- A theme file saved in the themes folder shows up by itself, with a background image of its own.
+- Command line: `usage limits|tokens|cost`, `theme set`, `browser open` and `thread start --generate-title`.
+- Sign in with OpenRouter for dictation and pick its model from a list.
+- A link with `pr=` opens the chat linked to that pull request, or asks to check it out in a new worktree, without running setup scripts, Git hooks or actions.
+- Drag a thread group's heading to move the whole group, and give a group an icon in Edit group; agents can set the icon too.
+- With proactive panels on, the Subagents tab opens when a subagent starts, without taking the place of a tab you opened.
+
+### Changed
+- A `$skill` inside a workflow's template does not call the skill.
+- Claude runs a skill named with `$` on any line of a message, not only at its start.
+- A rule in `keybindings.json` can take the keys of Find, close, hide and minimize.
+
+### Fixed
+- Words dictated into a file or diff comment box stay with the chat and the line they were started on.
+- Recalling a sent message brings its thread mentions back.
+- Words of an issue, a spec, a failed check or a tour call no `$skill`.
+- The up arrow brings back only messages you sent, not those of the app or an agent.
+- A project's switch for an MCP server goes away with the server, and a new server of that name starts switched on.
+
 ## [0.2.1] - 2026-12-28
 
 ### Fixed

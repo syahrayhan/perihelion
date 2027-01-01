@@ -143,7 +143,7 @@ impl Workspace {
             self.notice = None;
             let sent = std::iter::once(&rewind.text).chain(&rewind.steered);
             let sent: Vec<&str> = sent.map(String::as_str).collect();
-            self.put_back_all(&sent, window, cx);
+            self.put_back_all(&sent, rewind.by_app, window, cx);
             // What could not be put back is said too.
             if let Some(left_out) = self.notice.take() {
                 done = format!("{done} {left_out}");
@@ -151,7 +151,10 @@ impl Workspace {
         } else {
             let sent = std::iter::once(&rewind.text).chain(&rewind.steered);
             let sent: Vec<&str> = sent.map(String::as_str).collect();
-            let (text, comments, references) = unsent(&sent);
+            let (mut text, comments, references) = unsent(&sent);
+            if rewind.by_app {
+                text = agent_commands::as_not_typed(text);
+            }
             let draft = ComposerDraft {
                 text,
                 comments,
@@ -172,18 +175,29 @@ impl Workspace {
     }
 
     /// Puts a sent message in the composer to change it: its words, and its comments as chips.
+    /// One that the app or an agent wrote (`by_app`) says so, and calls nothing when it is sent.
     pub(super) fn put_back_in_composer(
         &mut self,
         sent: &str,
+        by_app: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.put_back_all(&[sent], window, cx);
+        self.put_back_all(&[sent], by_app, window, cx);
     }
 
     /// [`Self::put_back_in_composer`] for the messages of one turn.
-    fn put_back_all(&mut self, sent: &[&str], window: &mut Window, cx: &mut Context<Self>) {
-        let (text, comments, references) = unsent(sent);
+    fn put_back_all(
+        &mut self,
+        sent: &[&str],
+        by_app: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (mut text, comments, references) = unsent(sent);
+        if by_app {
+            text = agent_commands::as_not_typed(text);
+        }
         let text = self.replace_marked(text, references, cx);
         self.review_comments.update(cx, |list, cx| {
             list.splice(0..0, comments);
@@ -292,7 +306,8 @@ mod tests {
         let api_dir = engine.thread_repos(&left).unwrap().remove(0).path;
         let left = left.id;
         let choice = engine.workspace_agents().remove(0);
-        engine.begin_turn(&left, &choice, "first", false).unwrap();
+        let app = perihelion_engine::UserMessageContext::default().by_app();
+        (engine.begin_turn_with_context(&left, &choice, "run $first", false, app)).unwrap();
         let store = engine.store();
         for run in store.list_runs(&left).unwrap() {
             store.finish_run(&run.id, RunStatus::Completed, 2).unwrap();
@@ -349,7 +364,9 @@ mod tests {
                 assert!(notice.starts_with("Left: Rewound 1 turn"), "{notice}");
                 assert_eq!(ws.composer.read(cx).value().as_str(), "");
                 ws.open_thread(&left, window, cx);
-                assert_eq!(ws.composer.read(cx).value().as_str(), "first");
+                // The user did not write it, so it comes back marked.
+                let back = "Prompt from the app or an agent:\nrun $first";
+                assert_eq!(ws.composer.read(cx).value().as_str(), back);
             });
         })
         .unwrap();
@@ -360,6 +377,7 @@ mod tests {
         let rewind = |runs, files| perihelion_engine::Rewind {
             text: String::new(),
             steered: Vec::new(),
+            by_app: false,
             runs_removed: runs,
             files_restored: files,
             left_alone: Vec::new(),

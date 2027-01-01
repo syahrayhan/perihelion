@@ -36,6 +36,7 @@ pub use agent::{DeviceContext, DeviceOutcome};
 pub use capture::clear_screenshot_files;
 pub use config::{DeviceSource, DeviceSourceKind};
 pub use host::{AndroidSdk, Env, HostReport, MachineGateway};
+pub(crate) use process::processes;
 pub(crate) use run::{Helper, Tool, Tools};
 pub use sources::{LOCAL_SOURCE, PlatformAvailability, SourceListing, SourceState, SourceStatus};
 pub use toolchain::{AGENT_DEVICE_VERSION, DEVICE_HUB_PACKAGE, DEVICE_HUB_VERSION, ToolVersions};

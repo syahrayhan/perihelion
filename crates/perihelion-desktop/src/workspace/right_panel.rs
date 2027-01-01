@@ -164,6 +164,8 @@ pub(super) struct Tabs {
     pub(super) next_item: u32,
     /// The name the user gave a Device tab, by its slot, with the device it was given for.
     pub(super) device_names: HashMap<u8, (String, SharedString)>,
+    /// The tab proactive panels last put on show.
+    pub(super) offered: Option<Surface>,
     /// What was on show when the chat was opened or its turn began.
     seen: (bool, Option<Surface>),
     /// The user changed the panel since then, and the agent after them.
@@ -192,6 +194,8 @@ impl Tabs {
         }
         self.active = Some(surface);
         self.open = true;
+        // Asked for by name, it is no longer what a proactive panel put there.
+        self.offered = None;
         surface
     }
 
@@ -850,6 +854,8 @@ impl Workspace {
         }
         let Some(tabs) = self.tabs_mut() else { return };
         tabs.open = true;
+        // Brought back by the user, it is no longer what a proactive panel put there.
+        tabs.offered = None;
         let empty = tabs.active.is_none();
         self.right.highlighted = None;
         if self.chat_covered(window) {

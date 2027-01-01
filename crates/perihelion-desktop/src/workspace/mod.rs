@@ -760,6 +760,8 @@ pub struct Workspace {
     scripts_read: scripts::ScriptsRead,
     /// New worktree threads whose setup script waits for the user to allow it.
     setup_waiting: HashSet<ThreadId>,
+    /// Helper chats whose start was already offered in the Subagents tab.
+    offered_subagents: HashSet<ThreadId>,
     /// The open picker of an agent's earlier sessions.
     importer: Option<import::ImportPicker>,
     /// Threads whose latest turn finished while another was on screen.
@@ -867,6 +869,7 @@ mod automation_message;
 mod background;
 mod background_activity;
 mod chat_chip_card;
+mod theme_folder;
 pub(crate) use background_activity::background_work;
 mod board;
 mod branch_notice;
@@ -982,6 +985,7 @@ mod palette_extras;
 mod panels;
 mod plan;
 mod plan_actions;
+mod pr_link;
 mod proactive;
 mod question_card;
 pub(crate) use app_menu::{
@@ -1582,6 +1586,7 @@ impl Workspace {
             scripts_put_off: HashSet::new(),
             scripts_read: Default::default(),
             setup_waiting: HashSet::new(),
+            offered_subagents: HashSet::new(),
             importer: None,
             unseen_saved: unseen.clone(),
             unseen,
@@ -1674,10 +1679,12 @@ impl Workspace {
         crate::snapshot::sync(&this.settings.snap_shot, cx);
         this.start_provider_health(cx);
         this.watch_keybindings(cx);
+        this.watch_theme_folder(window, cx).detach();
         this.start_auto_pull(cx);
         this.start_cleanup(cx);
         this.ensure_model_list(cx);
         this.watch_updates(cx);
+        this.serve_box_dictation(cx);
         Self::watch_servers(cx);
         #[cfg(target_os = "macos")]
         this.remove_left_stores(cx);

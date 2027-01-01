@@ -4,13 +4,14 @@
 //!
 //! - `perihelion://new?prompt=…[&project=<absolute folder>]`
 //! - `perihelion://new?prompt=…[&repo=owner/name][&provider=…][&model=…]`
+//! - `perihelion://new?pr=owner/name/123[&prompt=…]`, or a pull request's web address
 //! - `perihelion://chat/<id>[?prompt=…]`
 //! - `perihelion://project?path=<absolute folder>`
 
 use std::path::{Path, PathBuf};
 
 use perihelion_core::ThreadId;
-use perihelion_git::{RepoId, repo_of_remote};
+use perihelion_git::{ItemRef, PrHost, RepoId, pr_host_from_url, repo_of_remote};
 
 /// The scheme the app bundle registers.
 pub const LINK_SCHEME: &str = "perihelion";
@@ -47,6 +48,11 @@ pub enum DeepLink {
         thread: ThreadId,
         prompt: Option<LinkedPrompt>,
     },
+    /// The chat of a pull request, or a checkout of it that the user confirms.
+    PullRequest {
+        pr: ItemRef,
+        prompt: Option<LinkedPrompt>,
+    },
     Project {
         path: PathBuf,
     },
@@ -74,6 +80,13 @@ pub fn parse_deep_link(link: &str) -> Result<DeepLink, String> {
     let rest = url.path().trim_matches('/');
     match (url.host_str().unwrap_or(""), rest) {
         ("new", "") => {
+            // The other parameters are about a chat of its own, so `pr` stands alone.
+            if let Some(raw) = value("pr") {
+                return Ok(DeepLink::PullRequest {
+                    pr: linked_pull(&raw)?,
+                    prompt,
+                });
+            }
             let named = |name: &str| {
                 value(name)
                     .map(|value| value.trim().to_owned())
@@ -124,6 +137,32 @@ fn linked_repo(raw: &str) -> Result<RepoId, String> {
                 .any(|c| c.is_whitespace() || c.is_control() || hidden(c))
         })
         .ok_or_else(|| "This link names a repository Perihelion cannot read.".into())
+}
+
+/// A pull request named by a link: `owner/name/123` (or `#123`) on GitHub, or its web
+/// address on a host Perihelion reads.
+fn linked_pull(raw: &str) -> Result<ItemRef, String> {
+    let raw = raw.trim();
+    let url = match raw.rsplit_once(['#', '/']) {
+        Some((repo, number)) if !raw.contains(':') && repo.matches('/').count() == 1 => {
+            format!("https://github.com/{repo}/pull/{number}")
+        }
+        _ => raw.replacen("https://www.github.com/", "https://github.com/", 1),
+    };
+    let plain = !url
+        .chars()
+        .any(|c| c.is_whitespace() || c.is_control() || hidden(c));
+    (plain && url.starts_with("https://"))
+        .then(|| ItemRef::parse(&url))
+        .flatten()
+        .filter(|item| !item.issue && item.number > 0)
+        // Any address has this shape, so the host must be one that is read.
+        .filter(|item| {
+            let (domain, path) = (&item.repo.domain, &item.repo.path);
+            pr_host_from_url(&url) != PrHost::Other
+                || repo_of_remote(&format!("https://{domain}/{path}")).is_some()
+        })
+        .ok_or_else(|| "This link names a pull request Perihelion cannot read.".into())
 }
 
 /// How a link or a message names `repo`: with the host, unless it is GitHub.
@@ -309,6 +348,39 @@ mod tests {
         }
         assert!(new_chat_link("  ", &wants).is_none());
         assert!(new_chat_link(&"a".repeat(LINK_PROMPT_MAX + 1), &wants).is_none());
+    }
+
+    #[test]
+    fn a_link_names_a_pull_request() {
+        let read = |pr: &str| parse_deep_link(&format!("perihelion://new?pr={pr}&prompt=Fix"));
+        for link in [
+            "owner/name/12",
+            "owner/name%2312",
+            "https://github.com/owner/name/pull/12",
+            "https://www.github.com/owner/name/pull/12",
+        ] {
+            let Ok(DeepLink::PullRequest { pr, prompt: said }) = read(link) else {
+                panic!("{link}");
+            };
+            assert_eq!((pr.repo.path.as_str(), pr.number), ("owner/name", 12));
+            assert_eq!(said, prompt("Fix", 0));
+        }
+        assert!(matches!(
+            read("https://gitlab.com/a/b/c/-/merge_requests/3"),
+            Ok(DeepLink::PullRequest { .. })
+        ));
+        for bad in [
+            "owner/name",
+            "owner/name/x",
+            "owner/name/0",
+            "https://github.com/owner/name/issues/12",
+            "http://github.com/owner/name/pull/12",
+            "https://example.com/owner/name/pull/12",
+            "https://github.com/owner/na%E2%80%8Bme/pull/12",
+            "-x/name/12",
+        ] {
+            assert!(read(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

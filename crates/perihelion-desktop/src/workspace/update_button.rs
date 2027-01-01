@@ -240,12 +240,22 @@ impl Workspace {
     pub(super) fn watch_updates(&self, cx: &mut Context<Self>) {
         let updates = updates::shared(&self.engine, cx);
         cx.observe(&updates, |_, _, cx| cx.notify()).detach();
+        cx.subscribe(&updates, |this, _, _: &updates::RegistryUpdated, cx| {
+            this.reload_agents();
+            cx.notify();
+        })
+        .detach();
         let window = cx.weak_entity();
+        let open = window.clone();
         updates.update(cx, |updates, _| {
             updates.add_work(move |cx| {
                 window
                     .upgrade()
                     .is_some_and(|window| window.read(cx).agents_at_work())
+            });
+            updates.add_open(move |provider, cx| {
+                open.upgrade()
+                    .is_some_and(|window| window.read(cx).has_agent_process(provider))
             });
         });
     }

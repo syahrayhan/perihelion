@@ -822,7 +822,9 @@ pub(super) fn send_prompt(
         .iter()
         .filter(|block| match block {
             PromptBlock::Audio { .. } => connection.supports_audio(),
-            _ => connection.supports_images(),
+            PromptBlock::Image { .. } => connection.supports_images(),
+            // A skill called at the end of the message.
+            PromptBlock::Text(_) => true,
         })
         .collect();
     if taken.is_empty() {

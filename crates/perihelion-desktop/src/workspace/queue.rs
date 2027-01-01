@@ -386,9 +386,12 @@ impl Workspace {
         {
             return;
         }
-        let Some(item) = self.queue.remove(id) else {
+        let Some(mut item) = self.queue.remove(id) else {
             return;
         };
+        if item.by_app || item.agent.is_some() {
+            item.draft.text = agent_commands::as_not_typed(item.draft.text);
+        }
         let current = self.current_draft(cx);
         if !current.is_empty() {
             self.spare_drafts

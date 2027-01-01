@@ -157,7 +157,7 @@ impl Workspace {
             .update(cx, |list, _| std::mem::take(list));
         self.composer
             .update(cx, |state, cx| state.set_value(prompt, window, cx));
-        let sent = self.send(window, cx);
+        let sent = self.send_as(true, window, cx);
         self.reply_draft = reply;
         self.review_comments.update(cx, |list, cx| {
             *list = comments;
@@ -167,8 +167,27 @@ impl Workspace {
         sent
     }
 
+    /// Sends a prompt with words the user did not write, such as an issue's: a `$name`
+    /// among them calls no skill, also once the prompt is back in the box.
+    pub(super) fn send_prompt(
+        &mut self,
+        prompt: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let prompt = agent_commands::as_not_typed(prompt);
+        self.composer
+            .update(cx, |state, cx| state.set_value(prompt, window, cx));
+        self.send(window, cx);
+    }
+
     /// Sends or queues the composer's message. `false` when it stays unsent.
     pub(super) fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.send_as(false, window, cx)
+    }
+
+    /// [`Self::send`], with `template` when the box holds a workflow's filled-in template.
+    fn send_as(&mut self, template: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.dictation_takes_send(dictation::SendAs::Submit, cx) {
             return false;
         }
@@ -186,6 +205,7 @@ impl Workspace {
         let mut draft = self.current_draft(cx);
         // A comment still being typed stays in its box.
         draft.boxes.clear();
+        draft.template = template;
         if !draft.says_something()
             || self.preparing_open()
             || self.holding_send()
@@ -468,7 +488,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> bool {
         let message: TurnMessage = text.into();
-        if let TurnMessage::Typed(typed) = &message
+        if let TurnMessage::Typed(typed) | TurnMessage::Said(typed) = &message
             && self.refuses_long_text(typed, cx)
         {
             return false;
@@ -549,6 +569,8 @@ impl Workspace {
         if matches!(
             message,
             TurnMessage::App(_)
+                | TurnMessage::Text(_)
+                | TurnMessage::Task(_)
                 | TurnMessage::CarryOn(_)
                 | TurnMessage::Request { by_app: true, .. }
                 | TurnMessage::Queued(.., true)
@@ -619,6 +641,9 @@ impl Workspace {
         let needs_connection = existing.is_none();
         let quota_revision = self.quota_profile_revision;
         let typed = message.is_typed();
+        // What did not come from the user says so if it lands in the box.
+        let by_app = !typed || matches!(message, TurnMessage::Queued(.., true));
+        let said = agent_commands::typed_words(&message).map(str::to_owned);
         let queued = matches!(message, TurnMessage::Queued(..));
         let (mut text, editable, follow_on_send) = message.into_parts();
         // Sharing may have been turned off since the chips were picked.
@@ -744,9 +769,13 @@ impl Workspace {
                     } else {
                         (message, false)
                     };
+                    let call = said.filter(|_| !command).and_then(|said| {
+                        let thread = engine.store().get_thread(&planned).ok().flatten();
+                        let project = thread.map(|thread| thread.project_id);
+                        let on = project.as_ref();
+                        agent_commands::skill_call(&engine, &turn_choice, on, &agent_dir, &said)
+                    });
                     let planning = interaction_mode == InteractionMode::Plan;
-                    let guarded =
-                        command && planning && agent_commands::blocked_in_plan_mode(&draft);
                     let draft = if command {
                         context = context.as_agent_command();
                         if planning {
@@ -811,7 +840,8 @@ impl Workspace {
                             context,
                         )?,
                     };
-                    let blocks = encode_images(&images);
+                    let mut blocks = encode_images(&images);
+                    blocks.extend(call.clone().map(PromptBlock::Text));
                     // Before the servers' secrets are read for nothing.
                     engine.end_stopped_turn(&plan)?;
                     // A new session takes the MCP servers. Reading their
@@ -835,8 +865,12 @@ impl Workspace {
                         .then(|| engine.hands_own_server(&turn_choice, &agent_dir, &mcp.servers));
                     // Stop may have come while the servers were read.
                     engine.end_stopped_turn(&plan)?;
-                    // A command that carries history goes as an ordinary message.
-                    let held = guarded && plan.prompt_text.starts_with(['/', '$']);
+                    let held = agent_commands::held_in_plan(
+                        planning,
+                        command.then_some(draft.as_str()),
+                        call.as_deref(),
+                        &plan.prompt_text,
+                    );
                     Ok::<_, perihelion_engine::Error>((
                         plan,
                         connection,
@@ -898,7 +932,10 @@ impl Workspace {
                                 this.queue_again(item);
                             } else if own {
                                 this.resume_failed(&thread_id, cx);
-                                if let Some(draft) = editable {
+                                if let Some(mut draft) = editable {
+                                    if by_app {
+                                        draft.text = agent_commands::as_not_typed(draft.text);
+                                    }
                                     this.recover_draft(&thread_id, draft, window, cx);
                                 }
                             }
@@ -942,10 +979,13 @@ impl Workspace {
                             this.queue_again(item);
                         } else if !this.resume_failed(&thread_id, cx) {
                             // A resume that failed has its card, not a draft.
-                            let draft = editable.unwrap_or(ComposerDraft {
+                            let mut draft = editable.unwrap_or(ComposerDraft {
                                 text,
                                 ..ComposerDraft::default()
                             });
+                            if by_app {
+                                draft.text = agent_commands::as_not_typed(draft.text);
+                            }
                             this.recover_draft(&thread_id, draft, window, cx);
                         }
                     }
@@ -984,6 +1024,13 @@ impl Workspace {
         }
         // A new chat takes its title from the first prompt, on screen or not.
         let stored = self.engine.store().get_thread(&plan.thread_id);
+        if let Ok(Some(thread)) = &stored
+            && let Some(parent) = &thread.parent_thread_id
+            && thread.forked_from_item_id.is_none()
+            && self.offered_subagents.insert(thread.id.clone())
+        {
+            self.offer_subagents(parent.clone(), cx);
+        }
         if let Ok(Some(thread)) = stored
             && thread.title == UNTITLED
         {
@@ -1764,7 +1811,7 @@ impl Workspace {
             return;
         }
 
-        self.show_subagents(&event, subagents);
+        self.show_subagents(&event, subagents, cx);
         let mut approval_changed = false;
         for split in self.panes_of(&thread_id) {
             for change in &changes {
@@ -2731,10 +2778,7 @@ impl Workspace {
             SlashCommand::Spec => self.run_spec(args, window, cx),
             SlashCommand::Tour => {
                 if self.open.is_some() {
-                    let prompt = perihelion_engine::tour_prompt(args);
-                    self.composer
-                        .update(cx, |state, cx| state.set_value(prompt, window, cx));
-                    self.send(window, cx);
+                    self.send_prompt(perihelion_engine::tour_prompt(args), window, cx);
                 } else {
                     self.notice = Some("Open a chat to tour its changes.".into());
                 }

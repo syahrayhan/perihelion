@@ -39,3 +39,21 @@ fn a_chat_pops_out_once_and_returning_or_closing_gives_it_back(cx: &mut TestAppC
     cx.run_until_parked();
     assert_eq!(cx.windows().len(), 0);
 }
+
+#[gpui_kit::test]
+fn a_template_that_came_back_is_the_users_text_once_typed_into(cx: &mut TestAppContext) {
+    let (view, _window, ids, _folders) = window_with_chats(cx, &["One", "Two"]);
+    view.update(cx, |view, cx| {
+        view.settings.thread_popout_windows = true;
+        view.pop_out(&ids[0], cx);
+    });
+    cx.run_until_parked();
+    view.update(cx, |view, cx| {
+        let draft = view.drafts.entry(ids[0].clone()).or_default();
+        (draft.text, draft.template) = ("run $review".into(), true);
+        view.popout_typed(&ids[0], "run $review".into(), cx);
+        assert!(view.drafts[&ids[0]].template);
+        view.popout_typed(&ids[0], "please $review".into(), cx);
+        assert!(!view.drafts[&ids[0]].template);
+    });
+}

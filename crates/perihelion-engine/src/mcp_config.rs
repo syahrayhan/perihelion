@@ -382,7 +382,7 @@ impl Engine {
                 return Err(error);
             }
         };
-        self.move_mcp_switches(&settings, &id, was, now)?;
+        let switches = self.move_mcp_switches(&settings, &id, was, Some(now));
         self.drop_secrets(&env_scope, &old_env, &new_env);
         self.drop_secrets(&header_scope, &old_headers, &new_headers);
         self.drop_secrets(&oauth_scope, &old_secret, &new_secret);
@@ -392,23 +392,26 @@ impl Engine {
             log::warn!("{error}");
         }
         self.forget_old_plain_text(&[new_env, new_headers, new_secret].concat());
-        Ok(settings)
+        // Said last: the server is saved, and what it had before is gone.
+        switches.map(|()| settings)
     }
 
     /// A project's switches go by name, but each is about one server: that of its own
     /// with the name, else the global one. After the server `id` got another name or
-    /// scope (`was` is `None` for a new one), its switches follow it, and one set for
-    /// another server is not taken over by it.
+    /// scope (`was` is `None` for a new one, `now` for one that is gone), its switches
+    /// follow it, and one set for another server is not taken over by it. The first
+    /// error is returned once every project had its turn.
     fn move_mcp_switches(
         &self,
         settings: &AppSettings,
         id: &str,
         was: Option<(String, Option<String>)>,
-        now: (String, Option<String>),
+        now: Option<(String, Option<String>)>,
     ) -> Result<()> {
-        if was.as_ref() == Some(&now) {
+        if was == now {
             return Ok(());
         }
+        let mut done = Ok(());
         for project in self.store().list_projects()? {
             let project = project.id;
             let applies = |(name, of): &(String, Option<String>)| match of {
@@ -418,26 +421,23 @@ impl Engine {
                 }),
             };
             let before = was.as_ref().filter(|was| applies(was));
-            let own = now.1.as_deref() == Some(project.as_str());
-            if before.is_none() && !own {
-                continue;
-            }
+            let after = now.as_ref().filter(|now| applies(now));
             let Ok(mut defaults) = self.project_defaults(&project) else {
                 continue;
             };
             let kept = defaults.mcp_enabled.clone();
             let switch = before.and_then(|(name, _)| defaults.mcp_enabled.remove(name));
-            if applies(&now) {
-                defaults.mcp_enabled.remove(&now.0);
+            if let Some((name, _)) = after {
+                defaults.mcp_enabled.remove(name);
                 if let Some(on) = switch {
-                    defaults.mcp_enabled.insert(now.0.clone(), on);
+                    defaults.mcp_enabled.insert(name.clone(), on);
                 }
             }
             if defaults.mcp_enabled != kept {
-                self.save_project_defaults(&project, &defaults)?;
+                done = done.and(self.save_project_defaults(&project, &defaults));
             }
         }
-        Ok(())
+        done
     }
 
     /// Turns one server on or off, leaving the others as they are saved.
@@ -512,6 +512,7 @@ impl Engine {
             if let Err(error) = self.forget_sign_in(&old) {
                 log::warn!("{error}");
             }
+            self.move_mcp_switches(&settings, id, Some((old.name, old.project)), None)?;
         }
         Ok(settings)
     }
@@ -1036,6 +1037,49 @@ mod tests {
         engine.save_mcp_server(docs).unwrap();
         let left = engine.project_defaults(&project).unwrap().mcp_enabled;
         assert!(left.is_empty(), "{left:?}");
+    }
+
+    #[test]
+    fn a_switch_goes_with_its_server_and_never_catches_the_next_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(&dir.path().join("data")).unwrap();
+        let project = engine
+            .create_demo_project(&dir.path().join("demo"))
+            .unwrap()
+            .id;
+        let turn_off = |name: &str| {
+            let mut defaults = engine.project_defaults(&project).unwrap();
+            defaults.mcp_enabled.insert(name.into(), false);
+            engine.save_project_defaults(&project, &defaults).unwrap();
+        };
+        let left = || engine.project_defaults(&project).unwrap().mcp_enabled;
+        let save = |name: &str, own: bool| {
+            let mut new = server(name);
+            new.id.clear();
+            new.command = "run".into();
+            new.project = own.then(|| project.to_string());
+            let saved = engine.save_mcp_server(new.clone()).unwrap().mcp_servers;
+            let same = |m: &&McpServerConfig| m.name == name && m.project == new.project;
+            saved.iter().find(same).unwrap().id.clone()
+        };
+
+        // The project's own server goes: the global one of its name stays on.
+        save("docs", false);
+        let own = save("docs", true);
+        turn_off("docs");
+        engine.remove_mcp_server(&own).unwrap();
+        assert!(left().is_empty(), "{:?}", left());
+
+        // A global one goes, and the switch with it.
+        let find = save("find", false);
+        turn_off("find");
+        engine.remove_mcp_server(&find).unwrap();
+        assert!(left().is_empty(), "{:?}", left());
+
+        // One left by an earlier version does not catch a new server.
+        turn_off("find");
+        save("find", false);
+        assert!(left().is_empty(), "{:?}", left());
     }
 
     #[test]

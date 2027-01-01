@@ -531,7 +531,7 @@ impl Group {
                 "Terminal close confirmation",
                 "Quit shortcut",
             ],
-            Self::SecretProviders => &["1Password", "Check a reference"],
+            Self::SecretProviders => &["1Password", "Add another account", "Check a reference"],
             Self::Display => &["Show usage consumed", "Time format"],
             Self::Terminal => &["Terminal shell"],
             Self::Interface => &[

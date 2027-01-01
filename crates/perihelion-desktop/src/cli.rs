@@ -19,8 +19,8 @@ const USAGE: &str = "Usage:
   perihelion project add FOLDER           Add a project
       [--track FOLDER]                    Also work in a repository outside it (repeatable)
   perihelion thread start FOLDER MESSAGE  Start a chat in a project (prints its id)
-      [--title TITLE] [--provider ID] [--model ID] [--option id=value]
-      [--worktree [BASE] | --local] [--wait] [--json]
+      [--title TITLE | --generate-title] [--provider ID] [--model ID]
+      [--option id=value] [--worktree [BASE] | --local] [--wait] [--json]
       Without either, the chat starts where the project's new chats do.
   perihelion thread send ID MESSAGE       Send a message, or answer the waiting question
       [--fresh] [--wait] [--json]
@@ -30,6 +30,12 @@ const USAGE: &str = "Usage:
   perihelion thread list [--json]
   perihelion thread settle ID
   perihelion thread unsettle ID
+  perihelion usage limits                 The limits the app has read, as JSON
+  perihelion usage tokens|cost [--since YYYY-MM-DD] [--until YYYY-MM-DD]
+                                          Daily totals by model; days are UTC
+  perihelion theme set THEME [--id ID]    A theme's id, or a theme file to publish and set
+  perihelion browser open URL             In the chat's browser from its terminal,
+                                          else in the default browser
   perihelion doctor [--fix] [--dry-run]   Check the database; --fix reclaims space
   perihelion trace summary [--since 30m] [--limit N]
                                           Summarize local diagnostics: counts and latency
@@ -69,6 +75,9 @@ enum Parsed {
         model: Option<String>,
     },
     Policy(PolicyCommand),
+    BrowserOpen {
+        url: String,
+    },
     Send {
         command: AppCommand,
         wait: bool,
@@ -93,6 +102,9 @@ fn parse(
             | "trace"
             | "triage"
             | "policy"
+            | "usage"
+            | "theme"
+            | "browser"
             | "help"
             | "--help"
             | "-h"
@@ -120,6 +132,8 @@ fn parse_command(
     let mut limit = 25;
     let (mut wait, mut json, mut fix, mut worktree) = (false, false, false, false);
     let (mut fresh, mut dry_run, mut local) = (false, false, false);
+    let mut generate_title = false;
+    let (mut until, mut theme_id) = (None, None);
     let mut track = Vec::new();
     let (mut since, mut agent) = (None, None);
     let (mut key, mut url, mut policy) = (None, None, None);
@@ -147,6 +161,9 @@ fn parse_command(
             "--fix" => fix = true,
             "--fresh" => fresh = true,
             "--local" => local = true,
+            "--generate-title" => generate_title = true,
+            "--until" => until = Some(value()?),
+            "--id" => theme_id = Some(value()?),
             "--track" => track.push(value()?),
             "--option" => {
                 let entry = value()?;
@@ -166,7 +183,7 @@ fn parse_command(
                     .filter(|limit| *limit > 0)
                     .ok_or("--limit needs a number above 0.")?;
             }
-            "--since" => since = Some(duration(&value()?)?),
+            "--since" => since = Some(value()?),
             "--dry-run" => dry_run = true,
             "--agent" => agent = Some(value()?),
             "--key" => key = Some(value()?),
@@ -221,7 +238,25 @@ fn parse_command(
         ("help" | "--help" | "-h", _) => return Ok(Parsed::Help),
         ("--version" | "-V", _) => return Ok(Parsed::Version),
         ("doctor", []) => return Ok(Parsed::Doctor { fix, dry_run }),
-        ("trace", ["summary"]) => return Ok(Parsed::Trace { limit, since }),
+        ("trace", ["summary"]) => {
+            let since = since.as_deref().map(duration).transpose()?;
+            return Ok(Parsed::Trace { limit, since });
+        }
+        ("browser", ["open", url]) => {
+            return Ok(Parsed::BrowserOpen {
+                url: (*url).to_owned(),
+            });
+        }
+        ("usage", ["limits"]) => AppCommand::UsageLimits,
+        ("usage", [report @ ("tokens" | "cost")]) => AppCommand::Usage {
+            cost: *report == "cost",
+            since,
+            until,
+        },
+        ("theme", ["set", theme]) => AppCommand::ThemeSet {
+            theme: theme_argument(theme, cwd)?,
+            id: theme_id,
+        },
         ("triage", []) => return Ok(Parsed::Triage { agent, model }),
         ("policy", words) => {
             return policy_cli::read(words, cwd, key, url, policy)
@@ -248,6 +283,7 @@ fn parse_command(
             local,
             base,
             options,
+            generate_title,
         },
         ("thread", ["send", chat, prompt]) => AppCommand::ThreadSend {
             id: id(chat),
@@ -271,6 +307,69 @@ fn parse_command(
         wait,
         json,
     })
+}
+
+/// A theme file as an absolute path, or a theme id as typed, as T3 Code tells
+/// them apart: a bare id never picks up a file of that name here.
+fn theme_argument(theme: &str, cwd: &Path) -> Result<String, String> {
+    let theme = theme.trim();
+    if theme.is_empty() {
+        return Err("Provide a theme id or file.".into());
+    }
+    let looks_like_path = theme.to_ascii_lowercase().ends_with(".json")
+        || theme.contains(['/', '\\'])
+        || theme.starts_with('~');
+    if !looks_like_path {
+        return Ok(theme.to_owned());
+    }
+    let path = match (theme.strip_prefix("~/"), std::env::var_os("HOME")) {
+        (Some(rest), Some(home)) => PathBuf::from(home).join(rest),
+        _ => cwd.join(theme),
+    };
+    if !path.is_file() {
+        return Err(format!("Could not read {}.", path.display()));
+    }
+    Ok(path.to_string_lossy().into_owned())
+}
+
+/// Opens `url` in the browser of the chat whose terminal this is, else in the
+/// system's. No path can confirm the page is shown, so it says the URL.
+fn browser_open(data_dir: &Path, url: &str, chat: Option<String>) -> String {
+    let web = perihelion_engine::is_web_link(url);
+    if let Some(chat) = chat.filter(|chat| web && !chat.trim().is_empty()) {
+        let command = AppCommand::BrowserOpen {
+            url: url.to_owned(),
+            chat: chat.trim().to_owned(),
+        };
+        if call_app(data_dir, &command).is_ok_and(|answer| answer["target"] == "app") {
+            return format!(
+                "Opened in Perihelion's browser. If the page does not load, use this URL: {url}"
+            );
+        }
+    }
+    if web && open_on_host(url) {
+        format!("Opened in this host's default browser. If no page opens, use this URL: {url}")
+    } else {
+        format!("No browser could open the page. Use this URL: {url}")
+    }
+}
+
+/// Only web and mail links are handed to the system, as in the app.
+fn open_on_host(url: &str) -> bool {
+    let (program, first) = if cfg!(target_os = "macos") {
+        ("open", None)
+    } else if cfg!(windows) {
+        ("rundll32", Some("url.dll,FileProtocolHandler"))
+    } else {
+        ("xdg-open", None)
+    };
+    std::process::Command::new(program)
+        .args(first)
+        .arg(url)
+        // `xdg-open` would hand the page to `$BROWSER`, which may be us.
+        .env_remove("BROWSER")
+        .status()
+        .is_ok_and(|status| status.success())
 }
 
 /// `30m`, `2h` or `1d` as minutes, with the words for it.
@@ -330,6 +429,11 @@ pub(crate) fn dispatch(args: &[OsString], data_dir: &Path) -> Option<PathBuf> {
         }
         Parsed::Doctor { fix, dry_run } => doctor(data_dir, fix, dry_run).map(Some),
         Parsed::Policy(command) => policy_cli::run(data_dir, &command).map(Some),
+        Parsed::BrowserOpen { url } => {
+            let chat = std::env::var("PERIHELION_THREAD_ID").ok();
+            eprintln!("{}", plain(&browser_open(data_dir, &url, chat)));
+            Ok(Some(0))
+        }
         Parsed::Triage { agent, model } => {
             crate::triage_cli::run(data_dir, agent.as_deref(), model.as_deref()).map(Some)
         }
@@ -380,6 +484,11 @@ fn send(
         Err(AppCallError::NotRunning) if matches!(command, AppCommand::App { .. }) => {
             return Ok(None);
         }
+        Err(AppCallError::NotRunning)
+            if matches!(command, AppCommand::UsageLimits | AppCommand::Usage { .. }) =>
+        {
+            return Err("Usage requires a running Perihelion. Open Perihelion first.".into());
+        }
         Err(error) => return Err(error.to_string()),
     };
     let sent = matches!(
@@ -389,7 +498,10 @@ fn send(
     if sent && wait {
         return await_reply(data_dir, &answer, as_json).map(Some);
     }
-    if as_json {
+    // `usage` answers with one JSON object, as T3 Code's.
+    if matches!(command, AppCommand::UsageLimits | AppCommand::Usage { .. }) {
+        println!("{answer}");
+    } else if as_json {
         println!("{answer:#}");
     } else {
         print_plain(&command, &answer);
@@ -418,6 +530,17 @@ fn print_plain(command: &AppCommand, answer: &Value) {
             println!("Answered.");
         }
         AppCommand::ThreadSettle { .. } => println!("Settled."),
+        AppCommand::ThemeSet { theme, .. } => {
+            let id = text(answer, "id");
+            if Path::new(theme).is_absolute() {
+                println!(
+                    "Published {} as \"{id}\" and set it as the theme.",
+                    plain(theme)
+                );
+            } else {
+                println!("Theme set to \"{id}\".");
+            }
+        }
         AppCommand::ThreadUnsettle { .. } => println!("Unsettled."),
         AppCommand::ThreadConfigure { .. } => {
             let mut line = format!(
@@ -564,6 +687,7 @@ mod tests {
                     local: false,
                     base: None,
                     options: Vec::new(),
+                    generate_title: false,
                 },
                 wait: true,
                 json: false,
@@ -622,6 +746,49 @@ mod tests {
     }
 
     #[test]
+    fn usage_theme_and_browser_commands_are_read() {
+        let folder = tempfile::tempdir().unwrap();
+        let cwd = folder.path().canonicalize().unwrap();
+        std::fs::write(cwd.join("dusk.json"), "{}").unwrap();
+        std::fs::write(cwd.join("orchid"), "").unwrap();
+        let sent = |words: &[&str]| match parsed(words, &cwd) {
+            Some(Ok(Parsed::Send { command, .. })) => command,
+            other => panic!("{words:?}: {other:?}"),
+        };
+        assert_eq!(sent(&["usage", "limits"]), AppCommand::UsageLimits);
+        assert_eq!(
+            sent(&["usage", "cost", "--since", "2026-09-01"]),
+            AppCommand::Usage {
+                cost: true,
+                since: Some("2026-09-01".into()),
+                until: None
+            }
+        );
+        let set = |theme: String| AppCommand::ThemeSet { theme, id: None };
+        // A file of that name here is not what a bare id means.
+        assert_eq!(sent(&["theme", "set", "orchid"]), set("orchid".into()));
+        let file = cwd.join("dusk.json").to_string_lossy().into_owned();
+        assert_eq!(sent(&["theme", "set", "dusk.json"]), set(file));
+        assert!(matches!(
+            parsed(&["theme", "set", "./gone.json"], &cwd),
+            Some(Err(_))
+        ));
+        assert_eq!(
+            parsed(&["browser", "open", "https://a.example"], &cwd),
+            Some(Ok(Parsed::BrowserOpen {
+                url: "https://a.example".into()
+            }))
+        );
+        // Nothing but a web or mail link reaches the system's opener.
+        let data = tempfile::tempdir().unwrap();
+        let said = browser_open(data.path(), "file:///etc/hosts", Some("chat".into()));
+        assert!(
+            said.starts_with("No browser could open the page."),
+            "{said}"
+        );
+    }
+
+    #[test]
     fn a_worktree_base_and_model_options_are_read_wherever_they_stand() {
         let folder = tempfile::tempdir().unwrap();
         let cwd = folder.path().canonicalize().unwrap();
@@ -672,6 +839,16 @@ mod tests {
         ] {
             assert!(matches!(parsed(words, &cwd), Some(Ok(_))), "{words:?}");
         }
+        assert!(matches!(
+            parsed(&["thread", "start", ".", "hi", "--generate-title"], &cwd),
+            Some(Ok(Parsed::Send {
+                command: AppCommand::ThreadStart {
+                    generate_title: true,
+                    ..
+                },
+                ..
+            }))
+        ));
         assert_eq!(parsed(&["-psn_0_1"], &cwd), None);
         std::fs::write(cwd.join("page.html"), "").unwrap();
         assert_eq!(parsed(&["page.html"], &cwd), None);

@@ -404,7 +404,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> bool {
         if self.thread_busy(id) || self.preparing.contains(id) {
-            self.queue.push(id.clone(), prompt);
+            self.queue.push_by_app(id.clone(), prompt);
             return true;
         }
         if self.composer_holds(id) {
@@ -537,9 +537,7 @@ impl Workspace {
                 match result {
                     Ok((thread, prompt)) => {
                         this.open_thread(&thread.id, window, cx);
-                        this.composer
-                            .update(cx, |state, cx| state.set_value(prompt, window, cx));
-                        this.send(window, cx);
+                        this.send_prompt(prompt, window, cx);
                     }
                     Err(error) => this.fail("Couldn't start a thread from the issue", error),
                 }
