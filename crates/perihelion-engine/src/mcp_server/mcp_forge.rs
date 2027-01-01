@@ -950,7 +950,7 @@ fn rerun(dir: &Path, repo: &RepoId, detail: &PrDetail, args: &Args<'_>) -> Resul
         return Err("No such failing check.".into());
     }
     let links: Vec<String> = checks.iter().map(|c| c.link.clone()).collect();
-    let told = perihelion_git::rerun_checks(dir, repo, &links);
+    let told = perihelion_git::rerun_checks(dir, repo, &detail.info.head_sha, &links);
     let answers: Vec<Value> = checks
         .iter()
         .zip(told)

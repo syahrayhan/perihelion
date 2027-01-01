@@ -384,6 +384,121 @@ fn a_failed_pipelines_step_logs_are_read_and_the_token_stays_on_bitbucket() {
 }
 
 #[test]
+fn a_finished_pipeline_is_started_again_once_and_only_as_it_ran() {
+    let Some(home) = in_child(
+        "bitbucket::tests::a_finished_pipeline_is_started_again_once_and_only_as_it_ran",
+        &[],
+    ) else {
+        return;
+    };
+    let run = |state: &str, commit: &str, variables: bool, kind: &str| {
+        ok(json!({
+            "has_variables": variables,
+            "state": {"name": state},
+            "target": {"type": kind, "ref_type": "branch", "ref_name": "topic",
+                       "commit": {"hash": commit},
+                       "selector": {"type": "branches", "pattern": "**"}},
+        }))
+    };
+    let (at, got) = serve(move |line| {
+        let branch = "pipeline_ref_target";
+        match line {
+            "GET /2.0/repositories/w/r/pipelines/1" => run("COMPLETED", HEAD, false, branch),
+            "GET /2.0/repositories/w/r/pipelines/2" => run("IN_PROGRESS", HEAD, false, branch),
+            "GET /2.0/repositories/w/r/pipelines/3" => run("COMPLETED", HEAD, true, branch),
+            "GET /2.0/repositories/w/r/pipelines/4" => {
+                run("COMPLETED", HEAD, false, "pipeline_commit_target")
+            }
+            "GET /2.0/repositories/w/r/pipelines/5" => {
+                run("COMPLETED", &"0".repeat(40), false, branch)
+            }
+            "GET /2.0/repositories/w/r/pipelines/6" => (403, String::new(), "{}".to_owned()),
+            "POST /2.0/repositories/w/r/pipelines/" => ok(json!({})),
+            _ => (404, String::new(), "{}".to_owned()),
+        }
+    });
+    signed_in("", &format!("http://{at}/2.0"));
+    let repo = RepoId {
+        host: PrHost::Bitbucket,
+        domain: "bitbucket.org".to_owned(),
+        path: "w/r".to_owned(),
+    };
+    let link = |n: u64| format!("https://bitbucket.org/w/r/pipelines/results/{n}");
+    // The same pipeline by both of its addresses.
+    let links = [
+        link(1),
+        "https://bitbucket.org/w/r/addon/pipelines/home#!/results/1".to_owned(),
+        link(2),
+        link(3),
+        link(4),
+        link(5),
+        link(6),
+        link(7),
+        "https://ci.example.com/1".to_owned(),
+    ];
+    let told = crate::rerun_checks(&home, &repo, HEAD, &links);
+    assert_eq!(told[..2], [None, None]);
+    for (why, said) in told[2..].iter().zip([
+        "has not finished",
+        "cannot repeat",
+        "cannot repeat",
+        "another commit",
+        "read:pipeline:bitbucket",
+        "no pipeline 7",
+        "run it on the host",
+    ]) {
+        assert!(
+            why.as_deref().is_some_and(|why| why.contains(said)),
+            "{why:?}"
+        );
+    }
+    let got = got.lock().unwrap();
+    let sent: Vec<&Got> = got.iter().filter(|g| g.line.starts_with("POST")).collect();
+    assert_eq!(sent.len(), 1, "{got:?}");
+    assert_eq!(
+        serde_json::from_str::<Value>(&sent[0].body).unwrap(),
+        json!({"target": {"type": "pipeline_ref_target", "ref_type": "branch",
+                          "ref_name": "topic", "commit": {"type": "commit", "hash": HEAD}}})
+    );
+}
+
+#[test]
+fn a_token_that_cannot_run_pipelines_is_told_which_scope_it_lacks() {
+    let Some(home) = in_child(
+        "bitbucket::tests::a_token_that_cannot_run_pipelines_is_told_which_scope_it_lacks",
+        &[],
+    ) else {
+        return;
+    };
+    let (at, got) = serve(|line| match line {
+        "GET /2.0/repositories/w/r/pipelines/1" => ok(json!({
+            "state": {"name": "COMPLETED"},
+            "target": {"type": "pipeline_pullrequest_target", "source": "topic",
+                       "destination": "main", "destination_commit": {"hash": "abc"},
+                       "commit": {"hash": HEAD}, "pullrequest": {"id": 3},
+                       "selector": {"type": "pull-requests", "pattern": "**"}},
+        })),
+        _ => (403, String::new(), "{}".to_owned()),
+    });
+    signed_in("", &format!("http://{at}/2.0"));
+    let repo = RepoId {
+        host: PrHost::Bitbucket,
+        domain: "bitbucket.org".to_owned(),
+        path: "w/r".to_owned(),
+    };
+    let links = ["https://bitbucket.org/w/r/pipelines/results/1".to_owned()];
+    let why = crate::rerun_checks(&home, &repo, HEAD, &links).remove(0);
+    assert!(why.unwrap().contains("write:pipeline:bitbucket"));
+    let got = got.lock().unwrap();
+    let sent = got.iter().find(|g| g.line.starts_with("POST")).unwrap();
+    assert!(
+        sent.body.contains("\"pullrequest\":{\"id\":\"3\"}"),
+        "{}",
+        sent.body
+    );
+}
+
+#[test]
 fn a_saved_bitbucket_token_wins_over_the_environments() {
     let saved = |access: &'static str, email: &str, api: &'static str| BitbucketAccounts {
         email: email.to_owned(),

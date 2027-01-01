@@ -412,8 +412,9 @@ pub(crate) trait Forge: Sync {
     fn rerun_path(&self, _repo: &RepoId, _link: &str) -> Option<String> {
         None
     }
-    /// Asks at a path [`Self::rerun_path`] gave. Sent once.
-    fn rerun(&self, _repo: &RepoId, _path: &str) -> Result<()> {
+    /// Asks at a path [`Self::rerun_path`] gave, for a check of the pull request at `head`.
+    /// Sent once.
+    fn rerun(&self, _repo: &RepoId, _path: &str, _head: &str) -> Result<()> {
         Err(unsupported("This host cannot run checks again."))
     }
     /// The log of the check at `link`; `None` when the host holds none for it.
