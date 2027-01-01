@@ -621,3 +621,25 @@ fn subagent_chats_and_runs_left_open_by_a_quit_are_not_counted() {
     let turns: Vec<_> = history.turns.iter().map(|t| t.thread.as_str()).collect();
     assert_eq!(turns, ["own", "cut"]);
 }
+
+#[test]
+fn the_peak_spend_day_is_the_users_day_not_the_utc_one() {
+    // Seven hours east, both are 2026-11-03, on two UTC days.
+    let rows = reported(0, &[]);
+    let mut records = [
+        cost("native", "2026-11-02", 30.),
+        cost("native", "2026-11-03", 30.),
+    ];
+    records[0].time = at("2026-11-02T23:30:00Z");
+    records[1].time = at("2026-11-03T10:00:00Z");
+    let spent = spent(&rows, &records, &UsageSettings::default(), true);
+    let history = History {
+        prompts: month("t", 1..11, 3, "claude-opus-5-5"),
+        spent,
+        ..Default::default()
+    };
+    let spend = build(&history, TimeZone::fixed(jiff::tz::offset(7)))
+        .spend
+        .unwrap();
+    assert_eq!(spend.peak_day, Some((Date::constant(2026, 11, 3), 60.)));
+}
