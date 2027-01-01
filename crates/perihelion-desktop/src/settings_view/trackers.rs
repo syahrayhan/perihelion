@@ -351,7 +351,12 @@ impl SettingsView {
                 .child(labeled_field(look, "Site", &self.trackers.site))
                 .child(labeled_field(look, "Email", &self.trackers.email));
         }
-        let fields = fields.child(labeled_field(look, key_label, &self.trackers.key));
+        let fields = fields.child(crate::secret_source::with(
+            &self.trackers.key,
+            labeled_field(look, key_label, &self.trackers.key),
+            true,
+            cx,
+        ));
         let busy = self.trackers.busy;
         let danger = cx.theme().danger;
         v_flex()

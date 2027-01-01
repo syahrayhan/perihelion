@@ -22,7 +22,7 @@ pub const PERIHELION_THEME_ROLES: [&str; 3] = ["diffAdded", "diffRemoved", "file
 
 const THEMES_KEY: &str = "custom_themes";
 const NAME_MAX: usize = 48;
-const RESERVED_IDS: [&str; 13] = [
+pub(crate) const RESERVED_IDS: [&str; 13] = [
     "system",
     "light",
     "dark",
@@ -68,6 +68,12 @@ pub struct CustomTheme {
     /// The Open VSX extension it was installed from, `open-vsx:namespace.name`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub collection: Option<String>,
+    /// From a file of the `themes` folder: read there, never saved here.
+    #[serde(skip)]
+    pub published: bool,
+    /// The background image beside that file.
+    #[serde(skip)]
+    pub image: Option<PathBuf>,
 }
 
 impl CustomTheme {
@@ -193,7 +199,7 @@ pub fn parse_theme_import(source: &str) -> std::result::Result<ImportedTheme, St
     })
 }
 
-fn parse_theme_file(value: &Value) -> std::result::Result<CustomTheme, String> {
+pub(crate) fn parse_theme_file(value: &Value) -> std::result::Result<CustomTheme, String> {
     let file = value
         .as_object()
         .ok_or("Theme files must contain a JSON object.")?;
@@ -288,6 +294,8 @@ fn parse_theme_file(value: &Value) -> std::result::Result<CustomTheme, String> {
         light: light_colors,
         dark: dark_colors,
         collection: None,
+        published: false,
+        image: None,
     })
 }
 
@@ -446,8 +454,19 @@ fn image_extension(bytes: &[u8]) -> Option<&'static str> {
 }
 
 impl Engine {
-    /// The themes the user made or imported.
+    /// The themes the user made or imported, then those of the `themes` folder.
+    /// One of the user's own with the same id hides the file.
     pub fn custom_themes(&self) -> Result<Vec<CustomTheme>> {
+        let mut themes = self.saved_themes()?;
+        for theme in self.published_themes() {
+            if !themes.iter().any(|own| own.id == theme.id) {
+                themes.push(theme);
+            }
+        }
+        Ok(themes)
+    }
+
+    fn saved_themes(&self) -> Result<Vec<CustomTheme>> {
         let raw = self.inner.store.get_setting(THEMES_KEY)?;
         match raw {
             None => Ok(Vec::new()),
@@ -464,7 +483,8 @@ impl Engine {
     /// With `settings_write` held.
     pub(crate) fn write_custom_themes(&self, themes: &[CustomTheme]) -> Result<()> {
         self.keep_agent_themes(themes)?;
-        let json = serde_json::to_string(themes)
+        let saved: Vec<&CustomTheme> = themes.iter().filter(|theme| !theme.published).collect();
+        let json = serde_json::to_string(&saved)
             .map_err(|e| Error::Invalid(format!("serializing themes: {e}")))?;
         self.inner.store.set_setting(THEMES_KEY, &json)?;
         Ok(())

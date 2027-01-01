@@ -1078,3 +1078,113 @@ fn writing_text_counts_as_an_agent_at_work() {
     assert!(busy);
     assert!(!f.engine.agents_busy());
 }
+
+/// An ACP agent that asks to run something, is refused, answers with `title`
+/// and records what reached it.
+#[cfg(unix)]
+fn fake_acp(f: &Fixture, id: &'static str, silent: bool) -> perihelion_acp::AgentLaunch {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = f.dir.path().display().to_string();
+    let chunk = serde_json::json!({"jsonrpc": "2.0", "method": "session/update", "params": {
+        "sessionId": "s1", "update": {"sessionUpdate": "agent_message_chunk",
+        "content": {"type": "text", "text": "Here: {\"title\":\"Search box\"}"}}}});
+    let asks = serde_json::json!({"jsonrpc": "2.0", "id": 900, "method": "session/request_permission",
+        "params": {"sessionId": "s1", "toolCall": {"toolCallId": "t", "title": "rm"},
+        "options": [{"optionId": "y", "name": "Yes", "kind": "allow_once"},
+                    {"optionId": "n", "name": "No", "kind": "reject_once"}]}});
+    std::fs::write(f.path("chunk"), format!("{chunk}\n")).unwrap();
+    std::fs::write(f.path("asks"), format!("{asks}\n")).unwrap();
+    let prompt = if silent {
+        ":".to_owned()
+    } else {
+        format!(
+            "cat '{dir}/asks'; IFS= read -r answer; printf '%s\\n' \"$answer\" >>'{dir}/rpc'\n\
+             cat '{dir}/chunk'\n\
+             printf '{{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{{\"stopReason\":\"end_turn\"}}}}\\n' $id"
+        )
+    };
+    let body = format!(
+        "#!/bin/sh\npwd >'{dir}/cwd'\n\
+         reply() {{ printf '{{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":%s}}\\n' \"$id\" \"$1\"; }}\n\
+         while IFS= read -r line; do\n\
+         printf '%s\\n' \"$line\" >>'{dir}/rpc'\n\
+         id=$(printf '%s' \"$line\" | sed -n 's/.*\"id\":\\([0-9][0-9]*\\).*/\\1/p')\n\
+         case $line in\n\
+         *'\"method\":\"initialize\"'*) reply '{{\"protocolVersion\":1,\"agentCapabilities\":{{\"sessionCapabilities\":{{\"delete\":{{}}}}}}}}' ;;\n\
+         *'\"method\":\"session/new\"'*) reply '{{\"sessionId\":\"s1\"}}' ;;\n\
+         *'\"method\":\"session/delete\"'*) reply '{{}}' ;;\n\
+         *'\"method\":\"session/prompt\"'*)\n{prompt} ;;\n\
+         esac\ndone\n"
+    );
+    let path = f.path("fake-acp");
+    std::fs::write(&path, body).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+    f.engine
+        .upsert_custom_provider(crate::settings::CustomProviderConfig {
+            id: id.into(),
+            label: "Some".into(),
+            program: path.to_string_lossy().into_owned(),
+            args: Vec::new(),
+            env: Vec::new(),
+            enabled: true,
+            default_model: "default".into(),
+            registry: None,
+        })
+        .unwrap();
+    f.engine.inner.writer_clis.lock().unwrap().insert(id, path);
+    f.agent(id).launch
+}
+
+#[cfg(unix)]
+#[test]
+fn an_acp_agent_writes_in_a_session_of_its_own_and_may_run_nothing() {
+    let f = fixture();
+    fake_acp(&f, "registry-fake", false);
+    let id = f.chat("registry-fake", Isolation::ProjectRoot);
+    assert_eq!(
+        f.engine.write_title(&id, "hi").unwrap().as_deref(),
+        Some("Search box")
+    );
+    let rpc = f.read("rpc");
+    // Refused with the agent's own "reject once", then deleted.
+    assert!(rpc.contains(r#""optionId":"n""#), "{rpc}");
+    assert!(rpc.contains(r#""method":"session/delete""#), "{rpc}");
+    assert!(rpc.contains(r#""readTextFile":false"#), "{rpc}");
+    let cwd = f.read("cwd");
+    assert!(cwd.trim().ends_with("/empty"), "{cwd}");
+    assert!(!Path::new(cwd.trim()).exists(), "{cwd}");
+}
+
+#[cfg(unix)]
+#[test]
+fn an_acp_agent_that_never_answers_is_given_up_on() {
+    let f = fixture();
+    let launch = fake_acp(&f, "registry-slow", true);
+    let prompt = Prompt {
+        text: "t".into(),
+        fields: &[("title", "string")],
+    };
+    let agent = acp::Acp {
+        launch,
+        antigravity: None,
+    };
+    let started = Instant::now();
+    let error = acp::run(
+        agent,
+        &f.path("runs"),
+        "default",
+        &prompt,
+        Duration::from_secs(2),
+    )
+    .unwrap_err();
+    assert_eq!(error, "Some took too long to respond.");
+    assert!(started.elapsed() < Duration::from_secs(20));
+}
+
+#[test]
+fn kiro_and_fx_write_nothing() {
+    assert!(!writes_text("kiro"));
+    assert!(!writes_text("fx"));
+    assert!(writes_text("registry-github-copilot-cli"));
+    assert!(writes_text("antigravity"));
+}

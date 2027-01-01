@@ -158,7 +158,7 @@ fn locks_rule(policy: &ManagedPolicy, rule: &str) -> bool {
 
 /// Kept by their own methods, with secrets, or in a file of their own, as the
 /// shortcuts are, so no policy value could be laid over them.
-const NOT_MANAGEABLE: [&str; 9] = [
+const NOT_MANAGEABLE: [&str; 11] = [
     "keybindings",
     "bitbucket",
     "mcp_servers",
@@ -167,6 +167,8 @@ const NOT_MANAGEABLE: [&str; 9] = [
     "github_tokens",
     "github_logins",
     "secret_provider",
+    "extra_secret_providers",
+    "unnamed_secret_account",
     "otlp",
 ];
 
@@ -1037,6 +1039,7 @@ mod tests {
             r#"{"schemaVersion":1,"organization":"x","limits":{"updates":{"feed":"x"}}}"#,
             r#"{"schemaVersion":1,"organization":"x","settings":{"nope":{"value":1,"locked":true}}}"#,
             r#"{"schemaVersion":1,"organization":"x","settings":{"provider_env":{"value":{},"locked":true}}}"#,
+            r#"{"schemaVersion":1,"organization":"x","settings":{"unnamed_secret_account":{"value":"a","locked":true}}}"#,
             r#"{"schemaVersion":1,"organization":"x","settings":{"runtime_mode":{"value":"all","locked":true}}}"#,
         ] {
             let (_dir, path, owner) = file(bad, 0o644);

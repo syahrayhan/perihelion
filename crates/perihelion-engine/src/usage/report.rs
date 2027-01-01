@@ -175,12 +175,21 @@ pub(crate) fn priced_as<'a>(
     table: &RateTable,
     record: &'a Record,
 ) -> Option<(&'a str, f64)> {
+    priced_record(settings, table, record).map(|(model, priced)| (model, priced.cost))
+}
+
+/// [`priced_as`] with everything the price says.
+pub(super) fn priced_record<'a>(
+    settings: &'a UsageSettings,
+    table: &RateTable,
+    record: &'a Record,
+) -> Option<(&'a str, pricing::Priced)> {
     if !kept(settings, record) {
         return None;
     }
     let Some(model) = resolve(&settings.aliases, &record.model) else {
         let priced = pricing::price(table, &settings.prices, record);
-        return Some((&record.model, priced.cost));
+        return Some((&record.model, priced));
     };
     let mapped = Record {
         model: model.to_owned(),
@@ -189,7 +198,7 @@ pub(crate) fn priced_as<'a>(
             .flatten(),
         ..record.clone()
     };
-    Some((model, pricing::price(table, &settings.prices, &mapped).cost))
+    Some((model, pricing::price(table, &settings.prices, &mapped)))
 }
 
 /// The report for `range` ending at `now` (Unix milliseconds) in `zone`.

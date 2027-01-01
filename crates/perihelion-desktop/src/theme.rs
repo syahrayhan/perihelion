@@ -3,6 +3,7 @@
 //! module overrides the few surfaces that set the app's character and adds a
 //! small palette for status colours the library does not name.
 
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -148,6 +149,8 @@ impl ThemePreset {
 struct Look {
     scheme: Scheme,
     syntax: ThemeSyntax,
+    /// The background image the theme brings.
+    image: Option<PathBuf>,
 }
 
 impl Look {
@@ -155,6 +158,7 @@ impl Look {
         Self {
             scheme,
             syntax: ThemeSyntax::default(),
+            image: None,
         }
     }
 }
@@ -176,6 +180,11 @@ fn current_look(dark: bool) -> Look {
         Some(looks) => looks.shown[usize::from(dark)].clone(),
         None => Look::plain(preset_scheme(ThemePreset::Perihelion, dark)),
     }
+}
+
+/// The background image of the theme on screen, when it has one of its own.
+pub(crate) fn theme_image(dark: bool) -> Option<PathBuf> {
+    current_look(dark).image
 }
 
 /// Shows these looks at this contrast; what is `None` stays as it was.
@@ -269,6 +278,7 @@ fn look(id: &str, custom: &[CustomTheme], dark: bool) -> Option<Look> {
         return Some(Look {
             scheme: scheme_from(theme.colors(dark)?, dark),
             syntax: theme.syntax(dark).clone(),
+            image: theme.image.clone(),
         });
     }
     let preset = ThemePreset::from_id(id);

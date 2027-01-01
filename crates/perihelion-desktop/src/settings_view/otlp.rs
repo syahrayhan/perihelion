@@ -72,7 +72,12 @@ impl SettingsView {
             .gap_2()
             .flex_wrap()
             .child(field(&self.otlp.name, "Header name", 200.))
-            .child(field(&self.otlp.value, "Header value", 200.))
+            .child(div().w(px(300.)).child(crate::secret_source::with(
+                &self.otlp.value,
+                field(&self.otlp.value, "Header value", 200.),
+                true,
+                cx,
+            )))
             .child(
                 Button::new("add-otlp-header")
                     .outline()

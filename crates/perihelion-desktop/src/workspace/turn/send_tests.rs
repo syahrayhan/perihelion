@@ -1379,7 +1379,7 @@ fn a_chip_alone_is_sent_queued_and_edited(cx: &mut TestAppContext) {
 
     // Editing what was sent brings the chip back, not the block of text.
     fake.act(cx, |ws, w, cx| {
-        ws.put_back_in_composer(&sent.text, w, cx);
+        ws.put_back_in_composer(&sent.text, false, w, cx);
         assert_eq!(ws.composer.read(cx).value(), "[Thread: Flaky test]");
         assert_eq!(ws.attached_references.len(), 1);
         ws.settings.queue_follow_ups = true;

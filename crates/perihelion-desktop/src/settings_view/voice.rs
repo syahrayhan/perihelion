@@ -29,6 +29,7 @@ use super::{
 use crate::motion::Button;
 use crate::voice::{self, Sound};
 
+mod openrouter;
 mod read_aloud;
 
 /// Spoken languages offered besides auto, by ISO 639-1 code.
@@ -121,6 +122,7 @@ pub(super) struct VoicePanel {
     /// Counts draws of this page, so a test stops once it is no longer shown.
     drawn: Cell<u64>,
     read: read_aloud::ReadPanel,
+    openrouter: openrouter::Panel,
 }
 
 impl VoicePanel {
@@ -178,6 +180,7 @@ impl VoicePanel {
             tests: 0,
             drawn: Cell::new(0),
             read: read_aloud::ReadPanel::new(settings, window, cx),
+            openrouter: openrouter::Panel::new(window, cx),
         }
     }
 
@@ -225,6 +228,9 @@ impl SettingsView {
             (&panel.base_url, base_url),
         ] {
             input.update(cx, |input, cx| input.set_value(value, window, cx));
+        }
+        if kind == CloudKind::OpenRouter {
+            self.open_openrouter_form(window, cx);
         }
         cx.notify();
     }
@@ -459,18 +465,28 @@ impl SettingsView {
         if kind == CloudKind::Custom {
             fields = fields.child(labeled_field(look, "Base URL", &panel.base_url));
         }
-        fields = fields
-            .child(labeled_field(look, "Model", &panel.model))
-            .child(
-                v_flex()
-                    .gap_1()
-                    .child(div().text_xs().text_color(look.muted).child(if saved {
-                        "API key. Leave blank to keep the saved key."
-                    } else {
-                        "API key"
-                    }))
-                    .child(Input::new(&panel.key).aria_label("API key").px_3()),
-            );
+        fields = if kind == CloudKind::OpenRouter {
+            fields
+                .child(self.openrouter_sign_in_fields(look, cx))
+                .child(self.openrouter_model_picker(look, cx))
+        } else {
+            fields.child(labeled_field(look, "Model", &panel.model))
+        };
+        fields = fields.child(
+            v_flex()
+                .gap_1()
+                .child(div().text_xs().text_color(look.muted).child(if saved {
+                    "API key. Leave blank to keep the saved key."
+                } else {
+                    "API key"
+                }))
+                .child(crate::secret_source::with(
+                    &panel.key,
+                    Input::new(&panel.key).aria_label("API key").px_3(),
+                    true,
+                    cx,
+                )),
+        );
         if let Some(error) = &panel.error {
             fields = fields.child(div().text_xs().child(error.clone()));
         }

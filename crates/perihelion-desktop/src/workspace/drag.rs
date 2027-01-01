@@ -48,7 +48,7 @@ impl Render for DraggedThread {
 
 /// `order` with `moved` at the place `target` holds: after it when moving down
 /// the list, before it when moving up or coming from another list.
-fn moved_to(mut order: Vec<String>, moved: &str, target: &str) -> Vec<String> {
+pub(super) fn moved_to(mut order: Vec<String>, moved: &str, target: &str) -> Vec<String> {
     let at = order.iter().position(|id| id == target);
     order.retain(|id| id != moved);
     let at = at.unwrap_or(order.len()).min(order.len());
@@ -111,6 +111,21 @@ impl Workspace {
         .on_drop(cx.listener(move |this, paths: &ExternalPaths, window, cx| {
             this.drop_paths_on_row(files_to.clone(), paths.paths().to_vec(), window, cx)
         }))
+        // A group's heading can be dropped among the pinned chats.
+        .when(
+            self.list_of(&thread.id) == Some(SidebarList::Pinned),
+            |row| {
+                let target = thread.id.clone();
+                row.drag_over::<thread_groups::DraggedGroup>(move |style, _, _, _| {
+                    style.border_t_2().border_color(line)
+                })
+                .on_drop(cx.listener(
+                    move |this, dragged: &thread_groups::DraggedGroup, _, cx| {
+                        this.move_pinned_group(dragged, std::slice::from_ref(&target), cx)
+                    },
+                ))
+            },
+        )
         .when(takes_drops, |row| {
             row.drag_over::<DraggedThread>(move |style, _, _, _| {
                 style.border_t_2().border_color(line)
