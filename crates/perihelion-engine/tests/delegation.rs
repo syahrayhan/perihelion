@@ -1988,6 +1988,7 @@ fn agents_see_usage_limits_only_while_the_user_lets_them() {
             ],
             credits: None,
         },
+        warns: true,
     });
     let ask = |tool: &str, args: Value| {
         let answer = engine.agent_tool(&setup.parent.id, tool, &args, &catalog);
@@ -2028,4 +2029,11 @@ fn agents_see_usage_limits_only_while_the_user_lets_them() {
         )
     );
     assert_eq!(warned["status"], "queued", "it still starts");
+
+    // One of several pools is used up: the task may draw from another.
+    let mut several = catalog.clone();
+    several.agents[0].usage.as_mut().unwrap().warns = false;
+    let args = json!({"task": "t", "target": {"providerInstanceId": agent}});
+    let quiet = engine.agent_tool(&setup.parent.id, "delegate_task", &args, &several);
+    assert!(quiet.unwrap().reply.get("usageWarning").is_none());
 }

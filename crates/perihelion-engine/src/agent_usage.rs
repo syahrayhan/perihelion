@@ -13,6 +13,9 @@ pub struct AgentUsage {
     /// Unix seconds.
     pub checked_at: Option<i64>,
     pub reading: ProviderUsage,
+    /// Whether a used-up window means that a task stops: not while it is unknown which of
+    /// several pools the task draws from.
+    pub warns: bool,
 }
 
 fn iso(seconds: i64) -> Option<String> {
@@ -21,17 +24,22 @@ fn iso(seconds: i64) -> Option<String> {
         .map(|at| at.to_string())
 }
 
-/// A window's name, or "Limit" for one that reads like an address or a path.
-fn plain(label: &str) -> String {
+/// Whether `label` reads like a name, not like an address or a path.
+pub fn is_plain_name(label: &str) -> bool {
     let label = label.trim();
-    if label.is_empty()
+    !(label.is_empty()
         || label.contains(['@', '\\'])
         || label.contains("://")
         || label.starts_with(['/', '~'])
         || label
             .chars()
-            .any(|c| c.is_control() || crate::reorders_text(c))
-    {
+            .any(|c| c.is_control() || crate::reorders_text(c)))
+}
+
+/// A window's name, or "Limit" for one that is not plainly a name.
+fn plain(label: &str) -> String {
+    let label = label.trim();
+    if !is_plain_name(label) {
         "Limit".into()
     } else {
         label.chars().take(80).collect()
@@ -95,7 +103,7 @@ impl AgentUsage {
         model: Option<&str>,
         now: i64,
     ) -> Option<String> {
-        let window = used_up(provider, &self.reading, model, now)?;
+        let window = used_up(provider, &self.reading, model, now).filter(|_| self.warns)?;
         let until = (window.resets_at.and_then(iso))
             .map(|at| format!(" until {at}"))
             .unwrap_or_default();
