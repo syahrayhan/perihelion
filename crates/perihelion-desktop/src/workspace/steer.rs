@@ -20,6 +20,7 @@ const UNANSWERED: &str = "The agent didn't answer the steer. It may already have
 /// Agents whose turn T3 Code does not restart for another agent's message.
 fn outlasts(provider: &str) -> bool {
     matches!(provider, "claude-code" | "muse")
+        || provider.starts_with(perihelion_engine::REGISTRY_PROVIDER_PREFIX)
 }
 
 /// A running turn and the prompt that can go into it.

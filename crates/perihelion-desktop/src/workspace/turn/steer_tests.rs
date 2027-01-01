@@ -656,10 +656,15 @@ fn a_turn_that_news_started_is_marked_as_an_update(cx: &mut TestAppContext) {
 }
 
 /// As in T3 Code: another agent's message never joins the turn. An agent that
-/// T3 can restart is stopped for it; Claude's and Muse's go on, and it follows.
+/// T3 can restart is stopped for it; the others go on, and it follows.
 #[gpui_kit::test]
 fn a_steer_after_another_agent_was_picked_never_joins_the_turn(cx: &mut TestAppContext) {
-    for (provider, stops) in [("claude-code", false), ("muse", false), ("other", true)] {
+    for (provider, stops) in [
+        ("claude-code", false),
+        ("muse", false),
+        ("registry-x", false),
+        ("other", true),
+    ] {
         let fake = steerable(cx);
         working(&fake, cx);
         answer(&fake, "injected");

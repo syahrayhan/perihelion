@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Agent, model and effort can be changed while the agent works; the pick counts from the next message on.
 - Usage shows GitHub Copilot's monthly limits. Who already allowed usage access for Copilot also allows it to use the sign-in for them.
 - Settings shows who is signed in to GitHub Copilot and with which plan, and can sign out.
 - What an agent changes in a Git submodule shows in the turn's changes as a repository of its own, and a rewind with files puts it back.
@@ -44,6 +45,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - With proactive panels on, the Subagents tab opens when a subagent starts, without taking the place of a tab you opened.
 
 ### Changed
+- A queued message keeps the agent, model and effort that were picked when it was queued.
+- A steer after another model of the same agent was picked joins the running turn; one for another agent never does.
 - GitHub Copilot keeps its own account: it no longer signs in with a GitHub token from your shell or with the GitHub account chosen in Settings. Set `COPILOT_GITHUB_TOKEN` in its variables to use a token.
 - The model picker in a chat's own window is the main window's: every agent, search and starred models.
 - Settings: "Group threads by project" and "Two-line folder rows" are under General and "Fast worktree checkout" is under Worktrees, no longer in Labs.
@@ -59,6 +62,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A rule in `keybindings.json` can take the keys of Find, close, hide and minimize.
 
 ### Fixed
+- In a chat's own window the model picker no longer offers an agent that is off, misses one that is on only for its project, or opens out of sight.
 - A submodule with a broken `.git` no longer stops the snapshot of its project.
 - Repositories in a folder whose name ends in a space are read and changed in that folder.
 - A message sent into the running turn closes the secret request the turn waits on.
