@@ -624,8 +624,9 @@ impl Workspace {
                         },
                     )),
                 )
-                .child(
-                    icon_button("git-actions", IconName::ChevronDown)
+                .child(match self.stop_publish_button(&open.thread.id) {
+                    Some(stop) => stop.into_any_element(),
+                    None => icon_button("git-actions", IconName::ChevronDown)
                         .size(px(32.))
                         .text_color(cx.theme().muted_foreground)
                         .accessibility_label("Git actions")
@@ -659,8 +660,9 @@ impl Workspace {
                                 true,
                                 |this, _, _, cx| this.show_git_actions(false, cx),
                             ))
-                        }),
-                )
+                        })
+                        .into_any_element(),
+                })
                 .into_any_element(),
         )
     }

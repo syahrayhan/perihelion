@@ -142,9 +142,9 @@ pub fn presets() -> Vec<AgentPreset> {
             &["-y", "@agentclientprotocol/claude-agent-acp"],
             NPX_NOTE,
             &[
+                ("claude-opus-5-6", "Claude Opus 5.6"),
                 ("claude-fable-5-2", "Claude Fable 5.2"),
-                ("claude-opus-5-5", "Claude Opus 5.5"),
-                ("claude-sonnet-5-5", "Claude Sonnet 5.5"),
+                ("claude-sonnet-5-6", "Claude Sonnet 5.6"),
                 ("claude-haiku-5-5", "Claude Haiku 5.5"),
             ],
             &[(
@@ -179,9 +179,10 @@ pub fn presets() -> Vec<AgentPreset> {
             &["-y", "@agentclientprotocol/codex-acp"],
             NPX_NOTE,
             &[
-                ("gpt-5.4", "GPT-5.4"),
-                ("gpt-5.3-codex", "GPT-5.3 Codex"),
-                ("o3", "o3"),
+                ("gpt-6.3-astra", "GPT-6.3 Astra"),
+                ("gpt-6.2-sol", "GPT-6.2 Sol"),
+                ("gpt-6.1-terra", "GPT-6.1 Terra"),
+                ("gpt-6-luna", "GPT-6 Luna"),
             ],
             &[(
                 "effort",
@@ -394,7 +395,8 @@ mod tests {
         assert_eq!(opencode.options[1].default, "default");
         assert_eq!(by_id("fx").options[0].values.len(), 6);
         assert_eq!(by_id("claude-code").models.len(), 4);
-        assert_eq!(by_id("codex").models[2].id, "o3");
+        assert_eq!(by_id("claude-code").models[0].id, "claude-opus-5-6");
+        assert_eq!(by_id("codex").models[0].id, "gpt-6.3-astra");
         assert_eq!(by_id("gemini").options.len(), 0);
         assert_eq!(by_id("kiro").launch.program, "kiro-cli");
         assert_eq!(by_id("cursor").launch.program, "cursor-agent");

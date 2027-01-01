@@ -462,6 +462,7 @@ fn cleanup_rows(rules: CleanupRules, cx: &mut Context<Editor>) -> Vec<AnyElement
         options: vec![
             ("Uncommitted changes".into(), KeepWhen::UncommittedChanges),
             ("Any local files".into(), KeepWhen::AnyLocalFiles),
+            ("Edited tracked files".into(), KeepWhen::EditedTrackedFiles),
         ],
         current: rules.keep_when,
         reset: None,

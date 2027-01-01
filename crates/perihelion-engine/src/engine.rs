@@ -235,6 +235,18 @@ fn refuse_protected_branch(dir: &Path) -> Result<()> {
     }
 }
 
+const NOTHING_DONE: &str = "Nothing was committed or pushed.";
+
+/// The error of a publish the user stopped says what it had `done` by then.
+fn stopped(error: Error, done: &str) -> Error {
+    match error {
+        // Says itself what to check.
+        error @ Error::Git(perihelion_git::Error::UnprovenCommit { .. }) => error,
+        _ if perihelion_git::cancelled() => Error::Invalid(format!("Cancelled. {done}")),
+        error => error,
+    }
+}
+
 impl Engine {
     /// Opens the engine on `data_dir`: creates the directory and opens (or
     /// creates) the [`database_path`] in it.
@@ -595,7 +607,12 @@ impl Engine {
             self.forget_workspace_choice(&thread)?;
             chats.push(thread.id);
         }
+        // Found while the chats are there; they go with them.
+        let tasks = self.scheduled_tasks_bound_to(&chats)?;
         if self.inner.store.delete_project(project_id)? {
+            for task in &tasks {
+                self.delete_scheduled_task(&task.id)?;
+            }
             for chat in &chats {
                 self.forget_answer_files(chat);
             }
@@ -1147,7 +1164,8 @@ impl Engine {
         title: &str,
         pr: bool,
     ) -> Result<Option<String>> {
-        let branch = {
+        let mut done = NOTHING_DONE;
+        let branch = (|| -> Result<String> {
             let _use = self.use_thread_folder(thread_id)?;
             let dir = self.workdir_of(thread_id)?;
             let moved = || {
@@ -1173,12 +1191,15 @@ impl Engine {
             let subject = message.lines().next().unwrap_or_default();
             let branch =
                 perihelion_git::create_feature_branch(&dir, written.as_deref().unwrap_or(subject))?;
+            done = "The new branch is checked out. Nothing was committed or pushed.";
             self.keep_branch(thread_id, &branch)?;
             perihelion_git::commit_all(&dir, &message)?;
-            branch
-        };
+            Ok(branch)
+        })()
+        .map_err(|error| stopped(error, done))?;
         let title = pr.then_some(title);
-        self.publish(thread_id, &branch, None, title)
+        let done = "The commit is kept on the new branch. Nothing was pushed.";
+        self.publish_from(done, thread_id, &branch, None, title)
     }
 
     /// Stages and commits all working-tree changes with `message`.
@@ -1211,6 +1232,34 @@ impl Engine {
         commit: Option<&str>,
         pr: Option<&str>,
     ) -> Result<Option<String>> {
+        let done = match commit {
+            Some(_) => NOTHING_DONE,
+            None => "Nothing was pushed.",
+        };
+        self.publish_from(done, thread_id, branch, commit, pr)
+    }
+
+    /// [`Self::publish`], where `done` says what the caller has already done.
+    fn publish_from(
+        &self,
+        mut done: &'static str,
+        thread_id: &perihelion_core::ThreadId,
+        branch: &str,
+        commit: Option<&str>,
+        pr: Option<&str>,
+    ) -> Result<Option<String>> {
+        self.publish_steps(&mut done, thread_id, branch, commit, pr)
+            .map_err(|error| stopped(error, done))
+    }
+
+    fn publish_steps(
+        &self,
+        done: &mut &'static str,
+        thread_id: &perihelion_core::ThreadId,
+        branch: &str,
+        commit: Option<&str>,
+        pr: Option<&str>,
+    ) -> Result<Option<String>> {
         let _use = self.use_thread_folder(thread_id)?;
         let dir = self.workdir_of(thread_id)?;
         if perihelion_git::is_protected_branch(branch) {
@@ -1234,14 +1283,21 @@ impl Engine {
             // Writing it can take a minute.
             still_here()?;
             perihelion_git::commit_all(&dir, &message)?;
+            *done = "The commit is kept. Nothing was pushed.";
             still_here()?;
         }
+        if !perihelion_git::cancelled() {
+            // A stopped push may already have reached the remote.
+            *done = "Commits are kept. Check whether the push reached the remote.";
+        }
         perihelion_git::push_branch(&dir)?;
+        *done = "The branch is pushed. No pull request was opened.";
         let Some(title) = pr else {
             return Ok(None);
         };
         let (title, body) = self.pull_request_or(thread_id, &dir, title, "");
         still_here()?;
+        *done = "The branch is pushed. Check whether the pull request was opened.";
         let url = perihelion_git::create_pr(&dir, &title, &body, false)?;
         self.auto_link(thread_id, &url, &title);
         Ok(Some(url))

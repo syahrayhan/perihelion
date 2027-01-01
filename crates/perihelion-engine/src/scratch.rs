@@ -19,7 +19,7 @@ fn folder_key(thread_id: &ThreadId) -> String {
 }
 
 impl Engine {
-    fn scratch_root(&self) -> PathBuf {
+    pub(crate) fn scratch_root(&self) -> PathBuf {
         let root = self.data_dir().join("scratch");
         root.canonicalize().unwrap_or(root)
     }

@@ -1130,7 +1130,7 @@ impl PrView {
             let (done, failed) = cx
                 .background_spawn(async move {
                     let remove_credits = engine
-                        .settings()
+                        .folder_settings(&dir)
                         .is_ok_and(|settings| settings.remove_agent_credits_on_merge);
                     let mut done = Vec::new();
                     for action in actions {

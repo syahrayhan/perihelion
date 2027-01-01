@@ -20,6 +20,12 @@ impl Password {
             .map_or(std::ptr::null(), |typed| typed.as_ptr())
     }
 
+    pub(super) fn as_str(&self) -> &str {
+        (self.0.as_ref())
+            .and_then(|typed| typed.to_str().ok())
+            .unwrap_or_default()
+    }
+
     pub(super) fn new(typed: &str) -> Self {
         Self(std::ffi::CString::new(typed).ok().map(std::sync::Arc::new))
     }
@@ -34,6 +40,7 @@ impl std::fmt::Debug for Password {
 #[cfg(target_os = "macos")]
 mod mac {
     use super::*;
+    use crate::preview_view::locked::Lock;
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use std::ffi::{CString, c_char, c_void};
     use std::io::Read;
@@ -268,7 +275,7 @@ mod mac {
         };
         if rc == 2 {
             return Ok(Content::Locked {
-                bytes,
+                lock: Lock::Pdf(bytes),
                 wrong: password.0.is_some(),
             });
         }
@@ -432,12 +439,19 @@ pub(super) fn pdf_from(file: File) -> Result<Content, String> {
     }
 }
 
+#[cfg(target_os = "macos")]
+use super::locked::Lock;
+
 impl super::PreviewView {
     /// Tries the typed password on the locked PDF on show.
     pub(super) fn unlock_pdf(&mut self, typed: &str, cx: &mut Context<Self>) {
         #[cfg(target_os = "macos")]
         {
-            let Content::Locked { bytes, .. } = &self.content else {
+            let Content::Locked {
+                lock: Lock::Pdf(bytes),
+                ..
+            } = &self.content
+            else {
                 return;
             };
             let (bytes, password) = (bytes.clone(), Password::new(typed));

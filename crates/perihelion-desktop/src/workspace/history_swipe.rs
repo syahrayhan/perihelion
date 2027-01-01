@@ -56,6 +56,13 @@ pub(super) struct SwipeState {
     area: Bounds<Pixels>,
 }
 
+impl SwipeState {
+    /// Whether the arrow of a swipe is over the content.
+    pub(super) fn swiping(&self) -> bool {
+        self.swipe.progress().is_some()
+    }
+}
+
 impl Workspace {
     /// Watches the trackpad over the main content without taking the pointer
     /// from anything. It goes before that content.

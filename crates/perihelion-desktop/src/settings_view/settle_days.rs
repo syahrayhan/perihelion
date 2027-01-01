@@ -26,11 +26,13 @@ impl SettleDays {
             &input,
             window,
             |this: &mut SettingsView, input, event: &InputEvent, _, cx| {
+                let shown = (this.scoped_settings())
+                    .map_or(this.settings.auto_settle_days, |own| own.auto_settle_days);
                 if matches!(event, InputEvent::Change)
-                    && this.settings.auto_settle_days > 0
+                    && shown > 0
                     && let Ok(days) = read_text(input, cx).trim().parse::<u32>()
                     && (1..=MAX_DAYS).contains(&days)
-                    && days != this.settings.auto_settle_days
+                    && days != shown
                 {
                     this.set(cx, |s| s.auto_settle_days = days);
                 }
@@ -40,6 +42,11 @@ impl SettleDays {
             input,
             _changed: changed,
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn project_input(&self) -> gpui_kit::EntityId {
+        self.input.entity_id()
     }
 
     pub(super) fn show(&self, days: u32, window: &mut Window, cx: &mut Context<SettingsView>) {
