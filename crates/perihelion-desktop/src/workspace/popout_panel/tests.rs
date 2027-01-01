@@ -280,19 +280,59 @@ fn the_chats_shells_move_to_its_window_and_come_back(cx: &mut TestAppContext) {
     });
 }
 
+fn git(dir: &std::path::Path, args: &[&str]) -> String {
+    let out = std::process::Command::new("git")
+        .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+        .args(["-c", "commit.gpgsign=false"])
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "git {args:?}: {out:?}");
+    String::from_utf8(out.stdout).unwrap()
+}
+
 #[gpui_kit::test]
-fn the_window_shows_its_chats_details(cx: &mut TestAppContext) {
+fn the_windows_details_act_on_its_chats_folder(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     let popped = popped(cx);
     let one = popped.ids[0].clone();
+    // The main window shows a chat of another folder.
+    let elsewhere = tempfile::tempdir().unwrap();
+    let folders = [popped._dirs[1].path(), elsewhere.path()];
+    for folder in folders {
+        git(folder, &["init", "-q", "-b", "work"]);
+        // The app commits with the repository's own name.
+        git(folder, &["config", "user.name", "t"]);
+        git(folder, &["config", "user.email", "t@example.invalid"]);
+        git(folder, &["config", "commit.gpgsign", "false"]);
+        git(folder, &["config", "core.hooksPath", "/dev/null"]);
+        git(folder, &["commit", "-q", "--allow-empty", "-m", "first"]);
+        std::fs::write(folder.join("new.txt"), "x\n").unwrap();
+    }
+    popped.act(cx, |ws, window, cx| {
+        let project = ws.engine.add_project(elsewhere.path()).unwrap();
+        let other = ws
+            .engine
+            .create_thread(&project.id, "Other", Isolation::ProjectRoot)
+            .unwrap();
+        ws.reload_projects();
+        ws.open_thread(&other.id, window, cx);
+        ws.settings.show_git_actions = true;
+    });
     popped.click(cx, "popout-details-toggle");
     assert!(popped.draws(cx, "popout-details"));
-    // Its own folder, not that of the chat the main window shows.
-    popped.click(cx, "popout-linked");
+    // No remote: the commit is made, the push fails and the window says so.
+    popped.click(cx, "git-next-step");
     popped.act(cx, |ws, _, _| {
-        assert_eq!(ws.popped_tab(&one), Some(Surface::Linked));
-        assert!(!ws.right_panel_shown());
+        let said = ws.popouts[&one].error.clone().unwrap();
+        assert!(said.contains("Couldn't finish the git step"), "{said}");
     });
+    let [own, other] = folders.map(|folder| git(folder, &["log", "--format=%s"]));
+    assert_eq!(own, "One\nfirst\n");
+    assert_eq!(other, "first\n");
+    // The linked items of its chat, and the row that links one.
+    assert!(popped.draws(cx, "link-item-row"));
     popped.click(cx, "popout-details-toggle");
     assert!(!popped.draws(cx, "popout-details"));
 }

@@ -156,6 +156,11 @@ mod tests {
     use gpui_kit::{TestAppContext, base::Root, px, size, test::TestWindowExt as _};
     use std::process::Command;
 
+    fn publish(ws: &mut Workspace, cx: &mut Context<Workspace>) {
+        let chat = super::super::git::GitChat::of(ws.open.as_ref().unwrap());
+        ws.publish_step(chat, "work".into(), false, false, false, cx);
+    }
+
     fn git(dir: &std::path::Path, args: &[&str]) {
         let out = Command::new("git")
             .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
@@ -226,13 +231,13 @@ mod tests {
         // No remote yet.
         let failed = told(&|ws, cx| ws.push_branch(cx));
         assert!(failed.starts_with("app: Couldn't push"), "{failed}");
-        let failed = told(&|ws, cx| ws.publish("work".into(), false, false, cx));
+        let failed = told(&|ws, cx| publish(ws, cx));
         assert!(failed.starts_with("app: Couldn't finish"), "{failed}");
         git(
             &app_dir,
             &["remote", "add", "origin", remote.to_str().unwrap()],
         );
-        let pushed = told(&|ws, cx| ws.publish("work".into(), false, false, cx));
+        let pushed = told(&|ws, cx| publish(ws, cx));
         assert_eq!(pushed, "app: Pushed.");
         let pushed = told(&|ws, cx| ws.push_branch(cx));
         assert!(pushed.starts_with("app: Pushed."), "{pushed}");

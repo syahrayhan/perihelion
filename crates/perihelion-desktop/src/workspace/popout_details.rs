@@ -1,13 +1,13 @@
 //! The thread details card of a chat's own window: the card's rows, read for
-//! that window's chat. Changes, the pull request and linked items open in the
-//! window; what the main window's card does itself (switching branch, pushing,
-//! pulling) brings the chat there.
+//! that window's chat. Each acts on that chat; changes, the pull request and
+//! linked items open in the window.
 // shortcut: no rows for the run script, the project's actions, linked
-// repositories, side chats, spotlight or account limits. Those work from the
-// main window's open chat.
+// repositories, side chats, spotlight or the live account quota. Those work from
+// the main window's open chat, and show again when the chat returns.
 
 use super::details_rows::listed_item_shown;
-use super::render::details_card::{next_git_step, row};
+use super::git::GitChat;
+use super::render::details_card::row;
 use super::right_panel::Surface;
 use super::*;
 use gpui_kit::base::TestSupportExt as _;
@@ -92,16 +92,6 @@ impl Workspace {
         .detach();
     }
 
-    /// Opens the chat of a window in the main window, which carries out what
-    /// its card does with that window's open chat.
-    fn show_popped_in_main(&mut self, id: &ThreadId, cx: &mut Context<Self>) {
-        let chat = id.clone();
-        self.in_main(cx, move |this, window, cx| {
-            window.activate_window();
-            this.open_thread(&chat, window, cx);
-        });
-    }
-
     pub(super) fn render_popped_details(
         &self,
         id: &ThreadId,
@@ -154,18 +144,10 @@ impl Workspace {
             }
         }
         let git = self.popped_git_rows(id, &thread, details, &show, cx);
-        let linked: Vec<AnyElement> = (show("linked"))
-            .then(|| {
-                let chat = id.clone();
-                row("popout-linked", IconName::Link, "Linked items", cx)
-                    .w_full()
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.popped_show(&chat, Surface::Linked, cx)
-                    }))
-                    .into_any_element()
-            })
-            .into_iter()
-            .collect();
+        let linked = match show("linked") {
+            true => self.linked_rows_of(id, cx),
+            false => Vec::new(),
+        };
         let servers = match show("servers") {
             true => self.server_list(&details.servers, details.more_servers, Some(id), cx),
             false => Vec::new(),
@@ -178,7 +160,10 @@ impl Workspace {
             let model = pick.model.unwrap_or_else(|| choice.model.clone());
             choice.with_model(model)
         });
-        let usage = self.usage_rows_of(agent.as_ref(), &details.sessions, cx);
+        let mut usage = self.usage_rows_of(agent.as_ref(), &details.sessions, cx);
+        if let Some(agent) = agent.as_ref().filter(|_| self.details_item("usage")) {
+            usage.extend(self.render_source_limits_of(agent, cx));
+        }
         let machine = self.machine_load_rows(cx);
         let sections = [place, git, linked, servers, lineage, usage, machine];
         let card = v_flex()
@@ -230,19 +215,21 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let mut rows = Vec::new();
+        let Some(workdir) = self.draft_workdir(id) else {
+            return rows;
+        };
+        let chat = GitChat {
+            id: id.clone(),
+            title: thread.title.clone(),
+            project: thread.project_id.clone(),
+            workdir,
+            worktree: thread.worktree_path.clone(),
+            dirty: !details.changes.is_empty(),
+        };
         let current = details.branches.iter().find(|branch| branch.is_current);
         if show("branch") {
             if let Some(branch) = current {
-                let chat = id.clone();
-                rows.push(
-                    row("popout-branch", IconName::GitBranch, &branch.name, cx)
-                        .w_full()
-                        .tooltip("Switch branch in the main window")
-                        .on_click(
-                            cx.listener(move |this, _, _, cx| this.show_popped_in_main(&chat, cx)),
-                        )
-                        .into_any_element(),
-                );
+                rows.push(self.render_branch_row(&chat, &branch.name, &details.branches, true, cx));
             }
             if let Some(pr) = &details.pr {
                 let (chat, url) = (id.clone(), pr.url.clone());
@@ -262,26 +249,8 @@ impl Workspace {
             return rows;
         };
         if show("git") {
-            let dirty = !details.changes.is_empty();
             let has_pr = details.pr.as_ref().is_some_and(|pr| pr.state == "OPEN");
-            let unpushed = current.ahead > 0 || current.upstream.is_none();
-            let behind = current.behind > 0;
-            let step = next_git_step(dirty, unpushed, behind, has_pr)
-                .filter(|_| dirty || behind || details.used);
-            let chat = id.clone();
-            rows.push(
-                row(
-                    "popout-git",
-                    IconName::GitCommitHorizontal,
-                    step.unwrap_or("Up to date"),
-                    cx,
-                )
-                .w_full()
-                .disabled(step.is_none() || self.thread_busy(&thread.id))
-                .tooltip("Open the chat in the main window to do this")
-                .on_click(cx.listener(move |this, _, _, cx| this.show_popped_in_main(&chat, cx)))
-                .into_any_element(),
-            );
+            rows.push(self.render_git_row(&chat, current, has_pr, details.used, true, cx));
         }
         if show("changes") && details.repository == Some(true) {
             let (additions, deletions) = details.changes.iter().fold((0, 0), |(a, d), change| {

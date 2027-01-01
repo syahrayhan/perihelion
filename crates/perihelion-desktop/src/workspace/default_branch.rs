@@ -1,6 +1,7 @@
 //! Git steps of the details card that look at the branch first: Pull, and the
 //! question before a step on the default branch.
 
+use super::git::GitChat;
 use super::*;
 use crate::default_branch::{self, Step};
 
@@ -50,13 +51,15 @@ impl Workspace {
         .detach();
     }
 
-    /// Fast-forwards the open chat's branch to its upstream.
-    pub(super) fn pull_branch(&mut self, cx: &mut Context<Self>) {
-        let Some(open) = &self.open else { return };
+    /// Fast-forwards the chat's branch to its upstream.
+    pub(super) fn pull_branch_of(&mut self, chat: GitChat, cx: &mut Context<Self>) {
         let engine = self.engine.clone();
-        let thread_id = open.thread.id.clone();
-        let workdir = open.workdir.clone();
-        let named = self.main_repository_prefix();
+        let thread_id = chat.id;
+        let workdir = chat.workdir;
+        let named = match self.shows(&thread_id) {
+            true => self.main_repository_prefix(),
+            false => String::new(),
+        };
         let revision = self.revision;
         if !self.claim_folder(&workdir, cx) {
             return;
@@ -64,10 +67,9 @@ impl Workspace {
         let busy = self.git_busy.clone();
         self.progress("Pulling latest changes...");
         cx.notify();
+        let id = thread_id.clone();
         cx.spawn(async move |this, cx| {
-            let result = cx
-                .background_spawn(async move { engine.pull(&thread_id) })
-                .await;
+            let result = cx.background_spawn(async move { engine.pull(&id) }).await;
             release_git(&busy, &workdir, cx);
             let _ = this.update(cx, |this, cx| {
                 match result {
@@ -79,8 +81,11 @@ impl Workspace {
                         "{named}Already up to date. {} is already synchronized.",
                         pulled.branch
                     )),
-                    Err(error) => this.fail_and_keep(&format!("{named}Pull failed"), error),
+                    Err(error) => {
+                        this.git_failed(&thread_id, &format!("{named}Pull failed"), error)
+                    }
                 }
+                this.load_popped_details(&thread_id, cx);
                 if this.revision == revision {
                     this.refresh_side_data(cx);
                 }
@@ -90,23 +95,24 @@ impl Workspace {
         .detach();
     }
 
-    /// [`Self::publish`], after asking when `branch` is the default one.
+    /// [`Self::publish_step`], after asking when `branch` is the default one,
+    /// in `window`.
     pub(super) fn publish_asking(
         &mut self,
+        chat: GitChat,
         branch: String,
         commit: bool,
         open_pr: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(open) = &self.open else { return };
         let step = Step {
-            commits: commit && !open.changes.is_empty(),
+            commits: commit && chat.dirty,
             pushes: true,
             pr: open_pr,
         };
-        let has_changes = !open.changes.is_empty();
-        let workdir = open.workdir.clone();
+        let has_changes = chat.dirty;
+        let workdir = chat.workdir.clone();
         let revision = self.revision;
         cx.spawn_in(window, async move |this, cx| {
             let question = cx
@@ -115,11 +121,11 @@ impl Workspace {
                 )
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
-                if this.revision != revision {
+                if !this.git_chat_stands(&chat.id, revision) {
                     return;
                 }
                 let Some(question) = question else {
-                    this.publish(branch, commit, open_pr, cx);
+                    this.publish_step(chat, branch, commit, open_pr, false, cx);
                     return;
                 };
                 let owner = cx.entity().downgrade();
@@ -127,13 +133,13 @@ impl Workspace {
                 default_branch::ask(window, cx, question, move |feature, _, cx| {
                     let branch = branch.clone();
                     let _ = owner.update(cx, |this, cx| {
-                        if this.revision != revision {
+                        if !this.git_chat_stands(&chat.id, revision) {
                             return;
                         }
                         if feature {
-                            this.publish_step(branch, commit, open_pr, true, cx);
+                            this.publish_step(chat.clone(), branch, commit, open_pr, true, cx);
                         } else {
-                            this.publish(branch, commit, open_pr, cx);
+                            this.publish_step(chat.clone(), branch, commit, open_pr, false, cx);
                         }
                     });
                 });
