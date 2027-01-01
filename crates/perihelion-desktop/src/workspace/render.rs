@@ -816,10 +816,6 @@ impl Workspace {
             .is_some_and(|last| rows.shows(last));
         let row = |el: AnyElement| lane(column(el));
         let mut rows: Vec<AnyElement> = Vec::new();
-<<<<<<< HEAD
-        if preparing && open.running.is_none() {
-            let label = match self.starting_agent(&open.thread.id) {
-=======
         // A subagent's chat has no worktree of its own to make.
         let setup = (!self.viewing_subagent(open))
             .then(|| {
@@ -831,8 +827,7 @@ impl Workspace {
         rows.extend(setup.map(|card| row(card).into_any_element()));
         // The card's last step says the agent is starting.
         if preparing && open.running.is_none() && !has_setup {
-            let label = match self.agents.get(self.agent_ix) {
->>>>>>> origin/develop
+            let label = match self.starting_agent(&open.thread.id) {
                 _ if self.rewinding.contains(&open.thread.id) => {
                     "Putting the files back…".to_owned()
                 }

@@ -434,19 +434,28 @@ impl Workspace {
         if self.popped(thread_id) {
             return self.popped_turn(thread_id);
         }
-        let (scope, model, options) = if let Some(pick) = self.saved_chat_pick(thread_id) {
-            (
-                pick.agent_id,
-                pick.model,
-                pick.options.into_iter().collect(),
-            )
-        } else if let Some(run) = self.last_runs.get(thread_id) {
+        let pick = self.hidden_pick(thread_id)?;
+        let options = pick.options.into_iter().collect();
+        self.turn_of(thread_id, &pick.agent_id, pick.model, options)
+    }
+
+    /// The pick the composer of a chat off screen was left with, else what the
+    /// chat last ran with.
+    pub(super) fn hidden_pick(&self, thread_id: &ThreadId) -> Option<ChatModelChoice> {
+        if let Some(pick) = self.saved_chat_pick(thread_id) {
+            return Some(pick);
+        }
+        let (agent_id, model, options) = if let Some(run) = self.last_runs.get(thread_id) {
             (run.scope.clone(), run.model.clone(), run.options.clone())
         } else {
             let (scope, model) = super::ci::session_hint(&self.engine, thread_id)?;
             (scope, (!model.is_empty()).then_some(model), Vec::new())
         };
-        self.turn_of(thread_id, &scope, model, options)
+        Some(ChatModelChoice {
+            agent_id,
+            model,
+            options: options.into_iter().collect(),
+        })
     }
 
     /// [`Self::launch_turn`] for a chat that is not on screen: what the screen

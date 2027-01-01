@@ -729,6 +729,24 @@ fn a_scheduled_run_waits_when_another_model_or_option_was_picked(cx: &mut TestAp
     }
 }
 
+/// A chat a task or an agent made has no pick of its own until somebody picks.
+#[gpui_kit::test]
+fn a_scheduled_run_joins_a_turn_off_screen_in_a_chat_without_a_pick(cx: &mut TestAppContext) {
+    let fake = steerable(cx);
+    working(&fake, cx);
+    answer(&fake, "injected");
+    fake.act(cx, |ws, _, _| {
+        ws.open = None;
+        ws.thread_models.remove(&fake.thread);
+        let key = crate::workspace::turn::chat_pick_key(&fake.thread);
+        ws.engine.store().set_setting(&key, "").unwrap();
+        assert!(ws.saved_chat_pick(&fake.thread).is_none());
+    });
+    let task = run_task(&fake, cx);
+    fake.wait(cx, |ws| run_of(ws, &task).joined);
+    assert_eq!(fake.requests("_session/steering").len(), 1);
+}
+
 /// The button of a waiting follow-up goes by the follow-up's own agent.
 #[gpui_kit::test]
 fn a_queued_rows_button_says_what_its_own_pick_does(cx: &mut TestAppContext) {

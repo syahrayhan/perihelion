@@ -404,7 +404,7 @@ impl Workspace {
         if self.shows(chat) && !self.holding_send() {
             return self.picked_agent().map(|_| self.composer_pick());
         }
-        self.saved_chat_pick(chat)
+        self.hidden_pick(chat)
     }
 
     /// Queues what the user wrote, with what is picked for it now.
