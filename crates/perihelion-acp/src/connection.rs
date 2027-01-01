@@ -705,11 +705,11 @@ impl Core {
             AgentEvent::MessageChunk { .. }
             | AgentEvent::ThoughtChunk { .. }
             | AgentEvent::ToolCall { .. }
-            | AgentEvent::Plan { .. } => {
-                if !state.prompted() && !state.own_turn {
-                    state.own_turn = true;
-                    state.stopped &= !state.reports_ends;
-                }
+            | AgentEvent::Plan { .. }
+                if !state.prompted() && !state.own_turn =>
+            {
+                state.own_turn = true;
+                state.stopped &= !state.reports_ends;
             }
             _ => {}
         }
