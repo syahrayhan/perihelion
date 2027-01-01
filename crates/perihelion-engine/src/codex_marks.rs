@@ -80,7 +80,7 @@ pub(crate) fn marks(text: &str, cards: bool) -> Cow<'_, str> {
     for line in text.split_inclusive('\n') {
         let (start, value) = (at, line.trim_end_matches(['\n', '\r']));
         at += line.len();
-        let mut apart = None;
+        let (mut apart, mut card) = (None, false);
         if let Some((mark, width)) = fence {
             if closes_fence(value, mark, width) {
                 fence = None;
@@ -93,7 +93,9 @@ pub(crate) fn marks(text: &str, cards: bool) -> Cow<'_, str> {
             if fence.is_some() || value.trim().is_empty() || (indented && pending == start) {
                 apart = Some(Cow::Borrowed(line));
             } else if let Some(template) = template(value) {
-                let shown = match cards {
+                // A name that opens a block of code would take the card's button into it.
+                card = cards && opens_fence(template.name).is_none();
+                let shown = match card {
                     true => template.card(),
                     false => template.words() + &line[value.len()..],
                 };
@@ -104,7 +106,7 @@ pub(crate) fn marks(text: &str, cards: bool) -> Cow<'_, str> {
             Some(line) => {
                 follow_ups(&text[pending..start], &mut out);
                 // A card is a block of its own.
-                if line.starts_with("> [!") && !out.is_empty() && !out.ends_with("\n\n") {
+                if card && !out.is_empty() && !out.ends_with("\n\n") {
                     out.push('\n');
                 }
                 out.push_str(&line);
@@ -395,6 +397,14 @@ mod tests {
         assert_eq!(codex_marks(mark), "Poster (Image template)");
         let code = format!("```\n{mark}\n```");
         assert_eq!(marks(&code, true), code);
+        // A callout in code is no card, whatever else the reply has.
+        let code = "```md\nintro\n> [!NOTE]\n> hi\n```\n";
+        for cards in [true, false] {
+            let shown = marks(&format!("{code}{mark}"), cards).into_owned();
+            assert!(shown.starts_with(code), "{shown}");
+        }
+        let fence = mark.replace("Poster", "```");
+        assert_eq!(marks(&fence, true), "``` (Image template)");
         for wrong in [
             mark.replace("C:/s", "s"),
             mark.replace("artifact-template-poster", "artifact-template-a b"),

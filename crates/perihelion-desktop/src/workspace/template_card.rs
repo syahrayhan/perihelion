@@ -130,19 +130,22 @@ impl MarkdownPlugin for UseButton {
 
 impl Workspace {
     /// The message box that writes to the chat of a card drawn in `window`, if one does:
-    /// `chat`, or the open chat. A chat beside the open one to be read has none.
-    fn template_box(
+    /// `chat`, or the open chat. A chat beside the open one to be read has none, nor one whose
+    /// box gave way to a question.
+    pub(super) fn template_box(
         &self,
         chat: Option<&ThreadId>,
         window: &Window,
     ) -> Option<Entity<TextareaState>> {
         if let Some(popped) = self.window_chat(window) {
-            return (chat == Some(&popped) && self.has_tab_box(&popped))
-                .then(|| self.input_of(Some(&popped)))?;
+            return (chat == Some(&popped)
+                && self.has_tab_box(&popped)
+                && self.question_card_of(&popped).is_none())
+            .then(|| self.input_of(Some(&popped)))?;
         }
         let open = self.open.as_ref().map(|open| &open.thread.id);
         let id = chat.or(open)?;
-        if self.read_only(id) {
+        if self.read_only(id) || self.question_card_of(id).is_some() {
             None
         } else if Some(id) == open {
             Some(self.composer.clone())

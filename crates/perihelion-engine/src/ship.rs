@@ -476,7 +476,7 @@ impl Engine {
         }
         let ahead = perihelion_git::commits_ahead_of_upstream(&dir)?;
         if ahead != Some(0) {
-            let summary = match perihelion_git::push_branch(&dir) {
+            let summary = match self.push_watched(thread_id, &dir) {
                 Ok(summary) => summary,
                 Err(error) => {
                     return Ok(ShipStep::Stopped(format!(
@@ -552,7 +552,7 @@ impl Engine {
                             prompt,
                         })
                     }
-                    Ok(BaseUpdate::Merged { .. }) => match perihelion_git::push_branch(&dir) {
+                    Ok(BaseUpdate::Merged { .. }) => match self.push_watched(thread_id, &dir) {
                         Ok(_) => {
                             record.pushed_at = now_ms();
                             Ok(ShipStep::Progress(format!(

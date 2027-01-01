@@ -1251,7 +1251,16 @@ impl Engine {
     pub fn push_branch(&self, thread_id: &perihelion_core::ThreadId) -> Result<String> {
         let _use = self.use_thread_folder(thread_id)?;
         let dir = self.workdir_of(thread_id)?;
-        let summary = perihelion_git::push_branch(&dir)?;
+        Ok(self.push_watched(thread_id, &dir)?)
+    }
+
+    /// Pushes, after which the watches of the chat wait for the new checks.
+    pub(crate) fn push_watched(
+        &self,
+        thread_id: &perihelion_core::ThreadId,
+        dir: &Path,
+    ) -> perihelion_git::Result<String> {
+        let summary = perihelion_git::push_branch(dir)?;
         self.reopen_watched_checks(thread_id);
         Ok(summary)
     }
@@ -1325,7 +1334,7 @@ impl Engine {
             // A stopped push may already have reached the remote.
             *done = "Commits are kept. Check whether the push reached the remote.";
         }
-        perihelion_git::push_branch(&dir)?;
+        self.push_watched(thread_id, &dir)?;
         *done = "The branch is pushed. No pull request was opened.";
         let Some(title) = pr else {
             return Ok(None);
