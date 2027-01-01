@@ -575,6 +575,8 @@ pub struct SettingsView {
     /// Latest status probe per built-in provider id. A new probe keeps the
     /// previous result (and its CLI path) until it finishes.
     auth: HashMap<String, AuthProbe>,
+    /// The account Copilot's last check found.
+    copilot: Option<perihelion_engine::CopilotAccount>,
     /// Probe in flight per auth key; removed when the probe finishes.
     auth_tasks: HashMap<String, Task<()>>,
     /// Auth keys currently being probed.
@@ -921,6 +923,7 @@ impl SettingsView {
             updates,
             releases,
             auth: HashMap::new(),
+            copilot: None,
             auth_tasks: HashMap::new(),
             probing: HashSet::new(),
             asked: HashSet::new(),

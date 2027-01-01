@@ -1184,12 +1184,14 @@ mod tests {
                     amount: UsageAmount::UsedPercent(5.),
                     window_minutes: Some(300),
                     resets_at: Some(now.unix_timestamp() - 1),
+                    overage_allowed: false,
                 },
                 UsageWindow {
                     label: "/private/identifier".into(),
                     amount: UsageAmount::RemainingCount(2),
                     window_minutes: None,
                     resets_at: None,
+                    overage_allowed: false,
                 },
             ],
         };
@@ -1340,6 +1342,7 @@ mod tests {
                         amount: UsageAmount::UsedPercent(25.),
                         window_minutes: Some(300),
                         resets_at: None,
+                        overage_allowed: false,
                     }],
                 };
                 let now = OffsetDateTime::now_utc();
@@ -1794,6 +1797,7 @@ printf '{"id":2,"result":{"rateLimits":{"primary":{"usedPercent":11}}}}\n'
                         amount: UsageAmount::UsedPercent(25.),
                         window_minutes: Some(300),
                         resets_at: None,
+                        overage_allowed: false,
                     }],
                 };
                 this.usage_overview
@@ -1817,6 +1821,39 @@ printf '{"id":2,"result":{"rateLimits":{"primary":{"usedPercent":11}}}}\n'
                     !this.usage_overview.readings.contains_key(&key),
                     "forgotten"
                 );
+            });
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn copilot_limits_are_read_once_its_usage_access_is_allowed(cx: &mut gpui_kit::TestAppContext) {
+        let data = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(data.path()).unwrap();
+        cx.update(gpui_kit::init);
+        let mut workspace = None;
+        let window = cx.open_window(
+            gpui_kit::size(gpui_kit::px(720.), gpui_kit::px(580.)),
+            |w, app| {
+                let entity =
+                    app.new(|cx| Workspace::new(engine.clone(), data.path().into(), w, cx));
+                workspace = Some(entity.clone());
+                gpui_kit::base::Root::new(entity, w, app)
+            },
+        );
+        let workspace = workspace.unwrap();
+        cx.run_until_parked();
+        cx.update_window(window.into(), |_, _, app| {
+            workspace.update(app, |this, _| {
+                let id = UsageProvider::Copilot.id();
+                let mut copilot = this.agents[0].clone();
+                copilot.id = id.into();
+                copilot.provider = id.into();
+                copilot.offline = false;
+                this.agents = vec![copilot];
+                assert!(this.limits_keys().is_empty());
+                this.settings.usage.access.insert(id.into(), true);
+                assert_eq!(this.limits_keys(), [(id.to_owned(), None)]);
             });
         })
         .unwrap();

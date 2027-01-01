@@ -33,6 +33,7 @@ fn window(label: impl Into<String>, used: f64, minutes: Option<u64>) -> UsageWin
         amount: UsageAmount::UsedPercent(used.clamp(0., 100.)),
         window_minutes: minutes,
         resets_at: None,
+        overage_allowed: false,
     }
 }
 

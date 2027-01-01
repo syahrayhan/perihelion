@@ -45,7 +45,7 @@ pub(crate) fn used_up<'a>(
                 UsageAmount::RemainingPercent(left) => left <= 0.,
                 UsageAmount::RemainingCount(left) => left == 0,
             };
-            spent && window.resets_at.is_none_or(|at| at > now)
+            spent && !window.overage_allowed && window.resets_at.is_none_or(|at| at > now)
         })
 }
 
@@ -90,6 +90,7 @@ mod tests {
                     amount: UsageAmount::UsedPercent(used),
                     window_minutes: None,
                     resets_at,
+                    overage_allowed: false,
                 })
                 .collect(),
             credits: None,
