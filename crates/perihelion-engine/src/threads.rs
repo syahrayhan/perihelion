@@ -282,6 +282,7 @@ impl Engine {
         }
         let root = Path::new(&project.root_path);
         let (dir, branch) = self.worktree_place(project, id, title)?;
+        let dir = self.laid_out_dir(project, dir);
         // A parent in another project has no work to start from here.
         let elsewhere = match parent {
             Some(parent) => self.thread_of(parent)?.project_id != project.id,
@@ -303,7 +304,6 @@ impl Engine {
             return Ok((Some(path), Some(branch), 0));
         }
         let repo = perihelion_git::Repo::discover(root)?;
-        let dir = self.laid_out_dir(project, dir);
         // Carried changes are relative to the checkout's HEAD, so the
         // worktree starts there rather than from the remote branch.
         let base = match parent {
@@ -755,12 +755,13 @@ impl Engine {
     /// Removes `thread`'s worktree `main`, or fails when it holds something
     /// that exists only there.
     pub(crate) fn remove_main_worktree(&self, thread: &Thread, main: &Path) -> Result<()> {
-        if self.folder_worktree_of(main).is_some() {
-            return self.remove_folder_worktree(&thread.project_id, main);
-        }
         self.run_layout_remove(main)?;
         if !main.exists() {
+            self.forget_folder_worktree(main);
             return Ok(());
+        }
+        if self.folder_worktree_of(main).is_some() {
+            return self.remove_folder_worktree(&thread.project_id, main);
         }
         // Unknown counts as work: never remove what cannot be looked at.
         if !perihelion_git::is_removable(main).is_ok_and(|yes| yes) {
