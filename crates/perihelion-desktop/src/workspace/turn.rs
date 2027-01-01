@@ -68,6 +68,8 @@ mod queue_tests;
 #[cfg(test)]
 mod send_tests;
 #[cfg(test)]
+mod sent_message_tests;
+#[cfg(test)]
 mod setup_card_tests;
 #[cfg(test)]
 mod side_chat_tests;
@@ -675,11 +677,12 @@ impl Workspace {
         let heard = existing.is_some_and(|live| live.connection.supports_audio());
         let quota_revision = self.quota_profile_revision;
         let typed = message.is_typed();
+        let sent = self.sent_of(&thread_id, &workdir, &message);
         // What did not come from the user says so if it lands in the box.
         let by_app = !typed || matches!(message, TurnMessage::Queued(.., true));
         let said = agent_commands::typed_words(&message).map(str::to_owned);
         let queued = matches!(message, TurnMessage::Queued(..));
-        let (mut text, editable, follow_on_send) = message.into_parts();
+        let (mut text, editable) = message.into_parts();
         // Sharing may have been turned off since the chips were picked.
         if editable.is_some() && !self.settings.share_chats_with_agents {
             text = references::without_chat_reading(text);
@@ -764,7 +767,7 @@ impl Workspace {
         let restore = !workdir.is_dir();
         // The agent must work in this thread's checkout whatever is on screen
         // by the time it starts, so the folder travels with the request.
-        self.preparing.insert(thread_id.clone());
+        self.prepare_turn(&thread_id, sent);
         self.late_picks.remove(&key);
         // Sending in the open chat reads it, as in T3 Code.
         if self.open.as_ref().is_some_and(|o| o.thread.id == thread_id) {
@@ -773,13 +776,6 @@ impl Workspace {
         let made_again = self.setup_message_leaves(&thread_id, restore, cx);
         if restore {
             self.watch_submodules(cx);
-        }
-        // Follow the send now, not when async planning finishes: a later
-        // marker click or wheel gesture must win, even as streaming starts.
-        if follow_on_send && self.open.as_ref().is_some_and(|o| o.thread.id == thread_id) {
-            self.scroll_anim = None;
-            self.transcript_scroll
-                .set_follow_mode(gpui_kit::FollowMode::Tail);
         }
         cx.notify();
 
@@ -945,7 +941,7 @@ impl Workspace {
                 })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
-                this.preparing.remove(&thread_id);
+                this.preparing.pause(&thread_id);
                 // A queued message that could not go waits in its queue again,
                 // unless its chat's message box is here: that one takes it.
                 let waited = queued
@@ -1071,6 +1067,7 @@ impl Workspace {
                 if restore && let Some(warning) = this.engine.take_worktree_warnings(&thread_id) {
                     this.notice_about(&thread_id, warning);
                 }
+                this.preparing.settle(&thread_id);
                 cx.notify();
             });
         })
@@ -1096,9 +1093,14 @@ impl Workspace {
             log::warn!("turn planning: {warning}");
         }
 
+        // The message was in view already: a reader who left it stays.
+        let seen = self.preparing.has_message(&plan.thread_id);
         for pane in self.panes_of(&plan.thread_id) {
+            let stays = seen && !pane.at_bottom();
             upsert(&mut pane.items, plan.user_item.clone());
-            pane.scroll_to_bottom();
+            if !stays {
+                pane.scroll_to_bottom();
+            }
         }
         // A new chat takes its title from the first prompt, on screen or not.
         let stored = self.engine.store().get_thread(&plan.thread_id);
@@ -1128,10 +1130,13 @@ impl Workspace {
         }
         // Show what planning added: the user's message and any handoff marker.
         for split in self.panes_of(&plan.thread_id) {
+            let stays = seen && !split.at_bottom();
             for item in &plan.new_items {
                 upsert(&mut split.items, item.clone());
             }
-            split.scroll_to_bottom();
+            if !stays {
+                split.scroll_to_bottom();
+            }
         }
         if let Some(open) = &mut self.open
             && open.thread.id == plan.thread_id

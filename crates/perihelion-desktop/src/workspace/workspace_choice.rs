@@ -65,7 +65,8 @@ impl Workspace {
         self.strip
             .making
             .insert(thread_id.clone(), (stop.clone(), root.clone()));
-        self.preparing.insert(thread_id.clone());
+        let sent = self.sent_of(&thread_id, &root, &message);
+        self.prepare_turn(&thread_id, sent);
         let setup = perihelion_engine::SetupProgress::new(&setup_card::NEW_WORKTREE);
         self.add_setup_card(&thread_id, setup.clone(), cx);
         // Where the card can't be seen, the notice says it.
@@ -156,7 +157,7 @@ impl Workspace {
                 made
             };
             let _ = this.update_in(cx, |this, window, cx| {
-                this.preparing.remove(&thread_id);
+                this.preparing.pause(&thread_id);
                 if this.strip.making.remove(&thread_id).is_some()
                     && !this.strip.making.values().any(|(_, held)| *held == root)
                 {
@@ -288,6 +289,7 @@ impl Workspace {
                         this.not_sent(&thread_id, draft_of(&message), task, window, cx);
                     }
                 }
+                this.preparing.settle(&thread_id);
                 this.end_wait(&thread_id, cx);
                 this.notice = this.notice.take().or(other);
                 cx.notify();

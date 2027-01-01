@@ -271,7 +271,8 @@ impl Workspace {
         self.flush_composer_draft(cx);
         self.sending_draft.insert(source.clone());
         // Holds the composer: nothing sends twice while the worktrees are made.
-        self.preparing.insert(source.clone());
+        let sent = self.sent_of(&source, &from, &TurnMessage::Composer(draft.clone()));
+        self.prepare_turn(&source, sent);
         self.watch_submodules(cx);
         if self.composer_holds(&source) {
             self.clear_composer(window, cx);
@@ -323,10 +324,9 @@ impl Workspace {
                 // Any reload lists it from now on, but it is no empty chat to
                 // write in: the message is on its way, and who opens it sees
                 // what it runs with.
-                if let Ok((thread, ..)) = &thread {
+                if let Ok((thread, workdir, _)) = &thread {
                     let _ = this.update(cx, |this, cx| {
                         this.add_setup_card(&thread.id, setup, cx);
-                        this.preparing.insert(thread.id.clone());
                         this.thread_models.insert(
                             thread.id.clone(),
                             ChatModelChoice {
@@ -344,6 +344,12 @@ impl Workspace {
                                 interaction,
                             },
                         );
+                        // Its chat shows the message from now on.
+                        let mut message = draft.clone();
+                        rebase_attachments(&mut message, &from, workdir);
+                        let message = TurnMessage::Composer(message);
+                        let sent = this.sent_of(&thread.id, workdir, &message);
+                        this.prepare_turn(&thread.id, sent);
                     });
                 }
                 made.push((pick, choice, model, options, thread));
@@ -362,7 +368,7 @@ impl Workspace {
                             continue;
                         }
                     };
-                    this.preparing.remove(&thread.id);
+                    this.preparing.pause(&thread.id);
                     if (this.open.as_ref()).is_some_and(|open| open.thread.id == thread.id) {
                         this.interaction_mode = interaction;
                     }
@@ -402,6 +408,7 @@ impl Workspace {
                         let why = this.notice.take().unwrap_or_default();
                         this.setup_not_sent(&thread.id, Some(why.as_ref()));
                         failed.push((pick, why.to_string()));
+                        this.preparing.settle(&thread.id);
                         this.drop_unused(thread.id, window, cx);
                     }
                 }

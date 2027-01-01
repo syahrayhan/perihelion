@@ -160,6 +160,8 @@ impl Workspace {
         let element_id = |prefix: &str| SharedString::from(format!("{prefix}-{}", item.id));
         let group = element_id("user-turn");
         let expanded = open.expanded.contains(&item.id);
+        // Not sent yet: its words can be copied and nothing else done with it.
+        let unsent = self.preparing.is_picture(item);
         let rewindable = item.run_id.is_some()
             && !perihelion_engine::joined_turn(item)
             && open.running.is_none()
@@ -188,7 +190,7 @@ impl Workspace {
                             })),
                     )
                 })
-                .children(self.reply_action(item, cx))
+                .children(self.reply_action(item, cx).filter(|_| !unsent))
                 .child(
                     gpui_kit::component::clipboard::Clipboard::new(element_id("copy-prompt"))
                         .accessibility_label("Copy message")
@@ -223,7 +225,12 @@ impl Workspace {
                 )
             })
             .when(!prompt.is_empty(), |this| {
-                let body = self.found_text(item, prompt, 0, &mut 0, cx);
+                // Find does not count what is not in the chat yet, nor mark it.
+                let body = if unsent {
+                    prompt.to_owned().into_any_element()
+                } else {
+                    self.found_text(item, prompt, 0, &mut 0, cx)
+                };
                 this.child(match perihelion_engine::automation_of(item) {
                     Some(task) => self.automation_message(item, &task, body, cx),
                     None => self.folding(item, prompt, body, cx),

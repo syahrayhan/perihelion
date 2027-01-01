@@ -816,6 +816,11 @@ impl Workspace {
             .is_some_and(|last| rows.shows(last));
         let row = |el: AnyElement| lane(column(el));
         let mut rows: Vec<AnyElement> = Vec::new();
+        // The message on its way, where its own row will be.
+        let sent = (self.preparing).message_after(&open.thread.id, &open.items);
+        rows.extend(sent.map(|item| {
+            row(self.render_prompt(open, item, roomy, |_, _, _| {}, window, cx)).into_any_element()
+        }));
         // A subagent's chat has no worktree of its own to make.
         let setup = (!self.viewing_subagent(open))
             .then(|| {
@@ -852,15 +857,18 @@ impl Workspace {
             Some(repos) => !repos.is_empty(),
             None => !open.changes.is_empty(),
         };
-        if changed && open.running.is_none() {
+        // The last turn's changes would stand below the new message.
+        if changed && open.running.is_none() && sent.is_none() {
             rows.push(row(self.render_changes_card(open, cx)).into_any_element());
         }
 
         let has_gap = ix > 0 && !rows.is_empty();
+        // A prompt stands further from what is above it, see `row_gap`.
+        let above = if sent.is_some() { px(32.) } else { gap };
         v_flex()
             .w_full()
             .gap(gap)
-            .when(has_gap, |footer| footer.pt(gap))
+            .when(has_gap, |footer| footer.pt(above))
             .children(rows)
             .into_any_element()
     }

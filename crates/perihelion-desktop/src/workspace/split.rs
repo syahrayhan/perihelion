@@ -31,6 +31,11 @@ impl SplitPane {
     pub(super) fn scroll_to_bottom(&self) {
         self.scroll.scroll_to_bottom();
     }
+
+    /// Whether the last frame showed the end.
+    pub(super) fn at_bottom(&self) -> bool {
+        -self.scroll.offset().y >= self.scroll.max_offset().y - px(1.)
+    }
 }
 
 impl Workspace {
@@ -130,7 +135,8 @@ impl Workspace {
             self.render_setup_card(&split.thread.id, items, running || preparing, cx)
         });
         let setup = setup.flatten();
-        if items.is_empty() && setup.is_none() {
+        let sent = self.preparing.message_after(&split.thread.id, items);
+        if items.is_empty() && setup.is_none() && sent.is_none() {
             v_flex()
                 .flex_1()
                 .p_4()
@@ -158,6 +164,9 @@ impl Workspace {
                     })
                 })
                 .collect();
+            let chat = popped.is_some().then_some(&split.thread.id);
+            let sent =
+                sent.and_then(|item| split_row(self, item, running, streaming, chat, popped, cx));
             div()
                 .id("split-scroll")
                 .flex_1()
@@ -172,6 +181,7 @@ impl Workspace {
                         .p_4()
                         .gap_3()
                         .children(rows)
+                        .children(sent)
                         .children(setup),
                 )
                 .into_any_element()
@@ -304,6 +314,8 @@ fn split_row(
                 .justify_end()
                 .child(
                     div()
+                        .id(id("prompt"))
+                        .test_support()
                         .max_w(relative(0.85))
                         .min_w_0()
                         .px_3()

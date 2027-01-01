@@ -7,7 +7,7 @@ use gpui_kit::test::TestWindowExt as _;
 use perihelion_engine::{ProjectAction, SetupStep, WorkspaceChoice};
 use std::path::Path;
 
-fn git(dir: &Path, args: &[&str]) {
+pub(super) fn git(dir: &Path, args: &[&str]) {
     let done = std::process::Command::new("git")
         .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
         .args(["-c", "commit.gpgsign=false"])
@@ -18,7 +18,7 @@ fn git(dir: &Path, args: &[&str]) {
 }
 
 /// The fake's chat in a project with one commit, and the fake agent picked.
-fn ready(cx: &mut TestAppContext) -> Fake {
+pub(super) fn ready(cx: &mut TestAppContext) -> Fake {
     let fake = Fake::new(cx);
     cx.update(crate::workspace::init);
     let root = fake.folder.path();
@@ -34,7 +34,7 @@ fn ready(cx: &mut TestAppContext) -> Fake {
 }
 
 /// Makes the chat wait for a new worktree, whose setup is `script`.
-fn waits_for_worktree(fake: &Fake, cx: &mut TestAppContext, script: Option<&str>) {
+pub(super) fn waits_for_worktree(fake: &Fake, cx: &mut TestAppContext, script: Option<&str>) {
     let action = script.map(|command| ProjectAction {
         id: "up".into(),
         name: "up".into(),
@@ -59,7 +59,7 @@ fn waits_for_worktree(fake: &Fake, cx: &mut TestAppContext, script: Option<&str>
     });
 }
 
-fn send(fake: &Fake, cx: &mut TestAppContext, text: &str) {
+pub(super) fn send(fake: &Fake, cx: &mut TestAppContext, text: &str) {
     fake.act(cx, |ws, w, cx| {
         assert_eq!(ws.agents[ws.agent_ix].provider, fake.choice.provider);
         ws.composer
@@ -69,7 +69,7 @@ fn send(fake: &Fake, cx: &mut TestAppContext, text: &str) {
 }
 
 /// Draws the window and says what `read` finds in it.
-fn frame<T>(
+pub(super) fn frame<T>(
     fake: &Fake,
     cx: &mut TestAppContext,
     read: impl FnOnce(&mut Window, &mut gpui_kit::App) -> T,
@@ -94,17 +94,17 @@ fn label(
     })
 }
 
-fn there(fake: &Fake, cx: &mut TestAppContext, id: &'static str) -> bool {
+pub(super) fn there(fake: &Fake, cx: &mut TestAppContext, id: &'static str) -> bool {
     frame(fake, cx, |window, _| window.try_find(id).is_some())
 }
 
-fn click(fake: &Fake, cx: &mut TestAppContext, id: &'static str) {
+pub(super) fn click(fake: &Fake, cx: &mut TestAppContext, id: &'static str) {
     frame(fake, cx, |window, app| window.click(id, app));
     cx.run_until_parked();
 }
 
 /// Lets time pass, and the shells, until `done`.
-fn until(
+pub(super) fn until(
     fake: &Fake,
     cx: &mut TestAppContext,
     mut done: impl FnMut(&Fake, &mut TestAppContext) -> bool,

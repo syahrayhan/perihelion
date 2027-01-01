@@ -158,18 +158,17 @@ impl TurnMessage {
         )
     }
 
-    pub(super) fn into_parts(self) -> (String, Option<ComposerDraft>, bool) {
+    pub(super) fn into_parts(self) -> (String, Option<ComposerDraft>) {
         match self {
             Self::Text(text)
             | Self::Typed(text)
             | Self::Said(text)
             | Self::App(text)
             | Self::CarryOn(text)
-            | Self::Request { text, .. } => (text, None, true),
-            Self::Task(dispatch) => (dispatch.task.prompt, None, false),
-            Self::Compact(_) => (perihelion_engine::COMPACT_COMMAND.into(), None, false),
-            Self::Composer(draft) => (draft.prompt(), Some(draft), true),
-            Self::Queued(draft, ..) => (draft.prompt(), Some(draft), false),
+            | Self::Request { text, .. } => (text, None),
+            Self::Task(dispatch) => (dispatch.task.prompt, None),
+            Self::Compact(_) => (perihelion_engine::COMPACT_COMMAND.into(), None),
+            Self::Composer(draft) | Self::Queued(draft, ..) => (draft.prompt(), Some(draft)),
         }
     }
 }
