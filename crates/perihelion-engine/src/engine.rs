@@ -31,8 +31,8 @@ pub(crate) struct Inner {
     pub(crate) turns: Mutex<Vec<perihelion_core::ThreadId>>,
     /// What the computer's requirements leave to Codex, see `codex_requirements`.
     pub(crate) codex_modes: Mutex<Option<Option<Vec<crate::settings::RuntimeMode>>>>,
-    /// Scheduled runs that could not be failed or put back yet, see `task_clock`.
-    pub(crate) unreleased: Mutex<Vec<(crate::TaskDispatch, Option<String>)>>,
+    /// Claimed runs whose outcome could not be written yet, see `task_clock`.
+    pub(crate) unreleased: Mutex<Vec<(crate::TaskDispatch, crate::task_clock::Outcome)>>,
     /// Serialize account registry read-modify-write operations across cloned handles.
     pub(crate) account_writes: Mutex<()>,
     /// Serialize settings read-modify-write operations across cloned handles.

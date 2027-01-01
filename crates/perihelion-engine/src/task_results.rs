@@ -389,6 +389,29 @@ mod tests {
     }
 
     #[test]
+    fn a_join_that_could_not_be_written_is_made_at_the_next_tick() {
+        let f = fixture();
+        let (saved, dispatch, chat, run) = joined(&f);
+        let stored =
+            |f: &Fixture| f.engine.scheduled_task(&saved.id).unwrap().unwrap().runs[0].clone();
+        let db = crate::database_path(&f.dir.path().join("data"));
+        let db = rusqlite::Connection::open(db).unwrap();
+        db.execute_batch(
+            "CREATE TRIGGER stuck BEFORE UPDATE ON scheduled_tasks \
+             BEGIN SELECT RAISE(ABORT, 'stuck'); END",
+        )
+        .unwrap();
+        assert!(f.engine.task_joined(&dispatch).is_err());
+        db.execute_batch("DROP TRIGGER stuck").unwrap();
+        // The turn ends before the write is made again.
+        finish(&f, &chat, &run, RunStatus::Completed);
+        let due = f.engine.tick_scheduled_tasks(&at(9, 1)).unwrap();
+        assert!(due.iter().all(|claim| claim.task.id != saved.id), "{due:?}");
+        f.engine.finish_scheduled_runs(&none()).unwrap();
+        assert_eq!(stored(&f).state, RunState::Succeeded);
+    }
+
+    #[test]
     fn a_run_that_changed_files_keeps_its_chat() {
         let f = fixture();
         // Changed by a command, which only git shows.

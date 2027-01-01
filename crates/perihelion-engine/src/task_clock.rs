@@ -48,6 +48,14 @@ pub struct TaskDispatch {
     pub run_id: String,
 }
 
+/// What became of a claimed run, to be written on it.
+#[derive(Clone)]
+pub(crate) enum Outcome {
+    Joined,
+    PutBack,
+    Failed(String),
+}
+
 /// Where a claimed run goes.
 #[derive(Debug)]
 pub struct PreparedRun {
@@ -149,8 +157,8 @@ impl Engine {
         let held = std::mem::take(
             &mut *(self.inner.unreleased.lock()).unwrap_or_else(PoisonError::into_inner),
         );
-        for (dispatch, error) in held {
-            if let Err(error) = self.release_task_run(&dispatch, error.as_deref()) {
+        for (dispatch, outcome) in held {
+            if let Err(error) = self.settle_claim(&dispatch, outcome) {
                 log::warn!("scheduled task {}: {error}", dispatch.task.id);
             }
         }
@@ -722,31 +730,33 @@ impl Engine {
 
     /// The running turn has the run's prompt.
     pub fn task_joined(&self, dispatch: &TaskDispatch) -> Result<()> {
-        self.change_claimed(dispatch, |run| run.state = RunState::Running)?;
+        self.settle_claim(dispatch, Outcome::Joined)?;
         Ok(())
     }
 
     /// Puts a claimed run back to wait for its chat.
     pub fn requeue_task_run(&self, dispatch: &TaskDispatch) -> Result<()> {
-        self.release_task_run(dispatch, None)?;
+        self.settle_claim(dispatch, Outcome::PutBack)?;
         Ok(())
     }
 
     /// False when the run is no longer this dispatch's to fail.
     pub fn fail_task_run(&self, dispatch: &TaskDispatch, error: &str) -> Result<bool> {
-        self.release_task_run(dispatch, Some(error))
+        self.settle_claim(dispatch, Outcome::Failed(error.to_owned()))
     }
 
-    /// Fails a claimed run with `error`, or without one puts it back. One that is not
-    /// written is kept for the clock's next tick: this window still owns the run, so
-    /// nothing else would ever end it.
-    fn release_task_run(&self, dispatch: &TaskDispatch, error: Option<&str>) -> Result<bool> {
-        let written = self.change_claimed(dispatch, |run| match error {
-            Some(error) => {
+    /// Writes what became of a claimed run. One that is not written is kept for the
+    /// clock's next tick: this window still owns the run, so nothing else would
+    /// ever end it.
+    fn settle_claim(&self, dispatch: &TaskDispatch, outcome: Outcome) -> Result<bool> {
+        let written = self.change_claimed(dispatch, |run| match &outcome {
+            // Never sent again. Its turn, ended or not, then ends the run.
+            Outcome::Joined => run.state = RunState::Running,
+            Outcome::Failed(error) => {
                 run.state = RunState::Failed;
-                run.error = Some(error.to_owned());
+                run.error = Some(error.clone());
             }
-            None => {
+            Outcome::PutBack => {
                 run.state = RunState::Queued;
                 run.owner = None;
                 run.turn = None;
@@ -755,9 +765,9 @@ impl Engine {
             }
         });
         if written.is_err() {
-            let held = (dispatch.clone(), error.map(str::to_owned));
             let kept = self.inner.unreleased.lock();
-            kept.unwrap_or_else(PoisonError::into_inner).push(held);
+            kept.unwrap_or_else(PoisonError::into_inner)
+                .push((dispatch.clone(), outcome));
         }
         written
     }
