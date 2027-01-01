@@ -329,7 +329,7 @@ fn logout_is_for_one_chat(cx: &mut gpui_kit::TestAppContext) {
             text: "/logout".into(),
             ..ComposerDraft::default()
         };
-        ws.send_to_models(draft, w, cx);
+        ws.send_to_models(None, draft, w, cx);
     });
     cx.run_until_parked();
     fake.act(cx, |ws, w, cx| {

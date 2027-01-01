@@ -27,6 +27,10 @@ pub(super) struct Popout {
     pub(super) panel: Option<popout_panel::PopoutPanel>,
     /// Its message box, and what completes in it.
     pub(super) boxed: popout_box::PopBox,
+    /// Its model picker.
+    pub(super) picker: popout_models::PopPicker,
+    /// Whether its project is a Git one, once read.
+    pub(super) repository: Option<bool>,
     /// Set once its terminal tab is shown.
     pub(super) shells: Option<popout_terminal::Shells>,
     /// The thread details card, while it is open.
@@ -42,6 +46,8 @@ struct PopoutView {
     owner: WeakEntity<Workspace>,
     thread: ThreadId,
     composer: Entity<TextareaState>,
+    /// The search of its model picker.
+    search: Entity<InputState>,
     /// The draft's words as the box last had them.
     shown: String,
     focus: FocusHandle,
@@ -49,7 +55,7 @@ struct PopoutView {
     box_shown: bool,
     /// It came back in the last draw.
     box_back: bool,
-    _subscriptions: [gpui_kit::Subscription; 6],
+    _subscriptions: [gpui_kit::Subscription; 7],
 }
 
 impl Workspace {
@@ -161,6 +167,8 @@ impl Workspace {
                 error: None,
                 panel: None,
                 boxed: Default::default(),
+                picker: Default::default(),
+                repository: None,
                 shells: None,
                 details: None,
                 find: None,
@@ -168,6 +176,7 @@ impl Workspace {
             },
         );
         self.rehome_items(thread_id, cx);
+        self.popped_read_repository(thread_id, cx);
         cx.notify();
         let (owner, thread_id) = (cx.entity(), thread_id.clone());
         let (main, weak) = (self.window_handle, cx.weak_entity());
@@ -680,7 +689,7 @@ impl Workspace {
                         this.attach_popped(&attach, false, window, cx)
                     })),
             )
-            .children(self.popped_controls(thread_id, cx))
+            .children(self.popped_controls(thread_id, busy, cx))
             .child(div().flex_1())
             .children(self.compaction_chip_of(thread_id, busy, cx))
             .children(self.render_dictation_of(Some(thread_id), cx))
@@ -756,7 +765,12 @@ impl Workspace {
     }
 
     /// The model, effort, permissions and plan mode of the window's chat.
-    fn popped_controls(&self, thread_id: &ThreadId, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn popped_controls(
+        &self,
+        thread_id: &ThreadId,
+        busy: bool,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
         let mut out = Vec::new();
         let thread = self
             .popouts
@@ -767,26 +781,7 @@ impl Workspace {
             .as_ref()
             .map_or_else(String::new, |(choice, _)| choice.provider.clone());
         if let Some((choice, pick)) = picked {
-            let models = self.known_models(&choice);
-            let current = (pick.model.clone())
-                .or_else(|| Some(choice.model.clone()).filter(|model| !model.is_empty()));
-            let named = current.as_ref().filter(|model| *model != "default");
-            let label = named.map_or_else(
-                || "Default model".to_owned(),
-                |model| {
-                    let known = models.iter().find(|(id, _)| id == model);
-                    known.map_or_else(|| model.clone(), |(_, name)| name.clone())
-                },
-            );
-            out.push(self.popped_menu(
-                "popout-model",
-                format!("{} · {label}", choice.label),
-                models,
-                current.unwrap_or_default(),
-                thread_id,
-                |this, id, model, cx| this.popped_model(id, model, cx),
-                cx,
-            ));
+            out.extend(self.popped_model_picker(thread_id, busy, cx));
             for spec in self.popped_specs(thread_id, &choice, &pick) {
                 let option = spec.id.clone();
                 let label = (spec.values.iter())
@@ -961,7 +956,30 @@ impl PopoutView {
                 .placeholder("Ask for changes, or describe what to do next")
         });
         composer.update(cx, |state, cx| state.focus(window, cx));
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search models…"));
         let subscriptions = [
+            cx.subscribe_in(
+                &search,
+                window,
+                |this, state, event: &InputEvent, _, cx| match event {
+                    InputEvent::Change => {
+                        let query = state.read(cx).value().trim().to_lowercase();
+                        this.on_chat(cx, |owner, chat, cx| {
+                            if let Some(popout) = owner.popouts.get_mut(chat) {
+                                popout.picker.query = query;
+                                cx.notify();
+                            }
+                        });
+                    }
+                    InputEvent::PressEnter { shift, .. } => {
+                        let shift = *shift;
+                        this.on_chat(cx, |owner, chat, cx| {
+                            owner.pick_first_match(Some(chat), shift, cx)
+                        });
+                    }
+                    _ => {}
+                },
+            ),
             cx.observe_in(&owner, window, |this, owner, window, cx| {
                 // Returned, deleted or archived.
                 if !owner.read(cx).popouts.contains_key(&this.thread) {
@@ -1038,6 +1056,7 @@ impl PopoutView {
             owner: owner.downgrade(),
             thread,
             composer,
+            search,
             shown: String::new(),
             focus: cx.focus_handle(),
             box_shown: true,
@@ -1123,7 +1142,11 @@ impl Render for PopoutView {
             self.composer.focus_handle(cx).focus(window, cx);
         }
         let composer = self.composer.clone();
+        let search = self.search.clone();
         let body = self.owner.update(cx, |owner, cx| {
+            if let Some(popout) = owner.popouts.get_mut(&thread) {
+                popout.picker.search = Some(search);
+            }
             owner.render_popout(&thread, &composer, window, cx)
         });
         macro_rules! forwards {
@@ -1189,6 +1212,11 @@ impl Render for PopoutView {
             .on_action(cx.listener(|this, _: &ToggleFileExplorer, _, cx| {
                 this.on_chat(cx, |owner, chat, cx| {
                     owner.popped_toggle(chat, Surface::Files, cx)
+                })
+            }))
+            .on_action(cx.listener(|this, _: &ToggleModelPicker, window, cx| {
+                this.on_chat(cx, |owner, chat, cx| {
+                    owner.popped_toggle_picker(chat, window, cx)
                 })
             }))
             .on_action(cx.listener(|this, _: &Dictate, window, cx| {

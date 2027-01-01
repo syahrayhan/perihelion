@@ -171,7 +171,7 @@ impl Workspace {
             .position(|entry| Some(entry) == shown.as_ref());
         let step = if forward { 1 } else { entries.len() - 1 };
         let next = at.map_or(0, |at| (at + step) % entries.len());
-        self.show_rail(&entries[next], cx);
+        self.show_rail(None, &entries[next], cx);
     }
 
     /// Picks the `ix`th model on show, as its number key says, and closes.
@@ -184,7 +184,7 @@ impl Workspace {
         if !self.model_menu_open || self.preparing_open() || self.turn_running() {
             return;
         }
-        if let Some(row) = self.model_rows().into_iter().nth(ix) {
+        if let Some(row) = self.model_rows(None).into_iter().nth(ix) {
             let scope = self.agents[row.agent].provider_scope();
             self.pick_model(&scope, row.id, cx);
             self.close_model_menu(window, cx);
@@ -235,10 +235,20 @@ impl Workspace {
     }
 
     pub(in crate::workspace) fn agent_models(&self, agent: usize) -> Vec<ModelRow> {
+        self.agent_models_of(None, agent)
+    }
+
+    pub(in crate::workspace) fn agent_models_of(
+        &self,
+        of: Option<&ThreadId>,
+        agent: usize,
+    ) -> Vec<ModelRow> {
         let Some(choice) = self.agents.get(agent) else {
             return Vec::new();
         };
-        let models = if agent == self.agent_ix {
+        // A window of its own has no composer: its pick stands in for it.
+        let window_pick = of.and_then(|_| self.picker_current(of));
+        let models = if of.is_none() && agent == self.agent_ix {
             self.model_choices()
         } else {
             let mut models = self.known_models(choice);
@@ -248,14 +258,27 @@ impl Workspace {
                     models.push((preset.id.clone(), preset.label.clone()));
                 }
             }
+            // The pick stays on show when the agent goes by another id for it.
+            if let Some((_, active)) = window_pick.as_ref().filter(|(ix, _)| *ix == agent)
+                && !models.iter().any(|(id, _)| id == active)
+            {
+                models.push((active.clone(), model_label(active)));
+            }
             models
         };
         let own = self.settings.instances.get(&choice.provider_scope());
         // A hidden model that the composer or the default holds stays.
         let models = picker_models(models, own, |id| {
             self.settings.default_model_id.as_deref() == Some(id)
-                || agent == self.agent_ix
-                    && self.selected_model.as_deref().unwrap_or(&choice.model) == id
+                || match (of, &window_pick) {
+                    (None, _) => {
+                        agent == self.agent_ix
+                            && self.selected_model.as_deref().unwrap_or(&choice.model) == id
+                    }
+                    (Some(_), pick) => pick
+                        .as_ref()
+                        .is_some_and(|(ix, model)| agent == *ix && model == id),
+                }
         });
         arrange_models(models, &self.settings.favorite_models, &choice.provider)
             .into_iter()
@@ -269,27 +292,43 @@ impl Workspace {
     }
 
     /// Whether the agent on show is still being asked for its models.
-    fn models_loading(&self) -> bool {
-        let agent = match self.model_rail.as_deref() {
+    fn models_loading(&self, of: Option<&ThreadId>) -> bool {
+        let agent = match self.picker_rail(of) {
             Some(scope) => self
                 .agents
                 .iter()
                 .find(|agent| agent.provider_scope() == scope),
-            None => self.picked_agent(),
+            None => self
+                .picker_current(of)
+                .and_then(|(agent, _)| self.agents.get(agent)),
         };
         agent.is_some_and(|agent| self.probing_models.contains(&catalog_scope(agent)))
     }
 
     /// Enter in the search box takes the first match; with Shift it adds it.
-    pub(in crate::workspace) fn pick_first_match(&mut self, add: bool, cx: &mut Context<Self>) {
-        if self.model_query.is_empty() || self.preparing_open() || self.turn_running() {
+    pub(in crate::workspace) fn pick_first_match(
+        &mut self,
+        of: Option<&ThreadId>,
+        add: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let working = match of {
+            None => self.preparing_open() || self.turn_running(),
+            Some(id) => self.preparing.contains(id) || self.split_state(id).0,
+        };
+        if self.picker_query(of).is_empty() {
             return;
         }
-        if let Some(row) = self.model_rows().into_iter().next() {
+        if let Some(row) = self.model_rows(of).into_iter().next() {
+            let current = self.picker_current(of).map(|(agent, _)| agent);
+            if working && !self.picks_while_working(of, Some(row.agent) == current) {
+                return;
+            }
             let scope = self.agents[row.agent].provider_scope();
-            if add && self.offers_several_models() {
+            if add && self.offers_several_models(of) {
                 let (model, label) = (row.id, row.label);
                 self.toggle_model_pick(
+                    of,
                     ModelPick {
                         scope,
                         model,
@@ -298,47 +337,61 @@ impl Workspace {
                     cx,
                 );
             } else {
-                self.clear_model_picks();
-                self.pick_model(&scope, row.id, cx);
+                self.clear_model_picks(of);
+                self.choose_model(of, &scope, row.id, cx);
             }
         }
     }
 
+    /// Whether a model of the chat's own agent (`current`) or another can be picked
+    /// while the agent works. It counts from the next message on.
+    // shortcut: a window of its own only, and its own agent; the main window's
+    // picks take part in the running turn's display and need more care.
+    fn picks_while_working(&self, of: Option<&ThreadId>, current: bool) -> bool {
+        current && of.is_some_and(|id| !self.preparing.contains(id))
+    }
+
     /// The models on show: every agent's while searching, else the rail's pick.
-    fn model_rows(&self) -> Vec<ModelRow> {
-        let agents = self.pickable_agents();
-        let all = || agents.iter().flat_map(|&ix| self.agent_models(ix));
-        if !self.model_query.is_empty() {
+    fn model_rows(&self, of: Option<&ThreadId>) -> Vec<ModelRow> {
+        let agents = self.pickable_agents_of(of);
+        let all = || agents.iter().flat_map(|&ix| self.agent_models_of(of, ix));
+        let query = self.picker_query(of);
+        if !query.is_empty() {
             return all()
                 .filter(|row| {
                     let agent = &self.agents[row.agent].label;
-                    matches_search(&self.model_query, &[&row.label, &row.id, agent])
+                    matches_search(query, &[&row.label, &row.id, agent])
                 })
                 .take(MAX_ROWS)
                 .collect();
         }
-        match self.model_rail.as_deref() {
+        // The main window shows its agent's list also while that one is blocked.
+        let current = match of {
+            None => Some(self.agent_ix),
+            Some(_) => self.picker_current(of).map(|(agent, _)| agent),
+        };
+        match self.picker_rail(of) {
             Some(FAVORITES) => all().filter(|row| row.favorite).collect(),
             Some(scope) => agents
                 .iter()
                 .find(|&&ix| self.agents[ix].provider_scope() == scope)
-                .map(|&ix| self.agent_models(ix))
+                .map(|&ix| self.agent_models_of(of, ix))
                 .unwrap_or_default(),
             None => agents
                 .iter()
-                .find(|&&ix| ix == self.agent_ix)
+                .find(|&&ix| Some(ix) == current)
                 .or_else(|| agents.first())
-                .map(|&ix| self.agent_models(ix))
+                .map(|&ix| self.agent_models_of(of, ix))
                 .unwrap_or_default(),
         }
     }
 
     /// Shows the models behind a rail entry, asking an agent for them when
     /// nobody did yet. Only a model picks the agent.
-    fn show_rail(&mut self, scope: &str, cx: &mut Context<Self>) {
-        self.model_rail = Some(scope.to_owned());
+    fn show_rail(&mut self, of: Option<&ThreadId>, scope: &str, cx: &mut Context<Self>) {
+        self.set_picker_rail(of, Some(scope.to_owned()));
         let agent = self
-            .pickable_agents()
+            .pickable_agents_of(of)
             .into_iter()
             .find(|&ix| self.agents[ix].provider_scope() == scope);
         if let Some(agent) = agent {
@@ -503,11 +556,7 @@ impl Workspace {
                     .overflow_hidden()
                     .w(px(552.))
                     .child(
-                        h_flex()
-                            .items_stretch()
-                            .h(px(PICKER_H))
-                            .child(self.render_agent_rail(&agents, cx))
-                            .child(self.render_model_list(&active, busy, cx))
+                        self.render_picker_columns(None, &agents, &active, busy, cx)
                             .child(self.render_options_column(options, busy, cx)),
                     )
                     .child(self.render_permissions(cx))
@@ -516,15 +565,37 @@ impl Workspace {
             .into_any_element()
     }
 
+    /// The rail of agents and the list of models, side by side.
+    pub(in crate::workspace) fn render_picker_columns(
+        &self,
+        of: Option<&ThreadId>,
+        agents: &[usize],
+        active: &str,
+        busy: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::Div {
+        h_flex()
+            .items_stretch()
+            .h(px(PICKER_H))
+            .child(self.render_agent_rail(of, agents, cx))
+            .child(self.render_model_list(of, active, busy, cx))
+    }
+
     /// The agents down the popup's left edge; one click shows its models.
-    fn render_agent_rail(&self, agents: &[usize], cx: &mut Context<Self>) -> AnyElement {
-        let shown = match &self.model_rail {
-            Some(scope) => Some(scope.clone()),
-            None => self.picked_agent().map(AgentChoice::provider_scope),
+    fn render_agent_rail(
+        &self,
+        of: Option<&ThreadId>,
+        agents: &[usize],
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let shown = match self.picker_rail(of) {
+            Some(scope) => Some(scope.to_owned()),
+            None => (self.picker_current(of)).map(|(agent, _)| self.agents[agent].provider_scope()),
         };
         let ink = cx.theme().foreground;
         let rail_button = |scope: String, label: String, cx: &mut Context<Self>| {
-            let selected = self.model_query.is_empty() && shown.as_ref() == Some(&scope);
+            let selected = self.picker_query(of).is_empty() && shown.as_ref() == Some(&scope);
+            let of = of.cloned();
             Button::new(SharedString::from(format!("model-rail-{scope}")))
                 .ghost()
                 .size(px(36.))
@@ -533,11 +604,13 @@ impl Workspace {
                 .accessibility_label(label.clone())
                 .tooltip(label)
                 .on_click(cx.listener(move |this, _, window, cx| {
-                    this.show_rail(&scope, cx);
-                    this.model_search.update(cx, |state, cx| {
-                        state.set_value("", window, cx);
-                        state.focus(window, cx);
-                    });
+                    this.show_rail(of.as_ref(), &scope, cx);
+                    if let Some(search) = this.picker_search(of.as_ref()) {
+                        search.update(cx, |state, cx| {
+                            state.set_value("", window, cx);
+                            state.focus(window, cx);
+                        });
+                    }
                 }))
         };
         v_flex()
@@ -563,16 +636,24 @@ impl Workspace {
             .into_any_element()
     }
 
-    fn render_model_list(&self, active: &str, busy: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn render_model_list(
+        &self,
+        of: Option<&ThreadId>,
+        active: &str,
+        busy: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let muted = cx.theme().muted_foreground;
+        let current_agent = self.picker_current(of).map(|(agent, _)| agent);
         let rows: Vec<AnyElement> = self
-            .model_rows()
+            .model_rows(of)
             .into_iter()
             .map(|row| {
                 let agent = &self.agents[row.agent];
-                let current = row.agent == self.agent_ix && self.blocked_named_scope.is_none();
+                let current = Some(row.agent) == current_agent;
+                let locked = busy && !self.picks_while_working(of, current);
                 let scope = agent.provider_scope();
-                let checked = match self.several_models() {
+                let checked = match self.several_models_of(of) {
                     Some(picks) => picks.iter().any(|p| p.scope == scope && p.model == row.id),
                     None => current && row.id == active,
                 };
@@ -610,6 +691,7 @@ impl Workspace {
                     label: row.label.clone(),
                 };
                 let model = row.id;
+                let of = of.cloned();
                 let group = SharedString::from(format!("{id}-row"));
                 div()
                     .group(group.clone())
@@ -617,14 +699,15 @@ impl Workspace {
                     .w_full()
                     .flex_none()
                     .child(
-                        choice(id, &row.label, checked, busy, cx)
+                        choice(id, &row.label, checked, locked, cx)
                             .pr(px(32.))
                             .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
-                                if event.modifiers().shift && this.offers_several_models() {
-                                    this.toggle_model_pick(pick.clone(), cx);
+                                let of = of.as_ref();
+                                if event.modifiers().shift && this.offers_several_models(of) {
+                                    this.toggle_model_pick(of, pick.clone(), cx);
                                 } else {
-                                    this.clear_model_picks();
-                                    this.pick_model(&scope, model.clone(), cx);
+                                    this.clear_model_picks(of);
+                                    this.choose_model(of, &scope, model.clone(), cx);
                                 }
                             }))
                             .child(
@@ -653,11 +736,11 @@ impl Workspace {
             .collect();
         let empty = rows.is_empty().then(|| {
             div().px_2().py_1p5().text_sm().text_color(muted).child(
-                if !self.model_query.is_empty() {
+                if !self.picker_query(of).is_empty() {
                     "No models match"
-                } else if self.model_rail.as_deref() == Some(FAVORITES) {
+                } else if self.picker_rail(of) == Some(FAVORITES) {
                     "Star a model to keep it here"
-                } else if self.models_loading() {
+                } else if self.models_loading(of) {
                     "Asking the agent for its models…"
                 } else {
                     "This agent didn't name its models"
@@ -670,7 +753,7 @@ impl Workspace {
             .border_l_1()
             .border_color(cx.theme().border.opacity(0.7))
             .bg(cx.theme().muted.opacity(0.4))
-            .child(menu_search(&self.model_search, cx))
+            .children((self.picker_search(of)).map(|search| menu_search(&search, cx)))
             .child(
                 v_flex()
                     .id("model-choices")
