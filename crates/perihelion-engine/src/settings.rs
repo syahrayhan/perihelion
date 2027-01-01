@@ -947,6 +947,8 @@ pub struct AppSettings {
     pub project_order: ProjectOrder,
     /// Projects as they were dragged, for [`ProjectOrder::Manual`].
     pub manual_project_order: Vec<String>,
+    /// Thread groups as their headings were dragged in Active; new ones lead.
+    pub group_order: Vec<String>,
     pub pinned_threads: Vec<String>,
     pub snoozed_threads: Vec<String>,
     /// Where each dragged chat sorts in Active and Settled; see
@@ -1220,6 +1222,7 @@ impl Default for AppSettings {
             sidebar_row_layout: Default::default(),
             project_order: ProjectOrder::default(),
             manual_project_order: Vec::new(),
+            group_order: Vec::new(),
             pinned_threads: Vec::new(),
             snoozed_threads: Vec::new(),
             thread_keys: BTreeMap::new(),

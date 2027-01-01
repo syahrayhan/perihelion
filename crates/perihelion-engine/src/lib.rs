@@ -280,7 +280,7 @@ pub use secret_requests::{REQUEST_SECRET_TOOL, SecretAsk, SecretField, Unsaved a
 pub use secrets::EnvVar;
 pub use secrets::SavedSecret;
 pub use settle::PullNow;
-pub use skills::{Skill, skill_instructions};
+pub use skills::{Skill, code_and_quotes, skill_instructions};
 pub use text_generation::guide::{
     Attention, AttentionKind, Excerpt, GUIDES_OFF, GuideFile, GuideNote, GuideRun, GuideStop,
     GuideTarget, ReviewGuide,
@@ -532,7 +532,7 @@ pub use theme_palettes::{
     OCEAN_LIGHT, ORCHID_DARK, ORCHID_LIGHT, STANDARD_DARK, STANDARD_LIGHT, THEME_COLOR_ROLES,
 };
 pub use theme_tools::theme_guide;
-pub use thread_groups::{ThreadGroup, thread_group_name};
+pub use thread_groups::{ThreadGroup, thread_group_icon, thread_group_name};
 pub use threads::{Isolation, ThreadReadChunk, ThreadView};
 pub use tool_approvals::{ApprovedTracker, McpRequest, ToolApproval};
 pub use tool_calls::{ToolCallVisibility, hidden_items};
@@ -542,7 +542,7 @@ pub use triage::{
     TRIAGE_AGENTS, TRIAGE_PLAYBOOK_NAME, TriageAgent, triage_prompt, write_terminal_playbook,
 };
 pub use turn::{
-    Automation, Steer, TurnPlan, Unsent, UserMessageContext, automation_of, delivery_of,
+    Automation, Steer, TurnPlan, Unsent, UserMessageContext, automation_of, by_app, delivery_of,
     joined_turn,
 };
 pub use turn_changes::RepoTurnChanges;

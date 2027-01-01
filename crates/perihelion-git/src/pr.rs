@@ -428,6 +428,9 @@ fn cli_command(dir: &Path, program: &str, args: &[String]) -> Result<Command> {
         // `az` would otherwise install an extension, or ask to, in the middle of a call.
         .env("AZURE_EXTENSION_USE_DYNAMIC_INSTALL", "no")
         .env("GIT_TERMINAL_PROMPT", "0");
+    if crate::git::hooks_off(dir) {
+        cmd.envs(crate::git::hooks_off_vars(dir)?);
+    }
     for var in ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"]
         .into_iter()
         .chain(REDIRECTS)

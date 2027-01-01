@@ -77,9 +77,7 @@ impl Workspace {
             }
             feature => spec_prompt(feature, &fresh_slug(&workdir, feature)),
         };
-        self.composer
-            .update(cx, |state, cx| state.set_value(prompt, window, cx));
-        self.send(window, cx);
+        self.send_prompt(prompt, window, cx);
         cx.notify();
     }
 }

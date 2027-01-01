@@ -270,8 +270,6 @@ impl Workspace {
         // and only for a skill that is a file here.
         if trigger.kind == TriggerKind::SkillText {
             skills.retain(|skill| skill.file.is_some());
-        } else if !at_start && !self.takes_skills_anywhere() {
-            skills.clear();
         }
         let skills = skills.into_iter().map(|skill| Suggestion {
             label: skill.name.clone(),
@@ -1308,9 +1306,9 @@ mod tests {
         write("$perihelion-test", cx);
         assert!(found("skill-perihelion-test-ship", cx));
         view.update(cx, |view, _| view.settings.show_skills_in_slash_menu = true);
-        // Claude runs a skill only at the start of a message, Codex anywhere.
+        // A skill works on any line, with Claude too.
         write("fix $perihelion-test", cx);
-        assert!(!found("skill-perihelion-test-ship", cx));
+        assert!(found("skill-perihelion-test-ship", cx));
         agent("codex", cx);
         write("fix $perihelion-test", cx);
         assert!(found("skill-perihelion-test-ship", cx));

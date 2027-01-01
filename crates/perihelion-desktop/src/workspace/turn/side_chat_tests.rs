@@ -158,6 +158,37 @@ fn closing_a_side_chat_nobody_wrote_in_deletes_it(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_skill_named_late_in_a_side_chat_box_is_called(cx: &mut TestAppContext) {
+    let fake = started(cx);
+    let skill = fake.folder.path().join(".claude/skills/zz-tidy");
+    std::fs::create_dir_all(&skill).unwrap();
+    let about = "---\nname: zz-tidy\ndescription: Tidies.\n---\nTidy.\n";
+    std::fs::write(skill.join("SKILL.md"), about).unwrap();
+    fake.act(cx, |ws, w, cx| {
+        // Only Claude is called this way; the fake agent stands in for it.
+        // With the machine's own Claude left in the list it would be the one picked.
+        ws.agents.retain(|agent| agent.id == fake.choice.id);
+        ws.agents[0].provider = "claude-code".into();
+        ws.agent_ix = 0;
+        ws.new_side_chat(w, cx);
+    });
+    let side = shown(&fake, cx);
+    fake.act(cx, |ws, w, cx| {
+        // Before anything is sent: a real agent must not get it.
+        assert_eq!(ws.chat_turn(&side).unwrap().1.id, fake.choice.id);
+        ws.ensure_side_box(&side, w, cx);
+        ws.side_boxes[&side]
+            .input
+            .clone()
+            .update(cx, |state, cx| state.set_value("please $zz-tidy it", w, cx));
+        ws.send_side_box(&side, w, cx);
+    });
+    fake.wait(cx, |_| fake.prompts().len() == 2);
+    let sent = fake.prompts().remove(1);
+    assert!(sent.contains("\"/zz-tidy it\""), "{sent}");
+}
+
+#[gpui_kit::test]
 fn a_side_chat_with_a_draft_or_another_place_stays_when_its_tab_closes(cx: &mut TestAppContext) {
     let fake = started(cx);
     let close = |cx: &mut TestAppContext| {
@@ -304,7 +335,7 @@ fn what_a_held_side_chat_was_to_get_can_be_sent_from_its_tab(cx: &mut TestAppCon
     fake.wait(cx, |_| fake.prompts().len() == 2);
     fake.act(cx, |ws, w, cx| {
         ws.settings.queue_follow_ups = true;
-        ws.say_in_side_chat(&side, "two".into(), w, cx);
+        ws.say_in_side_chat(&side, TurnMessage::Typed("two".into()), w, cx);
     });
     click(&fake, cx, "side-stop");
     fake.wait(cx, |ws| !ws.thread_busy(&side));
