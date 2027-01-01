@@ -217,10 +217,18 @@ impl Workspace {
             let _ = done.try_send(());
         })
         .detach();
-        self.progress(format!(
-            "Waiting for “{}” to finish. Close its terminal to start now.",
-            action.name
-        ));
+        // The card of the chat on screen says it.
+        if let Some(setup) = self.setup_of(thread)
+            && self.setup_card_on_screen(thread)
+        {
+            let skip = Some("close its terminal to start now");
+            setup.set(SetupStep::Script, StepState::Running, skip);
+        } else {
+            self.progress(format!(
+                "Waiting for “{}” to finish. Close its terminal to start now.",
+                action.name
+            ));
+        }
         cx.notify();
         Some(wait)
     }

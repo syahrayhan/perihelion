@@ -138,6 +138,13 @@ fn a_new_worktree_shows_its_steps_and_folds_when_the_agent_starts(cx: &mut TestA
     until(&fake, cx, |fake, cx| {
         label(fake, cx, "setup-output").is_some_and(|said| said.contains("installing"))
     });
+    // The card says what the agent waits for, and no notice covers it.
+    fake.act_read(cx, |ws| {
+        assert_eq!(ws.notice.as_deref(), None);
+        let setup = ws.setup_of(&fake.thread).unwrap().snapshot();
+        let said = setup.stage(SetupStep::Script).unwrap().detail.clone();
+        assert!(said.unwrap().contains("close its terminal"));
+    });
     // The steps in T3 Code's order, each with its state and none with a
     // running time.
     assert!(step(&fake, cx, 0).starts_with("Fetch base branch, skipped"));
