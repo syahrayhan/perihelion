@@ -11,7 +11,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use perihelion_acp::ConfigOption;
 use perihelion_core::{
-    ItemId, Project, ProjectId, RunId, RunStatus, Thread, ThreadId, ThreadStatus,
+    ItemId, Project, ProjectId, RunId, RunStatus, Thread, ThreadId, ThreadStatus, now_ms,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -20,7 +20,7 @@ use crate::agent_requests::{ChatProgress, RequestExtras};
 use crate::agent_usage::AgentUsage;
 use crate::engine::Engine;
 use crate::questions::{QuestionRecord, QuestionState};
-use crate::settings::RuntimeMode;
+use crate::settings::{RuntimeMode, is_settled};
 use crate::threads::Isolation;
 
 /// Tasks one tree of delegations may have at work at once, as many as
@@ -419,10 +419,12 @@ impl Engine {
                 break;
             };
             at = task.parent.clone();
-            let settled = settings.settle_marks.get(at.as_str());
-            let archived = matches!(self.store().get_thread(&at),
-                Ok(Some(thread)) if thread.status == ThreadStatus::Archived);
-            if archived || settled.is_some_and(|mark| mark.settled) {
+            let Ok(Some(thread)) = self.store().get_thread(&at) else {
+                continue;
+            };
+            // As in the sidebar, a mark older than the chat's last activity is none.
+            let mark = settings.settle_marks.get(at.as_str()).copied();
+            if thread.status == ThreadStatus::Archived || is_settled(&thread, mark, 0, now_ms()) {
                 return true;
             }
         }
