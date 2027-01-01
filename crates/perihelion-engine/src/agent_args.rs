@@ -278,6 +278,19 @@ pub(crate) fn check(provider: &str, args: &[String]) -> Result<()> {
     }
 }
 
+/// Asks Claude's adapter for the SDK messages that tell what goes on beside a
+/// prompt: that a turn ended, and what runs in the background.
+pub(crate) fn hear_background(provider: &str, options: &mut ClientOptions) {
+    if provider != "claude-code" {
+        return;
+    }
+    let meta = options.session_meta.get_or_insert_with(|| json!({}));
+    meta["claudeCode"]["emitRawSDKMessages"] = json!([
+        {"type": "result"},
+        {"type": "system", "subtype": "background_tasks_changed"}
+    ]);
+}
+
 /// Hands `args` to the adapter. What can't be passed is logged and left out:
 /// arguments saved by an earlier version must not stop the chat.
 pub(crate) fn apply(

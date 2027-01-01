@@ -29,6 +29,11 @@ impl Workspace {
             cx.notify();
             return;
         }
+        if self.works_in_background(&open.thread.id) {
+            self.notice = Some(keep_awake::WORKS_ON.into());
+            cx.notify();
+            return;
+        }
         // Every repository the files can be put back in.
         let mut folders = Vec::new();
         if restore_files {
@@ -93,6 +98,7 @@ impl Workspace {
                 this.preparing.remove(&thread_id);
                 this.rewinding.remove(&thread_id);
                 this.finish_rewind(asked, rewound, window, cx);
+                this.replay_held(&thread_id, cx);
             });
         })
         .detach();

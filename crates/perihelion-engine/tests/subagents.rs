@@ -4,7 +4,8 @@ mod common;
 
 use common::Fixture;
 use perihelion_acp::{
-    AgentEvent, PermissionKind, PermissionOption, SubagentState, ToolKind, ToolStatus,
+    AgentEvent, Elicitation, Link, PermissionKind, PermissionOption, SubagentState, ToolKind,
+    ToolStatus,
 };
 use perihelion_core::{Item, ItemKind, ItemStatus, Thread, ThreadStatus};
 use perihelion_engine::{
@@ -255,6 +256,97 @@ fn a_subagent_without_an_end_is_closed_with_its_parents_turn() {
 }
 
 #[test]
+fn a_running_subagent_of_an_agent_that_works_on_outlives_the_turn() {
+    let mut s = setup();
+    s.recorder.let_subagents_outlive();
+    s.feed([running("a"), chunk("a", "Looking."), finished("end_turn")]);
+    let child = s.children(&s.thread)[0].0.clone();
+    assert_eq!(s.children(&s.thread)[0].1, SubagentStatus::Running);
+    let said = |text: &str| vec![(ItemKind::AssistantMessage, text.to_owned())];
+    assert_eq!(s.texts(&child), said("Looking."));
+
+    let mut done = std::mem::replace(&mut s.recorder, turn(&s.fx, &s.thread))
+        .into_lingering()
+        .expect("a subagent still works");
+    assert!(done.claims(&chunk("a", " Found it.")));
+    assert!(!done.claims(&chunk(MAIN, "mine")));
+    done.apply_background(&chunk("a", " Found it."));
+    done.apply_background(&announce(MAIN, "a", Some(SubagentState::Idle(None))));
+    assert!(!done.lingers());
+    assert_eq!(s.texts(&child), said("Looking. Found it."));
+    assert_eq!(s.children(&s.thread)[0].1, SubagentStatus::Completed);
+}
+
+fn update(session: &str, id: &str, status: ToolStatus, output: &str) -> AgentEvent {
+    AgentEvent::ToolCallUpdate {
+        session_id: session.into(),
+        tool_call_id: id.into(),
+        status: Some(status),
+        title: None,
+        content_text: Some(output.into()),
+        diff: None,
+    }
+}
+
+#[test]
+fn a_command_left_running_goes_on_and_is_recorded_in_its_own_turn() {
+    let mut s = setup();
+    s.recorder.let_commands_outlive();
+    s.feed([
+        call(MAIN, "serve"),
+        update(MAIN, "serve", ToolStatus::InProgress, "listening"),
+        finished("end_turn"),
+    ]);
+    let command = |s: &Setup| {
+        let items = s.items(&s.thread);
+        let found = items.iter().find(|i| i.kind == ItemKind::CommandExecution);
+        found.unwrap().clone()
+    };
+    assert_eq!(command(&s).status, ItemStatus::InProgress);
+    // It does not hold a turn open.
+    assert!(!s.recorder.has_open_tool());
+
+    // The next turn hears how it ended, and records it where it began.
+    let done = std::mem::replace(&mut s.recorder, turn(&s.fx, &s.thread)).into_lingering();
+    assert!(done.as_ref().is_some_and(TurnRecorder::runs_commands));
+    s.recorder.let_commands_outlive();
+    s.recorder.follow(done);
+    let before = s.items(&s.thread).len();
+    s.feed([update(
+        MAIN,
+        "serve",
+        ToolStatus::Completed,
+        "listening\nstopped",
+    )]);
+    assert_eq!(command(&s).status, ItemStatus::Completed);
+    assert_eq!(s.items(&s.thread).len(), before, "no second row");
+}
+
+#[test]
+fn a_command_left_running_fails_with_its_agent_or_at_a_restart() {
+    let status = |s: &Setup| {
+        let items = s.items(&s.thread);
+        let found = items.iter().find(|i| i.kind == ItemKind::CommandExecution);
+        found.unwrap().status
+    };
+    let left = || {
+        let mut s = setup();
+        s.recorder.let_commands_outlive();
+        s.feed([call(MAIN, "serve"), finished("end_turn")]);
+        assert_eq!(status(&s), ItemStatus::InProgress);
+        s
+    };
+    let mut s = left();
+    let done = std::mem::replace(&mut s.recorder, turn(&s.fx, &s.thread));
+    drop(done.into_lingering());
+    assert_eq!(status(&s), ItemStatus::Failed);
+
+    let s = left();
+    s.fx.engine.recover_interrupted_runs().unwrap();
+    assert_eq!(status(&s), ItemStatus::Failed);
+}
+
+#[test]
 fn requests_of_subagents_wait_beside_each_other_and_keep_their_name() {
     let mut s = setup();
     s.feed([running("a"), running("b")]);
@@ -455,6 +547,123 @@ fn what_those_under_an_ended_subagent_ask_goes_with_it() {
         assert_eq!(s.recorder.permissions().count(), 0);
         assert_eq!(s.status(), ThreadStatus::Running);
     }
+}
+
+/// A question, which unlike a permission has no answer in what follows it.
+fn question(session: &str, request: &str) -> AgentEvent {
+    AgentEvent::Question {
+        request_id: request.into(),
+        session_id: Some(session.into()),
+        message: "Which one?".into(),
+        elicitation: Box::new(Elicitation::Link(Link {
+            id: request.into(),
+            url: "https://example.com/".into(),
+            host: "example.com".into(),
+        })),
+    }
+}
+
+#[test]
+fn a_subagents_question_goes_with_its_end() {
+    let done = || Some(SubagentState::Idle(Some("end_turn".into())));
+    for end in [announce(MAIN, "a", done()), announce("a", "a2", done())] {
+        let mut s = setup();
+        s.feed([
+            running("a"),
+            announce("a", "a2", Some(SubagentState::Running)),
+            question("a2", "one"),
+            question(MAIN, "two"),
+            end,
+        ]);
+        let open: Vec<_> = s.recorder.questions().map(|q| &*q.request_id).collect();
+        assert_eq!(open, ["two"]);
+        assert_eq!(s.status(), ThreadStatus::NeedsApproval);
+    }
+    // One that had ended is at work again when it asks.
+    let mut s = setup();
+    s.feed([running("a"), announce(MAIN, "a", done())]);
+    s.feed([question("a", "one"), chunk("a", "Meanwhile.")]);
+    assert_eq!(s.recorder.questions().count(), 1);
+    s.feed([announce(MAIN, "a", done())]);
+    assert_eq!(s.recorder.questions().count(), 0);
+    assert_eq!(s.status(), ThreadStatus::Running);
+}
+
+/// The next turn, with what still works from the one before it.
+fn next_turn(s: &mut Setup) {
+    s.recorder.let_subagents_outlive();
+    s.feed([finished("end_turn")]);
+    let next = turn(&s.fx, &s.thread);
+    let before = std::mem::replace(&mut s.recorder, next);
+    s.recorder.follow(before.into_lingering());
+}
+
+#[test]
+fn one_under_a_subagent_still_at_work_goes_on_in_that_ones_turn() {
+    let done = || Some(SubagentState::Idle(Some("end_turn".into())));
+    for (asks, taken_up) in [(true, false), (true, true), (false, true)] {
+        let mut s = setup();
+        s.feed([
+            running("a"),
+            announce("a", "a2", Some(SubagentState::Running)),
+            announce("a", "a2", done()),
+        ]);
+        // Then `a2` is known from the record of an earlier run only.
+        if taken_up {
+            s.feed([announce(MAIN, "a", done())]);
+            next_turn(&mut s);
+            s.feed([running("a")]);
+        }
+        let rows = s.rows().len();
+        next_turn(&mut s);
+        if asks {
+            s.feed([ask("a2", "one")]);
+            assert_eq!(s.recorder.permissions().count(), 1);
+            next_turn(&mut s);
+            assert!(s.recorder.claims(&chunk("a2", "later")));
+        }
+        s.feed([chunk("a2", "later"), ask("a2", "two")]);
+        assert_eq!(s.recorder.permissions().count(), 1);
+        assert_eq!(s.rows().len(), rows, "{asks} {taken_up}");
+        s.feed([announce(MAIN, "a", done())]);
+        assert_eq!(s.recorder.permissions().count(), 0);
+        let child = s.children(&s.thread)[0].0.clone();
+        let deep = s.children(&child)[0].0.clone();
+        let said = (ItemKind::AssistantMessage, "later".to_owned());
+        assert!(s.texts(&deep).contains(&said), "{asks} {taken_up}");
+        assert_eq!(s.children(&s.thread)[0].1, SubagentStatus::Completed);
+        assert!(s.fx.engine.running_subagents().unwrap().is_empty());
+    }
+}
+
+#[test]
+fn subagents_of_different_turns_can_write_to_each_other() {
+    let mut s = setup();
+    s.feed([running("a")]);
+    next_turn(&mut s);
+    s.feed([
+        running("b"),
+        message("b", "a", "b", "From a"),
+        message("a", "b", "a", "From b"),
+        message(MAIN, "a", MAIN, "Nearly there"),
+    ]);
+    next_turn(&mut s);
+    let after = message("b", "a", "b", "Once more");
+    assert!(s.recorder.claims(&after));
+    s.feed([after]);
+    for (chat, _) in s.children(&s.thread) {
+        let told: &[&str] = match &*chat.title {
+            "Agent a" => &["From b"],
+            _ => &["From a", "Once more"],
+        };
+        let heard = s.texts(&chat);
+        let heard: Vec<_> = heard.iter().map(|(_, text)| &**text).collect();
+        assert_eq!(heard, told);
+    }
+    let reports: Vec<_> = (s.rows().iter())
+        .map(|row| row.detail.as_ref().unwrap()[SUBAGENT_REPORT].clone())
+        .collect();
+    assert_eq!(reports, ["Nearly there".into(), serde_json::Value::Null]);
 }
 
 #[test]

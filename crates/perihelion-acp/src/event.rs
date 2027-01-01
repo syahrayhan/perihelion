@@ -598,6 +598,26 @@ pub enum AgentEvent {
         /// Whether the turn took it.
         outcome: SteerOutcome,
     },
+    /// What the agent has running in the background, such as a shell command
+    /// or a monitor. Each report replaces the one before.
+    BackgroundTasks {
+        /// Session that runs them.
+        session_id: String,
+        /// Whether any is left.
+        running: bool,
+        /// Whether one of them is more than a command or a monitor, which is
+        /// as often a server left on as something to wait for.
+        awaited: bool,
+    },
+    /// A model turn ended, however it was started: Claude's adapter says so
+    /// for turns no prompt began, which no [`AgentEvent::PromptFinished`]
+    /// ends.
+    TurnEnded {
+        /// Session the turn belongs to.
+        session_id: String,
+        /// It ended with an error.
+        failed: bool,
+    },
     /// A prompt turn ended.
     PromptFinished {
         /// Session the turn belongs to.

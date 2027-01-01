@@ -317,6 +317,7 @@ impl Workspace {
                     }
                     this.not_sent(&thread, unsent, task, window, cx);
                 }
+                this.replay_held(&thread, cx);
                 this.end_wait(&thread, cx);
                 cx.notify();
             });

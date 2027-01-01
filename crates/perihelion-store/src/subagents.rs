@@ -196,6 +196,19 @@ impl Store {
         })
     }
 
+    /// Marks as failed the commands left running: they went with the agent.
+    pub fn end_open_commands(&self) -> Result<()> {
+        self.with_conn(|conn| {
+            // The index holds these rows only, so startup reads no whole table.
+            conn.execute(
+                "UPDATE items INDEXED BY items_open_commands SET status = 'failed' \
+                 WHERE kind = 'command_execution' AND status = 'in_progress'",
+                [],
+            )?;
+            Ok(())
+        })
+    }
+
     /// Ends every subagent still marked as at work: no agent process outlives
     /// the app.
     pub fn end_open_subagents(&self, now: TimestampMs) -> Result<()> {

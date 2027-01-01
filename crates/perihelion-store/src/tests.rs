@@ -2188,3 +2188,27 @@ fn the_years_rows_leave_out_what_no_one_sent_this_year() {
     assert_eq!(runs, [(6_000, false), (7_000, true)]);
     assert_eq!(rows.subagent_threads, [child.id.as_str().to_owned()].into());
 }
+
+#[test]
+fn a_new_start_ends_the_commands_left_running_and_nothing_else() {
+    let store = store();
+    let project = project(&store);
+    let thread = thread_in(&store, &project, "one", 1);
+    let insert = |kind, status| {
+        let item = Item {
+            status,
+            ..item(&thread, kind, "cargo run", 1)
+        };
+        store.insert_item(&item).unwrap();
+        item.id
+    };
+    let left = insert(ItemKind::CommandExecution, ItemStatus::InProgress);
+    let done = insert(ItemKind::CommandExecution, ItemStatus::Completed);
+    let reply = insert(ItemKind::AssistantMessage, ItemStatus::InProgress);
+    store.end_open_commands().unwrap();
+    store.end_open_commands().unwrap();
+    let status = |id| store.get_item(id).unwrap().unwrap().status;
+    assert_eq!(status(&left), ItemStatus::Failed);
+    assert_eq!(status(&done), ItemStatus::Completed);
+    assert_eq!(status(&reply), ItemStatus::InProgress);
+}

@@ -209,6 +209,8 @@ struct Live {
     answered: HashSet<String>,
     /// Subagents the agent last said were at work. Some run on after the turn.
     background: HashSet<String>,
+    /// Work beside the user's turns.
+    beside: beside::Beside,
     /// The agent's provider, which decides what a permission mode means.
     provider: String,
     /// What each tool call this turn says it changes, for Auto-accept edits.
@@ -870,6 +872,7 @@ mod auto_pull;
 mod automation_message;
 mod background;
 mod background_activity;
+mod beside;
 mod chat_chip_card;
 mod theme_folder;
 pub(crate) use background_activity::background_work;

@@ -91,6 +91,7 @@ impl Workspace {
             .unsent_warning("close")
             .into_iter()
             .chain(close_warning(running, typed, pr_text, unsaved, quits))
+            .chain(self.background_warning().filter(|_| quits))
             .collect();
         if why.is_empty() {
             return true;
@@ -135,6 +136,12 @@ impl Workspace {
         })
     }
 
+    fn background_warning(&self) -> Option<String> {
+        self.background_agents_at_work().then(|| {
+            "Work an agent left running in the background will stop if Perihelion quits.".into()
+        })
+    }
+
     /// Quits, after asking when a message is still on its way or a typed setting would be lost.
     pub(super) fn quit_when_safe(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.attachment_previews.ask_about_drawing(cx) {
@@ -145,6 +152,7 @@ impl Workspace {
             .unsent_warning("quit")
             .into_iter()
             .chain(unsaved)
+            .chain(self.background_warning())
             .collect();
         if why.is_empty() {
             cx.quit();

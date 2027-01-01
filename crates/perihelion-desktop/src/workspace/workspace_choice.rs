@@ -237,6 +237,7 @@ impl Workspace {
                 this.end_wait(&thread_id, cx);
                 this.notice = this.notice.take().or(other);
                 cx.notify();
+                this.replay_held(&thread_id, cx);
             });
         })
         .detach();
