@@ -17,10 +17,9 @@ fn step(
 ) -> Option<Option<(Recalled, Vec<ChatReference>)>> {
     let mut sent: Vec<(&ItemId, String, Vec<ChatReference>)> = Vec::new();
     // What the app or an agent wrote is no message of the user's: sent again it would count as typed.
-    let own = |item: &Item| {
-        !perihelion_engine::by_app(item) && !perihelion_engine::is_background_turn(item)
-    };
-    for item in (items.iter()).filter(|item| item.kind == ItemKind::UserMessage && own(item)) {
+    for item in (items.iter())
+        .filter(|item| item.kind == ItemKind::UserMessage && !perihelion_engine::by_app(item))
+    {
         let text = item.text.strip_prefix(PLAN_PREFIX).unwrap_or(&item.text);
         // Comments quote lines that may have changed; they do not come back.
         let text = crate::review_comment::split_comments(text).0;
