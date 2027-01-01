@@ -210,7 +210,7 @@ impl Workspace {
                     live.beside.earlier = None;
                 }
                 self.show_background_changes(&thread, changes);
-                self.show_subagents(event, subagents);
+                self.show_subagents(event, subagents, cx);
                 self.reload_projects();
                 cx.notify();
                 return !exited;
