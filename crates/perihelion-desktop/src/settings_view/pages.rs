@@ -325,7 +325,7 @@ impl SettingsView {
             |this, v, _, cx| this.set(cx, |s| s.project_order = v),
             cx,
         );
-        let sidebar = vec![
+        let mut sidebar = vec![
             self.navigation_entries_row(&look, cx),
             setting_row(
                 &look,
@@ -342,8 +342,31 @@ impl SettingsView {
                 |s, v| s.working_section = v,
                 cx,
             ),
-            self.render_row_layout(&look, cx),
+            self.switch_row(
+                &look,
+                "project-folders",
+                "Group threads by project",
+                "Folders in place of one list with the newest thread first.",
+                s.project_folders,
+                |s, v| s.project_folders = v,
+                cx,
+            ),
         ];
+        if s.project_folders {
+            let two_line = self.switch_row(
+                &look,
+                "two-line-folder-rows",
+                "Two-line folder rows",
+                "Show folder threads on two lines: the title, then the items you place on the sidebar thread card in Appearance.",
+                s.two_line_folder_rows,
+                |s, v| s.two_line_folder_rows = v,
+                cx,
+            );
+            // Under the switch it belongs to.
+            let under = div().ml_4().border_l_2().border_color(look.border);
+            sidebar.push(under.child(two_line).into_any_element());
+        }
+        sidebar.push(self.render_row_layout(&look, cx));
 
         let quit = self.choice(
             "quit",

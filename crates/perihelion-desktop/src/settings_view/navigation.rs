@@ -52,6 +52,7 @@ pub(super) enum Group {
     Mcp,
     OutsideAgents,
     Labs,
+    Hidden,
     NewProjects,
     Threads,
     Rules,
@@ -167,7 +168,7 @@ impl Group {
             Self::Interface => (
                 SettingsTab::Appearance,
                 "Interface",
-                "contrast colors colours borders shared right panel width chat column html preview width effort composer context branch worktree math latex panel animations thread groups color background",
+                "contrast colors colours borders shared right panel width chat column html preview width effort composer context branch worktree math latex panel animations",
             ),
             Self::Motion => (
                 SettingsTab::Appearance,
@@ -478,7 +479,12 @@ impl Group {
             Self::Labs => (
                 SettingsTab::Labs,
                 "Labs",
-                "beta experimental pop out popout thread chat window sidebar folders worktree collapse hide subagent pull request watch status replies",
+                "beta experimental pop out popout thread chat window sidebar",
+            ),
+            Self::Hidden => (
+                SettingsTab::Labs,
+                "Slop",
+                "collapse hide subagent review pull request watch status replies chat",
             ),
             Self::Licenses => (
                 SettingsTab::About,
@@ -522,6 +528,8 @@ impl Group {
                 "Navigation entries",
                 "Project order",
                 "Working section",
+                "Group threads by project",
+                "Two-line folder rows",
                 "Sidebar thread rows",
             ],
             Self::Confirmations => &[
@@ -714,7 +722,12 @@ impl Group {
                 "Review guide model",
                 "Review guide instructions",
             ],
-            Self::NewWorktrees => &["Worktree location", "Start from remote", "Submodules"],
+            Self::NewWorktrees => &[
+                "Worktree location",
+                "Start from remote",
+                "Submodules",
+                "Fast worktree checkout",
+            ],
             Self::Branches => &["Worktree branch naming"],
             Self::Cleanup => &[
                 "Automatic worktree cleanup",
@@ -746,15 +759,11 @@ impl Group {
             ],
             Self::Labs => &[
                 "Thread groups",
-                "Group color background",
-                "Group threads by project",
-                "Two-line folder rows",
                 "Broadcast mode",
                 "Thread pop-out windows",
-                "Fold background updates",
-                "Fast worktree checkout",
                 "Delete old tool calls",
             ],
+            Self::Hidden => &["Fold background updates"],
             Self::Licenses => &["Open source licenses"],
             Self::Processes => &["Running processes", "Resource history"],
             Self::Diagnostics => &[
@@ -784,7 +793,9 @@ impl Group {
             "perihelion command" => "cli terminal shell path install command line tool",
             "Only when a thread needs you" => "task completed finished quiet",
             "Failed" => "task failed",
-            "Group threads by project" => "group chats by project",
+            "Group threads by project" => {
+                "group chats by project boring sidebar folders tree classic"
+            }
             "Separate fonts" => "prompt font code font terminal font",
             "Interface font" | "Prompt font" | "Code font" | "Monospace font" | "Terminal font" => {
                 "font family size"
@@ -812,6 +823,7 @@ impl Group {
             "Submodules" => "git submodule recursive top level skip",
             "Worktree location" => "worktrees folder directory disk",
             "Fast worktree checkout" => "apfs clone copy on write speed",
+            "Two-line folder rows" => "boring sidebar multiline branch pull request details",
             "Delete now" => "storage cleanup run now results report removed kept failed",
             "Delete inactive worktrees" => "worktree cleanup retention days disk",
             "Thread title instructions" => "rename regenerate style prompt",
@@ -910,6 +922,7 @@ impl Group {
         Self::Processes,
         Self::Diagnostics,
         Self::Labs,
+        Self::Hidden,
         Self::About,
         Self::Licenses,
         Self::Archived,
@@ -943,6 +956,8 @@ impl Group {
                 hidden_navigation => "Navigation entries",
                 project_order => "Project order",
                 working_section => "Working section",
+                project_folders => "Group threads by project",
+                two_line_folder_rows => "Two-line folder rows",
                 sidebar_row_layout => "Sidebar thread rows",
             },
             Self::Confirmations => restore! {
@@ -1080,15 +1095,11 @@ impl Group {
             },
             Self::Labs => restore! {
                 thread_groups_enabled => "Thread groups",
-                thread_group_tint => "Group color background",
-                project_folders => "Group threads by project",
-                two_line_folder_rows => "Two-line folder rows",
                 broadcast_mode => "Broadcast mode",
                 thread_popout_windows => "Thread pop-out windows",
-                fold_background_updates => "Fold background updates",
-                fast_worktree_checkout => "Fast worktree checkout",
                 delete_old_tool_calls => "Delete old tool calls",
             },
+            Self::Hidden => restore! { fold_background_updates => "Fold background updates" },
             Self::PullRequests => restore! {
                 open_pr_in_browser => "Open new pull requests in the browser",
             },
@@ -1146,7 +1157,10 @@ impl Group {
                 pause_when_on_battery => "Pause on battery",
                 keep_awake => "Keep awake while agents work",
             },
-            Self::NewWorktrees => restore! { start_worktree_from_remote => "Start from remote" },
+            Self::NewWorktrees => restore! {
+                start_worktree_from_remote => "Start from remote",
+                fast_worktree_checkout => "Fast worktree checkout",
+            },
             Self::Cleanup => restore! { cleanup => "Cleanup rules" },
             // Whether capture is on at all is consent, not a preference.
             Self::SnapShots => {
@@ -1332,6 +1346,18 @@ mod tests {
         };
         assert_eq!(Group::restore_all(&mut settings), ["Start from remote"]);
         assert!(settings.start_worktree_from_remote);
+    }
+
+    #[test]
+    fn a_setting_moved_out_of_labs_is_found_where_it_now_is() {
+        for (query, tab) in [
+            ("group threads by project", SettingsTab::General),
+            ("two-line folder rows", SettingsTab::General),
+            ("fast worktree checkout", SettingsTab::Worktrees),
+        ] {
+            assert_eq!(Group::search(query)[0].group.tab(), tab, "{query}");
+        }
+        assert!(Group::search("group color background").is_empty());
     }
 
     #[test]

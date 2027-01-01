@@ -853,8 +853,6 @@ pub struct AppSettings {
     pub open_side_threads_in_main: bool,
     /// Thread groups (beta) are offered and listed in the sidebar.
     pub thread_groups_enabled: bool,
-    /// A group and its chats are tinted with the group's color.
-    pub thread_group_tint: bool,
     /// Which group headings were opened or closed, by list and group. One not
     /// named is as its list starts it.
     pub thread_group_open: BTreeMap<String, bool>,
@@ -909,6 +907,8 @@ pub struct AppSettings {
     pub fast_worktree_checkout: bool,
     /// The warning at the top of Settings, Labs was dismissed.
     pub labs_warning_accepted: bool,
+    /// The search phrase that shows the hidden Labs section was typed.
+    pub hidden_settings_unlocked: bool,
     /// Labs: a short background update folds once a newer reply replaces it.
     pub fold_background_updates: bool,
     /// Threads in project folders take a second line.
@@ -1189,7 +1189,6 @@ impl Default for AppSettings {
             open_file_links_in_panel: false,
             open_side_threads_in_main: false,
             thread_groups_enabled: false,
-            thread_group_tint: false,
             thread_group_open: BTreeMap::new(),
             show_skills_in_slash_menu: true,
             resize_image_attachments: true,
@@ -1213,6 +1212,7 @@ impl Default for AppSettings {
             worktrees_dir: String::new(),
             fast_worktree_checkout: false,
             labs_warning_accepted: false,
+            hidden_settings_unlocked: false,
             fold_background_updates: false,
             two_line_folder_rows: false,
             broadcast_mode: false,
@@ -2741,7 +2741,6 @@ mod tests {
             open_file_links_in_panel: true,
             open_side_threads_in_main: true,
             thread_groups_enabled: true,
-            thread_group_tint: true,
             thread_group_open: [("active:g".to_owned(), false)].into(),
             effort_bars: true,
             show_skills_in_slash_menu: false,
