@@ -256,6 +256,9 @@ impl Workspace {
     /// Back and forward by shortcut. Off macOS their keys are a terminal's too
     /// (Ctrl+[ is Escape), so a focused terminal keeps them.
     fn history_from_key(&mut self, back: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.composing(window, cx) {
+            return;
+        }
         if back && self.panel == Panel::Settings && self.palette.is_none() {
             let typing = self
                 .settings_view
@@ -277,9 +280,17 @@ impl Workspace {
         self.visit_history(back, window, cx);
     }
 
+    /// Whether an input method holds an unfinished word in the composer. A chat
+    /// switched to then would get it, so no shortcut switches.
+    pub(super) fn composing(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.composer.update(cx, |input, cx| {
+            gpui_kit::EntityInputHandler::marked_text_range(input, window, cx).is_some()
+        })
+    }
+
     /// Opens the `ix`th chat of the sidebar, counted from the top.
     fn jump_to_thread(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if self.covered(cx) {
+        if self.covered(cx) || self.composing(window, cx) {
             return;
         }
         if self.composer_menu_open(window) {
@@ -294,7 +305,7 @@ impl Workspace {
     }
 
     fn cycle_thread(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if self.covered(cx) {
+        if self.covered(cx) || self.composing(window, cx) {
             return;
         }
         let order = self.visible_threads();
@@ -622,6 +633,29 @@ pub(super) mod tests {
         assert_eq!(press(cx, ui, "ctrl-shift-tab"), ids[2]);
         assert_eq!(press(cx, ui, &format!("{main}-[")), ids[0]);
         assert_eq!(press(cx, ui, &format!("{main}-]")), ids[2]);
+    }
+
+    #[gpui_kit::test]
+    fn no_shortcut_switches_chats_while_a_word_is_composed(cx: &mut TestAppContext) {
+        let (owner, window, ids, _dirs) = window_with_chats(cx, &["One", "Two"]);
+        cx.update_window(window, |_, window, app| {
+            owner.update(app, |view, cx| {
+                view.composer.update(cx, |input, cx| {
+                    gpui_kit::EntityInputHandler::replace_and_mark_text_in_range(
+                        input, None, "ni", None, window, cx,
+                    );
+                });
+            });
+        })
+        .unwrap();
+        let main = if cfg!(target_os = "macos") {
+            "cmd"
+        } else {
+            "ctrl"
+        };
+        let ui = (&owner, window);
+        assert_eq!(press(cx, ui, &format!("{main}-2")), ids[0]);
+        assert_eq!(press(cx, ui, "ctrl-tab"), ids[0]);
     }
 
     #[gpui_kit::test]
