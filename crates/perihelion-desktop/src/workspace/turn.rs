@@ -819,7 +819,8 @@ impl Workspace {
         let engine = self.engine.clone();
         let claim = task.clone();
         // A cleanup took the chat's worktree: this message makes it again.
-        let restore = !workdir.is_dir();
+        // Also a checkout that is gone from a folder the project's command laid out.
+        let restore = !workdir.is_dir() || self.engine.restorable_worktree(&thread_id);
         // The agent must work in this thread's checkout whatever is on screen
         // by the time it starts, so the folder travels with the request.
         self.preparing.insert(thread_id.clone());

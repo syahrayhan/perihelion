@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - Agent, model and effort can be changed while the agent works; the pick counts from the next message on.
+- `worktreeLayout` works for a project folder that holds several repositories: its command makes the chat's worktrees of all of them, and a checkout missing from such a folder is made again with the next message.
 - A Codex artifact template in a reply shows as a card with "Use template", which adds its prompt to the message box.
 - Agents can keep a pull request watch until the merge (`until`), and run a Bitbucket pipeline again with `ci_rerun`.
 - A new worktree's setup shows as a card in the chat: each step and its time, the setup script's last lines, and buttons for its terminal, working locally instead and cancelling.
