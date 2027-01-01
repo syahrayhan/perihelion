@@ -315,9 +315,11 @@ impl BrowserView {
             return;
         }
         let of = annotating.comment.entity_id();
-        let session = |this: &Self, _: &gpui_kit::App| {
-            let annotating = this.annotating.as_ref()?;
-            Some(annotating.session.token().to_owned())
+        // Also the page as it shows: a hidden one can't be pictured, and the
+        // marks and the comment would go with the failed attempt.
+        let session = |this: &Self, cx: &gpui_kit::App| {
+            let token = this.annotating.as_ref()?.session.token().to_owned();
+            Some((token, this.shown, this.annotatable_page(cx)))
         };
         dictate_box::send(of, self, cx, session, Self::collect_annotation);
     }
@@ -663,6 +665,12 @@ mod tests {
                 view.attach_annotation(cx);
             });
             assert!(!collecting(app));
+            // Hidden when the words are in: nothing is sent, and nothing lost.
+            let then = held.borrow_mut().take().unwrap();
+            view.update(app, |view, _| view.shown = !view.shown);
+            then(window, app);
+            assert!(!collecting(app));
+            view.update(app, |view, cx| view.attach_annotation(cx));
             let then = held.borrow_mut().take().unwrap();
             then(window, app);
             assert!(collecting(app));

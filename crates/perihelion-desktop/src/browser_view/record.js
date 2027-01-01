@@ -13,7 +13,7 @@ const listen = (target, type, handler) => {
 
 // shortcut: a frame from another origin cannot be reached, so what it holds is recorded as
 // drawn; hide such frames whole if sign-in frames turn out to be recorded.
-const SECRET = /^(current|new)-password$|^cc-(number|csc|exp)|^one-time-code$/;
+const SECRET = /^(current|new)-password$|^cc-|^one-time-code$/;
 // Once a secret field, always one: "Show password" turns it into text.
 const secrets = new WeakSet();
 const isSecret = (element) => {
