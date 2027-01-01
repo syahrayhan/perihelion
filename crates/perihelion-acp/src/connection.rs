@@ -238,9 +238,13 @@ struct State {
     /// Config options an agent sent for a session before it answered with it.
     early_options: HashMap<String, Vec<ConfigOption>>,
     next_permission: u64,
-    /// The turn was cancelled and no prompt has gone since: whatever the agent
-    /// still asks for is cancelled too.
+    /// The turn was cancelled: whatever the agent still asks for is cancelled
+    /// too, until a prompt goes or it takes up a new turn by itself.
     stopped: bool,
+    /// The agent took up a turn by itself, which has not ended yet.
+    own_turn: bool,
+    /// The agent says when its model turns end.
+    reports_ends: bool,
     // Connection-local only. An auth boundary also invalidates in-flight responses.
     quota_epoch: u64,
     quota_enabled: bool,
@@ -252,6 +256,12 @@ struct State {
     /// Fresh native sessions with no outbound image input, never restored
     /// sessions with unknown provenance. Scope is the live connection only.
     image_sessions: HashSet<String>,
+}
+
+impl State {
+    fn prompted(&self) -> bool {
+        (self.pending.values()).any(|p| matches!(p, Pending::Prompt { .. }))
+    }
 }
 
 struct Core {
@@ -632,6 +642,7 @@ impl Core {
         }
         if method == "_claude/sdkMessage" {
             if let Some(event) = params.and_then(wire::sdk_message_event) {
+                self.follow_turn(&event);
                 self.emit(event);
             }
             return;
@@ -657,8 +668,10 @@ impl Core {
                 return;
             }
             for event in params.map(wire::session_update_events).unwrap_or_default() {
-                // A subagent's modes, commands and context are not the chat's.
-                if of_subagent && !subagent_event(&event) {
+                if !of_subagent {
+                    self.follow_turn(&event);
+                } else if !subagent_event(&event) {
+                    // A subagent's modes, commands and context are not the chat's.
                     continue;
                 }
                 match event {
@@ -673,6 +686,32 @@ impl Core {
             }
         } else {
             log::debug!("ignoring notification `{method}`");
+        }
+    }
+
+    /// What the agent says itself once the stopped turn is over begins a new
+    /// one, whose requests the user has not refused. One that does not report
+    /// the ends of its turns could still be talking of the stopped one.
+    fn follow_turn(&self, event: &AgentEvent) {
+        let mut state = lock(&self.state);
+        match event {
+            AgentEvent::TurnEnded { .. } => {
+                state.reports_ends = true;
+                state.own_turn = false;
+            }
+            AgentEvent::MessageChunk { text, .. } | AgentEvent::ThoughtChunk { text, .. }
+                if text.is_empty() => {}
+            AgentEvent::Plan { entries, .. } if entries.is_empty() => {}
+            AgentEvent::MessageChunk { .. }
+            | AgentEvent::ThoughtChunk { .. }
+            | AgentEvent::ToolCall { .. }
+            | AgentEvent::Plan { .. }
+                if !state.prompted() && !state.own_turn =>
+            {
+                state.own_turn = true;
+                state.stopped &= !state.reports_ends;
+            }
+            _ => {}
         }
     }
 
@@ -804,6 +843,16 @@ impl Core {
                 _ => self.respond_error(id, -32800, "the user stopped this turn"),
             }
             return;
+        }
+        // A turn of the agent's own can open with a request, before any word of it.
+        if let Some(session) = params
+            .and_then(|p| p.get("sessionId"))
+            .and_then(Value::as_str)
+        {
+            let mut state = lock(&self.state);
+            if !state.prompted() && !state.subagents.contains_key(session) {
+                state.own_turn = true;
+            }
         }
         match method {
             "session/request_permission" => self.handle_permission_request(id, params),
@@ -1022,6 +1071,9 @@ impl Core {
             log::debug!("ignoring response with unknown id {id}");
             return;
         };
+        if matches!(pending, Pending::Prompt { .. }) {
+            lock(&self.state).own_turn = false;
+        }
         if let Some(error) = message.get("error") {
             let text = error
                 .get("message")
