@@ -1027,6 +1027,9 @@ impl Workspace {
                     }
                     Err(error) if compaction.is_some() => {
                         log::warn!("compacting an idle chat: {error}");
+                        if restore {
+                            this.drop_setup_card(&thread_id);
+                        }
                         this.dispatch_queued_soon(&thread_id, cx);
                     }
                     Err(error) => {

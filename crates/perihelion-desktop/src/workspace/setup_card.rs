@@ -85,6 +85,10 @@ impl Workspace {
         self.setups.by_chat.remove(id);
     }
 
+    pub(super) fn drop_setup_cards(&mut self, went: impl Fn(&ThreadId) -> bool) {
+        self.setups.by_chat.retain(|id, _| !went(id));
+    }
+
     /// A message leaves `id`: what an earlier setup said is over. A worktree
     /// that has to be made again gets a card of its own, returned for the
     /// engine to write.
@@ -123,7 +127,9 @@ impl Workspace {
         };
         let setup = card.progress.clone();
         let now = setup.snapshot();
-        if now.phase != SetupPhase::Running {
+        let started = setup.state(SetupStep::Agent) == Some(StepState::Done);
+        // A later message's agent is not this setup's.
+        if now.phase != SetupPhase::Running || started {
             return;
         }
         // Nothing was to be made again, such as a scratch folder.
@@ -424,10 +430,10 @@ impl Workspace {
 
     /// Stops making the worktree, then sends from the project's checkout.
     fn work_locally_instead(&mut self, id: &ThreadId, cx: &mut Context<Self>) {
+        self.cancel_setup(id, cx);
         if let Some(card) = self.setups.by_chat.get_mut(id) {
             card.then_locally = true;
         }
-        self.cancel_setup(id, cx);
     }
 
     /// Whether Work locally was pressed while `id` was made, told once.

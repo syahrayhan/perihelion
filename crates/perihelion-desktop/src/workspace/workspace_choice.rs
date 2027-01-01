@@ -21,6 +21,8 @@ impl Workspace {
 
     /// Stop, while the worktree of `id` is being made. `false` when none is.
     pub(super) fn stop_making_of(&mut self, id: &ThreadId) -> bool {
+        // Of two presses the later counts: "Work locally" sets it again.
+        self.take_work_locally(id);
         if let Some(wait) = self.actions.waiting.get(id) {
             wait.stop.store(true, Ordering::Relaxed);
             return true;
@@ -81,6 +83,7 @@ impl Workspace {
         cx.notify();
 
         let engine = self.engine.clone();
+        let local_engine = engine.clone();
         let turn_choice = choice.clone();
         cx.spawn_in(window, async move |this, cx| {
             let id = thread_id.clone();
@@ -133,6 +136,25 @@ impl Workspace {
                     Self::run_worktree_action(&this, id, action, &stop, cx).await;
                 }
             }
+            // "Work locally": this same message goes from the project's checkout,
+            // and what was typed meanwhile stays in the box.
+            let locally = made.is_err()
+                && this
+                    .update(cx, |this, _| this.take_work_locally(&thread_id))
+                    .unwrap_or(false);
+            let made = if locally {
+                stop.store(false, Ordering::Relaxed);
+                let in_use = this.update(cx, |this, _| this.terminal_folders());
+                let (id, in_use) = (thread_id.clone(), in_use.unwrap_or_default());
+                cx.background_spawn(async move {
+                    let moved = WorkspaceChoice::Current;
+                    local_engine.set_workspace_choice(&id, moved, &in_use)?;
+                    Ok(None)
+                })
+                .await
+            } else {
+                made
+            };
             let _ = this.update_in(cx, |this, window, cx| {
                 this.preparing.remove(&thread_id);
                 if this.strip.making.remove(&thread_id).is_some()
@@ -155,6 +177,12 @@ impl Workspace {
                         let mut after = None;
                         if made.is_none() {
                             this.drop_setup_card(&thread_id);
+                        }
+                        if locally {
+                            this.reload_popouts();
+                            if this.shows(&thread_id) {
+                                this.open_thread_inner(&thread_id, false, window, cx);
+                            }
                         }
                         // Stop counts until the turn starts.
                         let stopped = stop.load(Ordering::Relaxed);
@@ -236,7 +264,6 @@ impl Workspace {
                             .agent_turn_failed(&thread_id, &error.to_string());
                         let why = (!stop.load(Ordering::Relaxed)).then(|| error.to_string());
                         this.setup_not_sent(&thread_id, why.as_deref());
-                        let locally = this.take_work_locally(&thread_id);
                         this.setup_failed.insert(thread_id.clone(), why);
                         if stop.load(Ordering::Relaxed) {
                             this.notice = Some("Stopped. No worktree was made.".into());
@@ -254,12 +281,6 @@ impl Workspace {
                             this.task_run_failed(dispatch, &error.to_string(), cx);
                         }
                         this.not_sent(&thread_id, draft_of(&message), task, window, cx);
-                        if locally {
-                            let id = thread_id.clone();
-                            this.in_main(cx, move |this, window, cx| {
-                                this.work_locally(&id, window, cx)
-                            });
-                        }
                     }
                 }
                 this.end_wait(&thread_id, cx);

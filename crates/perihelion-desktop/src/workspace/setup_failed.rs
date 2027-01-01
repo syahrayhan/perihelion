@@ -1,5 +1,6 @@
-//! T3 Code's "Work locally", which sends the message in the project's checkout:
-//! what the setup card offers while a worktree is made, and after it was not.
+//! T3 Code's "Work locally" after a worktree could not be made: the chat moves
+//! to the project's checkout and its message goes from there. While one is being
+//! made, `make_then_launch` does the same.
 
 use super::*;
 

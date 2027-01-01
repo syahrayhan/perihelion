@@ -1016,6 +1016,7 @@ impl Workspace {
         self.drop_side_chats(went);
         self.drop_split(went);
         self.drop_popouts(went, window, cx);
+        self.drop_setup_cards(went);
         // An archived chat keeps what waits in it, so that Undo brings it back.
         if matches!(self.engine.store().get_thread(thread_id), Ok(Some(_))) {
             self.resumes.remove(thread_id);

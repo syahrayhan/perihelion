@@ -274,6 +274,9 @@ fn work_locally_while_the_worktree_is_made_sends_from_the_checkout(cx: &mut Test
             ws.composer
                 .update(cx, |input, cx| input.set_value("hello", w, cx));
             ws.send(w, cx);
+            // The next message, begun while the worktree is made.
+            ws.composer
+                .update(cx, |input, cx| input.set_value("half typed", w, cx));
         },
         |window, app| {
             let label =
@@ -291,7 +294,70 @@ fn work_locally_while_the_worktree_is_made_sends_from_the_checkout(cx: &mut Test
         let thread = ws.engine.store().get_thread(&fake.thread).unwrap().unwrap();
         assert_eq!(thread.worktree_path, None);
     });
+    let sent = fake.requests("session/prompt")[0].to_string();
+    assert!(
+        sent.contains("hello") && !sent.contains("half typed"),
+        "{sent}"
+    );
+    fake.act_read(cx, |ws| {
+        assert!(!ws.spare_drafts.contains_key(&fake.thread));
+    });
+    fake.act(cx, |ws, _, cx| {
+        assert_eq!(ws.composer.read(cx).value().as_ref(), "half typed");
+    });
     assert!(!there(&fake, cx, "setup-card"));
+}
+
+#[gpui_kit::test]
+fn cancel_after_work_locally_sends_nothing(cx: &mut TestAppContext) {
+    let fake = ready(cx);
+    waits_for_worktree(&fake, cx, None);
+    while_it_is_made(
+        cx,
+        fake.frame,
+        &fake,
+        |ws, w, cx| {
+            ws.composer
+                .update(cx, |input, cx| input.set_value("hello", w, cx));
+            ws.send(w, cx);
+        },
+        |window, app| {
+            window.click("setup-work-locally", app);
+            window.render_frame(app);
+            window.click("setup-cancel", app);
+        },
+    );
+    until(&fake, cx, |fake, cx| {
+        label(fake, cx, "setup-headline")
+            .is_some_and(|said| said.starts_with("Worktree setup cancelled"))
+    });
+    for _ in 0..20 {
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(500));
+        cx.run_until_parked();
+    }
+    assert!(fake.requests("session/prompt").is_empty());
+    fake.act(cx, |ws, _, cx| {
+        assert_eq!(ws.composer.read(cx).value().as_ref(), "hello");
+    });
+}
+
+#[gpui_kit::test]
+fn a_later_agent_or_a_removed_chat_is_not_the_setups(cx: &mut TestAppContext) {
+    use perihelion_engine::{SetupPhase, StepState};
+    let fake = ready(cx);
+    let setup = perihelion_engine::SetupProgress::new(&crate::workspace::setup_card::SCRIPT_FIRST);
+    setup.set(SetupStep::Script, StepState::Running, None);
+    fake.act(cx, |ws, w, cx| {
+        ws.add_setup_card(&fake.thread, setup.clone(), cx);
+        ws.setup_agent_ends(&fake.thread, None);
+        ws.setup_agent_ends(&fake.thread, Some("it did not start"));
+        assert_eq!(setup.snapshot().phase, SetupPhase::Running);
+        ws.remove_thread(fake.thread.clone(), true, w, cx);
+    });
+    until(&fake, cx, |fake, cx| {
+        fake.act_read(cx, |ws| ws.setup_of(&fake.thread).is_none())
+    });
 }
 
 #[gpui_kit::test]

@@ -400,6 +400,7 @@ impl Workspace {
                         }
                     } else {
                         let why = this.notice.take().unwrap_or_default();
+                        this.setup_not_sent(&thread.id, Some(why.as_ref()));
                         failed.push((pick, why.to_string()));
                         this.drop_unused(thread.id, window, cx);
                     }

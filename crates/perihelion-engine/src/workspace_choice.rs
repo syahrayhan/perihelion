@@ -787,19 +787,7 @@ impl Engine {
                 None => format!("origin/{base}"),
             };
             if remote.starts_with("origin/") {
-                use crate::setup_progress::report;
-                use crate::{SetupStep::Fetch, StepState};
-                report(|setup| setup.set(Fetch, StepState::Running, None));
-                match perihelion_git::fetch_origin(root) {
-                    Ok(()) => report(|setup| setup.set(Fetch, StepState::Done, None)),
-                    Err(error) => {
-                        log::warn!("couldn't fetch before starting from {remote}: {error}");
-                        // It goes on with what is here, so the step is no failure.
-                        report(|setup| {
-                            setup.set(Fetch, StepState::Warning, Some("couldn't fetch"))
-                        });
-                    }
-                }
+                crate::setup_progress::fetch_start(root, &remote);
             }
             if perihelion_git::remote_branch_exists(root, &remote)? {
                 return Ok(Some(format!("refs/remotes/{remote}")));

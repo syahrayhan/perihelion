@@ -6,6 +6,7 @@
 //! nothing of the kind for a caller that watches nothing.
 
 use std::cell::RefCell;
+use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 
@@ -228,8 +229,11 @@ impl SetupProgress {
                     stage.ended.get_or_insert(now);
                 }
             }
-            if let Some(detail) = detail {
-                stage.detail = Some(clamp(detail, DETAIL_MAX));
+            match detail {
+                Some(detail) => stage.detail = Some(clamp(detail, DETAIL_MAX)),
+                // Said how far it was.
+                None if state == StepState::Done => stage.detail = None,
+                None => {}
             }
         });
     }
@@ -322,9 +326,37 @@ pub(crate) fn report(tell: impl FnOnce(&SetupProgress)) {
     }
 }
 
+/// Fetches `origin` of the repository at `root`, for a start from `remote`. It
+/// goes on with what is here when that fails, so the step is then no failure.
+pub(crate) fn fetch_start(root: &Path, remote: &str) {
+    let mut missed = false;
+    report(|setup| {
+        // Of several repositories one that failed still counts.
+        missed = setup.state(SetupStep::Fetch) == Some(StepState::Warning);
+        setup.set(SetupStep::Fetch, StepState::Running, None);
+    });
+    if let Err(error) = perihelion_git::fetch_origin(root) {
+        log::warn!("couldn't fetch before starting from {remote}: {error}");
+        missed = true;
+    }
+    report(|setup| match missed {
+        true => setup.set(SetupStep::Fetch, StepState::Warning, Some("couldn't fetch")),
+        false => setup.set(SetupStep::Fetch, StepState::Done, None),
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_step_that_is_done_says_no_longer_how_far_it_is() {
+        let setup = SetupProgress::new(&[SetupStep::Submodules]);
+        setup.set(SetupStep::Submodules, StepState::Running, Some("50% (1/2)"));
+        setup.set(SetupStep::Submodules, StepState::Done, None);
+        let now = setup.snapshot();
+        assert_eq!(now.stage(SetupStep::Submodules).unwrap().detail, None);
+    }
 
     #[test]
     fn text_is_cut_and_only_the_last_four_lines_are_kept() {
