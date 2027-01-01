@@ -85,7 +85,7 @@ impl SettingsView {
             &look,
             "thread-popout-windows",
             "Thread pop-out windows",
-            "Follow a chat in a window of its own. You keep typing in the main window.",
+            "Work on a chat in a window of its own.",
             s.thread_popout_windows,
             |s, v| s.thread_popout_windows = v,
             cx,
