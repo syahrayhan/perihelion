@@ -249,7 +249,7 @@ impl Workspace {
                 .border_color(cx.theme().border)
                 .child(header)
                 .child(body)
-                .children(self.pane_question(&split.thread.id))
+                .children(self.pane_question(&split.thread.id, cx))
                 .into_any_element(),
         )
     }

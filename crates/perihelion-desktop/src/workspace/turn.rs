@@ -1861,7 +1861,7 @@ impl Workspace {
             self.link_completed(&asker, request_id, cx);
         }
         if let AgentEvent::QuestionWithdrawn { request_id } = &event {
-            self.withdraw_after_turn(key, request_id);
+            self.withdraw_after_turn(key, request_id, cx);
             cx.notify();
         }
         // A turn that ends after the agent was shut down leaves no one for the

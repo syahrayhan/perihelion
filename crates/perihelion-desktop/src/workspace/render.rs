@@ -1256,6 +1256,7 @@ impl Render for Workspace {
         self.sync_history_swipe();
         self.sync_attachment_previews(window, cx);
         self.sync_next_prompt(window, cx);
+        self.note_question(window, cx);
         self.sync_composer_styles(cx);
         self.sync_project_picker(window, cx);
         self.sync_snoozing_row();
