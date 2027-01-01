@@ -117,6 +117,9 @@ impl Workspace {
         if self.shows(id) {
             return self.pick_model(scope, model, cx);
         }
+        if self.picks_locked(Some(id)) {
+            return;
+        }
         let Some(thread) = self.popped_thread(id) else {
             return;
         };

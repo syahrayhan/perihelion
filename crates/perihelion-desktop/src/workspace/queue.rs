@@ -250,6 +250,11 @@ impl FollowUpQueue {
         Some(item)
     }
 
+    /// The pick the follow-up of `thread_id` on its way goes with.
+    pub fn going_pick(&self, thread_id: &ThreadId) -> Option<&ChatModelChoice> {
+        self.going.get(thread_id)?.pick.as_ref()
+    }
+
     /// Keeps `item`, taken out to be sent, until the transcript has it.
     pub fn going(&mut self, item: QueuedPrompt) {
         self.dirty.insert(item.thread_id.clone());
@@ -435,17 +440,38 @@ impl Workspace {
             self.persist_spare_drafts(&item.thread_id);
         }
         // Its pick comes back with its words, as in T3 Code.
-        if let Some(pick) = item.pick
-            && let Some(ix) =
-                (self.agents.iter()).position(|agent| agent.provider_scope() == pick.agent_id)
+        if let Some(pick) = item.pick {
+            self.take_back_pick(&item.thread_id, pick, cx);
+        }
+        self.apply_composer_draft(item.draft, true, window, cx);
+        cx.notify();
+    }
+
+    /// Makes the pick of an edited follow-up the chat's again, unless it can't
+    /// be used: the chat keeps the one it has then.
+    pub(super) fn take_back_pick(
+        &mut self,
+        chat: &ThreadId,
+        pick: ChatModelChoice,
+        cx: &mut Context<Self>,
+    ) {
+        if (self.turn_of(chat, &pick.agent_id, None, Vec::new())).is_none() {
+            return;
+        }
+        if !self.shows(chat) {
+            return self.keep_chat_pick(chat.clone(), pick);
+        }
+        if let Some(ix) =
+            (self.agents.iter()).position(|agent| agent.provider_scope() == pick.agent_id)
         {
             self.select_agent(ix, cx);
             self.selected_model = pick.model;
             self.selected_options = pick.options;
-            self.save_chat_pick();
+            // While the sent chat still shows, it is the next draft's pick.
+            if !self.carry_pick() {
+                self.save_chat_pick();
+            }
         }
-        self.apply_composer_draft(item.draft, true, window, cx);
-        cx.notify();
     }
 
     /// Sends a waiting follow-up now, into the running turn or ahead of the
@@ -584,6 +610,7 @@ impl Workspace {
                 // Moved below the fold, the row would be gone: show every row.
                 let folds_away = collapsible && !show_all && ix + 1 == visible;
                 let thread = thread_id.clone();
+                let send_now = self.row_tooltip(item);
                 h_flex()
                     .id(("queued", id as usize))
                     .gap_1()
@@ -616,12 +643,8 @@ impl Workspace {
                             .ghost()
                             .xsmall()
                             .icon(IconName::ArrowUp)
-                            .accessibility_label("Send now")
-                            .tooltip(if running {
-                                self.steer_tooltip()
-                            } else {
-                                "Send this now"
-                            })
+                            .accessibility_label(send_now)
+                            .tooltip(send_now)
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.steer_queued(id, window, cx)
                             })),

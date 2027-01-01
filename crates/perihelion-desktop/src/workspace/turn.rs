@@ -100,6 +100,15 @@ impl Workspace {
             .is_some_and(|open| self.preparing.contains(&open.thread.id))
     }
 
+    /// The agent the turn being prepared for `chat` goes to: a queued
+    /// message's own, which need not be the composer's.
+    pub(super) fn starting_agent(&self, chat: &ThreadId) -> Option<&AgentChoice> {
+        match self.queue.going_pick(chat) {
+            Some(pick) => (self.agents.iter()).find(|a| a.provider_scope() == pick.agent_id),
+            None => self.agents.get(self.agent_ix),
+        }
+    }
+
     pub(super) fn turn_running(&self) -> bool {
         self.open
             .as_ref()
@@ -322,8 +331,29 @@ impl Workspace {
                 })
                 .flatten();
             let Some(turn) = turn else {
+                // A message keeps its own pick: when that agent is gone, signed
+                // out or turned off, only Edit gets it to another one.
+                let gone = (self.queue.for_thread(&thread_id).next())
+                    .and_then(|item| item.pick.clone())
+                    .filter(|pick| {
+                        thread.status != ThreadStatus::Archived
+                            && (self.turn_of(&thread_id, &pick.agent_id, None, Vec::new()))
+                                .is_none()
+                    });
+                let why = match gone {
+                    Some(pick) => {
+                        let name = (self.agents_for(&thread.project_id).iter())
+                            .find(|agent| agent.provider_scope() == pick.agent_id)
+                            .map_or(pick.agent_id, |agent| agent.label.to_string());
+                        format!(
+                            "This queued message was picked for {name}, which can't be used \
+                             now. Edit it to send it with another agent."
+                        )
+                    }
+                    None => QUEUE_NO_AGENT.to_owned(),
+                };
                 self.queue.pause(thread_id.clone());
-                self.notice_about(&thread_id, QUEUE_NO_AGENT);
+                self.notice_about(&thread_id, why);
                 cx.notify();
                 return;
             };
@@ -3138,6 +3168,8 @@ impl Workspace {
         let choices = self.model_choices();
         if query.is_empty() {
             self.open_model_menu(cx);
+        } else if self.picks_locked(None) {
+            self.notice = Some("This chat is busy. Try again in a moment.".into());
         } else if let Some(id) = pick_by_name(&choices, query) {
             self.select_model(id, cx);
             self.remember_pick();

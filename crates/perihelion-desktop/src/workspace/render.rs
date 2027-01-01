@@ -818,7 +818,7 @@ impl Workspace {
         let row = |el: AnyElement| lane(column(el));
         let mut rows: Vec<AnyElement> = Vec::new();
         if preparing && open.running.is_none() {
-            let label = match self.agents.get(self.agent_ix) {
+            let label = match self.starting_agent(&open.thread.id) {
                 _ if self.rewinding.contains(&open.thread.id) => {
                     "Putting the files back…".to_owned()
                 }

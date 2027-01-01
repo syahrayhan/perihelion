@@ -19,7 +19,7 @@ const UNANSWERED: &str = "The agent didn't answer the steer. It may already have
     which waits in the queue, paused.";
 /// Agents whose turn T3 Code does not restart for another agent's message.
 fn outlasts(provider: &str) -> bool {
-    matches!(provider, "claude-code" | "muse")
+    matches!(provider, "claude-code" | "muse" | "pi")
         || provider.starts_with(perihelion_engine::REGISTRY_PROVIDER_PREFIX)
 }
 
@@ -85,6 +85,20 @@ impl Workspace {
             "Send after the running turn"
         } else {
             "Stop the agent and send this now"
+        }
+    }
+
+    /// What the "Send now" of a follow-up does, which goes by the follow-up's
+    /// own pick and not by the composer's.
+    pub(super) fn row_tooltip(&self, item: &QueuedPrompt) -> &'static str {
+        match self
+            .running_key(&item.thread_id)
+            .map(|key| self.steer_way(&key, item))
+        {
+            None => "Send this now",
+            Some(Way::Join) => "Send into the running turn",
+            Some(Way::Wait) => "Send after the running turn",
+            Some(Way::OwnTurn | Way::Interrupt) => "Stop the agent and send this now",
         }
     }
 
@@ -311,6 +325,18 @@ impl Workspace {
             .clone();
         self.queue.remove(id);
         let live = self.live.get(&key)?;
+        // Unattended, it joins only a turn that has the chat's model and options,
+        // as T3 Code's `unattendedSteerAllowed`.
+        let pick = self.pick_of(chat)?;
+        let mut options: Vec<_> = pick.options.into_iter().collect();
+        self.settings
+            .fit_model_options(&pick.agent_id, pick.model.as_deref(), &mut options);
+        let mut began = live.options.clone();
+        options.sort();
+        began.sort();
+        if pick.model != live.model || options != began {
+            return None;
+        }
         let asking = live.permission().is_some()
             || (live.recorder.as_ref()).is_some_and(|r| r.questions().next().is_some());
         let joins = !asking && matches!(self.steer_way(&key, &item), Way::Join);

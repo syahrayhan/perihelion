@@ -152,6 +152,10 @@ impl Workspace {
             self.select_model(model, cx);
             return self.remember_pick();
         }
+        // A message on its way keeps what it was sent with.
+        if self.picks_locked(Some(id)) {
+            return;
+        }
         let Some(thread) = self.popped_thread(id) else {
             return;
         };
@@ -187,6 +191,9 @@ impl Workspace {
     ) {
         if self.shows(id) {
             return self.select_option(option, value, cx);
+        }
+        if self.picks_locked(Some(id)) {
+            return;
         }
         let Some((choice, mut pick)) = self.popped_thread(id).and_then(|t| self.popped_pick(&t))
         else {
@@ -438,6 +445,27 @@ impl Workspace {
         if steer {
             self.send_now_in(id, queued, Steer::Composer, window, cx);
         }
+    }
+
+    /// Puts a queued message back into the window's box, ahead of what is
+    /// typed there, with the pick it was queued with.
+    pub(super) fn edit_popped_queued(&mut self, chat: &ThreadId, id: u64, cx: &mut Context<Self>) {
+        if !self.queue.for_thread(chat).any(|item| item.id == id) {
+            return;
+        }
+        let Some(mut item) = self.queue.remove(id) else {
+            return;
+        };
+        if item.by_app || item.agent.is_some() {
+            item.draft.text = agent_commands::as_not_typed(item.draft.text);
+        }
+        if let Some(pick) = item.pick {
+            self.take_back_pick(chat, pick, cx);
+        }
+        let mut back = item.draft;
+        back.merge(self.drafts.remove(chat).unwrap_or_default());
+        self.drafts.insert(chat.clone(), back);
+        self.keep_popped_draft(chat, cx);
     }
 
     /// The Stop of the window: the main window's, for this chat.

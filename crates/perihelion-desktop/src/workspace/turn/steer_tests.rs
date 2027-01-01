@@ -3,6 +3,7 @@
 use super::prompt_tests::{AGENT, Fake};
 use super::queue_tests::end_turn;
 use super::*;
+use crate::workspace::drafts::ComposerDraft;
 use gpui_kit::{TestAppContext, test::TestWindowExt as _};
 use perihelion_acp::SteerOutcome;
 use perihelion_engine::{
@@ -662,6 +663,7 @@ fn a_steer_after_another_agent_was_picked_never_joins_the_turn(cx: &mut TestAppC
     for (provider, stops) in [
         ("claude-code", false),
         ("muse", false),
+        ("pi", false),
         ("registry-x", false),
         ("other", true),
     ] {
@@ -701,4 +703,81 @@ fn a_steer_after_another_model_was_picked_joins_the_turn(cx: &mut TestAppContext
         assert!(!ws.live[&fake.key].stop_requested);
     });
     fake.wait(cx, |_| fake.requests("_session/steering").len() == 1);
+}
+
+/// An unattended run joins only a turn that has the chat's model and options.
+#[gpui_kit::test]
+fn a_scheduled_run_waits_when_another_model_or_option_was_picked(cx: &mut TestAppContext) {
+    for effort in [false, true] {
+        let fake = steerable(cx);
+        working(&fake, cx);
+        answer(&fake, "injected");
+        fake.act(cx, |ws, _, cx| {
+            if effort {
+                ws.select_option("effort".into(), "low".into(), cx);
+            } else {
+                ws.select_model("another".into(), cx);
+            }
+        });
+        let task = run_task(&fake, cx);
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        cx.run_until_parked();
+        assert!(fake.requests("_session/steering").is_empty(), "{effort}");
+        fake.act(cx, |ws, _, _| {
+            assert_eq!(run_of(ws, &task).state, RunState::Queued);
+        });
+    }
+}
+
+/// The button of a waiting follow-up goes by the follow-up's own agent.
+#[gpui_kit::test]
+fn a_queued_rows_button_says_what_its_own_pick_does(cx: &mut TestAppContext) {
+    let fake = steerable(cx);
+    working(&fake, cx);
+    let (other, _) = super::send_tests::add_other(&fake, cx);
+    let mut ids = (0, 0);
+    fake.act(cx, |ws, _, cx| {
+        ws.reload_agents();
+        let of = |ws: &Workspace, id: &str| ws.agents.iter().position(|a| a.provider == id);
+        ws.agent_ix = of(ws, &fake.choice.provider).unwrap();
+        let mine = ws.queue_typed(
+            fake.thread.clone(),
+            ComposerDraft {
+                text: "mine".into(),
+                ..Default::default()
+            },
+        );
+        ws.select_agent(of(ws, &other).unwrap(), cx);
+        let theirs = ws.queue_typed(
+            fake.thread.clone(),
+            ComposerDraft {
+                text: "theirs".into(),
+                ..Default::default()
+            },
+        );
+        ids = (mine, theirs);
+    });
+    let label = |cx: &mut TestAppContext, id: u64| {
+        cx.update_window(fake.frame, |_, window, app| {
+            window.render_frame(app);
+            window
+                .find(("queued-steer", id as usize))
+                .label()
+                .map(str::to_owned)
+        })
+        .unwrap()
+    };
+    // The composer holds the other agent, then the fake one: neither counts.
+    assert_eq!(
+        label(cx, ids.0).as_deref(),
+        Some("Send into the running turn")
+    );
+    fake.act(cx, |ws, _, cx| {
+        let mine = |a: &AgentChoice| a.provider == fake.choice.provider;
+        ws.select_agent(ws.agents.iter().position(mine).unwrap(), cx);
+    });
+    assert_eq!(
+        label(cx, ids.1).as_deref(),
+        Some("Stop the agent and send this now")
+    );
 }

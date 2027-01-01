@@ -1162,3 +1162,86 @@ fn the_context_shown_is_the_running_turns(cx: &mut gpui_kit::TestAppContext) {
         assert!(window.try_find("context-meter").is_some());
     });
 }
+
+/// A queued message whose agent was removed says so, and Edit gets it out.
+#[gpui_kit::test]
+fn a_queued_message_of_a_removed_agent_says_to_edit_it(cx: &mut gpui_kit::TestAppContext) {
+    let fake = working(cx);
+    let (other, _) = super::send_tests::add_other(&fake, cx);
+    cx.update_window(fake.frame, |_, window, app| {
+        fake.workspace.update(app, |ws, cx| {
+            ws.reload_agents();
+            let of = |ws: &Workspace, id: &str| ws.agents.iter().position(|a| a.provider == id);
+            ws.select_agent(of(ws, &other).unwrap(), cx);
+            ws.composer
+                .update(cx, |state, cx| state.set_value("for Other", window, cx));
+            assert!(ws.send(window, cx));
+            ws.select_agent(of(ws, &fake.choice.provider).unwrap(), cx);
+        });
+    })
+    .unwrap();
+    fake.act(cx, |ws, _, cx| {
+        ws.engine.remove_custom_provider(&other).unwrap();
+        ws.reload_agents();
+        super::queue_tests::end_turn(ws, &fake.key, cx);
+    });
+    fake.wait(cx, |ws| ws.queue.is_paused(&fake.thread));
+    fake.act(cx, |ws, window, cx| {
+        let said = ws.notice.clone().unwrap_or_default();
+        assert!(said.contains(&other) && said.contains("Edit"), "{said}");
+        let id = ws.queue.for_thread(&fake.thread).next().unwrap().id;
+        ws.edit_queued(id, window, cx);
+        assert_eq!(ws.composer.read(cx).value().as_ref(), "for Other");
+        // The chat keeps the agent it has now.
+        assert_eq!(ws.agents[ws.agent_ix].provider, fake.choice.provider);
+    });
+}
+
+/// While the sent chat still shows, Edit's pick is the next draft's alone.
+#[gpui_kit::test]
+fn editing_while_the_next_chat_is_made_keeps_the_sent_chats_pick(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    let fake = working(cx);
+    cx.update_window(fake.frame, |_, window, app| {
+        fake.workspace.update(app, |ws, cx| {
+            ws.composer
+                .update(cx, |state, cx| state.set_value("queued", window, cx));
+            assert!(ws.send(window, cx));
+            ws.select_model("m2".into(), cx);
+            ws.creating = true;
+            ws.moving_draft = Some(fake.thread.clone());
+            assert!(ws.holding_send());
+            let id = ws.queue.for_thread(&fake.thread).next().unwrap().id;
+            ws.edit_queued(id, window, cx);
+            let kept = ws.saved_chat_pick(&fake.thread).unwrap();
+            assert_eq!(kept.model.as_deref(), Some("m2"));
+            let carried = ws.carried_pick.as_ref().unwrap();
+            assert_eq!(carried.model.as_deref(), Some("m1"));
+        });
+    })
+    .unwrap();
+}
+
+/// "Starting …" names the agent the queued message is for, not the composer's.
+#[gpui_kit::test]
+fn a_queued_message_for_another_agent_says_that_one_starts(cx: &mut gpui_kit::TestAppContext) {
+    let fake = working(cx);
+    let (other, _) = super::send_tests::add_other(&fake, cx);
+    fake.act(cx, |ws, _, cx| {
+        ws.reload_agents();
+        let of = |ws: &Workspace, id: &str| ws.agents.iter().position(|a| a.provider == id);
+        ws.select_agent(of(ws, &other).unwrap(), cx);
+        let draft = crate::workspace::drafts::ComposerDraft {
+            text: "for Other".into(),
+            ..Default::default()
+        };
+        ws.queue_typed(fake.thread.clone(), draft);
+        ws.select_agent(of(ws, &fake.choice.provider).unwrap(), cx);
+        // The queued message is on its way.
+        let item = ws.queue.pop_next(&fake.thread).unwrap();
+        ws.queue.going(item);
+        let starting = ws.starting_agent(&fake.thread).unwrap();
+        assert_eq!(starting.label.to_string(), "Other");
+    });
+}
