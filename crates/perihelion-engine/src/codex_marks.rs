@@ -1,9 +1,11 @@
-//! Codex's own marks in a reply, as words. Its file citations are already
-//! links when they arrive: the `codex-acp` adapter rewrites them. Lines and
-//! spans of code stay as written.
+//! Codex's own marks in a reply, as words, or for the reply's view an artifact
+//! template's as a card. Its file citations are already links when they arrive:
+//! the `codex-acp` adapter rewrites them. Lines and spans of code stay as written.
 
 use std::borrow::Cow;
 use std::collections::{HashMap, VecDeque};
+use std::hash::{BuildHasher as _, RandomState};
+use std::sync::LazyLock;
 
 use crate::callouts::{closes_fence, opens_fence};
 
@@ -13,7 +15,15 @@ const TEMPLATE: &str = "::artifact-template{";
 /// for: an unclosed mark must not cost a scan of the whole reply.
 const MOST_LABEL: usize = 500;
 const MOST_ATTRIBUTES: usize = 8 * 1024;
-const TEMPLATE_KINDS: [(&str, &str); 10] = [
+/// What a template card's callout is named with before its kind.
+pub const TEMPLATE_CALLOUT: &str = "perihelion-template-";
+/// The info string of the block in a template card that stands for its button. Made anew by
+/// each run, so that no text but this rewrite's can ask for one.
+pub static TEMPLATE_BLOCK: LazyLock<String> = LazyLock::new(|| {
+    let random = RandomState::new().hash_one(0);
+    format!("{TEMPLATE_CALLOUT}{random:x}")
+});
+pub const TEMPLATE_KINDS: [(&str, &str); 10] = [
     ("document", "Document template"),
     ("presentation", "Presentation template"),
     ("spreadsheet", "Spreadsheet template"),
@@ -26,9 +36,40 @@ const TEMPLATE_KINDS: [(&str, &str); 10] = [
     ("slack", "Slack template"),
 ];
 
+/// What "Use template" adds to the end of `draft` for the template `skill` of `kind`, as
+/// T3 Code words it; `None` when the draft already ends with it.
+pub fn template_prompt(kind: &str, skill: &str, draft: &str) -> Option<String> {
+    let skill = format!("${skill}");
+    let prompt = match kind {
+        "document" => format!("Create a document using this {skill} about…"),
+        "presentation" => format!("Create a presentation using the {skill} template about…"),
+        "spreadsheet" => format!("Create a spreadsheet using this {skill} about…"),
+        "site" => format!("Create a Site using this {skill} about…"),
+        "google-docs" => format!("Create a Google Doc using this {skill} about…"),
+        "google-slides" => format!("Create a Google Slides presentation using this {skill} about…"),
+        "google-sheets" => format!("Create a Google Sheet using this {skill} about…"),
+        "image" => format!("Create an image using this {skill} of…"),
+        "email" => format!("Draft an email using this {skill} about…"),
+        "slack" => format!("Draft a Slack message using this {skill} about…"),
+        _ => return None,
+    };
+    let there = draft
+        .trim_end()
+        .strip_suffix(&prompt)
+        .is_some_and(|before| before.is_empty() || before.ends_with(char::is_whitespace));
+    let apart = draft.is_empty() || draft.ends_with(char::is_whitespace);
+    (!there).then(|| format!("{}{prompt}", if apart { "" } else { " " }))
+}
+
 /// `text` with a follow-up mark as its label and an artifact template's mark
 /// as its name and kind, as T3 Code shows them.
 pub fn codex_marks(text: &str) -> Cow<'_, str> {
+    marks(text, false)
+}
+
+/// [`codex_marks`], with `cards` giving each template's name and kind the marks of a card
+/// around them: the same words, to a reader of the Markdown.
+pub(crate) fn marks(text: &str, cards: bool) -> Cow<'_, str> {
     if !text.contains(FOLLOW_UP) && !text.contains(TEMPLATE) {
         return Cow::Borrowed(text);
     }
@@ -51,13 +92,21 @@ pub fn codex_marks(text: &str) -> Cow<'_, str> {
             let indented = value.starts_with("    ") || value.starts_with('\t');
             if fence.is_some() || value.trim().is_empty() || (indented && pending == start) {
                 apart = Some(Cow::Borrowed(line));
-            } else if let Some(named) = template(value) {
-                apart = Some(Cow::Owned(named + &line[value.len()..]));
+            } else if let Some(template) = template(value) {
+                let shown = match cards {
+                    true => template.card(),
+                    false => template.words() + &line[value.len()..],
+                };
+                apart = Some(Cow::Owned(shown));
             }
         }
         match apart {
             Some(line) => {
                 follow_ups(&text[pending..start], &mut out);
+                // A card is a block of its own.
+                if line.starts_with("> [!") && !out.is_empty() && !out.ends_with("\n\n") {
+                    out.push('\n');
+                }
                 out.push_str(&line);
                 pending = at;
             }
@@ -122,8 +171,41 @@ fn value_of<'a>(attributes: &[(&str, &'a str)], key: &str) -> Option<&'a str> {
     Some(value.trim()).filter(|value| !value.is_empty())
 }
 
-/// A line that is one artifact template's mark, as its name and kind.
-fn template(line: &str) -> Option<String> {
+struct Template<'a> {
+    kind: &'a str,
+    label: &'static str,
+    name: &'a str,
+    skill: &'a str,
+}
+
+impl Template<'_> {
+    fn words(&self) -> String {
+        format!("{} ({})", self.name, self.label)
+    }
+
+    fn card(&self) -> String {
+        let (words, kind, skill) = (self.words(), self.kind, self.skill);
+        let block = TEMPLATE_BLOCK.as_str();
+        format!(
+            "> [!{TEMPLATE_CALLOUT}{kind}]\n> {words}\n>\n> ```{block}\n> {kind} {skill}\n> ```\n\n"
+        )
+    }
+}
+
+/// Whether `path` is absolute here or on Windows.
+fn absolute(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    (path.starts_with('/') && !path.starts_with("//"))
+        || (bytes.len() > 2
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+            && matches!(bytes[2], b'/' | b'\\'))
+        || path.starts_with("\\\\")
+        || path.starts_with("//")
+}
+
+/// A line that is one artifact template's mark.
+fn template(line: &str) -> Option<Template<'_>> {
     let bare = line.trim_start_matches(' ');
     if line.len() - bare.len() > 3 {
         return None;
@@ -132,9 +214,22 @@ fn template(line: &str) -> Option<String> {
     let name = value_of(&found, "display_name")?;
     let kind = value_of(&found, "artifact_kind")?;
     let (_, label) = TEMPLATE_KINDS.iter().find(|(known, _)| *known == kind)?;
-    let skill = value_of(&found, "skill_name")?.starts_with("artifact-template-");
-    value_of(&found, "skill_directory")?;
-    (skill && rest.trim().is_empty()).then(|| format!("{name} ({label})"))
+    let gallery = found.iter().find(|(key, _)| *key == "gallery_kind");
+    if gallery.is_some_and(|(_, value)| !matches!(*value, "imagegen" | "product-design")) {
+        return None;
+    }
+    // It goes into the message box, so it is one word.
+    let skill = value_of(&found, "skill_name").filter(|skill| {
+        skill.starts_with("artifact-template-")
+            && !skill.contains(|c: char| c.is_whitespace() || c == '`')
+    })?;
+    value_of(&found, "skill_directory").filter(|path| absolute(path))?;
+    rest.trim().is_empty().then_some(Template {
+        kind,
+        label,
+        name,
+        skill,
+    })
 }
 
 /// Whether `line` starts a heading, a list item, a table row or a quote, which
@@ -283,6 +378,37 @@ mod tests {
         ] {
             assert!(matches!(codex_marks(kept), Cow::Borrowed(_)), "{kept}");
         }
+    }
+
+    #[test]
+    fn a_template_is_a_card_around_its_words_and_its_prompt_is_added_once() {
+        let mark = "::artifact-template{artifact_kind=\"image\" display_name=\"Poster\" \
+                    skill_name=\"artifact-template-poster\" skill_directory=\"C:/s\"}";
+        let block = TEMPLATE_BLOCK.as_str();
+        assert_eq!(
+            marks(&format!("Here:\n{mark}\n> after"), true),
+            format!(
+                "Here:\n\n> [!perihelion-template-image]\n> Poster (Image template)\n>\n\
+                 > ```{block}\n> image artifact-template-poster\n> ```\n\n> after"
+            )
+        );
+        assert_eq!(codex_marks(mark), "Poster (Image template)");
+        let code = format!("```\n{mark}\n```");
+        assert_eq!(marks(&code, true), code);
+        for wrong in [
+            mark.replace("C:/s", "s"),
+            mark.replace("artifact-template-poster", "artifact-template-a b"),
+            mark.replace("image\" ", "image\" gallery_kind=\"x\" "),
+        ] {
+            assert_eq!(marks(&wrong, true), wrong);
+        }
+        let prompt = "Create an image using this $artifact-template-poster of…";
+        let add = |draft: &str| template_prompt("image", "artifact-template-poster", draft);
+        assert_eq!(add("").as_deref(), Some(prompt));
+        assert_eq!(add("Hi"), Some(format!(" {prompt}")));
+        assert_eq!(add("Hi\n").as_deref(), Some(prompt));
+        assert_eq!(add(&format!("Hi {prompt}\n")), None);
+        assert!(add(&format!("x{prompt}")).is_some());
     }
 
     #[test]

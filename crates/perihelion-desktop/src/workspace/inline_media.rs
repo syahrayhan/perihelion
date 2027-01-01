@@ -1,6 +1,6 @@
 //! Opt-in, native Mermaid blocks in assistant Markdown. Only the fenced source
 //! is read; neither diagrams nor image syntax grant file or URL access.
-use super::{callout, code_block, fence_preview, inline_audio, table_copy};
+use super::{callout, code_block, fence_preview, inline_audio, table_copy, template_card};
 use crate::{math, mermaid, theme};
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::ActiveTheme as _;
@@ -33,7 +33,8 @@ pub(super) fn reply_style(view: TextView, cx: &mut App) -> TextView {
 pub(super) fn reply_style_of(view: TextView, chat: Option<&ThreadId>, cx: &mut App) -> TextView {
     static EXTENSIONS: OnceLock<MarkdownExtensions> = OnceLock::new();
     let extensions = EXTENSIONS.get_or_init(|| {
-        fence_preview::extend(callout::extend(math::extend(MarkdownExtensions::default())))
+        let callouts = callout::extend(math::extend(MarkdownExtensions::default()));
+        fence_preview::extend(template_card::extend(callouts))
             .block_parser(parse_diagram)
             .block_renderer(DIAGRAM, |node, _, cx| {
                 node.data::<Arc<mermaid::Scene>>()
@@ -42,9 +43,14 @@ pub(super) fn reply_style_of(view: TextView, chat: Option<&ThreadId>, cx: &mut A
             })
     });
     let extensions = fence_preview::switched(chat, cx, || {
-        extensions.clone().plugin(InertImage {
-            chat: chat.cloned(),
-        })
+        extensions
+            .clone()
+            .plugin(InertImage {
+                chat: chat.cloned(),
+            })
+            .plugin(template_card::UseButton {
+                chat: chat.cloned(),
+            })
     });
     let rule = cx.theme().border;
     // Tables are rows between hairlines, without a frame or a tinted header.

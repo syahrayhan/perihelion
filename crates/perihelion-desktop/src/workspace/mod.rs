@@ -927,6 +927,7 @@ mod effort_bars;
 mod fence_preview;
 mod file_dialog;
 mod file_links;
+mod template_card;
 pub(crate) use file_links::tidy;
 mod file_tabs;
 mod focus;
@@ -1661,6 +1662,8 @@ impl Workspace {
         if let Some(written) = browser_recording::left_recording(cx) {
             this.say_recording(&written);
         }
+        let owner = template_card::Owner(cx.weak_entity());
+        cx.set_global(owner);
         this.reload_projects();
         this.load_saved_drafts();
         this.load_saved_queues();
