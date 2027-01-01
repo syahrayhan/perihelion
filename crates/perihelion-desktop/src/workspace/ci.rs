@@ -225,7 +225,7 @@ impl Workspace {
             .map(|thread| thread.id.clone())
             .filter(|id| !self.on_screen(id))
             .filter(|id| !self.settings.settled_prs.contains_key(id.as_str()))
-            .filter(|id| !self.engine.watched_threads().contains(id))
+            .filter(|id| !self.engine.watch_holds(id))
             .filter(|id| {
                 self.projects
                     .iter()
@@ -238,9 +238,9 @@ impl Workspace {
     }
 
     /// Settles a chat found with an ended pull request, unless the user has
-    /// opened it since the check began.
+    /// opened it since the check began, or its watch just woke it.
     fn settle_ended_pr(&mut self, thread_id: &ThreadId, pull: &PullNow) {
-        if !self.on_screen(thread_id) {
+        if !self.on_screen(thread_id) && !self.thread_busy(thread_id) {
             self.settle_for_pr(thread_id, pull);
         }
     }
@@ -671,6 +671,11 @@ mod tests {
                 // Opened since the check began: it stays where it is.
                 view.settle_ended_pr(&ids[0], &ended(2, "MERGED"));
                 assert!(!view.settings.settle_marks.contains_key(ids[0].as_str()));
+                // Woken in the same round to be told of it.
+                view.preparing.insert(ids[1].clone());
+                view.settle_ended_pr(&ids[1], &ended(2, "CLOSED"));
+                assert!(!view.settings.settle_marks.contains_key(ids[1].as_str()));
+                view.preparing.remove(&ids[1]);
                 view.settle_ended_pr(&ids[1], &ended(2, "CLOSED"));
                 assert!(view.settings.settle_marks[ids[1].as_str()].settled);
             });

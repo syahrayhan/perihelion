@@ -1783,7 +1783,7 @@ impl Workspace {
                     finished = true;
                 }
                 // By now the recorder may have closed what it left running.
-                if live.works_on() || live.beside.noted {
+                if live.works_on() || live.beside.noted || live.beside.told {
                     lost = Some(live.thread_id.clone());
                 }
             }

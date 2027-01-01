@@ -663,6 +663,22 @@ fn a_prompt_turned_down_keeps_the_news_of_lost_work(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn an_agent_that_dies_with_the_news_leaves_it_for_the_next(cx: &mut TestAppContext) {
+    let run = Run::new(cx, "serves");
+    run.exit(cx);
+    run.0.send(cx, TurnMessage::Typed("hangs".into()));
+    run.0.wait(cx, |_| run.0.prompts().len() == 2);
+    run.exit(cx);
+    // The history handed to the next agent names `hangs` too, so let that turn end.
+    run.0.file("done");
+    run.0.send(cx, TurnMessage::Typed("next".into()));
+    run.0
+        .wait(cx, |ws| run.0.idle(ws) && run.0.prompts().len() == 3);
+    let prompt = run.0.prompts().pop().unwrap();
+    assert!(prompt.contains("That work is lost"), "{prompt}");
+}
+
+#[gpui_kit::test]
 fn an_agent_dropped_with_work_running_leaves_the_news(cx: &mut TestAppContext) {
     let run = Run::new(cx, "serves");
     run.0.act(cx, |ws, _, cx| {

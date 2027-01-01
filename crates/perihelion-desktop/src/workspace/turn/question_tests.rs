@@ -507,9 +507,12 @@ fn until_answered(fake: &Fake, cx: &mut TestAppContext) {
 fn the_composer_has_the_keyboard_again_once_a_question_is_gone(cx: &mut TestAppContext) {
     // Answered with the mouse.
     let fake = asked(cx);
+    // "Use template" writes into the box, which is out of sight.
+    fake.act(cx, |ws, w, _| assert!(ws.template_box(None, w).is_none()));
     on_to_the_text(&fake, cx);
     click(&fake, cx, "question-submit");
     until_answered(&fake, cx);
+    fake.act(cx, |ws, w, _| assert!(ws.template_box(None, w).is_some()));
     type_in_main(&fake, cx, "after", "");
     assert_eq!(in_composer(&fake, cx), "after");
     // Stopped, with the keyboard still in the card.
