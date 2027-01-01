@@ -43,6 +43,11 @@ pub(super) struct PopoutPanel {
 }
 
 impl PopoutPanel {
+    /// Its diff and file comment boxes.
+    pub(super) fn boxes(&self) -> [Entity<CommentBox>; 2] {
+        [self.diff_box.clone(), self.file_box.clone()]
+    }
+
     /// The comments still being typed in this window.
     pub(super) fn typed(&self, cx: &App) -> Vec<crate::review_comment::ReviewComment> {
         [&self.diff_box, &self.file_box]

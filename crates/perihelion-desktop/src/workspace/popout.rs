@@ -4,6 +4,7 @@
 // shortcut: turns and the background loops belong to the one Workspace, which
 // this window calls by the chat's id.
 
+use super::popout_panel::PopoutPanel;
 use super::right_panel::Surface;
 use super::*;
 use gpui_kit::base::TestSupportExt as _;
@@ -86,6 +87,8 @@ impl Workspace {
             if let Some(popout) = self.popouts.remove(&id) {
                 // An archive can be undone.
                 self.window_modes.insert(id.clone(), popout.interaction);
+                let boxes = popout.panel.as_ref().map(PopoutPanel::boxes);
+                self.end_window_dictation(&id, boxes, cx);
                 self.release_popped_panel(&id, popout.panel, cx);
             }
             if self.open.as_ref().is_some_and(|open| open.thread.id == id) {
@@ -214,6 +217,8 @@ impl Workspace {
         cx.notify();
         self.window_modes
             .insert(thread_id.clone(), popout.interaction);
+        let boxes = popout.panel.as_ref().map(PopoutPanel::boxes);
+        self.end_window_dictation(thread_id, boxes, cx);
         self.release_popped_panel(thread_id, popout.panel, cx);
         let shown = self
             .open

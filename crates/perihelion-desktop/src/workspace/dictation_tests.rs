@@ -1178,3 +1178,226 @@ fn a_parked_box_goes_and_moves_with_its_chat(cx: &mut TestAppContext) {
         );
     });
 }
+
+/// Chat One in its own window, the main window on Two.
+fn popped_out(cx: &mut TestAppContext) -> (Setup, AnyWindowHandle) {
+    let t = setup(cx, Some(Destination::Mac));
+    cx.update(crate::workspace::init);
+    let (one, two) = (t.ids[0].clone(), t.ids[1].clone());
+    t.update(cx, move |view, _, cx| {
+        view.settings.thread_popout_windows = true;
+        view.pop_out(&one, cx);
+    });
+    cx.run_until_parked();
+    t.update(cx, move |view, w, cx| view.open_thread(&two, w, cx));
+    cx.run_until_parked();
+    let window = t.update(cx, |view, _, _| view.popouts[&t.ids[0]].window.unwrap());
+    (t, window)
+}
+
+fn press(cx: &mut TestAppContext, window: AnyWindowHandle, id: &'static str) {
+    cx.update_window(window, |_, w, app| {
+        w.render_frame(app);
+        w.click(id, app);
+    })
+    .unwrap();
+    cx.run_until_parked();
+}
+
+/// A box of the window, recording, with its send pressed into `sent`.
+fn record_in_box(
+    t: &Setup,
+    cx: &mut TestAppContext,
+    window: AnyWindowHandle,
+    input: &Entity<InputState>,
+) {
+    let (owner, into) = (t.owner.clone(), crate::dictate_box::TextBox::from(input));
+    cx.update_window(window, |_, w, app| {
+        owner.update(app, |view, cx| view.dictate_into(into, false, w, cx));
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(t.open_microphones(), 1);
+}
+
+fn press_send(t: &Setup, cx: &mut TestAppContext, of: EntityId) -> Arc<Mutex<bool>> {
+    let sent = Arc::new(Mutex::new(false));
+    let seen = sent.clone();
+    t.update(cx, move |view, _, cx| {
+        let then = move |_: &mut Window, _: &mut App| *seen.lock().unwrap() = true;
+        view.box_takes_send(of, Box::new(then), cx);
+    });
+    sent
+}
+
+#[gpui_kit::test]
+fn one_microphone_is_open_in_the_whole_app(cx: &mut TestAppContext) {
+    let (t, window) = popped_out(cx);
+    t.click(cx, "dictate");
+    assert_eq!(t.open_microphones(), 1);
+    press(cx, window, "dictate");
+    assert_eq!(t.open_microphones(), 1);
+    assert_eq!(t.fake.0.lock().unwrap().opened.len(), 1);
+    t.update(cx, |view, _, _| {
+        assert_eq!(
+            view.popouts[&t.ids[0]].error.as_deref(),
+            Some("Finish or discard the dictation first.")
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn closing_the_window_ends_what_was_recorded_in_it(cx: &mut TestAppContext) {
+    for way in ["its close button", "bring back", "archive"] {
+        let (t, window) = popped_out(cx);
+        let one = t.ids[0].clone();
+        // The same chat in the main window too.
+        let shown = one.clone();
+        t.update(cx, move |view, w, cx| view.open_thread(&shown, w, cx));
+        cx.run_until_parked();
+        press(cx, window, "dictate");
+        assert_eq!(t.open_microphones(), 1, "{way}");
+        cx.executor().advance_clock(POLL * 2);
+        cx.run_until_parked();
+        match way {
+            "its close button" => cx
+                .update_window(window, |_, w, _| w.remove_window())
+                .unwrap(),
+            "bring back" => t.update(cx, |view, _, cx| view.return_popout(&one, cx)),
+            _ => t.update(cx, |view, w, cx| view.drop_popouts(|id| *id == one, w, cx)),
+        }
+        cx.run_until_parked();
+        assert_eq!(t.open_microphones(), 0, "{way}");
+        assert!(t.draft(cx).contains("ship the fix"), "{way}");
+    }
+}
+
+#[gpui_kit::test]
+fn closing_the_window_while_its_microphone_opens_records_nothing(cx: &mut TestAppContext) {
+    let (t, window) = popped_out(cx);
+    let (owner, one) = (t.owner.clone(), t.ids[0].clone());
+    cx.update_window(window, |_, w, app| {
+        owner.update(app, |view, cx| {
+            view.toggle_dictation_in(Some(&one), false, w, cx);
+            view.return_popout(&one, cx);
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(t.fake.0.lock().unwrap().opened.is_empty());
+    t.update(cx, |view, _, _| assert!(view.dictation.sessions.is_empty()));
+}
+
+#[gpui_kit::test]
+fn a_kept_box_of_a_closed_window_gets_its_words_and_is_not_sent(cx: &mut TestAppContext) {
+    let (t, window) = popped_out(cx);
+    // Held here, as a view that is kept holds its box.
+    let input = cx
+        .update_window(window, |_, w, app| {
+            let input = app.new(|cx| InputState::new(w, cx));
+            input.update(app, |input, cx| input.replace("Note:".to_owned(), w, cx));
+            input
+        })
+        .unwrap();
+    record_in_box(&t, cx, window, &input);
+    // Sent while the words are still to come: held by the close.
+    let sent = Arc::new(Mutex::new(false));
+    let (seen, of) = (sent.clone(), input.entity_id());
+    let owner = t.owner.clone();
+    cx.update_window(window, |_, w, app| {
+        owner.update(app, |view, cx| {
+            let then = move |_: &mut Window, _: &mut App| *seen.lock().unwrap() = true;
+            view.box_takes_send(of, Box::new(then), cx);
+        });
+        w.remove_window();
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(t.open_microphones(), 0);
+    assert_eq!(box_text(cx, &input), "Note: ship the fix");
+    assert!(!*sent.lock().unwrap());
+    assert_eq!(t.notice(cx), crate::dictate_box::NOT_SENT);
+}
+
+#[gpui_kit::test]
+fn words_for_a_comment_of_a_closed_window_reach_its_lines(cx: &mut TestAppContext) {
+    for shown in [false, true] {
+        let (t, window) = popped_out(cx);
+        let one = t.ids[0].clone();
+        if shown {
+            let one = one.clone();
+            t.update(cx, move |view, w, cx| view.open_thread(&one, w, cx));
+        }
+        cx.run_until_parked();
+        let chat = one.clone();
+        t.update(cx, move |view, _, cx| {
+            view.popped_show(&chat, crate::workspace::right_panel::Surface::Files, cx);
+        });
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, app| w.render_frame(app))
+            .unwrap();
+        let (owner, chat) = (t.owner.clone(), one.clone());
+        let input = cx
+            .update_window(window, |_, w, app| {
+                let panel = owner.read(app).popouts[&chat].panel.as_ref().unwrap();
+                let comment_box = panel.file_box.clone();
+                let typed = ReviewComment::file_anchor("notes.txt", "a\nb\n", 1, 1)
+                    .with_text("typed")
+                    .unwrap();
+                comment_box.update(app, |held, cx| held.set_draft(Some(typed), w, cx));
+                comment_box.read(app).input.clone()
+            })
+            .unwrap();
+        record_in_box(&t, cx, window, &input);
+        drop(input);
+        cx.update_window(window, |_, w, _| w.remove_window())
+            .unwrap();
+        cx.run_until_parked();
+        assert_eq!(t.open_microphones(), 0);
+        t.update(cx, move |view, _, cx| {
+            let typed = if shown {
+                view.file_box.read(cx).draft(cx)
+            } else {
+                view.drafts[&one].boxes.first().cloned()
+            };
+            assert_eq!(typed.unwrap().text, "typed ship the fix", "shown: {shown}");
+        });
+    }
+}
+
+#[gpui_kit::test]
+fn a_box_of_a_window_keeps_to_that_windows_chat(cx: &mut TestAppContext) {
+    let (t, window) = popped_out(cx);
+    // The main window's chat is of another project.
+    t.update(cx, |view, _, _| {
+        view.open.as_mut().unwrap().project.id = ProjectId::generate();
+    });
+    let input = cx
+        .update_window(window, |_, w, app| app.new(|cx| InputState::new(w, cx)))
+        .unwrap();
+    record_in_box(&t, cx, window, &input);
+    let one = t.ids[0].clone();
+    t.update(cx, move |view, _, _| {
+        let project = view.popouts[&one].pane.thread.project_id.clone();
+        assert_eq!(view.boxed().unwrap().project, Some(project));
+    });
+    let sent = press_send(&t, cx, input.entity_id());
+    let three = t.ids[2].clone();
+    t.update(cx, move |view, w, cx| view.open_thread(&three, w, cx));
+    cx.run_until_parked();
+    assert_eq!(box_text(cx, &input), "ship the fix");
+    assert!(*sent.lock().unwrap(), "{}", t.notice(cx));
+}
+
+#[gpui_kit::test]
+fn leaving_the_main_chat_does_not_end_a_windows_box(cx: &mut TestAppContext) {
+    let (t, window) = popped_out(cx);
+    let input = cx
+        .update_window(window, |_, w, app| app.new(|cx| InputState::new(w, cx)))
+        .unwrap();
+    record_in_box(&t, cx, window, &input);
+    let three = t.ids[2].clone();
+    t.update(cx, move |view, w, cx| view.open_thread(&three, w, cx));
+    cx.run_until_parked();
+    assert_eq!(t.open_microphones(), 1);
+}
