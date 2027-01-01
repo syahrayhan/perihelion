@@ -199,6 +199,30 @@ fn a_comment_of_the_windows_panel_joins_its_chats_message(cx: &mut TestAppContex
 }
 
 #[gpui_kit::test]
+fn one_comment_of_the_window_is_removed_alone(cx: &mut TestAppContext) {
+    let popped = popped(cx);
+    let (one, two) = (popped.ids[0].clone(), popped.ids[1].clone());
+    let (keep, drop) = (comment("keep"), comment("drop"));
+    popped.act(cx, |ws, window, cx| {
+        ws.open_thread(&two, window, cx);
+        ws.review_comments
+            .update(cx, |list, _| list.push(comment("main")));
+        ws.drafts.entry(one.clone()).or_default().comments = vec![keep.clone(), drop.clone()];
+        cx.notify();
+    });
+    cx.update_window(popped.window, |_, window, app| {
+        window.render_frame(app);
+        window.click(("composer-comment-delete", drop.id as usize), app);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    popped.act(cx, |ws, _, cx| {
+        assert_eq!(ws.drafts[&one].comments, vec![keep.clone()]);
+        assert_eq!(ws.review_comments.read(cx).len(), 1);
+    });
+}
+
+#[gpui_kit::test]
 fn closing_the_window_gives_back_what_was_typed_in_its_panel(cx: &mut TestAppContext) {
     let popped = popped(cx);
     let one = popped.ids[0].clone();

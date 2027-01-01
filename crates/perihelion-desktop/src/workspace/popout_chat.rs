@@ -565,8 +565,19 @@ impl Workspace {
     pub(super) fn remove_popped_quotes(&mut self, id: &ThreadId, cx: &mut Context<Self>) {
         if let Some(draft) = self.drafts.get_mut(id) {
             draft.references.clear();
-            draft.comments.clear();
             draft.reply = None;
+        }
+        self.keep_popped_draft(id, cx);
+    }
+
+    pub(super) fn remove_popped_comment(
+        &mut self,
+        id: &ThreadId,
+        comment: u64,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(draft) = self.drafts.get_mut(id) {
+            draft.comments.retain(|held| held.id != comment);
         }
         self.keep_popped_draft(id, cx);
     }

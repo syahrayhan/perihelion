@@ -587,41 +587,50 @@ impl Workspace {
         let draft = self.drafts.get(thread_id);
         let files = draft.map_or(&[][..], |draft| &draft.files);
         let quotes = draft.map_or(0, |draft| {
-            draft.references.len() + draft.comments.len() + usize::from(draft.reply.is_some())
+            draft.references.len() + usize::from(draft.reply.is_some())
         });
-        let chips =
-            h_flex()
-                .flex_wrap()
-                .gap_1()
-                .px_3()
-                .pt_2()
-                .children(files.iter().enumerate().map(|(ix, file)| {
-                    let (chat, file) = (thread_id.clone(), file.clone());
-                    let name = composer_attachments::file_name(&file);
-                    Button::new(("popout-file", ix))
+        let comments = draft.map_or(&[][..], |draft| &draft.comments);
+        let chips = h_flex()
+            .flex_wrap()
+            .gap_1()
+            .px_3()
+            .pt_2()
+            .children(files.iter().enumerate().map(|(ix, file)| {
+                let (chat, file) = (thread_id.clone(), file.clone());
+                let name = composer_attachments::file_name(&file);
+                Button::new(("popout-file", ix))
+                    .outline()
+                    .xsmall()
+                    .icon(IconName::X)
+                    .label(name.clone())
+                    .accessibility_label(format!("Remove {name}"))
+                    .on_click(
+                        cx.listener(move |this, _, _, cx| {
+                            this.remove_popped_file(&chat, &file, cx)
+                        }),
+                    )
+            }))
+            .when(quotes > 0, |row| {
+                let chat = thread_id.clone();
+                row.child(
+                    Button::new("popout-quotes")
                         .outline()
                         .xsmall()
                         .icon(IconName::X)
-                        .label(name.clone())
-                        .accessibility_label(format!("Remove {name}"))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.remove_popped_file(&chat, &file, cx)
-                        }))
-                }))
-                .when(quotes > 0, |row| {
-                    let chat = thread_id.clone();
-                    row.child(
-                        Button::new("popout-quotes")
-                            .outline()
-                            .xsmall()
-                            .icon(IconName::X)
-                            .label(format!("{quotes} quoted"))
-                            .accessibility_label("Remove quotes and comments")
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.remove_popped_quotes(&chat, cx)
-                            })),
-                    )
-                });
+                        .label(format!("{quotes} quoted"))
+                        .accessibility_label("Remove quotes")
+                        .on_click(
+                            cx.listener(move |this, _, _, cx| this.remove_popped_quotes(&chat, cx)),
+                        ),
+                )
+            })
+            .children(comments.iter().map(|comment| {
+                let (chat, id) = (thread_id.clone(), comment.id);
+                let delete = review_comments::delete_button(comment).on_click(
+                    cx.listener(move |this, _, _, cx| this.remove_popped_comment(&chat, id, cx)),
+                );
+                review_comments::comment_chip(comment, cx).child(delete)
+            }));
         let paste = {
             let (owner, chat) = (cx.entity().downgrade(), thread_id.clone());
             let composer = composer.clone();
