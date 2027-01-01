@@ -3,7 +3,7 @@
 
 use std::any::Any;
 use std::ffi::c_void;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock, PoisonError};
 
 use async_channel::Sender;
@@ -13,15 +13,16 @@ use objc2::runtime::AnyObject;
 use objc2::{AllocAnyThread as _, Message, class, msg_send};
 use objc2_app_kit::{
     NSBitmapImageFileType, NSBitmapImageRep, NSDeviceRGBColorSpace, NSGraphicsContext, NSImage,
-    NSRunningApplication, NSWorkspace,
+    NSRunningApplication, NSView, NSWindow, NSWindowCollectionBehavior, NSWorkspace,
 };
-use objc2_foundation::{NSArray, NSDictionary, NSNumber, NSPoint, NSRect, NSSize, NSString};
+use objc2_foundation::{NSArray, NSDictionary, NSNumber, NSPoint, NSRect, NSSize, NSString, NSURL};
 use perihelion_engine::snapshots::{
     Accessibility, Bounds, CaptureError, Chord, Element, ElementState, FrontApp, READ_TIMEOUT,
-    SCREENCAPTURE, WALK_TIME, Window, find_window, most_of, read, read_apart, screenshot,
+    SCREENCAPTURE, SettingsWindow, WALK_TIME, Window, app_bundle, find_window, most_of, read,
+    read_apart, screenshot, settings_window,
 };
 
-use super::{Permission, System, Taken};
+use super::{Panel, Permission, System, Taken};
 
 #[repr(C)]
 struct Rect {
@@ -42,6 +43,7 @@ unsafe extern "C" {
     fn CGDisplayModeGetPixelWidth(mode: *const c_void) -> usize;
     fn CGDisplayModeRelease(mode: *const c_void);
     fn CGDisplayBounds(display: u32) -> Rect;
+    fn CGMainDisplayID() -> u32;
 }
 
 /// The display most of `bounds` is on.
@@ -364,14 +366,13 @@ fn bounds(dictionary: &Dictionary) -> Option<Bounds> {
     })
 }
 
-/// The ordinary windows of the process `pid`, front to back.
-fn windows(pid: i32) -> Vec<Window> {
+/// The ordinary windows of the process `pid`, front to back; `None` when the
+/// system does not say.
+fn windows(pid: i32) -> Option<Vec<Window>> {
     // SAFETY: the list is returned retained, per the Core Foundation copy rule.
-    let Some(list) = (unsafe { Retained::from_raw(CGWindowListCopyWindowInfo(ON_SCREEN, 0)) })
-    else {
-        return Vec::new();
-    };
-    list.iter()
+    let list = unsafe { Retained::from_raw(CGWindowListCopyWindowInfo(ON_SCREEN, 0)) }?;
+    let windows = list
+        .iter()
         .filter_map(|entry| entry.retain().downcast::<NSDictionary>().ok())
         .filter(|window| {
             number(window, "kCGWindowOwnerPID") == Some(f64::from(pid))
@@ -385,7 +386,45 @@ fn windows(pid: i32) -> Vec<Window> {
                 alpha: number(&window, "kCGWindowAlpha").unwrap_or(1.),
             })
         })
-        .collect()
+        .collect();
+    Some(windows)
+}
+
+fn pid_of(app: &NSRunningApplication) -> i32 {
+    // SAFETY: `processIdentifier` of NSRunningApplication returns a pid_t.
+    unsafe { msg_send![app, processIdentifier] }
+}
+
+/// The AppKit window behind `window`. Call on the UI thread.
+fn ns_window(window: &gpui_kit::Window) -> Option<Retained<NSWindow>> {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    let handle = HasWindowHandle::window_handle(window).ok()?;
+    let RawWindowHandle::AppKit(handle) = handle.as_raw() else {
+        return None;
+    };
+    // SAFETY: the GPUI window's AppKit view is alive and this is its UI thread.
+    let view = unsafe { handle.ns_view.cast::<NSView>().as_ref() };
+    view.window()
+}
+
+struct Floating(Retained<NSWindow>);
+
+impl Panel for Floating {
+    fn place(&self, at: Option<Bounds>) {
+        let Some(at) = at else {
+            self.0.orderOut(None);
+            return;
+        };
+        // SAFETY: no arguments. AppKit counts up from the foot of that display.
+        let height = display_bounds(unsafe { CGMainDisplayID() }).height;
+        let frame = NSRect::new(
+            NSPoint::new(at.x, height - at.y - at.height),
+            NSSize::new(at.width, at.height),
+        );
+        self.0.setFrame_display(frame, true);
+        // Perihelion is not the app in front.
+        self.0.orderFrontRegardless();
+    }
 }
 
 /// `image` drawn `edge` pixels wide and high, as a PNG. Its own TIFF would be all
@@ -435,15 +474,14 @@ impl System for Mac {
 
     fn front_app(&self) -> Option<FrontApp> {
         let app = NSWorkspace::sharedWorkspace().frontmostApplication()?;
-        // SAFETY: `processIdentifier` of NSRunningApplication returns a pid_t.
-        let pid: i32 = unsafe { msg_send![&*app, processIdentifier] };
+        let pid = pid_of(&app);
         Some(FrontApp {
             name: app
                 .localizedName()
                 .map_or_else(String::new, |name| name.to_string()),
             pid,
             bundle_id: app.bundleIdentifier().map(|id| id.to_string()),
-            windows: windows(pid),
+            windows: windows(pid).unwrap_or_default(),
         })
     }
 
@@ -501,18 +539,53 @@ impl System for Mac {
     }
 
     fn pass_clicks(&self, window: &mut gpui_kit::Window) {
-        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-        let Ok(handle) = HasWindowHandle::window_handle(window) else {
-            return;
-        };
-        let RawWindowHandle::AppKit(handle) = handle.as_raw() else {
-            return;
-        };
-        // SAFETY: the GPUI window's AppKit view is alive and this is its UI thread.
-        let view = unsafe { handle.ns_view.cast::<objc2_app_kit::NSView>().as_ref() };
-        if let Some(window) = view.window() {
+        if let Some(window) = ns_window(window) {
             window.setIgnoresMouseEvents(true);
         }
+    }
+
+    fn app_bundle(&self) -> Option<PathBuf> {
+        app_bundle(&std::env::current_exe().ok()?.canonicalize().ok()?)
+    }
+
+    /// Neither the window list's places nor the app in front need a permission.
+    fn settings_window(&self) -> SettingsWindow {
+        autoreleasepool(|_| {
+            // Its name is in the user's language; its bundle id is not.
+            let settings = NSString::from_str("com.apple.systempreferences");
+            let running = NSRunningApplication::runningApplicationsWithBundleIdentifier(&settings);
+            let Some(pid) = running.firstObject().map(|app| pid_of(&app)) else {
+                return SettingsWindow::Closed;
+            };
+            let front = NSWorkspace::sharedWorkspace()
+                .frontmostApplication()
+                .is_some_and(|app| pid_of(&app) == pid);
+            windows(pid).map_or(SettingsWindow::Unknown, |windows| {
+                settings_window(&windows, front)
+            })
+        })
+    }
+
+    fn panel(&self, window: &mut gpui_kit::Window) -> Option<Box<dyn Panel>> {
+        let window = ns_window(window)?;
+        // It is seen while another app is in front, and Cmd+` passes it by.
+        window.setHidesOnDeactivate(false);
+        window.setCollectionBehavior(
+            window.collectionBehavior() | NSWindowCollectionBehavior::IgnoresCycle,
+        );
+        // SAFETY: GPUI's pop-up windows are NSPanels, which have this setter. A
+        // click on nothing that takes text then leaves the keyboard where it is.
+        let _: () = unsafe { msg_send![&*window, setBecomesKeyOnlyIfNeeded: true] };
+        Some(Box::new(Floating(window)))
+    }
+
+    fn reveal(&self, path: &Path) {
+        let Some(path) = path.to_str() else {
+            return;
+        };
+        let url = NSURL::fileURLWithPath(&NSString::from_str(path));
+        NSWorkspace::sharedWorkspace()
+            .activateFileViewerSelectingURLs(&NSArray::from_retained_slice(&[url]));
     }
 
     fn modifiers(&self) -> (u64, u32) {
