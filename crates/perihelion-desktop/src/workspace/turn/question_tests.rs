@@ -535,7 +535,17 @@ fn the_enter_of_an_answer_pressed_twice_sends_no_draft(cx: &mut TestAppContext) 
     type_in_main(&fake, cx, "because", "enter");
     until_answered(&fake, cx);
     type_in_main(&fake, cx, "", "enter");
-    type_in_main(&fake, cx, "", "enter");
+    type_in_main(&fake, cx, "", "secondary-enter");
+    // What a bound send key does, whatever the key.
+    let chats = |ws: &Workspace| {
+        let project = &ws.open.as_ref().unwrap().project.id;
+        ws.engine.store().list_threads(project).unwrap().len()
+    };
+    fake.act(cx, |ws, w, cx| {
+        let before = chats(ws);
+        ws.send_key(SendKey::NewThread, w, cx);
+        assert_eq!(chats(ws), before);
+    });
     assert_eq!(fake.prompts().len(), 1);
     assert_eq!(in_composer(&fake, cx), "half a thought");
     // An Enter of its own sends as ever.

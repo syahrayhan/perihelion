@@ -57,6 +57,10 @@ impl Workspace {
             return cx.propagate();
         };
         let (running, draft) = (open.running.is_some(), open.items.is_empty());
+        let chat = open.thread.id.clone();
+        if self.enter_of_card(&chat, cx) {
+            return;
+        }
         let applies = match key {
             SendKey::Alternate => running,
             SendKey::Background => draft && !running,
