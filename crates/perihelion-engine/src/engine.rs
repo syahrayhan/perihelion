@@ -1097,7 +1097,19 @@ impl Engine {
         else {
             return Ok(false);
         };
-        Ok(!perihelion_git::diff_since_checkpoint(&dir, &start.id)?.is_empty())
+        if !perihelion_git::diff_since_checkpoint(&dir, &start.id)?.is_empty() {
+            return Ok(true);
+        }
+        // A submodule's own files are in no diff of the repository around it.
+        let modules = crate::repos::declared_submodules(&[(None, dir.as_path())]);
+        Ok(modules.iter().any(|module| {
+            perihelion_git::is_checkout_root(&module.path)
+                && crate::rewind::find_checkpoint(&module.path, &label, false)
+                    .ok()
+                    .flatten()
+                    .and_then(|at| perihelion_git::diff_since_checkpoint(&module.path, &at.id).ok())
+                    .is_some_and(|diff| !diff.is_empty())
+        }))
     }
 
     /// Makes the thread's work tree match the checkpoint `id`, removing files
