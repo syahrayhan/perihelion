@@ -97,7 +97,8 @@ pub(super) fn autopilot_to_ask(live: &Live, runtime: RuntimeMode) -> Option<&'st
     (!set && (wanted == "off" || offers(option, wanted))).then_some(wanted)
 }
 
-/// Asks for `value`. The answer, or the option it reports, lets the prompt go.
+/// Asks for `value`. The prompt goes once the session has it and nothing asked
+/// for earlier can undo it.
 pub(super) fn request_autopilot(
     live: &mut Live,
     session: &str,
@@ -106,6 +107,7 @@ pub(super) fn request_autopilot(
     live.connection
         .set_config_option(session, "autopilot", value)?;
     live.mode.autopilot = Some(value);
+    live.mode.autopilot_open.push(value);
     live.mode.autopilot_unknown = true;
     live.mode.autopilot_refused = None;
     live.mode.autopilot_watched = false;
@@ -179,9 +181,12 @@ pub(in crate::workspace) struct ModeState {
     switching: Option<(String, Option<String>)>,
     /// The agent turned down the latest switch.
     pub(super) refused: bool,
-    /// The Autopilot value asked for and not answered yet.
+    /// The Autopilot value asked for last, until the session has it or not.
     autopilot: Option<&'static str>,
-    /// The session has not reported Autopilot since it was asked to set it.
+    /// What was asked for and never answered, in time or not: the agent may
+    /// still do it.
+    autopilot_open: Vec<&'static str>,
+    /// What the session last reported of Autopilot may not hold.
     autopilot_unknown: bool,
     /// The Autopilot value the agent did not switch to.
     autopilot_refused: Option<&'static str>,
@@ -223,9 +228,16 @@ pub(super) fn request_mode(
 }
 
 impl ModeState {
+    /// Whether an open request may still take Autopilot away from `value`. An
+    /// answer does not say which request it is to, nor does an update.
+    fn may_leave(&self, value: &str) -> bool {
+        self.autopilot_open.iter().any(|asked| *asked != value)
+    }
+
     /// Forgets what the session before said of Autopilot.
     pub(super) fn new_session(&mut self) {
         self.autopilot = None;
+        self.autopilot_open.clear();
         self.autopilot_unknown = false;
         self.autopilot_refused = None;
         self.autopilot_watched = false;
@@ -251,27 +263,36 @@ impl ModeState {
             AgentEvent::ConfigOptionsUpdated {
                 session_id,
                 config_options,
-            } if native == Some(session_id)
-                && config_options.iter().any(|o| o.id == "autopilot") =>
-            {
-                self.autopilot_unknown = false;
+            } if native == Some(session_id) => {
+                let now = config_options.iter().find(|o| o.id == "autopilot");
+                if let Some(now) = now.map(|o| o.current_value.as_str()) {
+                    self.autopilot_unknown = self.may_leave(now);
+                    if !self.autopilot_unknown && self.autopilot == Some(now) {
+                        self.autopilot = None;
+                    }
+                }
             }
             // What the session reports after an answer decides, not the answer.
             AgentEvent::ConfigOptionAnswered {
                 session_id,
                 config_id,
                 value,
-                ..
-            } if native == Some(session_id)
-                && config_id == "autopilot"
-                && self.autopilot == Some(value.as_str()) =>
-            {
+                ok,
+            } if native == Some(session_id) && config_id == "autopilot" => {
+                let Some(at) = (self.autopilot_open.iter()).position(|asked| asked == value) else {
+                    return;
+                };
+                self.autopilot_open.remove(at);
                 let set = config.as_ref().is_some_and(|config| {
                     let mut options = config.config_options.iter();
                     options.any(|o| o.id == "autopilot" && o.current_value == *value)
                 });
-                let asked = self.autopilot.take();
-                self.autopilot_refused = asked.filter(|_| self.autopilot_unknown || !set);
+                if *ok && set && !self.may_leave(value) {
+                    self.autopilot_unknown = false;
+                    self.autopilot = None;
+                } else if self.autopilot_open.is_empty() {
+                    self.autopilot_refused = self.autopilot.take();
+                }
             }
             AgentEvent::ModeUpdated { mode_id, .. } => {
                 self.refused = false;
@@ -417,7 +438,9 @@ impl Workspace {
 
     /// Starts the clock on what a session has yet to say of Autopilot: that it
     /// has the option, or the answer to a request. Silence counts as a no, so
-    /// that no prompt waits for ever and no reply runs on with Autopilot on.
+    /// that no prompt waits for ever and no reply runs on with Autopilot on. An
+    /// agent silent about turning it off is ended: the next message starts it
+    /// again, with nothing left open.
     pub(super) fn watch_autopilot(&mut self, key: &str, cx: &mut Context<Self>) {
         let unlisted = |live: &Live| live.provider == "kiro" && !lists_autopilot(live);
         let Some(live) = self.live.get_mut(key) else {
@@ -441,23 +464,27 @@ impl Workspace {
                     return;
                 };
                 live.mode.autopilot_watched = false;
-                let unanswered = live.mode.autopilot;
-                if unanswered.is_none() {
-                    if !unlisted(live) {
-                        return;
-                    }
+                let unanswered = live.mode.autopilot.take();
+                if unanswered.is_some() {
+                    live.mode.autopilot_refused = unanswered;
+                } else if unlisted(live) {
                     live.mode.autopilot_overdue = true;
+                } else {
+                    return;
                 }
-                this.look_again(&key, unanswered.unwrap_or_default(), cx);
+                this.look_again(&key, cx);
+                let waits = |live: &Live| live.pending_prompt.is_some();
+                if unanswered == Some("off") && !this.live.get(&key).is_some_and(waits) {
+                    this.end_at_once(&key, cx);
+                }
             });
         })
         .detach();
     }
 
     /// Decides anew about the prompt that waits and the reply that runs under
-    /// `key`, as an answer of the agent does: to the request for the Autopilot
-    /// `value`, or to none.
-    fn look_again(&mut self, key: &str, value: &str, cx: &mut Context<Self>) {
+    /// `key`, as an answer of the agent does. This one is to no request.
+    fn look_again(&mut self, key: &str, cx: &mut Context<Self>) {
         let Some(live) = self.live.get(key) else {
             return;
         };
@@ -467,7 +494,7 @@ impl Workspace {
         let event = AgentEvent::ConfigOptionAnswered {
             session_id,
             config_id: "autopilot".to_owned(),
-            value: value.to_owned(),
+            value: String::new(),
             ok: false,
         };
         self.on_agent_event(key, generation, event, cx);
@@ -488,7 +515,7 @@ impl Workspace {
         for (key, waits) in keys {
             self.watch_autopilot(&key, cx);
             if waits {
-                self.look_again(&key, "", cx);
+                self.look_again(&key, cx);
             }
         }
     }

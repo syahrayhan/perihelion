@@ -6,11 +6,13 @@ use super::*;
 /// Sessions start with Autopilot on, as Kiro's do, except for `offnew`. By
 /// `$0.how`: `deny` refuses to turn it off and `stuck` answers without turning
 /// it off, `silent` does not answer and `back-silent` only the first time; `old` has no switch and `late` lists it once `$0.late` is there; `slow` has it off and takes until `$0.free` is there to
-/// turn it on, and `mute` has it off and says nothing. What it was under each
-/// message is in `$0.under`. The
+/// turn it on, and `mute` has it off and says nothing; `told` reports the change
+/// but does not answer; `crowd` takes until `$0.free` is there and `crowd-deny`
+/// then refuses the third request. What it was under each message is in
+/// `$0.under`. The
 /// `back` ones turn it on again under a reply, which `back` accepts off again,
 /// `back-deny` refuses and `back-always` keeps undoing.
-const AGENT: &str = r#"auto=on; asked=
+const AGENT: &str = r#"auto=on; asked=; switches=0
 case $(cat "$0.how") in offnew|slow|mute) auto=off ;; esac
 config() {
   sw="{\"id\":\"autopilot\",\"name\":\"Autopilot\",\"type\":\"select\",\"currentValue\":\"$auto\",\"options\":[{\"value\":\"on\",\"name\":\"Autopilot\"},{\"value\":\"off\",\"name\":\"Supervised\"}]},"
@@ -31,12 +33,14 @@ case "$line" in
 *'"method":"session/load"'*) reply '"result":{}' ;;
 *'"method":"session/set_config_option"'*'"configId":"autopilot"'*)
   value=${line#*\"value\":\"}; value=${value%%\"*}
-  answer=$how
+  answer=$how; switches=$((switches+1))
   [ "$how" = back-deny ] && [ -n "$asked" ] && answer=deny
   [ "$how" = back-silent ] && [ -n "$asked" ] && answer=silent
-  [ "$how$value" = slowon ] && while [ ! -f "$0.free" ]; do [ -e "$0" ] || exit; sleep 0.02; done
+  [ "$how$switches" = crowd-deny3 ] && answer=deny
+  case $how$value in slowon|crowd*) true ;; *) false ;; esac && while [ ! -f "$0.free" ]; do [ -e "$0" ] || exit; sleep 0.02; done
   case $answer in
     silent|mute) ;;
+    told) auto=$value; notify ;;
     deny) reply '"error":{"code":-32603,"message":"not now"}' ;;
     stuck) reply "\"result\":{\"configOptions\":$(config)}" ;;
     *) auto=$value; reply "\"result\":{\"configOptions\":$(config)}" ;;
@@ -273,11 +277,41 @@ fn silence_about_autopilot_keeps_the_message_back(cx: &mut gpui_kit::TestAppCont
     assert!(fake.prompts().is_empty());
     let said = notice(&fake, cx);
     assert!(said.contains("did not turn Autopilot off"), "{said}");
-    // The next one asks again.
+    // The next one asks again, in a process with nothing left open.
+    fake.act(cx, |ws, _, _| assert!(!ws.live.contains_key(&fake.key)));
     fake.how("");
     send(&fake, cx);
     sent(&fake, cx, 1);
+    assert_eq!(fake.requests("session/load").len(), 1);
     assert_eq!(asked(&fake), ["off", "off"]);
+}
+
+#[gpui_kit::test]
+fn a_change_reported_without_an_answer_lets_the_message_go(cx: &mut gpui_kit::TestAppContext) {
+    let fake = chat(cx, "told", RuntimeMode::ApprovalRequired);
+    send(&fake, cx);
+    sent(&fake, cx, 1);
+    assert_eq!(under(&fake), ["off"]);
+}
+
+#[gpui_kit::test]
+fn an_old_answer_does_not_stand_for_a_newer_request(cx: &mut gpui_kit::TestAppContext) {
+    for how in ["crowd", "crowd-deny"] {
+        let fake = chat(cx, how, RuntimeMode::ApprovalRequired);
+        send(&fake, cx);
+        fake.wait(cx, |ws| {
+            ws.live.contains_key(&fake.key) && asked(&fake) == ["off"]
+        });
+        set_mode(&fake, cx, RuntimeMode::FullAccess);
+        set_mode(&fake, cx, RuntimeMode::ApprovalRequired);
+        fake.file("free");
+        fake.wait(cx, |ws| fake.idle(ws) && asked(&fake).len() == 3);
+        assert_eq!(asked(&fake), ["off", "on", "off"], "{how}");
+        let taken: &[&str] = if how == "crowd" { &["off"] } else { &[] };
+        assert_eq!(under(&fake), taken, "{how}");
+        let refused = notice(&fake, cx).contains("did not turn Autopilot off");
+        assert_eq!(refused, how == "crowd-deny");
+    }
 }
 
 #[gpui_kit::test]
@@ -368,6 +402,40 @@ fn silence_leaves_autopilot_unknown(cx: &mut gpui_kit::TestAppContext) {
     waiting(&fake, cx);
     time_is_up(cx);
     fake.wait(cx, |ws| fake.idle(ws));
+    assert_eq!(fake.prompts().len(), 1);
+}
+
+#[gpui_kit::test]
+fn nothing_settles_while_autopilot_may_still_come_on(cx: &mut gpui_kit::TestAppContext) {
+    let fake = chat(cx, "mute", RuntimeMode::ApprovalRequired);
+    send(&fake, cx);
+    sent(&fake, cx, 1);
+    set_mode(&fake, cx, RuntimeMode::FullAccess);
+    set_mode(&fake, cx, RuntimeMode::ApprovalRequired);
+    send(&fake, cx);
+    waiting(&fake, cx);
+    // An update for another reason, then the answer to the second request only.
+    fake.act(cx, |ws, _, cx| {
+        let live = &ws.live[&fake.key];
+        let generation = live.generation;
+        let update = AgentEvent::ConfigOptionsUpdated {
+            session_id: "s1".into(),
+            config_options: live.session_config.clone().unwrap().config_options,
+        };
+        let answer = AgentEvent::ConfigOptionAnswered {
+            session_id: "s1".into(),
+            config_id: "autopilot".into(),
+            value: "off".into(),
+            ok: true,
+        };
+        for event in [update, answer] {
+            ws.on_agent_event(&fake.key, generation, event, cx);
+            assert!(ws.live[&fake.key].pending_prompt.is_some());
+        }
+    });
+    time_is_up(cx);
+    fake.wait(cx, |ws| fake.idle(ws) && !ws.live.contains_key(&fake.key));
+    assert_eq!(asked(&fake), ["on", "off"]);
     assert_eq!(fake.prompts().len(), 1);
 }
 
