@@ -2176,6 +2176,15 @@ impl Workspace {
                     && let Some(open) = &mut this.open
                 {
                     open.repo_changes = by_repo.unwrap_or_default();
+                    // The card opens them in the review panel, which must know them.
+                    let modules = (open.repo_changes.iter().flatten())
+                        .filter(|repo| repo.submodule)
+                        .map(|repo| perihelion_engine::ThreadRepo {
+                            name: repo.name.clone(),
+                            path: repo.root.clone(),
+                        })
+                        .collect();
+                    this.add_submodules(modules, cx);
                     cx.notify();
                 }
             });
