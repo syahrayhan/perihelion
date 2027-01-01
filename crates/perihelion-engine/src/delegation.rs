@@ -371,6 +371,30 @@ impl Engine {
             .find(|task| task.child == *chat))
     }
 
+    /// Whether a chat that `chat` works for, however far up, was settled or
+    /// archived: nobody waits for its work to be carried on.
+    pub fn delegator_closed(&self, chat: &ThreadId) -> bool {
+        let Ok(settings) = self.settings() else {
+            return false;
+        };
+        let tasks = self.delegated_tasks().unwrap_or_default();
+        let mut at = chat.clone();
+        // No chain is longer than the tasks, even one that names itself.
+        for _ in 0..tasks.len() {
+            let Some(task) = tasks.iter().find(|task| task.child == at) else {
+                break;
+            };
+            at = task.parent.clone();
+            let settled = settings.settle_marks.get(at.as_str());
+            let archived = matches!(self.store().get_thread(&at),
+                Ok(Some(thread)) if thread.status == ThreadStatus::Archived);
+            if archived || settled.is_some_and(|mark| mark.settled) {
+                return true;
+            }
+        }
+        false
+    }
+
     /// The chat that began the delegations `chat` is part of, and how deep it is.
     fn delegation_root(&self, chat: &ThreadId) -> Result<(ThreadId, usize), String> {
         let tasks = self.delegated_tasks()?;

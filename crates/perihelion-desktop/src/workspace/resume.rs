@@ -218,6 +218,10 @@ impl Workspace {
         if resume.fired || planned.is_some_and(|at| resume.at != Some(at)) {
             return;
         }
+        // A delegate nobody waits for any more is not carried on by itself.
+        if by_itself && self.engine.delegator_closed(thread_id) {
+            return self.cancel_resume(thread_id, cx);
+        }
         resume.fired = true;
         // Out of the store before it goes: a restart must not send it again.
         self.save_resumes(cx);

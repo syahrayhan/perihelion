@@ -411,6 +411,36 @@ fn a_limit_without_a_reset_time_retries_until_cancelled(cx: &mut TestAppContext)
     fake.wait(cx, |ws| retry(ws).is_some_and(|(_, at)| at.is_none()));
 }
 
+#[gpui_kit::test]
+fn a_delegate_of_a_settled_chat_is_not_carried_on(cx: &mut TestAppContext) {
+    let fake = Fake::new(cx);
+    use_fake(&fake, cx);
+    stop_on_limit(&fake, cx, "later");
+    fake.act(cx, |ws, _, cx| {
+        let store = ws.engine.store();
+        let project = store.get_thread(&fake.thread).unwrap().unwrap().project_id;
+        let parent = ws
+            .engine
+            .create_thread(&project, "Parent", Isolation::ProjectRoot)
+            .unwrap()
+            .id;
+        let task = serde_json::json!({
+            "id": "task-1", "parent": parent, "child": fake.thread,
+            "title": "Child", "agent": "x", "model": null,
+        });
+        let store = ws.engine.store();
+        store
+            .set_setting("delegated_task:task-1", &task.to_string())
+            .unwrap();
+        ws.engine.settle_threads(&[parent.as_str()], true).unwrap();
+        let at = ws.resumes[&fake.thread].at;
+        assert!(at.is_some());
+        ws.resume_after_limit(&fake.thread, at, cx);
+        let resume = &ws.resumes[&fake.thread];
+        assert!(!resume.fired && resume.at.is_none(), "{resume:?}");
+    });
+}
+
 /// Moves the test clock, past every timer of the plan.
 fn pass(cx: &mut TestAppContext, minutes: u64) {
     cx.executor()
