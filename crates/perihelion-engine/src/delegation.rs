@@ -405,8 +405,8 @@ impl Engine {
             .find(|task| task.child == *chat))
     }
 
-    /// Whether a chat that `chat` works for, however far up, was settled or
-    /// archived: nobody waits for its work to be carried on.
+    /// Whether a chat that `chat` works for, however far up, was settled, archived
+    /// or deleted: nobody waits for its work to be carried on.
     pub fn delegator_closed(&self, chat: &ThreadId) -> bool {
         let Ok(settings) = self.settings() else {
             return false;
@@ -419,8 +419,10 @@ impl Engine {
                 break;
             };
             at = task.parent.clone();
-            let Ok(Some(thread)) = self.store().get_thread(&at) else {
-                continue;
+            let thread = match self.store().get_thread(&at) {
+                Ok(Some(thread)) => thread,
+                Ok(None) => return true,
+                Err(_) => continue,
             };
             // As in the sidebar, a mark older than the chat's last activity is none.
             let mark = settings.settle_marks.get(at.as_str()).copied();

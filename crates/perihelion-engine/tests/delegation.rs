@@ -1959,6 +1959,7 @@ fn a_task_elsewhere_goes_with_its_parent_but_does_not_move_with_it() {
         setup.thread(&beside).is_some(),
         "one beside its parent stays, as before"
     );
+    assert!(engine.delegator_closed(&beside), "nobody waits for it");
     assert!(setup.thread(&stays).is_some());
 
     engine.remove_project(&next.id).unwrap();

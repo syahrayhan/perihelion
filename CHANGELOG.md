@@ -56,7 +56,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Repositories in a folder whose name ends in a space are read and changed in that folder.
 - A message sent into the running turn closes the secret request the turn waits on.
 - No shortcut switches chats while an input method is composing a word.
-- A delegated task whose starting chat was settled or archived is not resumed after a usage limit.
+- A delegated task whose starting chat was settled, archived or deleted is not resumed after a usage limit.
 - An agent is told when background work was lost with the process before it.
 - Results of delegated tasks are not lost when the app closes before the chat reads them.
 - Restoring files keeps local files that a changed `.gitignore` no longer ignored.
