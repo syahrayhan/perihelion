@@ -3,7 +3,7 @@
 
 use std::borrow::Cow;
 
-use crate::codex_marks::codex_marks;
+use crate::codex_marks::marks;
 
 /// The marker name an `★ Insight` block is rewritten to. A reply that writes it
 /// itself only gets the same box.
@@ -19,10 +19,11 @@ pub const CALLOUTS: [&str; 6] = [
     INSIGHT_CALLOUT,
 ];
 
-/// A reply as its Markdown view is to get it: Codex's marks as words, then
-/// its insights as callouts.
+/// A reply as its Markdown view is to get it: Codex's marks as words and its
+/// templates as cards, then its insights as callouts.
 pub fn reply_markdown(text: &str) -> Cow<'_, str> {
-    match codex_marks(text) {
+    // shortcut: beside an insight a template stays words, since a card does not nest in one.
+    match marks(text, !text.contains("★ Insight")) {
         Cow::Borrowed(text) => insights(text),
         Cow::Owned(text) => Cow::Owned(insights(&text).into_owned()),
     }

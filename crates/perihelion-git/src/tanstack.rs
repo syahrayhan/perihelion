@@ -1205,7 +1205,7 @@ impl Forge for TanStack {
         Some(format!("{}/ci/runs/{run}/rerun", repo_path(repo).ok()?))
     }
 
-    fn rerun(&self, repo: &RepoId, path: &str) -> Result<()> {
+    fn rerun(&self, repo: &RepoId, path: &str, _head: &str) -> Result<()> {
         let body = serde_json::json!({ "failedOnly": true });
         api(&repo.domain)?.write("POST", path, Some(body))
     }

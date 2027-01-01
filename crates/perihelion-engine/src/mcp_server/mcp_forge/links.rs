@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 use super::{Args, answer, origin, repository, shown};
 use crate::engine::Engine;
 use crate::linked::{LinkedItem, PullLink};
+use crate::watch::WatchUntil;
 
 pub(super) const PULL_READS: [&str; 1] = ["list_thread_pull_requests"];
 pub(super) const PULL_WRITES: [&str; 6] = [
@@ -49,6 +50,12 @@ pub(super) fn tools() -> Vec<Value> {
             }
         })
     };
+    let mut watched = pr.clone();
+    watched["until"] = json!({"type": "string", "enum": ["checks", "merged"], "description":
+        "How long this thread stays working. Omit to keep the current value; a new watch starts \
+         at \"checks\". \"checks\": until checks finish, for a PR you hand to the user. \"merged\": \
+         until it merges, closes or is unwatched, when you act on it yourself, such as merging \
+         after approval."});
     vec![
         tool(
             "watch_pull_request",
@@ -58,7 +65,7 @@ pub(super) fn tools() -> Vec<Value> {
              only new ones wake you. After this call, end your turn. The watch stays on: do not \
              call this again on a wake. A wake is not a merge decision. Check readiness yourself. \
              Without url or number: the pull request of this chat's branch.",
-            &pr,
+            &watched,
             &[],
         ),
         tool(
@@ -425,6 +432,18 @@ fn watch(
          request: finish your task and report back instead."
             .to_owned()
     })?;
+    let until = match args.0.get("until") {
+        None | Some(Value::Null) => None,
+        Some(given) => Some(match given.as_str() {
+            Some("checks") => WatchUntil::Checks,
+            Some("merged") => WatchUntil::Merged,
+            _ => {
+                return Err(format!(
+                    "until takes \"checks\" or \"merged\", not {given}."
+                ));
+            }
+        }),
+    };
     let (dir, _) = repository(engine, cwd, Some(caller))?;
     let item = match named(engine, cwd, Some(caller), args, false)? {
         Some(item) => item,
@@ -466,7 +485,7 @@ fn watch(
     }
     engine
         .link_item(caller, &url, &title)
-        .and_then(|_| engine.watch_item(caller, &url))
+        .and_then(|_| engine.watch_item_until(caller, &url, until))
         .map_err(shown)?;
     let mut out = json!({
         "number": item.number, "repository": item.repo.path, "url": url,

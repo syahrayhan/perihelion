@@ -108,7 +108,9 @@ mod linked;
 mod linked_lines;
 pub mod markdown_depth;
 pub use callouts::{CALLOUTS, INSIGHT_CALLOUT, reply_markdown};
-pub use codex_marks::codex_marks;
+pub use codex_marks::{
+    TEMPLATE_BLOCK, TEMPLATE_CALLOUT, TEMPLATE_KINDS, codex_marks, template_prompt,
+};
 pub use copilot_account::CopilotAccount;
 pub use find::visible_markdown;
 pub use link_card::{CardState, LinkCard, previews_link};
