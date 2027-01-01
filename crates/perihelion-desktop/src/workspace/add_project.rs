@@ -1,8 +1,8 @@
 //! "Add project": one dialog for every way a project gets into Perihelion, opened
 //! from the sidebar, the command palette and the menu of a blank chat.
 
-use gpui_kit::ElementId;
 use gpui_kit::component::{WindowExt as _, button::ButtonCustomVariant, switch::Switch};
+use gpui_kit::{ElementId, KeyDownEvent};
 use perihelion_engine::{default_clone_destination, project_folder_name};
 
 use super::*;
@@ -32,6 +32,9 @@ struct AddProjectView {
     folder: Entity<InputState>,
     /// The user typed a folder, so the URL no longer decides it.
     folder_typed: bool,
+    /// The last Enter was a held one: it must not accept the next step too, such as the
+    /// suggested clone folder.
+    held_enter: bool,
     hosts: host::Hosts,
     error: Option<SharedString>,
     _subscriptions: Vec<Subscription>,
@@ -99,7 +102,7 @@ impl AddProjectView {
                         this.error = None;
                         cx.notify();
                     }
-                    InputEvent::PressEnter { .. } => this.create(window, cx),
+                    InputEvent::PressEnter { .. } if !this.held_enter => this.create(window, cx),
                     _ => {}
                 },
             ),
@@ -112,7 +115,9 @@ impl AddProjectView {
                         this.error = None;
                         cx.notify();
                     }
-                    InputEvent::PressEnter { .. } => this.clone_repository(window, cx),
+                    InputEvent::PressEnter { .. } if !this.held_enter => {
+                        this.clone_repository(window, cx)
+                    }
                     _ => {}
                 },
             ),
@@ -124,7 +129,7 @@ impl AddProjectView {
                         this.error = None;
                         cx.notify();
                     }
-                    InputEvent::PressEnter { .. } => this.look_up(window, cx),
+                    InputEvent::PressEnter { .. } if !this.held_enter => this.look_up(window, cx),
                     _ => {}
                 },
             ),
@@ -139,7 +144,9 @@ impl AddProjectView {
                             this.error = None;
                             cx.notify();
                         }
-                        InputEvent::PressEnter { .. } => this.clone_repository(window, cx),
+                        InputEvent::PressEnter { .. } if !this.held_enter => {
+                            this.clone_repository(window, cx)
+                        }
                         _ => {}
                     }
                 },
@@ -154,6 +161,7 @@ impl AddProjectView {
             url,
             folder,
             folder_typed: false,
+            held_enter: false,
             hosts,
             error: None,
             _subscriptions: subscriptions,
@@ -428,12 +436,16 @@ impl AddProjectView {
 
 impl Render for AddProjectView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        match self.step {
+        let form = match self.step {
             Step::Sources => self.sources(cx),
             Step::NewProject => self.new_project_form(cx),
             Step::Clone => self.clone_form(cx),
             Step::Repository(to) => self.repository_form(to, cx),
-        }
+        };
+        // Told before the box reports its Enter.
+        form.capture_key_down(cx.listener(|this, event: &KeyDownEvent, _, _| {
+            this.held_enter = event.is_held && event.keystroke.key == "enter";
+        }))
     }
 }
 

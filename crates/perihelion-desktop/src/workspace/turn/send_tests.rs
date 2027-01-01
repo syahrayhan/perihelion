@@ -411,6 +411,55 @@ fn a_limit_without_a_reset_time_retries_until_cancelled(cx: &mut TestAppContext)
     fake.wait(cx, |ws| retry(ws).is_some_and(|(_, at)| at.is_none()));
 }
 
+#[gpui_kit::test]
+fn a_delegate_of_a_settled_chat_is_not_carried_on(cx: &mut TestAppContext) {
+    resume_below_a_settled_chat(cx, false);
+}
+
+#[gpui_kit::test]
+fn a_chat_written_in_after_it_was_settled_is_not_closed(cx: &mut TestAppContext) {
+    resume_below_a_settled_chat(cx, true);
+}
+
+fn resume_below_a_settled_chat(cx: &mut TestAppContext, active_again: bool) {
+    let fake = Fake::new(cx);
+    use_fake(&fake, cx);
+    stop_on_limit(&fake, cx, "later");
+    fake.act(cx, |ws, _, cx| {
+        let store = ws.engine.store();
+        let project = store.get_thread(&fake.thread).unwrap().unwrap().project_id;
+        let parent = ws
+            .engine
+            .create_thread(&project, "Parent", Isolation::ProjectRoot)
+            .unwrap()
+            .id;
+        let task = serde_json::json!({
+            "id": "task-1", "parent": parent, "child": fake.thread,
+            "title": "Child", "agent": "x", "model": null,
+        });
+        let store = ws.engine.store();
+        store
+            .set_setting("delegated_task:task-1", &task.to_string())
+            .unwrap();
+        ws.engine.settle_threads(&[parent.as_str()], true).unwrap();
+        if active_again {
+            let later = perihelion_core::now_ms() + 1000;
+            let store = ws.engine.store();
+            store
+                .modify_thread(&parent, |thread| thread.updated_at = later)
+                .unwrap();
+        }
+        let at = ws.resumes[&fake.thread].at;
+        assert!(at.is_some());
+        ws.resume_after_limit(&fake.thread, at, cx);
+        let resume = &ws.resumes[&fake.thread];
+        match active_again {
+            true => assert!(resume.fired, "{resume:?}"),
+            false => assert!(!resume.fired && resume.at.is_none(), "{resume:?}"),
+        }
+    });
+}
+
 /// Moves the test clock, past every timer of the plan.
 fn pass(cx: &mut TestAppContext, minutes: u64) {
     cx.executor()

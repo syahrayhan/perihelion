@@ -1064,7 +1064,7 @@ impl Workspace {
     pub(super) fn turn_started(
         &mut self,
         key: String,
-        plan: TurnPlan,
+        mut plan: TurnPlan,
         connection: Option<
             perihelion_engine::Result<(AgentConnection, async_channel::Receiver<AgentEvent>)>,
         >,
@@ -1139,6 +1139,12 @@ impl Workspace {
 
         let late = self.late_picks.remove(&key);
         let reconnected = connection.is_some();
+        // Also for an agent that is still there: its session may have failed to start.
+        if !self.works_in_background(&plan.thread_id)
+            && let Some(told) = self.with_lost_work(&plan.thread_id, &plan.prompt_text)
+        {
+            plan.prompt_text = told;
+        }
         // Events a restored session already queued (its config and start).
         let mut queued = None;
         match connection {
@@ -1324,10 +1330,11 @@ impl Workspace {
                     &plan.prompt_text,
                     &images,
                 );
-                if result.is_ok()
-                    && let Some(recorder) = live.recorder.as_mut()
-                {
-                    recorder.prompt_dispatched(native);
+                if result.is_ok() {
+                    if let Some(recorder) = live.recorder.as_mut() {
+                        recorder.prompt_dispatched(native);
+                    }
+                    self.lost_work_told(&plan.thread_id, &plan.prompt_text);
                 }
                 result
             }
@@ -1387,6 +1394,17 @@ impl Workspace {
     }
 
     pub(super) fn on_agent_event(
+        &mut self,
+        key: &str,
+        generation: u64,
+        event: AgentEvent,
+        cx: &mut Context<Self>,
+    ) {
+        self.take_agent_event(key, generation, event, cx);
+        self.follow_lost_work(key);
+    }
+
+    fn take_agent_event(
         &mut self,
         key: &str,
         generation: u64,
@@ -1484,6 +1502,7 @@ impl Workspace {
         }
         let mut notice = None;
         let mut unsent = None;
+        let mut lost = None;
         let mut remembered = None;
         match &event {
             AgentEvent::SessionStarted { .. } if live.connection.asks_first() => {
@@ -1739,6 +1758,10 @@ impl Workspace {
                     recorder.finish_if_needed();
                     finished = true;
                 }
+                // By now the recorder may have closed what it left running.
+                if live.works_on() || live.beside.noted {
+                    lost = Some(live.thread_id.clone());
+                }
             }
             _ => {}
         }
@@ -1800,6 +1823,8 @@ impl Workspace {
                             if let Some(recorder) = live.recorder.as_mut() {
                                 recorder.prompt_dispatched(&session_id);
                             }
+                            let thread = live.thread_id.clone();
+                            self.lost_work_told(&thread, &prompt);
                         }
                         Err(error) => {
                             unsent = live.submitted_draft.take();
@@ -1858,6 +1883,9 @@ impl Workspace {
         // next message, which starts a new agent.
         if matches!(event, AgentEvent::Exited { .. }) || (finished && closed) {
             self.live.remove(key);
+        }
+        if let Some(thread) = lost {
+            self.note_lost_work(&thread);
         }
         if let Some(draft) = unsent {
             self.recover_draft_later(thread_id.clone(), draft, cx);

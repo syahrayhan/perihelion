@@ -971,6 +971,7 @@ mod linked_panel;
 mod list_pages;
 mod long_message;
 pub(crate) use list_pages::sidebar_order;
+mod lost_work;
 mod markers;
 mod mcp_apps;
 mod mcp_sign_in;

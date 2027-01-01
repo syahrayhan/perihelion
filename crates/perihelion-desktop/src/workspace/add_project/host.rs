@@ -153,7 +153,10 @@ impl AddProjectView {
 mod tests {
     use super::super::super::shortcuts::tests::window_with_chats;
     use super::*;
-    use gpui_kit::{TestAppContext, test::TestWindowExt as _};
+    use gpui_kit::{
+        TestAppContext,
+        test::{TestEventExt as _, TestWindowExt as _},
+    };
 
     #[gpui_kit::test]
     fn a_signed_in_host_is_offered_and_leads_to_the_clone_form(cx: &mut TestAppContext) {
@@ -198,5 +201,38 @@ mod tests {
             );
             assert!(view.folder.read(cx).value().ends_with("harbor"));
         });
+    }
+
+    #[gpui_kit::test]
+    fn a_held_enter_does_not_accept_the_suggested_folder(cx: &mut TestAppContext) {
+        let (owner, window, _, _dirs) = window_with_chats(cx, &["One"]);
+        let view = cx
+            .update_window(window, |_, window, app| {
+                window.render_frame(app);
+                let view = owner.update(app, |owner, cx| {
+                    owner.add_project_dialog(None, Step::Clone, window, cx)
+                });
+                window.render_frame(app);
+                view
+            })
+            .unwrap();
+        cx.run_until_parked();
+        // With no folder an Enter that gets through says so, and clones nothing.
+        let mut enter = |held| {
+            cx.update_window(window, |_, window, app| {
+                view.update(app, |view, cx| {
+                    view.url.update(cx, |url, cx| {
+                        url.set_value("https://github.com/me/harbor.git", window, cx);
+                        url.focus(window, cx);
+                    });
+                });
+                window.key_down("enter", held, app);
+            })
+            .unwrap();
+            cx.run_until_parked();
+            view.read_with(cx, |view, _| view.error.is_some())
+        };
+        assert!(!enter(true));
+        assert!(enter(false));
     }
 }

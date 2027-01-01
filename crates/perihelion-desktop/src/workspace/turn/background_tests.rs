@@ -25,7 +25,8 @@ tasks() { printf '{"jsonrpc":"2.0","method":"_claude/sdkMessage","params":{"sess
 go() { while [ ! -e "$log.$1" ]; do [ -e "$log" ] || exit; sleep 0.02; done; }
 case "$line" in
 *'"method":"initialize"'*) reply "$id" '"result":{"protocolVersion":1,"agentCapabilities":{}}' ;;
-*'"method":"session/new"'*) reply "$id" '"result":{"sessionId":"s1"}' ;;
+*'"method":"session/new"'*) if [ -e "$log.nosession" ]; then rm "$log.nosession"; reply "$id" '"error":{"code":-32603,"message":"No session"}'
+  else reply "$id" '"result":{"sessionId":"s1"}'; fi ;;
 *'"error":'*) ;;
 *'"id":99,'*cancelled*) if [ -e "$log.silent" ]; then again; else say s1 "Not answered."; fi ;;
 *'"id":99,'*) say s1 "Answered."; ended 1 ;;
@@ -112,6 +113,29 @@ impl Run {
     fn items(&self, cx: &mut TestAppContext) -> Vec<Item> {
         let engine = self.engine(cx);
         engine.thread_view(&self.0.thread).unwrap().items
+    }
+
+    /// Ends the agent's process, as a crash does.
+    fn exit(&self, cx: &mut TestAppContext) {
+        self.0.act(cx, |ws, _, cx| {
+            let live = &ws.live[&self.0.key];
+            let generation = live.generation;
+            live.connection.shutdown();
+            let exited = AgentEvent::Exited { code: None };
+            ws.on_agent_event(&self.0.key, generation, exited, cx);
+        });
+        self.0.wait(cx, |ws| !ws.live.contains_key(&self.0.key));
+    }
+
+    /// The app closes: the agent goes, and nothing says so.
+    fn quit(&self, cx: &mut TestAppContext) {
+        self.0
+            .act(cx, |ws, _, _| ws.end_thread_agents(&self.0.thread));
+    }
+
+    fn noted(&self, cx: &mut TestAppContext) -> Option<String> {
+        let key = format!("lost_work:{}", self.0.thread);
+        self.engine(cx).store().get_setting(&key).unwrap()
     }
 
     fn texts(&self, cx: &mut TestAppContext) -> Vec<String> {
@@ -548,6 +572,91 @@ fn work_in_the_background_holds_what_would_close_the_agent(cx: &mut TestAppConte
     run.0.file("go");
     run.0.file("end");
     run.0.wait(cx, |ws| !ws.works_in_background(&run.0.thread));
+}
+
+#[gpui_kit::test]
+fn the_next_agent_hears_once_of_work_lost_with_the_last(cx: &mut TestAppContext) {
+    let run = Run::new(cx, "serves");
+    run.exit(cx);
+    run.0.send(cx, TurnMessage::Typed("next".into()));
+    run.0.wait(cx, |ws| run.0.idle(ws));
+    let told = |ix: usize| run.0.prompts()[ix].contains("That work is lost");
+    assert!(!told(0) && told(1), "{:?}", run.0.prompts());
+    run.0.send(cx, TurnMessage::Typed("after".into()));
+    run.0.wait(cx, |ws| run.0.idle(ws));
+    assert!(!told(2));
+}
+
+#[gpui_kit::test]
+fn a_start_that_fails_keeps_the_news_of_lost_work(cx: &mut TestAppContext) {
+    let run = Run::new(cx, "serves");
+    run.exit(cx);
+    run.0.file("nosession");
+    let draft = ComposerDraft {
+        text: "next".into(),
+        ..ComposerDraft::default()
+    };
+    run.0.send(cx, TurnMessage::Composer(draft));
+    // The words come back as they were typed.
+    run.0.wait(cx, |ws| {
+        run.0.idle(ws) && ws.live[&run.0.key].recorder.is_none()
+    });
+    run.0.workspace.read_with(cx, |ws, app| {
+        assert_eq!(ws.composer.read(app).value().as_ref(), "next");
+    });
+    assert_eq!(run.0.prompts().len(), 1);
+    run.0.send(cx, TurnMessage::Typed("retry".into()));
+    run.0
+        .wait(cx, |ws| run.0.idle(ws) && run.0.prompts().len() == 2);
+    let prompt = run.0.prompts().pop().unwrap();
+    assert_eq!(prompt.matches("That work is lost").count(), 1, "{prompt}");
+    assert!(
+        !run.texts(cx)
+            .iter()
+            .any(|t| t.contains("That work is lost"))
+    );
+}
+
+/// Only Claude lists its background tasks, and a quit sends no `Exited`.
+#[gpui_kit::test]
+fn a_quit_keeps_the_news_of_a_subagent_left_at_work(cx: &mut TestAppContext) {
+    let run = Run::new(cx, "helpers");
+    run.quit(cx);
+    run.0.send(cx, TurnMessage::Typed("next".into()));
+    run.0
+        .wait(cx, |ws| run.0.idle(ws) && run.0.prompts().len() == 2);
+    assert!(run.0.prompts()[1].contains("That work is lost"));
+}
+
+#[gpui_kit::test]
+fn nobody_is_told_of_work_that_ended_by_itself(cx: &mut TestAppContext) {
+    let run = Run::new(cx, "helpers");
+    assert!(run.noted(cx).is_some());
+    run.0.file("go");
+    run.0.file("end");
+    run.0.wait(cx, |ws| !ws.works_in_background(&run.0.thread));
+    assert_eq!(run.noted(cx), None);
+    run.quit(cx);
+    run.0.send(cx, TurnMessage::Typed("next".into()));
+    run.0
+        .wait(cx, |ws| run.0.idle(ws) && run.0.prompts().len() == 2);
+    assert!(!run.0.prompts()[1].contains("That work is lost"));
+}
+
+#[gpui_kit::test]
+fn work_that_ends_later_does_not_take_older_news_with_it(cx: &mut TestAppContext) {
+    let run = Run::new(cx, "helpers");
+    let thread = run.0.thread.clone();
+    // Another agent of the chat ended with work of its own.
+    run.0.act(cx, |ws, _, _| ws.note_lost_work(&thread));
+    run.0.file("go");
+    run.0.file("end");
+    run.0.wait(cx, |ws| !ws.works_in_background(&run.0.thread));
+    assert_eq!(run.noted(cx).as_deref(), Some("lost"));
+    run.0.send(cx, TurnMessage::Typed("after".into()));
+    run.0
+        .wait(cx, |ws| run.0.idle(ws) && run.0.prompts().len() == 2);
+    assert!(run.0.prompts()[1].contains("That work is lost"));
 }
 
 #[gpui_kit::test]

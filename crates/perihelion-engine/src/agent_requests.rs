@@ -26,6 +26,12 @@ fn claimed_key(thread_id: &ThreadId) -> String {
     format!("agent_claimed:{thread_id}")
 }
 
+/// The claimed request, when it wakes a chat with results: it is queued again
+/// should the app close before its turn begins, as nothing else holds them.
+fn claimed_wake_key(thread_id: &ThreadId) -> String {
+    format!("claimed_wake:{thread_id}")
+}
+
 /// A message whose turn was cancelled while it was being prepared.
 fn cancelled_key(thread_id: &ThreadId) -> String {
     format!("cancelled_turn:{thread_id}")
@@ -219,13 +225,23 @@ impl Engine {
     pub fn claim_agent_request(&self, request: &AgentRequest) -> Result<bool> {
         // One step: a stop finds the request queued or claimed, never neither.
         let _stops = stop_lock();
-        let taken = self.inner.store.delete_setting(&request.key)?;
-        if taken {
-            self.inner
-                .store
-                .set_setting(&claimed_key(&request.thread_id), &request.text)?;
+        if self.inner.store.get_setting(&request.key)?.is_none() {
+            return Ok(false);
         }
-        Ok(taken)
+        // Noted before it leaves the queue: a crash in between loses nothing.
+        // The wake first, so that none of an older turn stands behind a claim.
+        let wake = claimed_wake_key(&request.thread_id);
+        if request.wake {
+            let value = serde_json::to_string(request)
+                .map_err(|e| Error::Invalid(format!("couldn't store the request: {e}")))?;
+            self.inner.store.set_setting(&wake, &value)?;
+        } else {
+            self.inner.store.delete_setting(&wake)?;
+        }
+        self.inner
+            .store
+            .set_setting(&claimed_key(&request.thread_id), &request.text)?;
+        Ok(self.inner.store.delete_setting(&request.key)?)
     }
 
     /// Puts back a request whose turn couldn't start.
@@ -239,11 +255,13 @@ impl Engine {
             self.agent_turn_failed(&request.thread_id, "Stopped before this message started.");
             return Ok(());
         }
-        // Queued again, so no longer in the app's hands.
+        // Queued again, so no longer in the app's hands, in this order for a
+        // crash in between.
+        self.save_agent_request(request)?;
         self.inner
             .store
             .delete_setting(&claimed_key(&request.thread_id))?;
-        self.save_agent_request(request)
+        Ok(())
     }
 
     /// Takes `request` off the queue for good, so nobody waits for its answer.
@@ -373,6 +391,29 @@ impl Engine {
         }
         for (key, _) in store.settings_with_prefix("agent_claimed:")? {
             let chat = ThreadId::from(key["agent_claimed:".len()..].to_owned());
+            // Stopped meanwhile, the results are not wanted any more.
+            let wake = store.get_setting(&claimed_wake_key(&chat))?;
+            if let Some(mut request) = wake
+                .and_then(|value| serde_json::from_str::<AgentRequest>(&value).ok())
+                .filter(|_| {
+                    store
+                        .get_setting(&cancelled_key(&chat))
+                        .is_ok_and(|c| c.is_none())
+                })
+                && store.get_thread(&chat)?.is_some()
+            {
+                let at = request.created_at;
+                // Still or already queued when the app closed between two writes.
+                let queued = (self.pending_agent_requests()?.iter())
+                    .any(|other| other.thread_id == chat && other.wake && other.created_at == at);
+                if !queued {
+                    request.key = format!("{REQUEST_PREFIX}{at:016}:{}", ItemId::generate());
+                    self.save_agent_request(&request)?;
+                }
+                store.delete_setting(&claimed_wake_key(&chat))?;
+                store.delete_setting(&key)?;
+                continue;
+            }
             store.delete_setting(&key)?;
             if store.get_thread(&chat)?.is_some()
                 && self.chat_progress(&chat)? == ChatProgress::Queued
@@ -610,6 +651,87 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn results_taken_but_not_delivered_are_queued_again_at_the_next_start() {
+        let data = tempfile::tempdir().unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(data.path()).unwrap();
+        let project = engine.add_project(folder.path()).unwrap();
+        let isolation = crate::threads::Isolation::ProjectRoot;
+        let chat = engine
+            .create_thread(&project.id, "P", isolation)
+            .unwrap()
+            .id;
+        let mut request: AgentRequest =
+            serde_json::from_str(r#"{"thread_id":"c","text":"done","created_at":1}"#).unwrap();
+        (request.thread_id, request.wake) = (chat, true);
+        request.key = format!("{REQUEST_PREFIX}1");
+        engine.save_agent_request(&request).unwrap();
+        assert!(engine.claim_agent_request(&request).unwrap());
+        assert!(engine.pending_agent_requests().unwrap().is_empty());
+
+        engine.settle_lost_turns().unwrap();
+        let again = engine.pending_agent_requests().unwrap();
+        assert_eq!(again.len(), 1);
+        assert!(again[0].wake && again[0].text == "done");
+    }
+
+    /// A crash is stood in for by a write that fails: nothing after it is written.
+    #[test]
+    fn results_survive_a_crash_between_any_two_writes() {
+        for (step, crash) in [
+            ("claim", "INSERT ON kv WHEN new.key LIKE 'agent_claimed:%'"),
+            ("claim", "DELETE ON kv WHEN old.key LIKE 'agent_request:%'"),
+            (
+                "requeue",
+                "INSERT ON kv WHEN new.key LIKE 'agent_request:%'",
+            ),
+            (
+                "requeue",
+                "DELETE ON kv WHEN old.key LIKE 'agent_claimed:%'",
+            ),
+            ("settle", "INSERT ON kv WHEN new.key LIKE 'agent_request:%'"),
+            ("settle", "DELETE ON kv WHEN old.key LIKE 'claimed_wake:%'"),
+            ("settle", "DELETE ON kv WHEN old.key LIKE 'agent_claimed:%'"),
+        ] {
+            let data = tempfile::tempdir().unwrap();
+            let folder = tempfile::tempdir().unwrap();
+            let db = data.path().join("test.db");
+            let engine = Engine::on_file(data.path(), &db).unwrap();
+            let project = engine.add_project(folder.path()).unwrap();
+            let isolation = crate::threads::Isolation::ProjectRoot;
+            let chat = engine
+                .create_thread(&project.id, "P", isolation)
+                .unwrap()
+                .id;
+            let mut request: AgentRequest =
+                serde_json::from_str(r#"{"thread_id":"c","text":"done","created_at":1}"#).unwrap();
+            (request.thread_id, request.wake) = (chat, true);
+            request.key = format!("{REQUEST_PREFIX}1");
+            engine.save_agent_request(&request).unwrap();
+
+            let watch = rusqlite::Connection::open(&db).unwrap();
+            let fail = format!(
+                "CREATE TRIGGER crash BEFORE {crash} BEGIN SELECT RAISE(ABORT, 'crash'); END"
+            );
+            if step != "claim" {
+                assert!(engine.claim_agent_request(&request).unwrap());
+            }
+            watch.execute_batch(&fail).unwrap();
+            let done = match step {
+                "claim" => engine.claim_agent_request(&request).map(drop),
+                "requeue" => engine.requeue_agent_request(&request),
+                _ => engine.settle_lost_turns(),
+            };
+            assert!(done.is_err(), "{step} {crash}");
+            watch.execute_batch("DROP TRIGGER crash").unwrap();
+
+            engine.settle_lost_turns().unwrap();
+            let left = engine.pending_agent_requests().unwrap();
+            assert_eq!(left.len(), 1, "{step} {crash}: {left:?}");
+        }
+    }
 
     #[test]
     fn a_queued_request_does_not_change_hands_while_a_stop_runs() {

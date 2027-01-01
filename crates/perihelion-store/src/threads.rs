@@ -550,6 +550,10 @@ fn delete_rows(tx: &rusqlite::Transaction<'_>, id: &ThreadId) -> Result<bool> {
         "DELETE FROM kv WHERE key = ?1",
         [format!("{}{id}", crate::side_chats::SIDE_CHAT_PREFIX)],
     )?;
+    // Lost background work to tell of, and results it was being woken with.
+    for note in ["lost_work:", "claimed_wake:"] {
+        tx.execute("DELETE FROM kv WHERE key = ?1", [format!("{note}{id}")])?;
+    }
     // The chat's permission and plan mode: nothing may run under them now.
     tx.execute(
         "DELETE FROM kv WHERE key IN (?1, ?2, ?3, ?4)",

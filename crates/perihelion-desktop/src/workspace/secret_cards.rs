@@ -176,6 +176,25 @@ impl Workspace {
         cx.notify();
     }
 
+    /// A person's steer dismisses what the turn asks for: its agent reads the
+    /// message only once the asking tool returns.
+    pub(super) fn dismiss_secret_cards(&mut self, chat: &ThreadId, cx: &mut Context<Self>) {
+        let cards = self.secret_cards.cards.iter();
+        // A value being written still reaches the agent.
+        let open: Vec<u64> = cards
+            .filter(|card| card.chat == *chat && !card.saving)
+            .map(|card| card.id)
+            .collect();
+        for id in open {
+            self.close_secret_card(id, SecretUnsaved::Declined, cx);
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn open_secret_cards(&self) -> usize {
+        self.secret_cards.cards.len()
+    }
+
     fn save_secret(&mut self, id: u64, _: &mut Window, cx: &mut Context<Self>) {
         let engine = self.engine.clone();
         let Some(card) = self.secret_card(id).filter(|card| !card.saving) else {
@@ -449,7 +468,7 @@ impl Workspace {
 }
 
 #[cfg(all(test, unix))]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use gpui_kit::component::Root;
     use gpui_kit::test::TestWindowExt as _;
@@ -461,7 +480,7 @@ mod tests {
     const SECRET: &str = "sk-test-0123456789";
 
     /// Sends what the MCP server would, and waits for the app's one line.
-    fn over_the_bridge(
+    pub(in crate::workspace) fn over_the_bridge(
         env: &HashMap<String, String>,
         chat: &ThreadId,
         delivery: &str,

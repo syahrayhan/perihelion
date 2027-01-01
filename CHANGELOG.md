@@ -53,6 +53,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A rule in `keybindings.json` can take the keys of Find, close, hide and minimize.
 
 ### Fixed
+- Repositories in a folder whose name ends in a space are read and changed in that folder.
+- A message sent into the running turn closes the secret request the turn waits on.
+- No shortcut switches chats while an input method is composing a word.
+- A delegated task whose starting chat was settled or archived is not resumed after a usage limit.
+- An agent is told when background work was lost with the process before it.
+- Results of delegated tasks are not lost when the app closes before the chat reads them.
+- Restoring files keeps local files that a changed `.gitignore` no longer ignored.
+- Tab and Shift+Tab leave fenced code between chosen list lines as it is.
+- Saving a one-time scheduled task keeps its time after a time zone change.
+- Holding Enter no longer accepts the suggested clone folder too.
+- A pull request file that changed type, such as into a link, shows both sides.
+- Wrapped names your peak spend day by your own clock.
+- A variable in code no longer shows a skill card.
+- Agent project tools keep a space at the end of a folder name.
 - After a Stop, an agent that goes on by itself once its background work ends can ask for permissions and answers again; they were refused without a word until your next message.
 - The question before removing a project with many chats appears faster.
 - After an agent's question is answered or gone, what you type goes to the message box again, in the main window and in a chat's own window.

@@ -306,3 +306,32 @@ fn a_secret_ref_gives_a_tool_the_value_once_and_the_agent_never() {
     let settings = serde_json::to_string(&s.fx.engine.settings().unwrap()).unwrap();
     assert!(!settings.contains("k3y-value"));
 }
+
+#[test]
+fn the_space_a_folder_name_ends_in_is_kept() {
+    let s = Setup::new();
+    let spaced = s.fx._tmp.path().join("spaced ");
+    let other = s.fx._tmp.path().join("moved ");
+    std::fs::create_dir(&spaced).unwrap();
+    std::fs::create_dir(&other).unwrap();
+    let args = json!({"title": "Spaced", "workspaceRoot": spaced,
+        "createWorkspaceRootIfMissing": true});
+    let id = s.create(args);
+    let change = json!({"projectId": id, "workspaceRoot": other});
+    let (moved, _) = s.call("project_update", change).unwrap();
+    assert!(
+        moved["workspaceRoot"]
+            .as_str()
+            .unwrap()
+            .ends_with("/moved ")
+    );
+    let (read, _) = s.call("project_list", json!({})).unwrap();
+    assert!(!read.to_string().contains("/spaced\""), "{read}");
+    assert!(!s.fx._tmp.path().join("spaced").exists());
+    assert!(!s.fx._tmp.path().join("moved").exists());
+    // Blank is still no folder.
+    for blank in ["", "  "] {
+        let args = json!({"title": "Blank", "workspaceRoot": blank});
+        assert!(s.call("project_create", args).is_err());
+    }
+}
