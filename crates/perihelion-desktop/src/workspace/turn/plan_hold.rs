@@ -80,18 +80,21 @@ fn leaving_plan(
 }
 
 /// Kiro's `autopilot` session option has to match the chat before a prompt goes:
-/// on for Full access alone, as in T3 Code. The value to ask for, if it differs.
-pub(super) fn autopilot_switch(
-    runtime: RuntimeMode,
-    config: &SessionConfig,
-) -> Option<&'static str> {
+/// on for Full access alone, as in T3 Code. The value to ask for, unless the
+/// session has it or was asked for it last: an unanswered request may still
+/// change what it reported.
+pub(super) fn autopilot_to_ask(live: &Live, runtime: RuntimeMode) -> Option<&'static str> {
+    let config = live.session_config.as_ref()?;
     let option = config.config_options.iter().find(|o| o.id == "autopilot")?;
     let wanted = match runtime {
         RuntimeMode::FullAccess => "on",
         _ => "off",
     };
-    (option.current_value != wanted && (wanted == "off" || offers(option, wanted)))
-        .then_some(wanted)
+    let set = match live.mode.autopilot {
+        Some(asked) => asked == wanted,
+        None => !live.mode.autopilot_unknown && option.current_value == wanted,
+    };
+    (!set && (wanted == "off" || offers(option, wanted))).then_some(wanted)
 }
 
 /// Asks for `value`. The answer, or the option it reports, lets the prompt go.
@@ -103,7 +106,8 @@ pub(super) fn request_autopilot(
     live.connection
         .set_config_option(session, "autopilot", value)?;
     live.mode.autopilot = Some(value);
-    live.mode.autopilot_refused = false;
+    live.mode.autopilot_unknown = true;
+    live.mode.autopilot_refused = None;
     live.mode.autopilot_watched = false;
     Ok(())
 }
@@ -123,6 +127,7 @@ pub(super) fn no_switch(live: &Live, runtime: RuntimeMode) -> bool {
 /// Autopilot is off. Whether it has not.
 pub(in crate::workspace) fn autopilot_unsaid(live: &Live, runtime: RuntimeMode) -> bool {
     let off = live.mode.autopilot.is_none()
+        && !live.mode.autopilot_unknown
         && live.session_config.as_ref().is_some_and(|config| {
             let mut options = config.config_options.iter();
             options.any(|o| o.id == "autopilot" && o.current_value == "off")
@@ -147,26 +152,23 @@ fn autopilot_gate(live: &mut Live, runtime: RuntimeMode, agent: &str) -> Option<
             )),
         });
     }
-    let wanted = autopilot_switch(runtime, live.session_config.as_ref()?)?;
-    let refused = PromptGate::Refuse(format!(
-        "{NOT_SENT} {agent} did not turn Autopilot off, so it would act without asking in {}.",
-        runtime.label()
-    ));
-    // Taken, so that the next message asks again.
-    if std::mem::take(&mut live.mode.autopilot_refused) {
-        // Autopilot left off only asks more than the chat does.
-        return (wanted == "off").then_some(refused);
-    }
-    if live.mode.autopilot.is_some() {
-        return Some(PromptGate::Wait);
-    }
-    let asked = live
-        .native
-        .clone()
-        .is_some_and(|session| request_autopilot(live, &session, wanted).is_ok());
+    let refused = || {
+        PromptGate::Refuse(format!(
+            "{NOT_SENT} {agent} did not turn Autopilot off, so it would act without asking in {}.",
+            runtime.label()
+        ))
+    };
+    let Some(wanted) = autopilot_to_ask(live, runtime) else {
+        return live.mode.autopilot.map(|_| PromptGate::Wait);
+    };
+    // Taken, so that the next message asks again. Autopilot left off only asks
+    // more than the chat does.
+    let asked = live.mode.autopilot_refused.take() != Some(wanted)
+        && (live.native.clone())
+            .is_some_and(|session| request_autopilot(live, &session, wanted).is_ok());
     match asked {
         true => Some(PromptGate::Wait),
-        false => (wanted == "off").then_some(refused),
+        false => (wanted == "off").then(refused),
     }
 }
 
@@ -179,8 +181,10 @@ pub(in crate::workspace) struct ModeState {
     pub(super) refused: bool,
     /// The Autopilot value asked for and not answered yet.
     autopilot: Option<&'static str>,
-    /// The agent did not switch Autopilot.
-    autopilot_refused: bool,
+    /// The session has not reported Autopilot since it was asked to set it.
+    autopilot_unknown: bool,
+    /// The Autopilot value the agent did not switch to.
+    autopilot_refused: Option<&'static str>,
     /// A clock runs for the session to list its Autopilot option, or to answer.
     autopilot_watched: bool,
     /// The number of the latest clock; an earlier one counts for nothing.
@@ -188,7 +192,7 @@ pub(in crate::workspace) struct ModeState {
     /// The option was not listed in time.
     autopilot_overdue: bool,
     /// Autopilot came back on during this reply and was turned off once.
-    pub(super) autopilot_again: bool,
+    autopilot_again: bool,
     /// The user was told that this agent's own mode decides.
     told: bool,
     /// Whether the chat of this session builds or plans.
@@ -222,24 +226,52 @@ impl ModeState {
     /// Forgets what the session before said of Autopilot.
     pub(super) fn new_session(&mut self) {
         self.autopilot = None;
-        self.autopilot_refused = false;
+        self.autopilot_unknown = false;
+        self.autopilot_refused = None;
         self.autopilot_watched = false;
         self.autopilot_clock += 1;
         self.autopilot_overdue = false;
     }
 
+    /// Forgets what ended the turn before: the next message asks again.
+    pub(super) fn new_turn(&mut self) {
+        self.autopilot_again = false;
+        self.autopilot_refused = None;
+    }
+
     /// Keeps track of the switch in flight as the agent answers.
-    pub(super) fn on_event(&mut self, event: &AgentEvent, config: Option<&mut SessionConfig>) {
+    /// What an earlier session of the process says of Autopilot is not `native`'s.
+    pub(super) fn on_event(
+        &mut self,
+        event: &AgentEvent,
+        native: Option<&String>,
+        config: Option<&mut SessionConfig>,
+    ) {
         match event {
+            AgentEvent::ConfigOptionsUpdated {
+                session_id,
+                config_options,
+            } if native == Some(session_id)
+                && config_options.iter().any(|o| o.id == "autopilot") =>
+            {
+                self.autopilot_unknown = false;
+            }
             // What the session reports after an answer decides, not the answer.
             AgentEvent::ConfigOptionAnswered {
-                config_id, value, ..
-            } if config_id == "autopilot" && self.autopilot == Some(value.as_str()) => {
-                self.autopilot = None;
-                self.autopilot_refused = !config.as_ref().is_some_and(|config| {
+                session_id,
+                config_id,
+                value,
+                ..
+            } if native == Some(session_id)
+                && config_id == "autopilot"
+                && self.autopilot == Some(value.as_str()) =>
+            {
+                let set = config.as_ref().is_some_and(|config| {
                     let mut options = config.config_options.iter();
                     options.any(|o| o.id == "autopilot" && o.current_value == *value)
                 });
+                let asked = self.autopilot.take();
+                self.autopilot_refused = asked.filter(|_| self.autopilot_unknown || !set);
             }
             AgentEvent::ModeUpdated { mode_id, .. } => {
                 self.refused = false;
@@ -475,12 +507,11 @@ impl Workspace {
         let runtime = self
             .engine
             .agent_runtime_mode(&live.thread_id, &live.provider);
-        let config = live.session_config.as_ref();
-        if config.and_then(|config| autopilot_switch(runtime, config)) != Some("off") {
+        if autopilot_to_ask(live, runtime) != Some("off") {
             return;
         }
         // One refusal, or a second return, ends it: no going round.
-        let failed = std::mem::take(&mut live.mode.autopilot_refused)
+        let failed = live.mode.autopilot_refused.take() == Some("off")
             || std::mem::replace(&mut live.mode.autopilot_again, true);
         if !failed
             && let Some(native) = live.native.clone()

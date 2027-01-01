@@ -39,7 +39,7 @@ pub(super) use picks::{LatePicks, Picking};
 mod plan_hold;
 pub(super) use picks::Pick;
 pub(super) use plan_hold::{ModeState, PromptGate, autopilot_unsaid};
-use plan_hold::{autopilot_switch, mode_switch, request_autopilot, request_mode};
+use plan_hold::{autopilot_to_ask, mode_switch, request_autopilot, request_mode};
 
 /// Why the queue of a chat off screen waits for the user.
 const QUEUE_NO_AGENT: &str =
@@ -1204,7 +1204,7 @@ impl Workspace {
             return false;
         };
         live.recorder = Some(recorder);
-        live.mode.autopilot_again = false;
+        live.mode.new_turn();
         live.stop_requested = false;
         live.answered.clear();
         // What the composer shows by now.
@@ -1422,7 +1422,7 @@ impl Workspace {
             cx.notify();
             return;
         }
-        live.mode.on_event(&event, live.session_config.as_mut());
+        (live.mode).on_event(&event, live.native.as_ref(), live.session_config.as_mut());
         let in_turn = live.recorder.is_some();
         let mut changes = Vec::new();
         let mut subagents = Vec::new();
@@ -2768,7 +2768,7 @@ impl Workspace {
         };
         let mode = mode_switch(&live.provider, runtime, interaction, config);
         // Also for a reply that runs: Supervised holds from now on.
-        if let Some(value) = autopilot_switch(runtime, config)
+        if let Some(value) = autopilot_to_ask(live, runtime)
             && let Err(error) = request_autopilot(live, &native, value)
         {
             self.fail("The agent couldn't switch Autopilot now", error);

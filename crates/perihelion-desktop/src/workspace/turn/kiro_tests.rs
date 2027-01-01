@@ -5,11 +5,13 @@ use super::*;
 
 /// Sessions start with Autopilot on, as Kiro's do, except for `offnew`. By
 /// `$0.how`: `deny` refuses to turn it off and `stuck` answers without turning
-/// it off, `silent` does not answer and `back-silent` only the first time; `old` has no switch and `late` lists it once `$0.late` is there; the
+/// it off, `silent` does not answer and `back-silent` only the first time; `old` has no switch and `late` lists it once `$0.late` is there; `slow` has it off and takes until `$0.free` is there to
+/// turn it on, and `mute` has it off and says nothing. What it was under each
+/// message is in `$0.under`. The
 /// `back` ones turn it on again under a reply, which `back` accepts off again,
 /// `back-deny` refuses and `back-always` keeps undoing.
 const AGENT: &str = r#"auto=on; asked=
-[ "$(cat "$0.how")" = offnew ] && auto=off
+case $(cat "$0.how") in offnew|slow|mute) auto=off ;; esac
 config() {
   sw="{\"id\":\"autopilot\",\"name\":\"Autopilot\",\"type\":\"select\",\"currentValue\":\"$auto\",\"options\":[{\"value\":\"on\",\"name\":\"Autopilot\"},{\"value\":\"off\",\"name\":\"Supervised\"}]},"
   [ "$how" = old ] && sw=
@@ -32,8 +34,9 @@ case "$line" in
   answer=$how
   [ "$how" = back-deny ] && [ -n "$asked" ] && answer=deny
   [ "$how" = back-silent ] && [ -n "$asked" ] && answer=silent
+  [ "$how$value" = slowon ] && while [ ! -f "$0.free" ]; do [ -e "$0" ] || exit; sleep 0.02; done
   case $answer in
-    silent) ;;
+    silent|mute) ;;
     deny) reply '"error":{"code":-32603,"message":"not now"}' ;;
     stuck) reply "\"result\":{\"configOptions\":$(config)}" ;;
     *) auto=$value; reply "\"result\":{\"configOptions\":$(config)}" ;;
@@ -45,7 +48,8 @@ case "$line" in
     esac
   fi ;;
 *'"method":"session/set_config_option"'*) reply "\"result\":{\"configOptions\":$(config)}" ;;
-*'"method":"session/prompt"'*) case $how in
+*'"method":"session/prompt"'*) echo "$auto" >> "$0.under"
+  case $how in
     back*) asked=$id; auto=on; notify ;;
     *) reply '"result":{"stopReason":"end_turn"}' ;;
   esac ;;
@@ -313,4 +317,74 @@ fn a_new_session_has_its_own_time_to_list_the_switch(cx: &mut gpui_kit::TestAppC
     send(&fake, cx);
     waiting(&fake, cx);
     assert!(!notice(&fake, cx).contains("Update Kiro CLI"));
+}
+
+/// How Autopilot stood as each message arrived.
+fn under(fake: &Fake) -> Vec<String> {
+    let log = std::fs::read_to_string(fake.file_path("under")).unwrap_or_default();
+    log.lines().map(str::to_owned).collect()
+}
+
+#[gpui_kit::test]
+fn a_waiting_message_outlasts_autopilot_being_turned_on(cx: &mut gpui_kit::TestAppContext) {
+    let fake = chat(cx, "slow", RuntimeMode::FullAccess);
+    send(&fake, cx);
+    fake.wait(cx, |_| asked(&fake) == ["on"]);
+    set_mode(&fake, cx, RuntimeMode::ApprovalRequired);
+    waiting(&fake, cx);
+    fake.file("free");
+    sent(&fake, cx, 1);
+    assert_eq!(under(&fake), ["off"]);
+    assert_eq!(asked(&fake), ["on", "off"]);
+}
+
+#[gpui_kit::test]
+fn there_and_back_again_leaves_autopilot_off(cx: &mut gpui_kit::TestAppContext) {
+    let fake = chat(cx, "slow", RuntimeMode::ApprovalRequired);
+    send(&fake, cx);
+    sent(&fake, cx, 1);
+    set_mode(&fake, cx, RuntimeMode::FullAccess);
+    set_mode(&fake, cx, RuntimeMode::ApprovalRequired);
+    send(&fake, cx);
+    waiting(&fake, cx);
+    fake.file("free");
+    sent(&fake, cx, 2);
+    assert_eq!(under(&fake), ["off", "off"]);
+    assert_eq!(asked(&fake), ["on", "off"]);
+}
+
+#[gpui_kit::test]
+fn silence_leaves_autopilot_unknown(cx: &mut gpui_kit::TestAppContext) {
+    let fake = chat(cx, "mute", RuntimeMode::ApprovalRequired);
+    send(&fake, cx);
+    sent(&fake, cx, 1);
+    set_mode(&fake, cx, RuntimeMode::FullAccess);
+    set_mode(&fake, cx, RuntimeMode::ApprovalRequired);
+    fake.wait(cx, |_| asked(&fake) == ["on", "off"]);
+    time_is_up(cx);
+    // It last reported "off", before both requests. Asked again, not refused.
+    send(&fake, cx);
+    fake.wait(cx, |_| asked(&fake) == ["on", "off", "off"]);
+    waiting(&fake, cx);
+    time_is_up(cx);
+    fake.wait(cx, |ws| fake.idle(ws));
+    assert_eq!(fake.prompts().len(), 1);
+}
+
+#[gpui_kit::test]
+fn an_answer_of_an_earlier_session_settles_nothing(cx: &mut gpui_kit::TestAppContext) {
+    let fake = chat(cx, "silent", RuntimeMode::ApprovalRequired);
+    send(&fake, cx);
+    fake.wait(cx, |_| asked(&fake) == ["off"]);
+    let answer = AgentEvent::ConfigOptionAnswered {
+        session_id: "s0".into(),
+        config_id: "autopilot".into(),
+        value: "off".into(),
+        ok: true,
+    };
+    fake.act(cx, |ws, _, cx| {
+        let generation = ws.live[&fake.key].generation;
+        ws.on_agent_event(&fake.key, generation, answer, cx);
+        assert!(ws.live[&fake.key].pending_prompt.is_some());
+    });
 }
