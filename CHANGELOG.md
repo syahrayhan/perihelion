@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Usage shows GitHub Copilot's monthly limits. Who already allowed usage access for Copilot also allows it to use the sign-in for them.
+- Settings shows who is signed in to GitHub Copilot and with which plan, and can sign out.
 - A chat in its own window can send one prompt to several models, each in a worktree of its own.
 - "Send now" on a queued skill offers to stop the running turn and send it, as Claude and Codex run a skill only in a turn of its own; agents can do the same with their queue tool.
 - Labs: fold short background updates once a newer reply replaces them.
