@@ -324,6 +324,7 @@ impl Workspace {
 
     /// Reads the window's views again after the chat's turn ended.
     pub(super) fn refresh_popped_panel(&mut self, id: &ThreadId, cx: &mut Context<Self>) {
+        self.load_popped_details(id, cx);
         let Some(panel) = self.popped_panel_mut(id) else {
             return;
         };

@@ -279,3 +279,20 @@ fn the_chats_shells_move_to_its_window_and_come_back(cx: &mut TestAppContext) {
         assert_eq!(ws.terminals[&dir][0], shell);
     });
 }
+
+#[gpui_kit::test]
+fn the_window_shows_its_chats_details(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let popped = popped(cx);
+    let one = popped.ids[0].clone();
+    popped.click(cx, "popout-details-toggle");
+    assert!(popped.draws(cx, "popout-details"));
+    // Its own folder, not that of the chat the main window shows.
+    popped.click(cx, "popout-linked");
+    popped.act(cx, |ws, _, _| {
+        assert_eq!(ws.popped_tab(&one), Some(Surface::Linked));
+        assert!(!ws.right_panel_shown());
+    });
+    popped.click(cx, "popout-details-toggle");
+    assert!(!popped.draws(cx, "popout-details"));
+}

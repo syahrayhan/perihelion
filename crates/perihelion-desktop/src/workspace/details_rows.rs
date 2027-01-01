@@ -85,7 +85,16 @@ impl Workspace {
     /// The processes of the open chat's agents and terminals, as
     /// [`perihelion_engine::listening_servers`] takes them.
     pub(super) fn chat_processes(&self, open: &OpenThread, cx: &App) -> (Vec<u32>, Vec<u32>) {
-        let thread = &open.thread.id;
+        self.processes_of(&open.thread.id, &open.workdir, cx)
+    }
+
+    /// [`Self::chat_processes`] of a chat that works in `workdir`.
+    pub(super) fn processes_of(
+        &self,
+        thread: &ThreadId,
+        workdir: &std::path::Path,
+        cx: &App,
+    ) -> (Vec<u32>, Vec<u32>) {
         let agents: Vec<u32> = self
             .live
             .values()
@@ -94,7 +103,7 @@ impl Workspace {
             .collect();
         let terminals: Vec<u32> = self
             .terminals
-            .get(&open.workdir)
+            .get(workdir)
             .into_iter()
             .flatten()
             .filter_map(|view| view.read(cx).process_id())
@@ -131,7 +140,13 @@ impl Workspace {
         }
     }
 
-    fn stop_server(&mut self, pid: u32, started: String, cx: &mut Context<Self>) {
+    fn stop_server(
+        &mut self,
+        pid: u32,
+        started: String,
+        of: Option<ThreadId>,
+        cx: &mut Context<Self>,
+    ) {
         cx.spawn(async move |this, cx| {
             let stopped = cx
                 .background_spawn(async move { stop_process(pid, &started) })
@@ -141,6 +156,9 @@ impl Workspace {
                     this.fail("Couldn't stop the server", error);
                 }
                 this.sample_servers(cx);
+                if let Some(chat) = &of {
+                    this.load_popped_details(chat, cx);
+                }
                 cx.notify();
             });
         })
@@ -152,7 +170,19 @@ impl Workspace {
         if of.as_ref() != Some(&open.thread.id) {
             return Vec::new();
         }
-        let shown = SERVER_PAGE + self.details_rows.more_servers;
+        self.server_list(servers, self.details_rows.more_servers, None, cx)
+    }
+
+    /// The rows of `servers`, in the card of the main window or, with `popped`,
+    /// of a chat's own window.
+    pub(super) fn server_list(
+        &self,
+        servers: &[Server],
+        more: usize,
+        popped: Option<&ThreadId>,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let shown = SERVER_PAGE + more;
         let mut rows: Vec<AnyElement> = servers
             .iter()
             .take(shown)
@@ -172,9 +202,13 @@ impl Workspace {
                         )
                         .flex_1()
                         .tooltip(format!("Open {url}"))
-                        .on_click(cx.listener(
-                            move |this, _, window, cx| this.open_link(&url, false, window, cx),
-                        )),
+                        .on_click(cx.listener({
+                            let chat = popped.cloned();
+                            move |this, _, window, cx| match &chat {
+                                Some(chat) => this.popped_link(chat, &url, cx),
+                                None => this.open_link(&url, false, window, cx),
+                            }
+                        })),
                     )
                     .child(
                         icon_button(
@@ -185,8 +219,11 @@ impl Workspace {
                         .text_color(cx.theme().muted_foreground)
                         .accessibility_label(stop_name)
                         .tooltip(stop_hint)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.stop_server(pid, started.clone(), cx)
+                        .on_click(cx.listener({
+                            let chat = popped.cloned();
+                            move |this, _, _, cx| {
+                                this.stop_server(pid, started.clone(), chat.clone(), cx)
+                            }
                         })),
                     )
                     .into_any_element()
@@ -198,9 +235,17 @@ impl Workspace {
             rows.push(
                 row("servers-more", IconName::ChevronDown, &label, cx)
                     .w_full()
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.details_rows.more_servers += SERVER_PAGE;
-                        cx.notify();
+                    .on_click(cx.listener({
+                        let chat = popped.cloned();
+                        move |this, _, _, cx| {
+                            let held = (chat.as_ref())
+                                .and_then(|chat| this.popouts.get_mut(chat)?.details.as_mut());
+                            match held {
+                                Some(held) => held.more_servers += SERVER_PAGE,
+                                None => this.details_rows.more_servers += SERVER_PAGE,
+                            }
+                            cx.notify();
+                        }
                     }))
                     .into_any_element(),
             );
@@ -258,7 +303,17 @@ impl Workspace {
         open: &OpenThread,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
-        let (above, below) = self.subagent_list.family(&open.thread.id);
+        self.lineage_rows_of(&open.thread.id, false, cx)
+    }
+
+    /// [`Self::lineage_rows`] of `of`; with `popped`, for the card of its window.
+    pub(super) fn lineage_rows_of(
+        &self,
+        of: &ThreadId,
+        popped: bool,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let (above, below) = self.subagent_list.family(of);
         if above.is_empty() && below.is_empty() {
             return Vec::new();
         }
@@ -272,7 +327,7 @@ impl Workspace {
         let (active, previous): (Vec<_>, Vec<_>) = below
             .into_iter()
             .partition(|(_, _, state)| matches!(*state, "Running" | "Waiting"));
-        let expanded = self.details_rows.previous_of.as_ref() == Some(&open.thread.id);
+        let expanded = self.details_rows.previous_of.as_ref() == Some(of);
         let helper = |(id, title, state): (ThreadId, SharedString, &str)| {
             let label = SharedString::from(format!("{title} · {state}"));
             (id, label, IconName::Bot, true)
@@ -301,7 +356,14 @@ impl Workspace {
                 .w_full()
                 .on_click(
                     cx.listener(move |this, event: &gpui_kit::ClickEvent, window, cx| {
-                        if below {
+                        // Other chats open in the main window.
+                        if popped {
+                            let id = id.clone();
+                            this.in_main(cx, move |this, window, cx| {
+                                window.activate_window();
+                                this.open_thread(&id, window, cx);
+                            });
+                        } else if below {
                             let other = event.modifiers().secondary(cx);
                             this.open_helper(&id, other, window, cx)
                         } else {
@@ -320,7 +382,7 @@ impl Workspace {
             if !expanded {
                 label.push_str(&format!(" · {folded}"));
             }
-            let chat = open.thread.id.clone();
+            let chat = of.clone();
             let icon = if expanded {
                 IconName::ChevronDown
             } else {

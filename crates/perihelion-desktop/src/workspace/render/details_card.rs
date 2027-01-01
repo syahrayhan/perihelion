@@ -17,7 +17,12 @@ const MIN_CHAT_W: f32 = 640.;
 
 /// The git step a chat needs next, as the card names it. `None` when its work
 /// is all on the pull request.
-fn next_git_step(dirty: bool, ahead: bool, behind: bool, has_pr: bool) -> Option<&'static str> {
+pub(in crate::workspace) fn next_git_step(
+    dirty: bool,
+    ahead: bool,
+    behind: bool,
+    has_pr: bool,
+) -> Option<&'static str> {
     // Behind its upstream, a push would be refused: commit, or pull first.
     if behind {
         return Some(match (dirty, ahead) {
@@ -448,11 +453,20 @@ impl Workspace {
         }
     }
 
-    /// Opens the chat's folder in an editor and keeps that editor as the pick.
+    /// Opens the chat's folder in an editor.
     fn open_in_editor(&mut self, label: &'static str, cx: &mut Context<Self>) {
-        let Some(folder) = self.open.as_ref().map(|open| open.workdir.clone()) else {
-            return;
-        };
+        if let Some(folder) = self.open.as_ref().map(|open| open.workdir.clone()) {
+            self.open_folder_in_editor(label, folder, cx);
+        }
+    }
+
+    /// Opens `folder` in an editor and keeps that editor as the pick.
+    pub(in crate::workspace) fn open_folder_in_editor(
+        &mut self,
+        label: &'static str,
+        folder: PathBuf,
+        cx: &mut Context<Self>,
+    ) {
         let Some((_, path)) = open_in::installed()
             .iter()
             .find(|(editor, _)| editor.label == label)
@@ -682,10 +696,24 @@ impl Workspace {
 
     /// Context, cost and account limits of the picked agent, once it reports them.
     fn render_usage_rows(&self, open: &OpenThread, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let mut rows = self.usage_rows_of(self.picked_agent(), &open.sessions, cx);
+        if self.details_item("usage") {
+            rows.extend(self.render_live_quota(cx));
+            rows.extend(self.render_source_limits(cx));
+        }
+        rows
+    }
+
+    /// Context and cost of a chat with `sessions`, asked of `agent`.
+    pub(in crate::workspace) fn usage_rows_of(
+        &self,
+        agent: Option<&AgentChoice>,
+        sessions: &[ProviderSession],
+        cx: &App,
+    ) -> Vec<AnyElement> {
         let mut rows = Vec::new();
-        let agent = self.picked_agent();
         let context = agent.and_then(|agent| {
-            open.sessions
+            sessions
                 .iter()
                 .find(|session| {
                     session.provider == agent.provider
@@ -756,7 +784,7 @@ impl Workspace {
             ));
         }
         if self.details_item("cost")
-            && let Some((micros, currency)) = thread_cost(&open.sessions)
+            && let Some((micros, currency)) = thread_cost(sessions)
         {
             rows.push(fact(
                 "cost-meter",
@@ -766,10 +794,6 @@ impl Workspace {
                 false,
                 "What this thread's agents have reported spending so far".to_owned(),
             ));
-        }
-        if self.details_item("usage") {
-            rows.extend(self.render_live_quota(cx));
-            rows.extend(self.render_source_limits(cx));
         }
         rows
     }

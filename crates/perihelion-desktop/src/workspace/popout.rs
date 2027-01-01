@@ -27,6 +27,8 @@ pub(super) struct Popout {
     pub(super) boxed: popout_box::PopBox,
     /// Set once its terminal tab is shown.
     pub(super) shells: Option<popout_terminal::Shells>,
+    /// The thread details card, while it is open.
+    pub(super) details: Option<popout_details::Details>,
 }
 
 struct PopoutView {
@@ -148,6 +150,7 @@ impl Workspace {
                 panel: None,
                 boxed: Default::default(),
                 shells: None,
+                details: None,
             },
         );
         self.rehome_items(thread_id, cx);
@@ -344,6 +347,18 @@ impl Workspace {
                     .label("Return to main window")
                     .on_click(cx.listener(move |this, _, _, cx| this.return_popout(&back, cx))),
             )
+            .child({
+                let chat = thread_id.clone();
+                let shown = (self.popouts.get(thread_id)).is_some_and(|p| p.details.is_some());
+                header::icon_button("popout-details-toggle", IconName::Info)
+                    .toggled(shown)
+                    .selected(shown)
+                    .accessibility_label("Thread details")
+                    .tooltip("Thread details")
+                    .on_click(
+                        cx.listener(move |this, _, _, cx| this.popped_toggle_details(&chat, cx)),
+                    )
+            })
             .child(
                 header::icon_button("popout-panel-toggle", IconName::PanelRight)
                     .toggled(panel_shown)
@@ -405,15 +420,18 @@ impl Workspace {
             )
             .into_any_element();
         let below = self.render_popped_body(thread_id, chat, window, cx);
+        let details = self.render_popped_details(thread_id, cx);
         Some(
             v_flex()
                 .id("popout-chat")
+                .relative()
                 .size_full()
                 .min_w_0()
                 .bg(cx.theme().background)
                 .text_color(cx.theme().foreground)
                 .child(header)
                 .child(v_flex().flex_1().min_h_0().w_full().child(below))
+                .children(details)
                 .into_any_element(),
         )
     }
