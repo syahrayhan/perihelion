@@ -63,11 +63,23 @@ pub fn pull(dir: &Path) -> Result<Pulled> {
         format!("{remote}/{merge_branch}")
     };
     let before = head_sha(&dir)?;
+    // Git replaces an ignored file with one the new commits track, and keeps no copy. Pull
+    // has no flag against that, but its merge reads these options.
+    let keep_ignored = format!("{} --no-overwrite-ignore", config("mergeoptions")?);
+    // Through the environment: `-c` would split a branch name at its first `=`.
+    let held = std::env::var("GIT_CONFIG_COUNT").ok();
+    let at: usize = held.and_then(|count| count.parse().ok()).unwrap_or(0);
     let run = |args: &[&str]| {
         // With `merge.autoStash` a pull "succeeds" over changes it could not put back, and
         // with `pull.rebase` it refuses any change without it.
         Git::new(&dir, ["pull", "--ff-only", "--no-autostash", "--no-rebase"])
             .args(args)
+            .env("GIT_CONFIG_COUNT", (at + 1).to_string())
+            .env(
+                format!("GIT_CONFIG_KEY_{at}"),
+                format!("branch.{branch}.mergeoptions"),
+            )
+            .env(format!("GIT_CONFIG_VALUE_{at}"), keep_ignored.trim())
             .timeout(PULL_TIMEOUT)
             .run()
     };
@@ -406,6 +418,21 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(clone.join("ours.txt")).unwrap(),
             "ours"
+        );
+    }
+
+    #[test]
+    fn a_pull_keeps_an_ignored_file_that_the_new_commits_track() {
+        let (_dir, remote, clone) = behind();
+        write(&remote, "local.env", "theirs");
+        std::fs::write(clone.join(".git/info/exclude"), "local.env\n").unwrap();
+        std::fs::write(clone.join("local.env"), "mine").unwrap();
+        // The branch's own merge options stay beside the one added.
+        git(&clone, &["config", "branch.main.mergeOptions", "--no-stat"]);
+        assert!(refusal(&clone).contains("in the way: local.env"));
+        assert_eq!(
+            std::fs::read_to_string(clone.join("local.env")).unwrap(),
+            "mine"
         );
     }
 
