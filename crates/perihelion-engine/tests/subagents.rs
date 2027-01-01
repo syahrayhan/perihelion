@@ -302,6 +302,8 @@ fn a_command_left_running_goes_on_and_is_recorded_in_its_own_turn() {
         found.unwrap().clone()
     };
     assert_eq!(command(&s).status, ItemStatus::InProgress);
+    // It does not hold a turn open.
+    assert!(!s.recorder.has_open_tool());
 
     // The next turn hears how it ended, and records it where it began.
     let done = std::mem::replace(&mut s.recorder, turn(&s.fx, &s.thread)).into_lingering();

@@ -121,6 +121,11 @@ impl Workspace {
             cx.notify();
             return;
         }
+        if chats.iter().any(|id| self.works_in_background(id)) {
+            self.notice = Some(keep_awake::WORKS_ON.into());
+            cx.notify();
+            return;
+        }
         self.preparing.extend(chats.iter().cloned());
         let engine = self.engine.clone();
         // Started here, so it finishes even if the window closes.

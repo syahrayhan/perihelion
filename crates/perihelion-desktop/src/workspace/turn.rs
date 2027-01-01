@@ -536,6 +536,20 @@ impl Workspace {
             self.launch_after_action(action, target, choice, message, images, window, cx);
             return true;
         }
+        let fresh = match &message {
+            TurnMessage::Composer(_) => self.fresh_session_due(&target.thread_id),
+            TurnMessage::Queued(_, fresh, ..) | TurnMessage::Request { fresh, .. } => *fresh,
+            TurnMessage::Task(dispatch) => {
+                dispatch.task.destination == perihelion_engine::TaskDestination::FreshSession
+            }
+            _ => false,
+        };
+        // A fresh session closes the agent, and with it what still works.
+        if fresh && self.works_in_background(&target.thread_id) {
+            self.notice = Some(keep_awake::WORKS_ON.into());
+            cx.notify();
+            return false;
+        }
         let task = match &message {
             TurnMessage::Task(dispatch) => Some(dispatch.clone()),
             _ => None,
@@ -593,14 +607,6 @@ impl Workspace {
         } = target;
         let turn_choice = choice.with_model(model.clone().unwrap_or_else(|| choice.model.clone()));
         let key = live_key(&thread_id, &choice);
-        let fresh = match &message {
-            TurnMessage::Composer(_) => self.fresh_session_due(&thread_id),
-            TurnMessage::Queued(_, fresh, ..) | TurnMessage::Request { fresh, .. } => *fresh,
-            TurnMessage::Task(dispatch) => {
-                dispatch.task.destination == perihelion_engine::TaskDestination::FreshSession
-            }
-            _ => false,
-        };
         if fresh {
             self.end_thread_agents(&thread_id);
         }
@@ -953,7 +959,7 @@ impl Workspace {
                         }
                     }
                 }
-                this.replay_held(&key, cx);
+                this.replay_held(&thread_id, cx);
                 if restore && let Some(warning) = this.engine.take_worktree_warnings(&thread_id) {
                     this.notice_about(&thread_id, warning);
                 }
@@ -1897,6 +1903,10 @@ impl Workspace {
         }
         if let Some(reason) = refused {
             self.drop_held_command(key, reason, cx);
+        }
+        // What another agent of the chat said while this turn ran.
+        if finished {
+            self.replay_held(&thread_id, cx);
         }
         if let Some(why) = unpicked {
             self.abandon_unpicked(key, Some(why), cx);

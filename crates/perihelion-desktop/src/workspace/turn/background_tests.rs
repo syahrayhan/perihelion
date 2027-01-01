@@ -28,6 +28,8 @@ case "$line" in
 *'"method":"session/cancel"'*) say s1 "Too late." ;;
 *'"method":"session/prompt"'*)
   case "$line" in
+  # First: a handed over history names the messages below.
+  *hangs*) ( go done; say s1 "Other done."; reply "$id" '"result":{"stopReason":"end_turn"}' ) & ;;
   *helpers*) sub running; say a "Looking."; ended 1; reply "$id" '"result":{"stopReason":"end_turn"}'
     ( go go; say a "Still looking."; go end; sub idle ) & ;;
   *wakes*) reply "$id" '"result":{"stopReason":"end_turn"}'
@@ -279,10 +281,125 @@ fn a_command_left_running_counts_as_work_until_the_agent_says_it_ended(cx: &mut 
         );
         assert!(!ws.thread_flags(&row).settled);
     });
+    // Neither its merged pull request nor idle compaction puts the chat away.
+    let mut own = run.engine(cx).store().get_thread(&thread).unwrap().unwrap();
+    own.worktree_path = Some(run.0.folder.path().display().to_string());
+    run.engine(cx).store().update_thread(&own).unwrap();
+    run.0.act(cx, |ws, _, _| ws.reload_projects());
+    let pull = perihelion_engine::PullNow {
+        url: "https://github.com/o/r/pull/1".into(),
+        number: 1,
+        state: "MERGED".into(),
+        ended_at: perihelion_core::now_ms() + 1000,
+    };
+    run.0.act(cx, |ws, _, cx| {
+        ws.settle_for_pr(&thread, &pull);
+        let row = ws.listed(&thread).unwrap().clone();
+        assert!(!ws.settings.settle_marks.contains_key(thread.as_str()));
+        assert!(!ws.may_compact_unasked(&row, cx));
+    });
     run.0.file("go");
     run.0.wait(cx, |ws| !ws.works_in_background(&run.0.thread));
+    run.0.act(cx, |ws, _, cx| {
+        let row = ws.listed(&thread).unwrap().clone();
+        assert!(ws.may_compact_unasked(&row, cx));
+        ws.settle_for_pr(&thread, &pull);
+        assert!(ws.settings.settle_marks.contains_key(thread.as_str()));
+    });
     // It was no turn.
     assert_eq!(run.statuses(cx), [RunStatus::Completed]);
+}
+
+/// A fresh session and a move to another folder would both end the work.
+#[gpui_kit::test]
+fn neither_a_fresh_session_nor_a_move_ends_work_in_the_background(cx: &mut TestAppContext) {
+    let run = Run::new(cx, "serves");
+    let thread = run.0.thread.clone();
+    run.engine(cx).arm_fresh_session(&thread).unwrap();
+    let target = TurnTarget {
+        thread_id: thread.clone(),
+        workdir: run.0.folder.path().into(),
+        model: None,
+        options: Vec::new(),
+    };
+    let choice = run.0.choice.clone();
+    run.0.act(cx, |ws, window, cx| {
+        assert!(ws.fresh_session_due(&thread));
+        let draft = ComposerDraft {
+            text: "again".into(),
+            ..ComposerDraft::default()
+        };
+        let message = TurnMessage::Composer(draft);
+        assert!(!ws.launch_turn(target, choice, message, Vec::new(), window, cx));
+        assert_eq!(ws.notice.take().as_deref(), Some(keep_awake::WORKS_ON));
+        ws.while_busy(
+            vec![thread.clone()],
+            |_| Ok(()),
+            |_, _, _: perihelion_engine::Result<()>, _, _| panic!("moved"),
+            window,
+            cx,
+        );
+        assert_eq!(ws.notice.as_deref(), Some(keep_awake::WORKS_ON));
+        assert!(ws.works_in_background(&thread));
+    });
+    assert_eq!(run.0.prompts().len(), 1);
+}
+
+/// What the first agent does by itself waits until the second one's turn ends.
+#[gpui_kit::test]
+fn a_second_agents_turn_is_not_interrupted_by_the_firsts_own(cx: &mut TestAppContext) {
+    let run = Run::new(cx, "wakes");
+    let engine = run.engine(cx);
+    let id = engine
+        .add_custom_provider(perihelion_engine::CustomProviderConfig {
+            id: String::new(),
+            label: "Other fake".into(),
+            program: "/bin/sh".into(),
+            args: vec![
+                "-c".into(),
+                AGENT.into(),
+                run.0.file_path("").display().to_string(),
+            ],
+            env: Vec::new(),
+            default_model: "default".into(),
+            enabled: true,
+            registry: None,
+        })
+        .unwrap();
+    let other = engine
+        .workspace_agents()
+        .into_iter()
+        .find(|agent| agent.provider == id)
+        .unwrap();
+    let target = TurnTarget {
+        thread_id: run.0.thread.clone(),
+        workdir: run.0.folder.path().into(),
+        model: None,
+        options: Vec::new(),
+    };
+    run.0.act(cx, |ws, window, cx| {
+        let message = TurnMessage::Typed("hangs".into());
+        assert!(ws.launch_turn(target, other, message, Vec::new(), window, cx));
+    });
+    run.0.wait(cx, |ws| ws.preparing.is_empty());
+    run.0.file("go");
+    run.0.file("end");
+    run.0.wait(cx, |ws| {
+        ws.live
+            .get(&run.0.key)
+            .is_some_and(|live| !live.beside.held.is_empty())
+    });
+    assert_eq!(run.statuses(cx).len(), 2);
+    // Lets the second agent answer.
+    run.0.file("done");
+    run.0.wait(cx, |ws| {
+        run.shows(ws, "The build passed.") && !ws.thread_busy(&run.0.thread)
+    });
+    assert_eq!(run.statuses(cx), [RunStatus::Completed; 3]);
+    let texts = run.texts(cx);
+    let place = |said: &str| texts.iter().position(|t| t == said).unwrap();
+    assert!(place("Other done.") < place("Background activity updated"));
+    assert!(place("Background activity updated") < place("The build passed."));
 }
 
 /// The reset the adapter states is kept with the error, so a restart keeps it.

@@ -86,8 +86,11 @@ impl Live {
         if self.beside.reports_ends {
             recorder.let_subagents_outlive();
         }
-        // Codex says when a command it left running ends.
-        if self.provider == "codex" {
+        // Codex and Copilot go on reporting on a command they left running.
+        if matches!(
+            self.provider.as_str(),
+            "codex" | "registry-github-copilot-cli"
+        ) {
             recorder.let_commands_outlive();
         }
     }
@@ -160,6 +163,11 @@ impl Workspace {
             recorder.let_subagents_outlive();
         }
         if live.beside.own.is_none() || live.recorder.is_none() {
+            // It ends what is held, so it waits behind it.
+            if !live.beside.held.is_empty() {
+                let ended = AgentEvent::TurnEnded { session_id, failed };
+                live.beside.held.push(ended);
+            }
             return None;
         }
         let stop_reason = if live.stop_requested {
@@ -214,7 +222,8 @@ impl Workspace {
         if !asks && !starts_a_turn(live, event) {
             return false;
         }
-        if self.preparing.contains(&live.thread_id) {
+        // A chat has one turn at a time, also with a second agent behind it.
+        if self.thread_busy(&live.thread_id) {
             if let Some(live) = self.live.get_mut(key) {
                 live.beside.held.push(event.clone());
             }
@@ -225,18 +234,23 @@ impl Workspace {
         false
     }
 
-    /// Records what was held while the turn under `key` was prepared.
-    pub(super) fn replay_held(&mut self, key: &str, cx: &mut Context<Self>) {
-        let Some(live) = self.live.get_mut(key) else {
-            return;
-        };
-        let (generation, held) = (live.generation, std::mem::take(&mut live.beside.held));
-        // A new session has nothing to do with what the old one said.
-        if live.native.is_none() {
-            return;
+    /// Records what the agents of `thread` said while it could not have a
+    /// turn of theirs: one was prepared, or another agent ran one.
+    pub(super) fn replay_held(&mut self, thread: &ThreadId, cx: &mut Context<Self>) {
+        let mut held = Vec::new();
+        for (key, live) in &mut self.live {
+            if live.thread_id == *thread && !live.beside.held.is_empty() {
+                let events = std::mem::take(&mut live.beside.held);
+                // A new session has nothing to do with what the old one said.
+                if live.native.is_some() {
+                    held.push((key.clone(), live.generation, events));
+                }
+            }
         }
-        for event in held {
-            self.on_agent_event(key, generation, event, cx);
+        for (key, generation, events) in held {
+            for event in events {
+                self.on_agent_event(&key, generation, event, cx);
+            }
         }
     }
 

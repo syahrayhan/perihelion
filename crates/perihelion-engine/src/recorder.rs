@@ -667,8 +667,6 @@ impl TurnRecorder {
         changes
     }
 
-    /// Takes over the finished turn whose subagents still work, so that their
-    /// events go on into their chats while this turn records.
     /// The agent says when its model turns end, so what it leaves running
     /// goes on after them. Without that a subagent ends with its turn.
     pub fn let_subagents_outlive(&mut self) {
@@ -676,7 +674,7 @@ impl TurnRecorder {
     }
 
     /// The agent leaves a command running past its turn and says later how
-    /// it ended, as Codex does.
+    /// it ended, as Codex and Copilot do.
     pub fn let_commands_outlive(&mut self) {
         self.keep_commands = true;
     }
@@ -732,6 +730,8 @@ impl TurnRecorder {
         }
     }
 
+    /// Takes over the finished turn whose subagents still work, so that their
+    /// events go on into their chats while this turn records.
     pub fn follow(&mut self, earlier: Option<TurnRecorder>) {
         self.earlier = earlier.map(Box::new);
     }
@@ -788,11 +788,13 @@ impl TurnRecorder {
         changes
     }
 
-    /// Whether a tool call of this turn has not ended.
+    /// Whether a tool call of this turn has not ended. A command that may run
+    /// on past the turn does not count, or a server would hold it open for ever.
     pub fn has_open_tool(&self) -> bool {
-        self.tools
-            .values()
-            .any(|&idx| self.tracked[idx].item.status == ItemStatus::InProgress)
+        let left = self.open_commands();
+        self.tools.values().any(|idx| {
+            self.tracked[*idx].item.status == ItemStatus::InProgress && !left.contains(idx)
+        })
     }
 
     /// Ends the turn as failed when it has not ended yet, for example when the
