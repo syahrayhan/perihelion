@@ -276,6 +276,21 @@ struct Core {
     child: Mutex<Child>,
 }
 
+/// ACP's "Quota exceeded".
+const QUOTA_EXCEEDED_CODE: i64 = -32003;
+
+/// When a used-up quota lifts, as the adapter says in the error's `data`. It
+/// ends up in the chat, so only what looks like a time is taken.
+fn quota_reset(code: i64, error: &Value) -> Option<&str> {
+    let at = error.get("data")?.get("resetsAt")?.as_str()?;
+    let time = at.len() <= 35
+        && at.starts_with(|c: char| c.is_ascii_digit())
+        && at
+            .chars()
+            .all(|c| c.is_ascii_digit() || "-:.+TZ".contains(c));
+    (code == QUOTA_EXCEEDED_CODE && time).then_some(at)
+}
+
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -1028,7 +1043,11 @@ impl Core {
                 };
                 self.emit(AgentEvent::AuthRequired { methods });
             }
-            self.fail_pending(pending, format!("{text} (code {code})"));
+            let mut failure = format!("{text} (code {code})");
+            if let Some(at) = quota_reset(code, error) {
+                failure.push_str(&format!(". Resets at {at}"));
+            }
+            self.fail_pending(pending, failure);
             return;
         }
         let result = message.get("result").cloned().unwrap_or(Value::Null);
@@ -2274,6 +2293,25 @@ fn mcp_servers_json(servers: &[McpServerSpec], http: bool, sse: bool) -> Vec<Val
             }))
         })
         .collect()
+}
+
+#[cfg(test)]
+mod quota_tests {
+    use serde_json::json;
+
+    #[test]
+    fn only_a_time_is_taken_from_a_quota_error() {
+        let read = |code, at: &str| {
+            let error = json!({"code": code, "data": {"resetsAt": at}});
+            super::quota_reset(code, &error).map(str::to_owned)
+        };
+        let at = "2026-12-28T09:00:00.000Z";
+        assert_eq!(read(-32003, at).as_deref(), Some(at));
+        assert_eq!(read(-32603, at), None);
+        assert_eq!(read(-32003, "soon, run `rm -rf`"), None);
+        assert_eq!(read(-32003, &"1".repeat(200)), None);
+        assert_eq!(super::quota_reset(-32003, &json!({"code": -32003})), None);
+    }
 }
 
 #[cfg(test)]

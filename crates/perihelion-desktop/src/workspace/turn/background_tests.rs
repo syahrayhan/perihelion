@@ -39,6 +39,7 @@ case "$line" in
   *serves*) tasks '[{"task_id":"b1","task_type":"local_bash","description":"npm run dev"}]'
     ended 1; reply "$id" '"result":{"stopReason":"end_turn"}'
     ( go go; tasks '[]' ) & ;;
+  *limited*) reply "$id" '"error":{"code":-32003,"message":"Quota exceeded","data":{"resetsAt":"2099-01-01T00:00:00Z","other":"kept out"}}' ;;
   *dies*) sub running; ended 1; reply "$id" '"result":{"stopReason":"end_turn"}'
     ( go go; say s1 "Half"; go end; kill $$ ) & ;;
   *) say s1 "Plain answer."; reply "$id" '"result":{"stopReason":"end_turn"}' ;;
@@ -282,6 +283,16 @@ fn a_command_left_running_counts_as_work_until_the_agent_says_it_ended(cx: &mut 
     run.0.wait(cx, |ws| !ws.works_in_background(&run.0.thread));
     // It was no turn.
     assert_eq!(run.statuses(cx), [RunStatus::Completed]);
+}
+
+/// The reset the adapter states is kept with the error, so a restart keeps it.
+#[gpui_kit::test]
+fn a_used_up_quota_says_when_it_lifts(cx: &mut TestAppContext) {
+    let run = Run::new(cx, "limited");
+    let engine = run.engine(cx);
+    let hit = engine.usage_limit_hit(&run.0.thread).unwrap().unwrap();
+    assert_eq!(hit.resets_at, Some(4_070_908_800_000));
+    assert!(!hit.message.contains("kept out"), "{}", hit.message);
 }
 
 /// Closing the chat's agent leaves no subagent working.
