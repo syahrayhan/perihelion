@@ -141,8 +141,11 @@ impl Workspace {
             return;
         };
         let way = running.as_ref().map(|key| self.steer_way(key, item));
-        if matches!(way, Some(Way::OwnTurn)) && how == Steer::Queued {
-            return self.ask_to_stop_for_skill(chat, id, cx);
+        if matches!(way, Some(Way::OwnTurn))
+            && how == Steer::Queued
+            && self.ask_to_stop_for_skill(chat, id, cx)
+        {
+            return;
         }
         self.queue.move_to_front(id);
         self.queue.resume(&thread_id);
@@ -161,7 +164,8 @@ impl Workspace {
                     self.queue.mark_steer(id, how);
                 }
             }
-            // The composer's Steer of a skill runs next, like a command.
+            // The composer's Steer of a skill runs next, like a command; so does one
+            // that others stood before.
             (Some(_), Some(Way::OwnTurn)) => self.notice_about(chat, queued_skill::NEEDS_NEW_TURN),
             (Some(_), _) => {}
             (None, _) => self.dispatch_queued_in(chat, window, cx),

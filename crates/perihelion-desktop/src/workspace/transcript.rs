@@ -41,9 +41,10 @@ impl Row {
     fn covers(self, item: usize) -> bool {
         match self {
             Self::Item(i) | Self::Indented(i) => i == item,
-            Self::Header { start, end, .. } | Self::Fold { start, end, .. } => {
-                (start..end).contains(&item)
-            }
+            Self::Header { start, end, .. } => (start..end).contains(&item),
+            // The reply too, which a replaced update folds away. Shown, its own row is
+            // further down and is found first.
+            Self::Fold { start, end, .. } => (start..=end).contains(&item),
             Self::Working { .. } => false,
         }
     }
@@ -539,9 +540,41 @@ mod tests {
                 Row::Item(3),
             ]
         );
+        // A reply in sight is its own row, folded or not.
+        assert_eq!(folded.row_for(5), 4);
+        assert_eq!(open.row_for(3), 4);
         // Zen has no fold to open, so it keeps the update.
         let zen = rows(&HashSet::new(), ToolCallVisibility::Zen);
         assert!(zen.entries.contains(&Row::Item(3)), "{:?}", zen.entries);
+    }
+
+    #[test]
+    fn the_reply_of_a_folded_update_is_found_past_what_stayed_in_sight() {
+        let news = || {
+            let mut news = item(ItemKind::UserMessage);
+            news.detail = Some(serde_json::json!({"update": true}));
+            news
+        };
+        let reply = |text: &str| {
+            let mut reply = item(ItemKind::AssistantMessage);
+            reply.text = text.into();
+            reply
+        };
+        let items = [
+            item(ItemKind::UserMessage),
+            reply("Delegated."),
+            news(),
+            item(ItemKind::Error),
+            reply("One of two done."),
+            news(),
+            reply("All done."),
+        ];
+        let replaced = perihelion_engine::replaced_updates(&items, false);
+        let all = ToolCallVisibility::ShowAll;
+        let rows = Rows::new(&items, false, &HashSet::new(), all, None, &replaced);
+        assert_eq!(rows.entries[3], Row::Item(3), "the error stays in sight");
+        assert_eq!(rows.row_for(3), 3);
+        assert_eq!(rows.folded_under(4), Some(4));
     }
 
     #[test]

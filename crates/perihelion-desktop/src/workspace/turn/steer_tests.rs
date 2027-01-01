@@ -512,11 +512,14 @@ fn a_skill_waits_behind_what_was_queued_before_it(cx: &mut TestAppContext) {
         ws.queue.push(fake.thread.clone(), "first in line".into());
         ws.queue.push(fake.thread.clone(), "$deploy".into());
         let skill = id_of(ws, &fake, "$deploy");
+        // The first press puts it first in line, the second asks.
         ws.steer_queued(skill, w, cx);
         assert!(ws.skill_question(&fake.thread, cx).is_none());
-        assert_eq!(queued(ws, &fake), ["first in line", "$deploy"]);
+        assert_eq!(queued(ws, &fake), ["$deploy", "first in line"]);
         let notice = ws.notice.clone().unwrap();
-        assert!(notice.contains("after earlier queued work"), "{notice}");
+        assert!(notice.contains("when the turn ends"), "{notice}");
+        ws.steer_queued(skill, w, cx);
+        assert!(ws.skill_question(&fake.thread, cx).is_some());
         // The composer's Steer runs it next, without stopping anything.
         ws.composer
             .update(cx, |state, cx| state.set_value("$deploy now", w, cx));
@@ -526,6 +529,41 @@ fn a_skill_waits_behind_what_was_queued_before_it(cx: &mut TestAppContext) {
     });
     assert!(fake.requests("_session/steering").is_empty());
     assert!(fake.requests("session/cancel").is_empty());
+}
+
+#[gpui_kit::test]
+fn a_skill_added_while_the_turn_runs_does_not_join_it(cx: &mut TestAppContext) {
+    let fake = steerable(cx);
+    working(&fake, cx);
+    fake.act(cx, |ws, w, cx| {
+        // Codex's skills, with the fake agent still behind the session.
+        let ix = ws.agent_ix;
+        ws.agents[ix].provider = "codex".into();
+        let key = live_key(&fake.thread, &ws.agents[ix]);
+        let mut live = ws.live.remove(&fake.key).unwrap();
+        live.provider = "codex".into();
+        ws.live.insert(key.clone(), live);
+        let open = ws.open.as_mut().unwrap();
+        open.running = Some(key);
+        let skill = open.workdir.join(".agents/skills/fresh");
+        std::fs::create_dir_all(&skill).unwrap();
+        std::fs::write(
+            skill.join("SKILL.md"),
+            "---\nname: fresh\ndescription: New\n---\nDo it.",
+        )
+        .unwrap();
+        // What typing `$` does.
+        ws.composer
+            .update(cx, |state, cx| state.set_value("now $fresh", w, cx));
+        ws.load_skills(None, cx);
+    });
+    fake.wait(cx, |ws| !ws.skills_loading(None));
+    fake.act(cx, |ws, w, cx| {
+        ws.steer(w, cx);
+        assert_eq!(queued(ws, &fake), ["now $fresh"]);
+        assert!(!ws.queue.is_steering(&fake.thread));
+    });
+    assert!(fake.requests("_session/steering").is_empty());
 }
 
 #[gpui_kit::test]

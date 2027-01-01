@@ -16,7 +16,8 @@ const CHANGED: &str = "The turn or queue changed. Check the queue and try again.
 
 #[derive(Debug, Default)]
 pub(super) struct QueuedSkills {
-    /// The skills on disk for the agent of each chat's last turn.
+    /// The skills on disk for the agent of each chat's last turn, read as it began
+    /// and again whenever a list shows them.
     pub names: HashMap<ThreadId, Vec<String>>,
     /// The follow-up asked about, and the turn that would be stopped for it.
     asked: HashMap<ThreadId, (u64, RunId)>,
@@ -40,11 +41,19 @@ pub(super) fn turn_skills(
     if !runs_skills_alone(&choice.provider) {
         return Vec::new();
     }
+    names_switched_on(engine, thread, &engine.skills(choice, dir))
+}
+
+pub(super) fn names_switched_on(
+    engine: &Engine,
+    thread: &ThreadId,
+    skills: &[perihelion_engine::Skill],
+) -> Vec<String> {
     let thread = engine.store().get_thread(thread).ok().flatten();
     let off = engine.disabled_skills(thread.map(|thread| thread.project_id).as_ref());
-    (engine.skills(choice, dir).into_iter())
-        .map(|skill| skill.name)
+    (skills.iter().map(|skill| &skill.name))
         .filter(|name| !off.contains(name))
+        .cloned()
         .collect()
 }
 
@@ -93,7 +102,7 @@ impl Workspace {
         first.is_some_and(|item| item.id == id)
     }
 
-    /// Why the skill `id` of `chat` did not go into the turn.
+    /// Why an agent can't send the skill `id` of `chat` into the turn.
     pub(super) fn skill_refusal(&self, chat: &ThreadId, id: u64) -> &'static str {
         if self.first_queued(chat, id) {
             NEEDS_NEW_TURN
@@ -102,21 +111,21 @@ impl Workspace {
         }
     }
 
-    /// "Send now" on a skill: asks before the turn is stopped. Only the first
-    /// in line may stop it, so nothing jumps the queue.
+    /// "Send now" on a skill: asks before the turn is stopped. Only the first in
+    /// line may stop it; any other is to go there first. Says whether it asked.
     pub(super) fn ask_to_stop_for_skill(
         &mut self,
         chat: &ThreadId,
         id: u64,
         cx: &mut Context<Self>,
-    ) {
-        match self.running_turn(chat) {
-            Some((run, _)) if self.first_queued(chat, id) => {
-                self.queue.skills.asked.insert(chat.clone(), (id, run));
-            }
-            _ => self.notice_about(chat, AFTER_EARLIER),
-        }
+    ) -> bool {
+        let Some((run, _)) = (self.running_turn(chat)).filter(|_| self.first_queued(chat, id))
+        else {
+            return false;
+        };
+        self.queue.skills.asked.insert(chat.clone(), (id, run));
         cx.notify();
+        true
     }
 
     fn keep_skill_queued(&mut self, chat: &ThreadId, cx: &mut Context<Self>) {

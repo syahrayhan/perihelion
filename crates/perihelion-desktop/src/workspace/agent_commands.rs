@@ -280,7 +280,8 @@ impl Workspace {
     /// Reads the picked agent's skills in the background, once per agent and
     /// folder while a list that shows them is open.
     pub(super) fn load_skills(&mut self, of: Option<&ThreadId>, cx: &mut Context<Self>) {
-        let (Some((.., workdir)), Some(choice)) = (self.box_chat(of), self.agent_of(of)) else {
+        let (Some((chat, _, workdir)), Some(choice)) = (self.box_chat(of), self.agent_of(of))
+        else {
             return;
         };
         let key = self.skills_key(of);
@@ -292,11 +293,20 @@ impl Workspace {
             skills: None,
         };
         let (engine, of) = (self.engine.clone(), of.cloned());
+        let (session, thread) = (turn::live_key(&chat, &choice), chat.clone());
         cx.spawn(async move |this, cx| {
-            let skills = cx
-                .background_spawn(async move { engine.skills(&choice, &workdir) })
+            let (skills, names) = cx
+                .background_spawn(async move {
+                    let skills = engine.skills(&choice, &workdir);
+                    let names = queued_skill::names_switched_on(&engine, &thread, &skills);
+                    (skills, names)
+                })
                 .await;
             let _ = this.update(cx, |this, cx| {
+                // One added since its turn began is no plain word of that turn either.
+                if this.running_key(&chat).as_ref() == Some(&session) {
+                    this.queue.skills.names.insert(chat, names);
+                }
                 let list = this.skills_mut(of.as_ref());
                 if list.key == key {
                     list.skills = Some(skills);
