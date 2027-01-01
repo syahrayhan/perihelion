@@ -340,3 +340,31 @@ fn rewinding_a_steered_turn_gives_back_every_message(cx: &mut TestAppContext) {
         assert!(text.contains("first") && text.ends_with("more"), "{text:?}");
     });
 }
+
+/// The chat left Full access while the files of the follow-up were read, and
+/// Kiro has not said yet that Autopilot is off.
+#[gpui_kit::test]
+fn a_steer_stays_back_while_kiro_may_act_unasked(cx: &mut TestAppContext) {
+    let fake = steerable(cx);
+    working(&fake, cx);
+    let file = fake.folder.path().join("notes.txt");
+    std::fs::write(&file, "notes").unwrap();
+    fake.act(cx, |ws, w, cx| {
+        let draft = ComposerDraft {
+            text: "more".into(),
+            files: vec![file.display().to_string()],
+            ..ComposerDraft::default()
+        };
+        let id = ws.queue.push_draft(fake.thread.clone(), draft);
+        ws.steer_queued(id, w, cx);
+        assert!(ws.queue.is_steering(&fake.thread));
+        // The saved mode alone: the switch's own request is not at stake here.
+        ws.engine
+            .set_chat_runtime_mode(&fake.thread, RuntimeMode::ApprovalRequired)
+            .unwrap();
+        ws.live.get_mut(&fake.key).unwrap().provider = "kiro".into();
+    });
+    fake.wait(cx, |ws| !ws.queue.is_steering(&fake.thread));
+    fake.act(cx, |ws, _, _| assert_eq!(queued(ws, &fake), ["more"]));
+    assert!(fake.requests("_session/steering").is_empty());
+}

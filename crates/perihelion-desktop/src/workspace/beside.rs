@@ -19,7 +19,7 @@ const SETTLED: u32 = 3;
 pub(super) struct OwnTurn {
     /// Looks since the agent last said something.
     quiet: u32,
-    /// The agent itself wrote or did something, not only asked for a subagent.
+    /// The agent itself wrote, did or asked something, not only a subagent.
     spoke: bool,
     /// A usage report closed its reply.
     closed: bool,
@@ -61,7 +61,10 @@ impl Beside {
                     own.closed = false;
                 }
             }
-            AgentEvent::PermissionRequest { .. } | AgentEvent::Question { .. } => own.quiet = 0,
+            AgentEvent::PermissionRequest { .. } | AgentEvent::Question { .. } => {
+                own.quiet = 0;
+                own.spoke |= native.is_some() && asked_by(event) == native;
+            }
             AgentEvent::Usage { .. } => own.closed = true,
             _ => {}
         }
@@ -486,10 +489,12 @@ impl Workspace {
         let Some(live) = self.live.get_mut(key) else {
             return;
         };
-        if live.beside.own.is_none() || !live.stop_requested {
+        let Some(own) = live.beside.own.as_ref().filter(|_| live.stop_requested) else {
             return;
-        }
-        live.beside.stopped = true;
+        };
+        // Where only a subagent worked, no model turn is open whose end would
+        // take this back, and what the agent says next is new.
+        live.beside.stopped = own.spoke || !live.beside.reports_ends;
         let Some(session_id) = live.native.clone() else {
             return;
         };

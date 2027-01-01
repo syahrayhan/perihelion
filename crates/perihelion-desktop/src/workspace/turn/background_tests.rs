@@ -26,8 +26,9 @@ case "$line" in
 *'"method":"initialize"'*) reply "$id" '"result":{"protocolVersion":1,"agentCapabilities":{}}' ;;
 *'"method":"session/new"'*) reply "$id" '"result":{"sessionId":"s1"}' ;;
 *'"error":'*) ;;
+*'"id":99,'*cancelled*) say s1 "Not answered." ;;
 *'"id":99,'*) say s1 "Answered."; ended 1 ;;
-*'"method":"session/cancel"'*) say s1 "Too late." ;;
+*'"method":"session/cancel"'*) [ -e "$log.silent" ] || say s1 "Too late." ;;
 *'"method":"session/prompt"'*)
   case "$line" in
   # First: a handed over history names the messages below.
@@ -54,6 +55,11 @@ case "$line" in
   *returns*) case "$line" in *both*) two ;; *) sub running ;; esac
     ended 1; reply "$id" '"result":{"stopReason":"end_turn"}'
     ( go go; say a "First."; sub idle; sub running; say a "Back."; sub idle ) & ;;
+  # `a` goes on, which alone opens a turn, and the agent sums up after its end.
+  *rejoins*) sub running; ended 1; reply "$id" '"result":{"stopReason":"end_turn"}'
+    ( go go; sub idle; sub running; go end; sub idle; say s1 "Summary."; ended 1 ) & ;;
+  *inquires*) ended 1; reply "$id" '"result":{"stopReason":"end_turn"}'
+    ( go go; ask s1 "rm target" ) & ;;
   # Two subagents; `a` ends and is then taken up again, with no word of it.
   *resumes*) two; ended 1; reply "$id" '"result":{"stopReason":"end_turn"}'
     ( go go; sub idle; go again; ask a "rm target"; say b "B." ) & ;;
@@ -329,6 +335,40 @@ fn stop_ends_a_turn_of_the_agents_own(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(run.statuses(cx).len(), 2);
     assert!(!run.texts(cx).iter().any(|t| t.contains("Too late.")));
+}
+
+/// With no model turn open nothing trails in, so what comes next is new.
+#[gpui_kit::test]
+fn what_the_agent_says_after_a_stopped_subagent_is_kept(cx: &mut TestAppContext) {
+    let run = Run::new(cx, "rejoins");
+    run.0.file("silent");
+    run.0.file("go");
+    run.0.wait(cx, |ws| run.running(ws));
+    run.0.act(cx, |ws, _, cx| ws.stop(cx));
+    run.0.wait(cx, |ws| run.0.idle(ws) && !run.running(ws));
+    run.0.file("end");
+    run.0.wait(cx, |ws| run.shows(ws, "Summary."));
+    assert_eq!(run.statuses(cx)[1], RunStatus::Interrupted);
+}
+
+#[gpui_kit::test]
+fn what_trails_in_after_a_stopped_request_starts_no_turn(cx: &mut TestAppContext) {
+    let run = Run::new(cx, "inquires");
+    run.0.file("go");
+    run.0.wait(cx, |ws| {
+        run.running(ws) && ws.live[&run.0.key].permission().is_some()
+    });
+    run.0.act(cx, |ws, _, cx| ws.stop(cx));
+    run.0
+        .wait(cx, |_| !run.0.requests("session/cancel").is_empty());
+    std::thread::sleep(Duration::from_millis(100));
+    cx.run_until_parked();
+    assert_eq!(run.statuses(cx).len(), 2);
+    assert!(
+        !run.texts(cx)
+            .iter()
+            .any(|t| t.contains("answered.") || t.contains("Too late."))
+    );
 }
 
 #[gpui_kit::test]
