@@ -12,7 +12,7 @@ use crate::delegation::{AgentCatalog, options_of};
 use crate::engine::Engine;
 use crate::project_defaults::{ProjectChatDefault, valid_model_id};
 use crate::project_meta::ProjectIcon;
-use crate::projects::{expand_home, expand_home_exact};
+use crate::projects::expand_home_exact;
 use crate::settings::RuntimeMode;
 use crate::worktree_setup::ProjectConfig;
 
@@ -390,7 +390,7 @@ impl Engine {
                     .into(),
             );
         }
-        let destination = expand_home(args["destinationPath"].as_str().unwrap_or(""));
+        let destination = expand_home_exact(args["destinationPath"].as_str().unwrap_or(""));
         if !destination.is_absolute() {
             return Err("destinationPath must be an absolute path.".into());
         }

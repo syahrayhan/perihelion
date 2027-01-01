@@ -186,7 +186,8 @@ fn a_clone_takes_no_secret_in_its_address_and_adds_no_project() {
             &AtomicBool::new(false),
         )
     };
-    let to = s.fx._tmp.path().join("copy");
+    // A folder's name may end in a space.
+    let to = s.fx._tmp.path().join("copy ");
     for url in [
         "https://me:t0ken@host.invalid/o/r",
         "https://t0ken@host.invalid/o/r",

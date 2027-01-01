@@ -644,6 +644,34 @@ fn a_start_that_fails_keeps_the_news_of_lost_work(cx: &mut TestAppContext) {
     );
 }
 
+#[gpui_kit::test]
+fn a_prompt_turned_down_keeps_the_news_of_lost_work(cx: &mut TestAppContext) {
+    let run = Run::new(cx, "serves");
+    run.exit(cx);
+    for (words, sent) in [("limited", 2), ("retry", 3), ("after", 4)] {
+        run.0.send(cx, TurnMessage::Typed(words.into()));
+        run.0
+            .wait(cx, |ws| run.0.idle(ws) && run.0.prompts().len() == sent);
+    }
+    let told: Vec<bool> = (run.0.prompts().iter())
+        .map(|prompt| prompt.contains("That work is lost"))
+        .collect();
+    assert_eq!(told, [false, true, true, false]);
+}
+
+#[gpui_kit::test]
+fn an_agent_dropped_with_work_running_leaves_the_news(cx: &mut TestAppContext) {
+    let run = Run::new(cx, "serves");
+    run.0.act(cx, |ws, _, cx| {
+        assert!(ws.live[&run.0.key].beside.noted);
+        ws.abandon_unpicked(&run.0.key, None, cx);
+    });
+    run.0.send(cx, TurnMessage::Typed("next".into()));
+    run.0
+        .wait(cx, |ws| run.0.idle(ws) && run.0.prompts().len() == 2);
+    assert!(run.0.prompts()[1].contains("That work is lost"));
+}
+
 /// Only Claude lists its background tasks, and a quit sends no `Exited`.
 #[gpui_kit::test]
 fn a_quit_keeps_the_news_of_a_subagent_left_at_work(cx: &mut TestAppContext) {
