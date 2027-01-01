@@ -896,6 +896,7 @@ mod tests {
                 view.open_thread(&ids[0], window, cx);
                 let repo = |name: &str| RepoTurnChanges {
                     name: name.into(),
+                    submodule: false,
                     root: std::path::PathBuf::from(name),
                     changes: vec![perihelion_git::FileChange {
                         path: "README.md".into(),
