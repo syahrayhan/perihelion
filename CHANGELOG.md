@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- What an agent changes in a Git submodule shows in the turn's changes as a repository of its own, and a rewind with files puts it back.
 - "Send now" on a queued skill offers to stop the running turn and send it, as Claude and Codex run a skill only in a turn of its own; agents can do the same with their queue tool.
 - Labs: fold short background updates once a newer reply replaces them.
 - `Cmd+C` in the command palette copies the link of the highlighted thread.
@@ -53,6 +54,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A rule in `keybindings.json` can take the keys of Find, close, hide and minimize.
 
 ### Fixed
+- A submodule with a broken `.git` no longer stops the snapshot of its project.
 - Repositories in a folder whose name ends in a space are read and changed in that folder.
 - A message sent into the running turn closes the secret request the turn waits on.
 - No shortcut switches chats while an input method is composing a word.
