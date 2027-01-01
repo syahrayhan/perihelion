@@ -78,7 +78,7 @@ section p { color: var(--muted); text-wrap: pretty; }
 .btn-primary { background: var(--ink); color: #0f0a07; }
 .btn-primary:hover { background: #fff; }
 .btn-primary svg { transition: transform .25s var(--ease); }
-.btn-primary[href^="#"]:hover svg { transform: translateY(3px); }
+.btn-primary[href$=".dmg"]:hover svg { transform: translateY(3px); }
 .btn-ghost { background: rgb(14 10 8 / .62); border-color: var(--line); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); }
 .btn-ghost:hover { border-color: rgb(255 236 214 / .34); background: rgb(30 22 17 / .72); }
 .btn-sm { min-height: 44px; padding: 0 15px; font-size: .9375rem; }
@@ -268,6 +268,9 @@ html:not(.js) .nav { position: absolute; }
 .build { padding-top: var(--gap); }
 .build-grid { display: grid; grid-template-columns: 5fr 7fr; gap: 56px 80px; align-items: center; }
 .build-text p { max-width: 31rem; margin-top: 22px; }
+.build-text .actions { justify-content: flex-start; }
+.source { grid-area: 1 / 2; min-width: 0; }
+.source p { margin: 10px 0 24px; }
 .terminal { min-width: 0; background: #0a0807; border: 1px solid var(--line); border-radius: 16px; box-shadow: 0 0 120px rgb(255 129 55 / .1); }
 .terminal-bar { display: flex; align-items: center; gap: 8px; padding: 10px 10px 10px 20px; border-bottom: 1px solid var(--line); }
 .terminal-bar i { width: 11px; height: 11px; background: #3a322c; border-radius: 50%; }
@@ -277,15 +280,16 @@ html:not(.js) .nav { position: absolute; }
 .terminal code span::before { content: "$ "; color: var(--ember); }
 .needs { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(3, 1fr); gap: 40px; margin-top: 24px; }
 .needs li { padding-top: 22px; border-top: 1px solid var(--line); }
+.more { margin-top: 64px; }
 
 /* Close: the star comes up again, and lights the name on the night side. */
 .close { position: relative; margin-top: 100px; padding: 96px 0 0; min-height: max(560px, 39vw); }
 .close::before { content: ""; position: absolute; z-index: -1; left: 50%; top: 84px; width: max(100%, 1200px); aspect-ratio: 1440 / 820; translate: -50%; background: url("assets/dawn.webp") center / cover; mask-image: linear-gradient(transparent, #000 42%, #000 70%, transparent); }
 .close-text { display: grid; justify-items: center; text-align: center; }
-.close p { max-width: 34rem; margin: 22px 0 32px; color: #cfc6bc; }
+.close p { max-width: 34rem; margin-top: 22px; color: #cfc6bc; }
 .footer { position: relative; container-type: inline-size; }
-/* The letters are 3.4114em wide from edge to edge, and fill the column exactly. */
-.wordmark { width: fit-content; margin: 0 auto; padding: 0 .04em 0 .0286em; font-size: calc(min(1280px, 100cqw - 2 * var(--gutter)) / 3.4114); font-weight: 600; font-stretch: 125%; line-height: .98; letter-spacing: -.055em; color: transparent; background: linear-gradient(#ff9d5c 14%, #c24a16 34%, #45170a 58%, #120705 80%); background-clip: text; -webkit-background-clip: text; user-select: none; }
+/* The letters of the name are 4.6352em wide from edge to edge, and fill the column exactly. */
+.wordmark { width: fit-content; margin: 0 auto; padding-right: .0718em; font-size: calc(min(1280px, 100cqw - 2 * var(--gutter)) / 4.6352); font-weight: 600; font-stretch: 125%; line-height: .98; letter-spacing: -.055em; color: transparent; background: linear-gradient(#ff9d5c 14%, #c24a16 34%, #45170a 58%, #120705 80%); background-clip: text; -webkit-background-clip: text; user-select: none; }
 .footer-row { display: flex; align-items: center; justify-content: space-between; gap: 24px; margin-top: 28px; padding: 22px 0 6px; border-top: 1px solid var(--line); }
 .footer-row p, .footer-legal { color: var(--muted); font-size: .9375rem; }
 .footer nav { display: flex; flex-wrap: wrap; gap: 0 28px; }
@@ -335,6 +339,7 @@ html:not(.js) .nav { position: absolute; }
   .moon { width: 128vw; margin-top: -40px; translate: -60.8%; }
   .branch-c { left: 86.5%; top: 19.8%; }
   .branch-main { left: 29%; top: 42.1%; }
+  .terminal pre { padding-inline: 20px; font-size: .875rem; }
 }
 
 @media (max-width: 999px) {
@@ -373,7 +378,8 @@ html:not(.js) .nav { position: absolute; }
   .device { width: 166px; height: 372px; }
   .card-devices .card-text { max-width: calc(100% - 400px); }
   .build-grid { grid-template-columns: 1fr; gap: 40px; }
-  .needs { margin-top: 0; }
+  .needs:not(.more) { margin-top: 0; }
+  .source { grid-area: auto; }
 }
 
 @media (max-width: 719px) {
@@ -424,8 +430,7 @@ html:not(.js) .nav { position: absolute; }
   .needs { grid-template-columns: 1fr; gap: 24px; }
   .close { min-height: 620px; padding-top: 80px; }
   .close-text { justify-items: start; text-align: left; }
-  .close-text .btn { width: 100%; }
-  .footer-row { flex-direction: column; align-items: flex-start; }
+    .footer-row { flex-direction: column; align-items: flex-start; }
   .footer nav { display: grid; grid-template-columns: 1fr 1fr; width: 100%; }
 }
 

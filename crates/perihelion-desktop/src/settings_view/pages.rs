@@ -853,6 +853,15 @@ impl SettingsView {
                 fallbacks.push((name, Some(TaskAgent { scope, model })));
             }
         }
+        // The agent may go by another id for the saved one now.
+        if let Some(saved) = s.fallback_model.clone()
+            && let Some(model) = &saved.model
+            && let mut agents = self.writing.agents.iter()
+            && let Some(agent) = agents.find(|a| a.provider_scope() == saved.scope)
+            && !agent.models.iter().any(|known| known.id == *model)
+        {
+            fallbacks.push((format!("{}, {model}", agent.label).into(), Some(saved)));
+        }
         let fallback = self.choice(
             "fallback-model",
             "Fallback model",
