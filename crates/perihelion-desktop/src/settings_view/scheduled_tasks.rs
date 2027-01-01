@@ -405,7 +405,8 @@ impl SettingsView {
             "Edit scheduled task"
         };
         let owner = cx.entity().downgrade();
-        let (engine, agents) = (self.engine.clone(), self.agents.clone());
+        let engine = self.engine.clone();
+        let agents = crate::workspace::with_kept_models(&engine, self.agents.clone());
         let project = self.current_project.clone();
         let editor = cx.new(|cx| TaskEditor::new(owner, engine, agents, task, project, window, cx));
         crate::dialogs::form(window, cx, move |form, window, cx| {
@@ -962,6 +963,11 @@ impl TaskEditor {
                     models.push((model.label.clone().into(), Some(model.id.clone())));
                 }
             }
+            // The agent may go by another id for the saved one now.
+            let saved = self.draft.agent.as_ref().and_then(|a| a.model.clone());
+            if saved.is_some() && !models.iter().any(|(_, id)| *id == saved) {
+                models.push((saved.clone().unwrap_or_default().into(), saved));
+            }
             fields.push(self.choose(
                 "task-model",
                 "Model",
@@ -1113,7 +1119,7 @@ impl Render for TaskEditor {
                     div()
                         .text_xs()
                         .text_color(cx.theme().muted_foreground)
-                        .child("Deleting the thread pauses the task."),
+                        .child("Deleting the thread also deletes this task."),
                 )
             })
             .when(self.draft.destination == TaskDestination::Continue, |form| {

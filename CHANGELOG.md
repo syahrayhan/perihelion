@@ -7,7 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-28
+
+### Fixed
+- Antigravity no longer asks to sign in again after a finished sign-in. Current versions of `agy` kept a Google sign-in in the Keychain item of the terminal's `agy`, where Perihelion did not look; the account now keeps its own. Sign in once more after this update.
+- Codex can be updated from Perihelion when it is a single program in `~/.local/bin`, instead of only showing the upgrade guide.
+- Codex and Claude Code offer their newest models: agents are asked for their list once a day, and the built-in lists are current.
+
+## [0.2.0] - 2026-12-27
+
 ### Added
+- A project can override branch naming, title instructions, the models that write text, commit style, review guide instructions, settling, device access, continuing after an update and reply streaming.
+- Worktree cleanup can keep only worktrees with edited tracked files, also covers folders of chats without a project, and lists folders nothing knows.
+- Settings → Projects pins, unpins, archives and unarchives projects.
+- Saved MCP servers can be edited, and a project's own servers can start with every session.
+- Password-protected ZIP, Office and OpenDocument files open after a password, and a ZIP's text and images can be viewed.
+- `Ctrl+V` pastes in the terminal on Windows.
+- GitHub works without the `gh` program, with a saved token or one from the environment.
+- Agents can read the logs of failed Bitbucket pipeline steps and GitLab jobs.
+- Auto-merge can be turned on and off on Bitbucket Data Center.
+- GitCafe pull request stacks can be read, merged and restacked.
+- Bitbucket Cloud tokens can come from `PERIHELION_BITBUCKET_*` in the environment; agents never see them.
+- The API token field of Bitbucket links to the page that creates one, with the scopes listed.
+- Agents can merge a whole stack of pull requests with `pull_request_merge`.
+- A push or publish started from the details card can be cancelled.
 - On macOS, visuals and MCP apps run inside the chat when you point at, click or tab to them.
 - Threads, pull requests, terminal lines and quotes sit in your message where you put them, as chips.
 - Add project can clone `owner/repo` from a source host you are signed in to.
@@ -419,6 +442,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `/side`, "Ask in side chat" for text selected in a reply, "Add to chat" on a side chat answer, and "Fork from this response".
 
 ### Changed
+- Deleting a chat deletes the scheduled tasks bound to it, and the question before says how many.
 - Clicking a visual on macOS runs it in place. Full screen stays on its button, and the buttons sit beside the visual.
 - Markdown markers and link addresses in the message box are dimmed while the cursor is elsewhere.
 - Long messages keep their styling up to 120,000 bytes.

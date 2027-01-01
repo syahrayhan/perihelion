@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::engine::Engine;
 use crate::error::{Error, Result};
-use crate::settings::RuntimeMode;
+use crate::settings::{AppSettings, RuntimeMode, StreamingMode};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -46,6 +46,105 @@ pub struct ProjectDefaults {
     /// The project's own actions; None uses those of Settings.
     #[serde(deserialize_with = "crate::settings::own_items")]
     pub actions: Option<Vec<crate::ProjectAction>>,
+    pub branch_naming: Option<crate::BranchNaming>,
+    pub branch_prefix: Option<String>,
+    pub branch_instructions: Option<String>,
+    pub title_instructions: Option<String>,
+    pub text_model: Option<crate::TextModel>,
+    pub source_control_model: Option<ModelOverride>,
+    pub review_guide_model: Option<ModelOverride>,
+    pub writing: Option<ProjectWriting>,
+    pub remove_agent_credits: Option<bool>,
+    pub auto_settle_merged: Option<bool>,
+    /// Quiet days after which a chat settles; 0 never.
+    pub auto_settle_days: Option<u32>,
+    pub settle_keep_pr: Option<bool>,
+    /// Only Settings writes this: no file of a repository and no agent's tool.
+    pub agent_device_access: Option<bool>,
+    pub continue_interrupted_turns: Option<bool>,
+    pub streaming_mode: Option<StreamingMode>,
+}
+
+/// A project's own pick where "none" is a choice too: the model above it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelOverride {
+    pub model: Option<crate::TextModel>,
+}
+
+/// How a project's commit messages and pull requests are written.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectWriting {
+    pub style: crate::WritingStyle,
+    pub custom_instructions: String,
+    pub follow_pr_templates: bool,
+}
+
+impl ProjectDefaults {
+    /// Lays what the project has of its own over `settings`.
+    pub fn overlay(&self, settings: &mut AppSettings) {
+        macro_rules! over {
+            ($($own:ident => $($setting:ident).+,)+) => {
+                $(if let Some(value) = &self.$own {
+                    settings.$($setting).+.clone_from(value);
+                })+
+            };
+        }
+        over! {
+            runtime_mode => runtime_mode,
+            start_from_remote => start_worktree_from_remote,
+            auto_pull => auto_pull,
+            actions => project_actions,
+            merge_method => merge_method,
+            agent_browser_access => agent_browser_access,
+            review_guide_instructions => review_guide_instructions,
+            branch_naming => text_generation.branch_naming,
+            branch_prefix => text_generation.branch_prefix,
+            branch_instructions => text_generation.branch_instructions,
+            title_instructions => custom_title_instructions,
+            text_model => text_generation.model,
+            remove_agent_credits => remove_agent_credits_on_merge,
+            auto_settle_merged => auto_settle_merged,
+            auto_settle_days => auto_settle_days,
+            settle_keep_pr => settle_keep_pr,
+            agent_device_access => agent_device_access,
+            continue_interrupted_turns => continue_interrupted_turns,
+            streaming_mode => streaming_mode,
+        }
+        if self.new_worktree.is_some() {
+            settings.default_worktree = self.new_worktree;
+        }
+        if self.submodules.is_some() {
+            settings.worktree_submodules = self.submodules;
+        }
+        if let Some(own) = &self.source_control_model {
+            settings
+                .text_generation
+                .source_control_model
+                .clone_from(&own.model);
+        }
+        if let Some(own) = &self.review_guide_model {
+            settings.review_guide_model.clone_from(&own.model);
+        }
+        if let Some(own) = &self.writing {
+            let text = &mut settings.text_generation;
+            text.style = own.style;
+            text.custom_instructions
+                .clone_from(&own.custom_instructions);
+            text.follow_pr_templates = own.follow_pr_templates;
+        }
+        if let Some(cleanup) = self.cleanup {
+            let rules = match cleanup {
+                crate::ProjectCleanup::Off => crate::CleanupRules::default(),
+                crate::ProjectCleanup::Custom(rules) => rules,
+            };
+            // Captures and logs belong to the computer.
+            settings.cleanup = crate::CleanupRules {
+                artifacts_after_days: settings.cleanup.artifacts_after_days,
+                logs_after_days: settings.cleanup.logs_after_days,
+                ..rules
+            };
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -157,6 +256,32 @@ pub(crate) fn valid_model_id(id: &str) -> bool {
 }
 
 impl Engine {
+    /// What `id` has of its own, nothing when that can't be read. One lookup, so
+    /// that a view may ask for each row it draws.
+    pub fn project_overrides(&self, id: &ProjectId) -> ProjectDefaults {
+        let Ok(Some(value)) = self.store().get_setting(&project_key(id)) else {
+            return ProjectDefaults::default();
+        };
+        let mut own = saved_entries(&value).map_or_else(Default::default, |(own, _)| own);
+        self.drop_locked_overrides(&mut own);
+        own
+    }
+
+    /// The settings as `project` has them.
+    pub fn settings_for(&self, project: Option<&ProjectId>) -> Result<AppSettings> {
+        let mut settings = self.settings()?;
+        if let Some(project) = project {
+            self.project_overrides(project).overlay(&mut settings);
+        }
+        Ok(settings)
+    }
+
+    /// The settings as the project of the chat `thread` has them.
+    pub fn chat_settings(&self, thread: Option<&ThreadId>) -> Result<AppSettings> {
+        let project = thread.and_then(|id| self.thread_of(id).ok());
+        self.settings_for(project.as_ref().map(|thread| &thread.project_id))
+    }
+
     pub fn project_defaults(&self, id: &ProjectId) -> Result<ProjectDefaults> {
         let mut defaults = self.stored_project_defaults(id)?;
         self.drop_locked_overrides(&mut defaults);
@@ -374,6 +499,49 @@ mod tests {
         assert_eq!(
             engine.project_defaults(&a.id).unwrap(),
             ProjectDefaults::default()
+        );
+    }
+
+    #[test]
+    fn a_project_overrides_what_its_chats_settle_and_may_do() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(&dir.path().join("data")).unwrap();
+        let [a, b] = ["a", "b"].map(|name| {
+            let root = dir.path().join(name);
+            std::fs::create_dir(&root).unwrap();
+            let project = engine.add_project(&root).unwrap();
+            let chat = engine.create_thread(&project.id, name, Isolation::ProjectRoot);
+            (project, chat.unwrap())
+        });
+        let shared = engine
+            .update_settings(|s| {
+                s.use_devices = true;
+                s.devices_set_up = true;
+                s.text_generation.source_control_model = Some(crate::TextModel::Off);
+            })
+            .unwrap();
+        let own = ProjectDefaults {
+            auto_settle_days: Some(0),
+            auto_settle_merged: Some(false),
+            agent_device_access: Some(true),
+            // "Use the text generation model", over a model of its own in Settings.
+            source_control_model: Some(ModelOverride { model: None }),
+            continue_interrupted_turns: Some(true),
+            ..Default::default()
+        };
+        engine.save_project_defaults(&a.0.id, &own).unwrap();
+        assert_eq!(engine.project_defaults(&a.0.id).unwrap(), own);
+        assert_eq!(engine.quiet_days(&shared, &a.1), 0);
+        assert_eq!(engine.quiet_days(&shared, &b.1), 7);
+        assert!(engine.agent_device_access(&a.1.id));
+        assert!(!engine.agent_device_access(&b.1.id));
+        let of = |chat: &Thread| engine.chat_settings(Some(&chat.id)).unwrap();
+        assert!(!of(&a.1).auto_settle_merged && of(&b.1).auto_settle_merged);
+        assert!(of(&a.1).continue_interrupted_turns && !of(&b.1).continue_interrupted_turns);
+        assert_eq!(of(&a.1).text_generation.source_control_model, None);
+        assert_eq!(
+            of(&b.1).text_generation.source_control_model,
+            Some(crate::TextModel::Off)
         );
     }
 

@@ -439,7 +439,7 @@ impl Engine {
             return Err(Error::Invalid(GUIDES_OFF.to_owned()));
         }
         // Said now rather than after a minute of reading.
-        self.guide_writer()?;
+        self.guide_writer(self.guide_project(&target)?.as_ref())?;
         let key = key(&target.repo, target.number);
         let Some(cancel) = self.line_up(&key) else {
             return Ok(false);
@@ -501,10 +501,19 @@ impl Engine {
         }
     }
 
+    /// The tab knows the folder, not always the project it belongs to.
+    fn guide_project(&self, target: &GuideTarget) -> Result<Option<ProjectId>> {
+        Ok(match &target.project {
+            Some(id) => Some(id.clone()),
+            None => crate::mcp_server::project_for(self, &self.projects()?, &target.dir)
+                .map(|project| project.id),
+        })
+    }
+
     /// Claude or Codex: the chosen one, else the source control writer when it is one of them,
     /// else the first that can run.
-    fn guide_writer(&self) -> Result<(AgentChoice, String)> {
-        let settings = self.settings()?;
+    fn guide_writer(&self, project: Option<&ProjectId>) -> Result<(AgentChoice, String)> {
+        let settings = self.settings_for(project)?;
         let agents: Vec<AgentChoice> = self
             .workspace_agents()
             .into_iter()
@@ -547,20 +556,9 @@ impl Engine {
         }
         // The guide can do without the conversation.
         let activity = perihelion_git::pr_activity(dir, repo, *number).ok();
-        // The tab knows the folder, not the project it belongs to.
-        let own = match &target.project {
-            Some(id) => Some(id.clone()),
-            None => crate::mcp_server::project_for(self, &self.projects()?, &target.dir)
-                .map(|project| project.id),
-        };
-        let project = match &own {
-            Some(id) => self.project_defaults(id)?.review_guide_instructions,
-            None => None,
-        };
-        let instructions = match project {
-            Some(own) => own,
-            None => self.settings()?.review_guide_instructions,
-        };
+        let instructions = self
+            .settings_for(self.guide_project(target)?.as_ref())?
+            .review_guide_instructions;
         let change = Change {
             detail: &detail,
             activity: activity.as_ref(),
@@ -572,7 +570,7 @@ impl Engine {
 
     /// Runs the agent for `change` and repairs what it answers.
     fn guide_from(&self, target: &GuideTarget, change: &Change<'_>) -> Result<ReviewGuide> {
-        let (agent, model) = self.guide_writer()?;
+        let (agent, model) = self.guide_writer(self.guide_project(target)?.as_ref())?;
         let head = &change.detail.info.head_sha;
         let _writing = self.writing_now();
         let answer = self.ask_guide(&agent, &model, target, change)?;

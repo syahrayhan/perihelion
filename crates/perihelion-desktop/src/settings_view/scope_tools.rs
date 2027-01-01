@@ -20,6 +20,10 @@ impl SettingsView {
                 let on = own.mcp_enabled.get(&name).copied().unwrap_or(base);
                 let sign_in = here.then(|| self.render_mcp_sign_in_row(server, look, cx));
                 let id = server.id.clone();
+                let startup = here
+                    .then(|| self.render_mcp_startup(server, look, cx))
+                    .flatten();
+                let edit = here.then(|| self.render_mcp_edit(&id, &name, cx));
                 let remove = here.then(|| {
                     Button::new(SharedString::from(format!("project-mcp-rm-{id}")))
                         .accessibility_label(format!("Remove {name}"))
@@ -74,9 +78,11 @@ impl SettingsView {
                                     .truncate()
                                     .child(mcp::summary(server)),
                             )
+                            .children(startup)
                             .children(sign_in.flatten()),
                     )
                     .child(switch)
+                    .children(edit)
                     .children(remove)
                     .into_any_element()
             })
@@ -236,5 +242,21 @@ mod tests {
         };
         assert_eq!(on(&a), ["tracker"]);
         assert_eq!(on(&b), ["shared"]);
+
+        // Its own server has its own startup switch.
+        let own = engine.mcp_project_servers(&a);
+        let own = own.iter().find(|server| server.name == "tracker").unwrap();
+        cx.update_window(window.into(), |_, window, app| {
+            window.render_frame(app);
+            window.click(SharedString::from(format!("mcp-eager-{}", own.id)), app);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let servers = engine.mcp_project_servers(&a);
+        assert!(
+            servers
+                .iter()
+                .any(|server| server.name == "tracker" && server.eager)
+        );
     }
 }

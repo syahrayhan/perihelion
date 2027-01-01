@@ -154,6 +154,29 @@ fn a_provider_turned_off_for_the_project_writes_nothing() {
 
 #[cfg(unix)]
 #[test]
+fn a_projects_own_instructions_and_model_hold_for_its_chats() {
+    let f = fixture();
+    f.stand_in("codex", r#"{"title":"Search box"}"#, "");
+    let id = f.chat("codex", Isolation::ProjectRoot);
+    f.engine
+        .update_settings(|s| s.custom_title_instructions = "Use French.".into())
+        .unwrap();
+    let mut own = crate::ProjectDefaults {
+        title_instructions: Some("Use German.".into()),
+        ..Default::default()
+    };
+    f.engine.save_project_defaults(&f.project.id, &own).unwrap();
+    f.engine.write_title(&id, "Add a box").unwrap();
+    assert!(f.read("stdin").contains("Use German."));
+    assert!(!f.read("stdin").contains("Use French."));
+
+    own.text_model = Some(TextModel::Off);
+    f.engine.save_project_defaults(&f.project.id, &own).unwrap();
+    assert_eq!(f.engine.write_title(&id, "Add a box").unwrap(), None);
+}
+
+#[cfg(unix)]
+#[test]
 fn a_title_comes_from_the_chats_agent_without_tools_and_never_over_a_rename() {
     let f = fixture();
     f.stand_in(

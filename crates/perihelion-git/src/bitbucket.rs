@@ -7,7 +7,7 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 
-use crate::forge::{BitbucketToken, Forge, NewPull, unsupported};
+use crate::forge::{BitbucketAccounts, BitbucketToken, Forge, NewPull, unsupported};
 use crate::issues::{IssueAction, IssueChoices, IssueDetail, IssueFilter, IssueInfo, IssueState};
 use crate::pr::{PrHost, PullRequestInfo, opt_str};
 use crate::pr_actions::{PrAction, encode};
@@ -29,6 +29,105 @@ const CLOUD_API: &str = "https://api.bitbucket.org/2.0";
 
 pub(crate) struct Cloud;
 
+/// A pipeline keeps one log per step; these many failed ones fit an answer.
+const STEP_LOGS: usize = 3;
+/// What the steps' logs may weigh together, in characters.
+const STEP_LOG_CHARS: usize = 24_000;
+const PIPELINES_DENIED: &str = "Your Bitbucket token can't read Pipelines. Use an API token with \
+    the read:pipeline:bitbucket scope, or an access token with Pipelines read access.";
+
+/// The number of the run of `repo`'s pipeline that `link` leads to.
+fn pipeline_of(repo: &RepoId, link: &str) -> Option<u64> {
+    let rest = link.strip_prefix("https://bitbucket.org/")?;
+    let (workspace, rest) = rest.split_once('/')?;
+    let (slug, rest) = rest.split_once('/')?;
+    if !repo
+        .path
+        .eq_ignore_ascii_case(&format!("{workspace}/{slug}"))
+    {
+        return None;
+    }
+    // Bitbucket links a run by its path, or in the fragment of its pipelines page.
+    let number = rest
+        .strip_prefix("pipelines/results/")
+        .or_else(|| rest.strip_prefix("addon/pipelines/home#!/results/"))?;
+    number
+        .split(['/', '?', '#'])
+        .next()?
+        .parse()
+        .ok()
+        .filter(|number| *number > 0)
+}
+
+/// The logs of the steps that failed in the pipeline `number`, or of its last step that ran.
+fn pipeline_log(api: &Api, repo: &RepoId, number: u64) -> Result<Option<String>> {
+    let denied = |error: Error| match error.to_string().contains("HTTP 403") {
+        true => Error::InvalidInput(PIPELINES_DENIED.to_owned()),
+        false => error,
+    };
+    let base = repo_path(repo)?;
+    let Some(pipeline) = api
+        .find(&format!("{base}/pipelines/{number}"))
+        .map_err(denied)?
+    else {
+        return Ok(None);
+    };
+    let steps = format!(
+        "{base}/pipelines/{}/steps",
+        encode(&opt_str(&pipeline, "uuid"))
+    );
+    let (listed, _) = api
+        .values(&format!("{steps}?pagelen=100"))
+        .map_err(denied)?;
+    let ran: Vec<&Value> = listed
+        .iter()
+        .filter(|step| {
+            !opt_str(step, "started_on").is_empty()
+                && !matches!(
+                    step["state"]["result"]["name"].as_str(),
+                    Some("NOT_RUN" | "SKIPPED")
+                )
+        })
+        .collect();
+    let failed: Vec<&Value> = ran
+        .iter()
+        .copied()
+        .filter(|step| {
+            matches!(
+                step["state"]["result"]["name"].as_str(),
+                Some("FAILED" | "ERROR")
+            )
+        })
+        .collect();
+    // A check that is not failing has no failed step, so its last step stands for it.
+    let shown: Vec<&Value> = match failed.is_empty() {
+        true => ran.last().copied().into_iter().collect(),
+        false => failed.iter().copied().take(STEP_LOGS).collect(),
+    };
+    let mut logs = Vec::new();
+    for step in &shown {
+        let name = name_or_ghost(step, &["name", "uuid"]);
+        let path = format!("{steps}/{}/log", encode(&opt_str(step, "uuid")));
+        let log = api.log(&path).map_err(denied)?.unwrap_or_default();
+        logs.push(match log.trim_end() {
+            "" => format!("Step: {name}\nBitbucket holds no log for this step."),
+            log => format!(
+                "Step: {name}\n{}",
+                crate::ci::tail_plain(log, STEP_LOG_CHARS / shown.len())
+            ),
+        });
+    }
+    let unshown: Vec<String> = failed
+        .iter()
+        .skip(shown.len())
+        .map(|step| name_or_ghost(step, &["name", "uuid"]))
+        .collect();
+    if !unshown.is_empty() {
+        logs.push(format!("Failed steps not shown: {}.", unshown.join(", ")));
+    }
+    Ok((!logs.is_empty()).then(|| logs.join("\n\n")))
+}
+
 /// Refused when Settings switched the host off; else what Settings hold.
 pub(crate) fn accounts() -> Result<crate::forge::BitbucketAccounts> {
     if crate::forge::is_off(PrHost::Bitbucket) {
@@ -44,20 +143,35 @@ pub(crate) fn accounts() -> Result<crate::forge::BitbucketAccounts> {
 pub(crate) const NO_ISSUES: &str = "Bitbucket's issues are not read here.";
 pub(crate) const NO_LABELS: &str = "Bitbucket pull requests have no labels.";
 
+/// What signs in to Cloud: a saved access token, then a saved API token with its email,
+/// then the same two from the environment, as in T3 Code.
+pub(crate) fn cloud_secret(
+    accounts: &BitbucketAccounts,
+    [env_access, env_email, env_api]: [String; 3],
+) -> Result<Option<Secret>> {
+    let access = accounts.token(BitbucketToken::Access)?;
+    if !access.is_empty() {
+        return Ok(Some(Secret::Bearer(access)));
+    }
+    let api = accounts.token(BitbucketToken::Api)?;
+    Ok(if !accounts.email.is_empty() && !api.is_empty() {
+        Some(Secret::Basic(accounts.email.clone(), api))
+    } else if !env_access.is_empty() {
+        Some(Secret::Bearer(env_access))
+    } else if !env_email.is_empty() && !env_api.is_empty() {
+        Some(Secret::Basic(env_email, env_api))
+    } else {
+        None
+    })
+}
+
 fn cloud() -> Result<Api> {
     let accounts = accounts()?;
-    let access = accounts.token(BitbucketToken::Access)?;
-    let secret = if access.is_empty() {
-        let api = accounts.token(BitbucketToken::Api)?;
-        if accounts.email.is_empty() || api.is_empty() {
-            return Err(unsupported(
-                "Bitbucket needs a token. Add an access token, or your Atlassian email and an \
-                 API token, in Settings \u{2192} Source control.",
-            ));
-        }
-        Secret::Basic(accounts.email.clone(), api)
-    } else {
-        Secret::Bearer(access)
+    let Some(secret) = cloud_secret(&accounts, crate::forge::bitbucket_env())? else {
+        return Err(unsupported(
+            "Bitbucket needs a token. Add an access token, or your Atlassian email and an API \
+             token, in Settings \u{2192} Source control.",
+        ));
     };
     let base = match accounts.cloud_api.as_str() {
         "" => CLOUD_API.to_owned(),
@@ -346,6 +460,13 @@ fn can_write(api: &Api, repo: &RepoId) -> bool {
 }
 
 impl Forge for Cloud {
+    fn check_log(&self, _dir: &Path, repo: &RepoId, link: &str) -> Result<Option<String>> {
+        let Some(number) = pipeline_of(repo, link) else {
+            return Ok(None);
+        };
+        pipeline_log(&cloud()?, repo, number)
+    }
+
     fn create_repository(&self, _dir: &Path, name: &str, private: bool) -> Result<NewRepository> {
         let api = cloud()?;
         let (workspace, slug) = name

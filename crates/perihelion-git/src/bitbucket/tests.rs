@@ -2,7 +2,9 @@ use std::sync::Arc;
 
 use serde_json::{Value, json};
 
+use crate::bitbucket::cloud_secret;
 use crate::fake_server::{Got, in_child, serve};
+use crate::rest::Secret;
 use crate::{
     BitbucketAccounts, BitbucketToken, DraftComment, PrAction, PrHost, RepoId, ReviewSubmission,
     SourceHosts, Verdict,
@@ -221,6 +223,13 @@ fn server_answer(at: &str, line: &str) -> (u16, String, String) {
                 .to_owned(),
         ),
         ("GET", "api/latest/users") => values(json!([{"name": "me", "slug": "me"}])),
+        ("GET", "api/latest/projects/KEY/repos/r/settings/auto-merge") => {
+            ok(json!({"enabled": true}))
+        }
+        ("GET", "api/latest/projects/KEY/repos/r/pull-requests/3/auto-merge") => {
+            ok(json!({"strategyId": "squash"}))
+        }
+        ("DELETE", "api/latest/projects/KEY/repos/r/pull-requests/3/auto-merge") => ok(json!({})),
         ("GET", p) if p.starts_with("build-status/") => values(json!([])),
         ("POST", "api/latest/projects/KEY/repos/r/pull-requests/3/comments") => ok(json!({})),
         ("POST", "api/latest/projects/KEY/repos/r/pull-requests/3/merge") => ok(json!({})),
@@ -277,8 +286,25 @@ fn a_data_center_server_under_a_path_is_read_and_written_with_its_own_token() {
         head: HEAD.to_owned(),
     };
     crate::run_pr_change_with(&home, &repo, 3, &merge, false).unwrap();
+    // The server merges on its own when asked, and the request is read back and taken off.
+    assert!(detail.can_auto_merge);
+    assert_eq!(detail.auto_merge, Some(crate::MergeMethod::Squash));
+    let auto = PrAction::EnableAutoMerge {
+        method: crate::MergeMethod::Squash,
+        head: HEAD.to_owned(),
+    };
+    crate::run_pr_change_with(&home, &repo, 3, &auto, false).unwrap();
+    crate::run_pr_change_with(&home, &repo, 3, &PrAction::DisableAutoMerge, false).unwrap();
 
     let got = got.lock().unwrap();
+    // Compared as values: the order of the keys depends on what else is built.
+    let armed = json!({"autoMerge": true, "strategyId": "squash"});
+    assert!(got.iter().any(|g| g.line.starts_with("POST ")
+        && serde_json::from_str::<Value>(&g.body).is_ok_and(|body| body == armed)));
+    assert!(
+        got.iter()
+            .any(|g| g.line.starts_with("DELETE ") && g.line.ends_with("/auto-merge"))
+    );
     assert!(
         got.iter().all(|g| g.auth == "Bearer server-secret"),
         "{got:?}"
@@ -302,4 +328,88 @@ fn a_data_center_server_under_a_path_is_read_and_written_with_its_own_token() {
                 && g.body.contains("\"strategyId\":\"squash\"")),
         "{got:?}"
     );
+}
+
+#[test]
+fn a_failed_pipelines_step_logs_are_read_and_the_token_stays_on_bitbucket() {
+    let Some(home) = in_child(
+        "bitbucket::tests::a_failed_pipelines_step_logs_are_read_and_the_token_stays_on_bitbucket",
+        &[],
+    ) else {
+        return;
+    };
+    let (elsewhere, there) = serve(|_| (200, String::new(), "ok\tpkg\t0.1s\nboom\n".to_owned()));
+    let (at, got) = serve(move |line| match line {
+        "GET /2.0/repositories/w/r/pipelines/12" => ok(json!({"uuid": "{p}"})),
+        "GET /2.0/repositories/w/r/pipelines/%7Bp%7D/steps?pagelen=100" => ok(json!({"values": [
+            {"uuid": "{a}", "name": "Build", "started_on": "t",
+             "state": {"result": {"name": "SUCCESSFUL"}}},
+            {"uuid": "{b}", "name": "Test", "started_on": "t",
+             "state": {"result": {"name": "FAILED"}}},
+        ]})),
+        "GET /2.0/repositories/w/r/pipelines/%7Bp%7D/steps/%7Bb%7D/log" => (
+            307,
+            format!("Location: http://{elsewhere}/blob\r\n"),
+            String::new(),
+        ),
+        "GET /2.0/repositories/w/r/pipelines/13" => (403, String::new(), "{}".to_owned()),
+        _ => (404, String::new(), "{}".to_owned()),
+    });
+    signed_in("", &format!("http://{at}/2.0"));
+    let repo = RepoId {
+        host: PrHost::Bitbucket,
+        domain: "bitbucket.org".to_owned(),
+        path: "w/r".to_owned(),
+    };
+    let check = |link: &str| crate::PrCheck {
+        name: "ci".to_owned(),
+        state: "FAILURE".to_owned(),
+        link: Some(link.to_owned()),
+    };
+    let logs = |link: &str| crate::failed_check_logs(&home, Some(&repo), &[check(link)], 4000);
+
+    assert_eq!(
+        logs("https://bitbucket.org/w/r/addon/pipelines/home#!/results/12"),
+        "=== ci (FAILURE) ===\nStep: Test\nok\tpkg\t0.1s\nboom"
+    );
+    assert!(there.lock().unwrap().iter().all(|got| got.auth.is_empty()));
+    assert!(got.lock().unwrap().iter().all(|got| !got.auth.is_empty()));
+    assert!(
+        logs("https://bitbucket.org/w/r/pipelines/results/13").contains("read:pipeline:bitbucket")
+    );
+    // Another repository's run is not asked for.
+    let asked = got.lock().unwrap().len();
+    assert!(logs("https://bitbucket.org/w/other/pipelines/results/12").contains("holds no log"));
+    assert_eq!(got.lock().unwrap().len(), asked);
+}
+
+#[test]
+fn a_saved_bitbucket_token_wins_over_the_environments() {
+    let saved = |access: &'static str, email: &str, api: &'static str| BitbucketAccounts {
+        email: email.to_owned(),
+        read_token: Some(std::sync::Arc::new(move |which| {
+            Ok(match which {
+                BitbucketToken::Access => access,
+                _ => api,
+            }
+            .to_owned())
+        })),
+        ..Default::default()
+    };
+    let env = |values: [&str; 3]| values.map(str::to_owned);
+    let used = |accounts: &BitbucketAccounts, values| match cloud_secret(accounts, env(values)) {
+        Ok(Some(Secret::Bearer(token))) => token,
+        Ok(Some(Secret::Basic(email, token))) => format!("{email}:{token}"),
+        _ => "none".to_owned(),
+    };
+    let all = ["env-access", "env@x", "env-api"];
+    assert_eq!(used(&saved("access", "me@x", "api"), all), "access");
+    assert_eq!(used(&saved("", "me@x", "api"), all), "me@x:api");
+    // A saved token without its other half is not a credential.
+    assert_eq!(used(&saved("", "me@x", ""), all), "env-access");
+    assert_eq!(
+        used(&saved("", "", ""), ["", "env@x", "env-api"]),
+        "env@x:env-api"
+    );
+    assert_eq!(used(&saved("", "me@x", ""), ["", "", "env-api"]), "none");
 }

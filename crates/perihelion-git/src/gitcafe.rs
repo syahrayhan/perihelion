@@ -21,6 +21,7 @@ use crate::pr_detail::{
 use crate::pr_diff::{OmittedPatch, PrDiff};
 use crate::pr_list::PrRow;
 use crate::pr_review::{Posted, ReviewResult, ReviewSubmission, Verdict};
+use crate::pr_stack::{LayerState, PrStack, StackLayer};
 use crate::publish::NewRepository;
 use crate::reactions::{IssueReactions, Reactable, Reaction, ReactionCount};
 use crate::rest::{Api, PAGES, Secret, filled, name_or_ghost};
@@ -36,6 +37,89 @@ const ADMISSION_POLLS: usize = if cfg!(test) { 3 } else { 60 };
 const ADMISSION_PAUSE: Duration = Duration::from_millis(if cfg!(test) { 1 } else { 500 });
 
 pub(crate) struct GitCafe;
+
+/// The stack pull request `number` is in, with the revision an action on it is fenced on.
+/// The stack lists no heads, which a land or restack also acts on, so each open layer's pull
+/// request is read.
+pub(crate) fn stack(repo: &RepoId, number: u64) -> Result<Option<(PrStack, Value)>> {
+    let api = api(&repo.domain)?;
+    let found = api.find(&format!("{}/stack", pull_path(repo, number)?))?;
+    let Some(stack) = found.map(|found| found["stack"].clone()) else {
+        return Ok(None);
+    };
+    if stack.is_null() {
+        return Ok(None);
+    }
+    let unreadable = || Error::Parse("GitCafe returned an unreadable stack".to_owned());
+    let count = |v: &Value| v.as_u64().ok_or_else(unreadable);
+    let mut members: Vec<&Value> = rows_of(&stack, "members").collect();
+    members.sort_by_key(|member| member["position"].as_u64());
+    let layers = members
+        .into_iter()
+        .map(|member| {
+            let number = count(&member["pullRequestNumber"])?;
+            let state = match member["state"].as_str() {
+                Some("open") => LayerState::Open,
+                Some("merged") => LayerState::Merged,
+                _ => LayerState::Closed,
+            };
+            let head = match state {
+                LayerState::Merged => opt_str(member, "headOid"),
+                _ => opt_str(&pull(&api, repo, number)?, "headOid"),
+            };
+            Ok(StackLayer {
+                number,
+                title: crate::pr_stack::shown(&opt_str(member, "title")),
+                branch: opt_str(member, "sourceBranch"),
+                head,
+                state,
+                draft: member["draft"] == true,
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let found = PrStack {
+        number: count(&stack["number"])?,
+        base: crate::pr_stack::shown(&opt_str(&stack, "landingBase")),
+        layers,
+    };
+    Ok(Some((found, stack["revision"].clone())))
+}
+
+/// Lands `number` and what is below it with `strategy`, or without one restacks the whole
+/// stack `stack`, only while its revision is `revision`. `true` when GitCafe says it is done.
+pub(crate) fn stack_action(
+    repo: &RepoId,
+    stack: u64,
+    revision: &Value,
+    land: Option<(u64, &str)>,
+) -> Result<bool> {
+    let api = api(&repo.domain)?;
+    let mut body = json!({
+        "expectedRevision": revision,
+        "requestId": uuid::Uuid::new_v4().to_string(),
+    });
+    let what = match land {
+        Some((through, strategy)) => {
+            body["throughPullRequestNumber"] = json!(through);
+            body["strategy"] = json!(strategy);
+            "land-through"
+        }
+        None => "restack",
+    };
+    let path = format!("{}/pulls/stacks/{stack}/{what}", repo_path(repo)?);
+    let reply = api.send("POST", &path, Some(&body))?;
+    let state = opt_str(
+        &api.value(&reply)
+            .map_err(|error| Error::Unsure(error.to_string()))?,
+        "state",
+    );
+    match state.as_str() {
+        "failed" | "stopped" | "cancelled" | "reconciliation_required" => Err(Error::InvalidInput(
+            format!("GitCafe's stack operation {state}."),
+        )),
+        state => Ok(state == "completed"),
+    }
+}
 
 /// The token for `domain`: saved in Settings, `CAFE_TOKEN`, or the `cafe` program's.
 fn token(domain: &str) -> Result<String> {
