@@ -18,6 +18,7 @@ fn main() {
     use perihelion_engine::AnnotationSession;
 
     const SCRIPT: &str = include_str!("../src/browser_view/annotate.js");
+    const DRESS: &str = include_str!("../src/browser_view/record.js");
     const PAGE: &str = r#"<head><title>Sign in</title></head><body>
         <form id="form" style="padding: 1px; margin-top: 2px">
           <label>Name shown</label>
@@ -30,6 +31,8 @@ fn main() {
           <a href="/next?token=link-secret#frag-secret">Onward</a>
           <button id="go">Go</button>
         </form>
+        <input id="new" autocomplete="new-password" title="new-password-title-secret">
+        <div role="textbox"><p><span id="typed">typed-span-secret</span></p></div>
         <script>
           document.getElementById("name").value = "live-secret";
           document.getElementById("pass").value = "live-password-secret";
@@ -79,6 +82,20 @@ fn main() {
                 }})()"##
             ),
         )
+    }
+
+    /// `record.js` as a picture and a recording run it.
+    fn dress(page: &WKWebView, op: &str) {
+        let answer = js(
+            page,
+            &format!(
+                r##"(() => {{ const op = "{op}", keys = "0", mouse = "0", cursor = "0",
+                    color = "#3366cc";
+{DRESS}
+                }})()"##
+            ),
+        );
+        assert_eq!(answer, "ok");
     }
 
     /// What `run` of the running session answers, also when that is a promise.
@@ -208,5 +225,48 @@ fn main() {
         js(&page, &format!(r#"{form}.style.cssText"#)),
         "padding: 1px; margin-top: 2px;"
     );
+    let session = AnnotationSession::default();
+    let token = session.token().to_owned();
+    assert_eq!(script(&page, "start", &token), "ok");
+    // A new password, and what lies anywhere inside a text box, is typed.
+    for (picked, secret) in [
+        ("new", "new-password-title-secret"),
+        ("typed", "typed-span-secret"),
+    ] {
+        js(
+            &page,
+            &format!(
+                r#"perihelionAnnotation.pick(document.getElementById("{picked}"), false); """#
+            ),
+        );
+        let reply = answer(&page, r#""collect", {}"#);
+        assert!(!reply.contains(secret), "{secret}: {reply}");
+    }
+
+    // A style tried on a secret field is gone, in whatever order the field was hidden for a
+    // picture or a recording.
+    let field = r#"document.getElementById("pass")"#;
+    let left = format!("{field}.style.cssText");
+    let red = r#""style", { property: "color", value: "rgb(255, 0, 0)" }"#;
+    let pick = format!(r#"perihelionAnnotation.pick({field}, false); """#);
+    // Attach: hidden for the picture after the style, and the session ends before it shows.
+    js(&page, &pick);
+    answer(&page, red);
+    dress(&page, "start");
+    script(&page, "end", &token);
+    assert_eq!(
+        js(&page, &format!(r#"{field}.style.webkitTextFillColor"#)),
+        "transparent"
+    );
+    dress(&page, "stop");
+    assert_eq!(js(&page, &left), "");
+    // A recording that ran before the style was tried, and ends before the session.
+    assert_eq!(script(&page, "start", &token), "ok");
+    dress(&page, "start");
+    js(&page, &pick);
+    answer(&page, red);
+    dress(&page, "stop");
+    script(&page, "end", &token);
+    assert_eq!(js(&page, &left), "");
     println!("annotate_script: nothing typed is handed over, and the page is left as it was");
 }

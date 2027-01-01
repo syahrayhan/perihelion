@@ -164,16 +164,20 @@ impl Workspace {
 impl Workspace {
     /// Whether the message can hold `more` beside what it already quotes at length.
     pub(super) fn fits_in_message(&self, more: &ChatReference) -> bool {
-        let size = |reference: &ChatReference| {
-            let terminal = reference.terminal.as_ref().map_or(0, |t| t.text.len());
-            let annotation = (reference.annotation.as_ref())
-                .and_then(|annotation| serde_json::to_string(annotation).ok())
-                .map_or(0, |json| json.len());
-            terminal + annotation
-        };
-        let held: usize = self.attached_references.iter().map(size).sum();
-        held + size(more) <= MAX_MESSAGE_BYTES
+        fits(&self.attached_references, more)
     }
+}
+
+/// [`Workspace::fits_in_message`] for a message that holds `held`.
+pub(super) fn fits(held: &[ChatReference], more: &ChatReference) -> bool {
+    let size = |reference: &ChatReference| {
+        let terminal = reference.terminal.as_ref().map_or(0, |t| t.text.len());
+        let annotation = (reference.annotation.as_ref())
+            .and_then(|annotation| serde_json::to_string(annotation).ok())
+            .map_or(0, |json| json.len());
+        terminal + annotation
+    };
+    held.iter().map(size).sum::<usize>() + size(more) <= MAX_MESSAGE_BYTES
 }
 
 #[cfg(test)]

@@ -86,7 +86,7 @@ const at = (x, y) =>
 // What may be said of an element. Never a `value` attribute or property, and nothing a
 // user can have typed: the text of text areas and editable blocks is left out, and a
 // password, hidden or card field is its kind alone.
-const SECRET = /^current-password$|^cc-|^one-time-code$/;
+const SECRET = /^(current|new)-password$|^cc-|^one-time-code$/;
 const secret = (node) => {
   if (!/^(INPUT|TEXTAREA|SELECT)$/.test(node.tagName)) return false;
   const tokens = (node.getAttribute("autocomplete") || "").toLowerCase().split(/\s+/);
@@ -122,7 +122,7 @@ const markup = (element) => {
     }
     out += ">";
     const typed = node.localName === "textarea" || node.isContentEditable ||
-      node.getAttribute("role") === "textbox";
+      node.closest('[role="textbox"]') !== null;
     if (hide || /^(input|img|br|hr|meta|link|source)$/.test(node.localName)) return;
     if (!typed) for (const child of node.childNodes) walk(child);
     else out += "…";
@@ -166,7 +166,12 @@ const longhands = (property) => {
   return scratch.length ? Array.from(scratch) : [property];
 };
 const inline = (element, names) =>
-  names.map((name) => [name, element.style.getPropertyValue(name), element.style.getPropertyPriority(name)]);
+  names.map((name) => {
+    const value = element.style.getPropertyValue(name);
+    // Where `record.js` hides a secret field, what lies under it is the page's own.
+    const under = value === "transparent" && globalThis.perihelionBeneath?.get(element)?.get(name);
+    return [name, ...(under || [value, element.style.getPropertyPriority(name)])];
+  });
 const putBack = (element, saved) => {
   for (const [name] of saved) element.style.removeProperty(name);
   for (const [name, value, priority] of saved) {

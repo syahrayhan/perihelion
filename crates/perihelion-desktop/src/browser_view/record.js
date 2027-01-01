@@ -13,7 +13,7 @@ const listen = (target, type, handler) => {
 
 // shortcut: a frame from another origin cannot be reached, so what it holds is recorded as
 // drawn; hide such frames whole if sign-in frames turn out to be recorded.
-const SECRET = /^current-password$|^cc-(number|csc|exp)|^one-time-code$/;
+const SECRET = /^(current|new)-password$|^cc-(number|csc|exp)|^one-time-code$/;
 // Once a secret field, always one: "Show password" turns it into text.
 const secrets = new WeakSet();
 const isSecret = (element) => {
@@ -25,11 +25,19 @@ const isSecret = (element) => {
 const HIDE = ["color", "-webkit-text-fill-color"];
 const hide = (element) => {
   if (element.style.getPropertyValue(HIDE[1]) === "transparent") return;
+  // For a style tried in an annotation meanwhile, to take back what was the page's.
+  const under = new Map();
+  (globalThis.perihelionBeneath ??= new WeakMap()).set(element, under);
   for (const name of [...HIDE, "text-shadow"]) {
     const before = element.style.getPropertyValue(name);
     const priority = element.style.getPropertyPriority(name);
-    element.style.setProperty(name, name === "text-shadow" ? "none" : "transparent", "important");
-    undo.push(() => element.style.setProperty(name, before, priority));
+    const hidden = name === "text-shadow" ? "none" : "transparent";
+    element.style.setProperty(name, hidden, "important");
+    under.set(name, [before, priority]);
+    // What was set over it since, as a tried style that was taken back, stays.
+    undo.push(() => {
+      if (element.style.getPropertyValue(name) === hidden) element.style.setProperty(name, before, priority);
+    });
   }
 };
 

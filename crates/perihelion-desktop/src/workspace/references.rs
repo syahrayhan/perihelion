@@ -12,7 +12,7 @@ const MAX_REFERENCES: usize = 3;
 /// What "Copy link" puts before a chat's id. Pasted, it becomes that chat's chip.
 pub(super) const THREAD_LINK: &str = "perihelion://thread/";
 /// Chats attached without quotes, for the agent to read.
-const MAX_POINTERS: usize = 20;
+pub(super) const MAX_POINTERS: usize = 20;
 const OTHER_PROJECT: &str =
     "Turn on Share chat history with agents to reference a chat of another project.";
 const GONE: &str = "A referenced thread was removed, so it was left out of the message.";

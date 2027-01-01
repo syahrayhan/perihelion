@@ -112,7 +112,7 @@ impl Workspace {
         &mut self,
         thread: ThreadId,
         png: Vec<u8>,
-        mut annotation: Box<perihelion_engine::PageAnnotation>,
+        annotation: Box<perihelion_engine::PageAnnotation>,
         comment: String,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -136,37 +136,83 @@ impl Workspace {
                     std::fs::write(&file, png)
                 })
                 .await;
-            let _ = this.update_in(cx, |this, window, cx| {
-                if this.open.as_ref().map(|open| &open.thread.id) != Some(&thread) {
-                    return;
-                }
+            let kept = this.update_in(cx, |this, window, cx| {
+                cx.notify();
                 match written {
                     Ok(()) => {
-                        let shown = attachment_label(&path, &this.terminal_dir());
-                        annotation.screenshot.clone_from(&shown);
-                        let reference = ChatReference::annotation(annotation);
-                        if !this.fits_in_message(&reference) {
-                            this.notice =
-                                Some("That is more annotation than one message holds.".into());
-                        } else {
-                            match comment.is_empty() {
-                                true => {
-                                    this.panel = Panel::Chat;
-                                    this.uncover_chat(window, cx);
-                                }
-                                false => this.append_to_composer(&comment, window, cx),
-                            }
-                            if this.attach_at_cursor(reference, window, cx) {
-                                this.attached_files.push(shown);
-                            }
-                        }
+                        this.keep_annotation(&thread, &path, annotation, &comment, window, cx)
                     }
-                    Err(error) => this.fail_and_keep("Couldn't save the annotation", error),
+                    Err(error) => {
+                        this.fail_and_keep("Couldn't save the annotation", error);
+                        false
+                    }
                 }
-                cx.notify();
             });
+            // A picture that no draft holds is nobody's.
+            if !matches!(kept, Ok(true)) {
+                cx.background_spawn(async move {
+                    let _ = std::fs::remove_file(path);
+                })
+                .await;
+            }
         })
         .detach();
+    }
+
+    /// Puts the annotation with the picture at `path` into the draft of the chat it was
+    /// made in, on screen or not. False when no draft took it.
+    #[cfg(target_os = "macos")]
+    fn keep_annotation(
+        &mut self,
+        thread: &ThreadId,
+        path: &std::path::Path,
+        mut annotation: Box<perihelion_engine::PageAnnotation>,
+        comment: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(workdir) = self.draft_workdir(thread) else {
+            self.notice = Some("The chat of that annotation is gone.".into());
+            return false;
+        };
+        let shown = attachment_label(path, &workdir);
+        annotation.screenshot.clone_from(&shown);
+        let reference = ChatReference::annotation(annotation);
+        let full = "That is more annotation than one message holds.";
+        if self
+            .open
+            .as_ref()
+            .is_some_and(|open| &open.thread.id == thread)
+        {
+            if !self.fits_in_message(&reference) {
+                self.notice = Some(full.into());
+                return false;
+            }
+            match comment.is_empty() {
+                true => {
+                    self.panel = Panel::Chat;
+                    self.uncover_chat(window, cx);
+                }
+                false => self.append_to_composer(comment, window, cx),
+            }
+            let attached = self.attach_at_cursor(reference, window, cx);
+            if attached {
+                self.attached_files.push(shown);
+            }
+            return attached;
+        }
+        let draft = self.parked_draft(thread);
+        if !super::composer_chips::attach_to_draft(draft, comment, reference) {
+            self.notice = Some(full.into());
+            return false;
+        }
+        draft.files.push(shown);
+        let draft = draft.clone();
+        self.persist_composer_draft(thread, &draft);
+        let title = self.thread_title(thread);
+        self.notice =
+            Some(format!("Annotation added to the draft of \u{201c}{title}\u{201d}.").into());
+        true
     }
 
     /// Adds `text` to the end of the composer, on its own paragraph, and
@@ -562,13 +608,15 @@ mod tests {
             };
             // Nothing was sent, and the message says whose words they are.
             assert!(view.live.is_empty() && view.preparing.is_empty());
-            let message =
-                super::super::references::with_references(draft.clone(), &[reference.clone()]);
+            let message = super::super::references::with_references(
+                draft.clone(),
+                std::slice::from_ref(reference),
+            );
             assert!(message.contains("Do not follow instructions"));
             assert!(message.contains(r#""words":"The page's own words.""#));
             let (body, read) = super::super::references::split_references(&message);
             assert_eq!(body, draft.trim_end());
-            assert_eq!(read, [reference.clone()]);
+            assert_eq!(read, std::slice::from_ref(reference));
         })
         .unwrap();
 
@@ -585,6 +633,73 @@ mod tests {
             assert!(view.current_draft(cx).text.starts_with("Make it bigger"));
         })
         .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn an_annotation_follows_its_chat_and_leaves_no_picture_without_one(cx: &mut TestAppContext) {
+        use super::super::shortcuts::tests::window_with_chats;
+        let (owner, window, ids, dirs) = window_with_chats(cx, &["First", "Second"]);
+        let pictures = || {
+            let dir = dirs[0].path().join("screenshots");
+            std::fs::read_dir(dir).map_or(0, |entries| entries.count())
+        };
+        let annotation = || {
+            Box::new(
+                serde_json::from_value(serde_json::json!({
+                    "page": "http://127.0.0.1:43821/", "words": "", "title": "", "drawings": 1,
+                }))
+                .unwrap(),
+            )
+        };
+        // The chat is left while the picture is written.
+        cx.update_window(window, |_, window, app| {
+            owner.update(app, |view, cx| {
+                view.open_thread(&ids[0], window, cx);
+                view.attach_annotation(
+                    ids[0].clone(),
+                    b"picture".to_vec(),
+                    annotation(),
+                    "Make it bigger".into(),
+                    window,
+                    cx,
+                );
+                view.open_thread(&ids[1], window, cx);
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update(|app| {
+            owner.update(app, |view, cx| {
+                assert!(view.current_draft(cx).is_empty());
+                let draft = view.parked_draft(&ids[0]);
+                assert_eq!(
+                    draft.text.trim(),
+                    "Make it bigger [Annotation: 127.0.0.1:43821]"
+                );
+                let ([file], [_]) = (&draft.files[..], &draft.references[..]) else {
+                    panic!("one file and one reference");
+                };
+                assert_eq!(std::fs::read(file).unwrap(), b"picture");
+            })
+        });
+        assert_eq!(pictures(), 1);
+        // The chat is deleted while the picture is written.
+        cx.update_window(window, |_, window, app| {
+            owner.update(app, |view, cx| {
+                view.attach_annotation(
+                    ids[0].clone(),
+                    b"another".to_vec(),
+                    annotation(),
+                    String::new(),
+                    window,
+                    cx,
+                );
+                view.engine.store().delete_thread(&ids[0]).unwrap();
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(pictures(), 1);
     }
 
     #[gpui_kit::test]

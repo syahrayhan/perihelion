@@ -3,7 +3,9 @@
 //! deleted, undone and copied whole, and the agent reads it where it was written. The
 //! entry follows its mark (`sync_cites`), so cut, paste and undo keep it.
 
-use super::references::ChatReference;
+use super::drafts::ComposerDraft;
+use super::references::{ChatReference, MAX_POINTERS};
+use super::terminal_context::fits;
 use super::*;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::input::{InlineToken, InputContent, InputToken, Textarea};
@@ -56,6 +58,34 @@ fn new_mark(reference: &ChatReference, taken: &[&ChatReference], text: &str) -> 
         }
         n += 1;
     }
+}
+
+/// What [`Workspace::attach_at_cursor`] does, for the draft of a chat that is not on
+/// screen: `words`, then the mark, go to its end. False when it holds no more.
+pub(super) fn attach_to_draft(
+    draft: &mut ComposerDraft,
+    words: &str,
+    mut reference: ChatReference,
+) -> bool {
+    if draft.references.len() >= MAX_POINTERS || !fits(&draft.references, &reference) {
+        return false;
+    }
+    if !words.is_empty() {
+        draft.text = match draft.text.trim_end() {
+            "" => words.to_owned(),
+            held => format!("{held}\n\n{words}"),
+        };
+    }
+    let taken: Vec<_> = draft.references.iter().collect();
+    let mark = new_mark(&reference, &taken, &draft.text);
+    let gap = match draft.text.chars().next_back() {
+        Some(last) if !last.is_whitespace() => " ",
+        _ => "",
+    };
+    draft.text = format!("{}{gap}{mark} ", draft.text);
+    reference.mark = Some(mark);
+    draft.references.push(reference);
+    true
 }
 
 /// Gives what `other` adds to a draft holding `held` marks of its own: one mark never
