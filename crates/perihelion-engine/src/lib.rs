@@ -91,6 +91,7 @@ mod interrupted;
 mod keep_awake;
 mod kept_files;
 mod keybindings;
+mod kiro;
 mod layout;
 pub use kept_files::remove_recording;
 mod find;

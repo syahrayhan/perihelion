@@ -150,6 +150,7 @@ impl Workspace {
             self.details_over_chat = !self.details_over_chat;
             cx.notify();
         }
+        self.sample_automations(cx);
     }
 
     pub(in crate::workspace) fn edit_settings(
@@ -243,6 +244,16 @@ impl Workspace {
             Vec::new()
         };
         let sides = self.side_chat_rows(open, cx);
+        let automations = if show("automations") {
+            self.automation_rows(open, cx)
+        } else {
+            Vec::new()
+        };
+        let tasks = if show("tasks") {
+            self.agent_task_rows(open, cx)
+        } else {
+            Vec::new()
+        };
         let linked = if show("linked") {
             self.linked_rows(open, cx)
         } else {
@@ -254,7 +265,17 @@ impl Workspace {
         let usage = self.render_usage_rows(open, cx);
         let machine = self.machine_load_rows(cx);
         let sections: Vec<_> = [
-            place, git, linked, worktree, servers, lineage, sides, usage, machine,
+            place,
+            git,
+            linked,
+            worktree,
+            servers,
+            automations,
+            lineage,
+            sides,
+            tasks,
+            usage,
+            machine,
         ]
         .into_iter()
         .filter(|rows| !rows.is_empty())

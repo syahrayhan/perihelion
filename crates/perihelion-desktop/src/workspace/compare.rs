@@ -94,6 +94,12 @@ impl Workspace {
             cx.notify();
             return;
         }
+        let signs_out = |agent| self.sign_out_refusal(agent, &task).is_some();
+        if picks.iter().any(signs_out) {
+            self.notice = Some(sign_out::ONE_CHAT.into());
+            cx.notify();
+            return;
+        }
         let project_id = self
             .open
             .as_ref()

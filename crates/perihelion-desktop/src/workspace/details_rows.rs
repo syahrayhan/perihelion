@@ -12,7 +12,7 @@ use super::*;
 use crate::workspace::header::icon_button;
 
 /// What the card can show, by the id kept in settings.
-pub(crate) const ITEMS: [(&str, &str); 14] = [
+pub(crate) const ITEMS: [(&str, &str); 17] = [
     ("workspace", "Local checkout or worktree"),
     ("open-in", "Open in editor"),
     ("scripts", "Project scripts"),
@@ -22,17 +22,20 @@ pub(crate) const ITEMS: [(&str, &str); 14] = [
     ("repositories", "Repositories"),
     ("changes", "Changes"),
     ("servers", "Servers"),
+    ("automations", "Automations"),
     ("lineage", "Lineage"),
+    ("side-chats", "Side chats"),
+    ("tasks", "Agent tasks"),
     ("usage", "Usage limits"),
     ("context", "Context window"),
     ("cost", "Cost"),
     ("machine", "Machine load"),
 ];
 
-/// Machine load is hidden until turned on, as in T3 Code, so `hidden` names it
-/// while it is shown.
+/// Machine load and Agent tasks are hidden until turned on, as in T3 Code, so
+/// `hidden` names one while it is shown.
 pub(crate) fn listed_item_shown(hidden: &[String], id: &str) -> bool {
-    hidden.iter().any(|item| item == id) == (id == "machine")
+    hidden.iter().any(|item| item == id) == matches!(id, "machine" | "tasks")
 }
 
 /// Turns a card row on or off in the list kept in settings.
@@ -60,6 +63,8 @@ pub(super) struct DetailsRows {
     more_lineage: usize,
     /// The chat whose finished agents are shown.
     previous_of: Option<ThreadId>,
+    /// The scheduled tasks last found to run in the open chat.
+    pub(super) automations: Vec<perihelion_engine::ScheduledTask>,
 }
 
 impl Workspace {
@@ -74,7 +79,11 @@ impl Workspace {
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(SERVER_WATCH).await;
-                if this.update(cx, |this, cx| this.sample_servers(cx)).is_err() {
+                let seen = this.update(cx, |this, cx| {
+                    this.sample_automations(cx);
+                    this.sample_servers(cx)
+                });
+                if seen.is_err() {
                     break;
                 }
             }

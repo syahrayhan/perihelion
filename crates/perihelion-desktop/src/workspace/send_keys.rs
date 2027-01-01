@@ -76,6 +76,7 @@ impl Workspace {
         let text = self.composer.read(cx).value();
         perihelion_engine::match_workflow(&self.settings.workflows, text.trim()).is_some()
             || slash_parse(&text).is_some()
+            || self.asks_to_sign_out(text.trim())
     }
 
     pub(super) fn send_chord(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -126,15 +127,24 @@ impl Workspace {
         }
         let source = open.thread.id.clone();
         let project = open.project.id.clone();
-        let isolation = if open.workspace == WorkspaceChoice::Current {
-            Isolation::ProjectRoot
-        } else {
-            Isolation::Worktree
+        // The next one starts the way this one was going to. It gets a worktree
+        // of its own, from the branch of the one this chat already has.
+        let choice = match open.workspace.clone() {
+            WorkspaceChoice::Existing { branch, .. } => WorkspaceChoice::NewWorktree {
+                base: branch,
+                from_origin: false,
+            },
+            choice => choice,
+        };
+        let isolation = match choice {
+            WorkspaceChoice::NewWorktree { .. } => Isolation::Worktree,
+            _ => Isolation::ProjectRoot,
         };
         let pick = self.composer_pick();
         if self.send(window, cx) {
             self.save_chat_pick();
             self.carried_pick = Some(pick);
+            self.carried_workspace = (choice != WorkspaceChoice::Current).then_some(choice);
             self.new_chat_isolated(&project, isolation, window, cx);
             // What is typed until it opens goes with it.
             self.moving_draft = Some(source);

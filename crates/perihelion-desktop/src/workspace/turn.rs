@@ -38,8 +38,8 @@ mod picks;
 pub(super) use picks::{LatePicks, Picking};
 mod plan_hold;
 pub(super) use picks::Pick;
-pub(super) use plan_hold::{ModeState, PromptGate};
-use plan_hold::{mode_switch, request_mode};
+pub(super) use plan_hold::{ModeState, PromptGate, autopilot_unsaid};
+use plan_hold::{autopilot_to_ask, mode_switch, request_autopilot, request_mode};
 
 /// Why the queue of a chat off screen waits for the user.
 const QUEUE_NO_AGENT: &str =
@@ -54,6 +54,8 @@ mod force_stop_tests;
 #[cfg(test)]
 mod goal_tests;
 #[cfg(test)]
+mod kiro_tests;
+#[cfg(test)]
 mod option_tests;
 #[cfg(test)]
 mod popout_tests;
@@ -67,6 +69,8 @@ mod queue_tests;
 mod send_tests;
 #[cfg(test)]
 mod side_chat_tests;
+#[cfg(test)]
+mod sign_out_tests;
 #[cfg(test)]
 mod steer_tests;
 #[cfg(test)]
@@ -123,6 +127,10 @@ impl Workspace {
             {
                 log::warn!("listing a workflow run: {error}");
             }
+            return;
+        }
+        if self.asks_to_sign_out(&text) {
+            self.ask_sign_out_here(window, cx);
             return;
         }
         if let Some((command, args)) = slash_parse(&text) {
@@ -222,6 +230,12 @@ impl Workspace {
             self.notice = Some("Still reading the project. Send again in a moment.".into());
             cx.notify();
             return false;
+        }
+        // Asked now: behind a running turn or a compaction it would only wait.
+        if self.several_models().is_none() && self.asks_to_sign_out(draft.text.trim()) {
+            self.ask_sign_out_here(window, cx);
+            self.clear_composer(window, cx);
+            return true;
         }
         if self.several_models().is_none() && self.compact_before_send(&draft, window, cx) {
             self.clear_composer(window, cx);
@@ -490,6 +504,10 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> bool {
         let message: TurnMessage = text.into();
+        // Every turn starts here, whoever asked for it.
+        if super::sign_out::signs_out(&choice, &message) {
+            return self.keep_sign_out(&target.thread_id, choice, &message, window, cx);
+        }
         if let TurnMessage::Typed(typed) | TurnMessage::Said(typed) = &message
             && self.refuses_long_text(typed, cx)
         {
@@ -648,6 +666,7 @@ impl Workspace {
         let native_alive =
             existing.is_some_and(|live| live.native.is_some() && live.model == model);
         let needs_connection = existing.is_none();
+        let heard = existing.is_some_and(|live| live.connection.supports_audio());
         let quota_revision = self.quota_profile_revision;
         let typed = message.is_typed();
         // What did not come from the user says so if it lands in the box.
@@ -702,6 +721,19 @@ impl Workspace {
             );
         }
         let provider = choice.provider.clone();
+        // Said as the agent starts, when it has no such mode as the chat's.
+        let picked = self.engine.stored_runtime_mode(&thread_id);
+        if needs_connection && picked != chat_mode {
+            self.notice_about(
+                &thread_id,
+                format!(
+                    "{} does not offer {}, so this chat runs in {}.",
+                    choice.label,
+                    picked.label(),
+                    chat_mode.label()
+                ),
+            );
+        }
         // A running session is put back in the chat's mode: the selectors may
         // have changed while another agent was picked. A command also waits for
         // plan mode's answer, see `plan_hold`.
@@ -849,7 +881,11 @@ impl Workspace {
                             context,
                         )?,
                     };
-                    let mut blocks = encode_images(&images);
+                    let audio = match &connection {
+                        Some(Ok((agent, _))) => agent.supports_audio(),
+                        _ => heard,
+                    };
+                    let mut blocks = encode_images(&images, &turn_choice.provider, audio);
                     blocks.extend(call.clone().map(PromptBlock::Text));
                     // Before the servers' secrets are read for nothing.
                     engine.end_stopped_turn(&plan)?;
@@ -1181,6 +1217,7 @@ impl Workspace {
         recorder.follow(live.beside.earlier.take());
         live.let_work_outlive(&mut recorder);
         live.recorder = Some(recorder);
+        live.mode.new_turn();
         live.stop_requested = false;
         live.beside.session = Some(plan.session.id.clone());
         live.beside.own = None;
@@ -1204,7 +1241,12 @@ impl Workspace {
             if let Some(mut config_options) = self.kept_options(&key)
                 && let Some(live) = self.live.get_mut(&key)
             {
-                for option in config_options.iter_mut().filter(|o| is_model_option(o)) {
+                // Nor on Autopilot, which a restarted Kiro has on again: it is
+                // set and confirmed anew.
+                let unknown = |o: &&mut perihelion_acp::ConfigOption| {
+                    is_model_option(o) || o.id == "autopilot"
+                };
+                for option in config_options.iter_mut().filter(unknown) {
                     option.current_value.clear();
                 }
                 live.session_config = Some(SessionConfig {
@@ -1244,6 +1286,9 @@ impl Workspace {
             (Some(_), false) => self.gate_of(&key),
             _ => PromptGate::Send,
         };
+        if gate == PromptGate::Wait {
+            self.watch_autopilot(&key, cx);
+        }
         let Some(live) = self.live.get_mut(&key) else {
             return false;
         };
@@ -1256,7 +1301,13 @@ impl Workspace {
             }
             (Some(native), false) => {
                 live.held_for_plan = false;
-                let result = send_prompt(&live.connection, native, &plan.prompt_text, &images);
+                let result = send_prompt(
+                    &live.connection,
+                    &live.provider,
+                    native,
+                    &plan.prompt_text,
+                    &images,
+                );
                 if result.is_ok()
                     && let Some(recorder) = live.recorder.as_mut()
                 {
@@ -1270,6 +1321,7 @@ impl Workspace {
                 if let Some(config) = &mut live.session_config {
                     config.config_options.clear();
                 }
+                live.mode.new_session();
                 live.pending_prompt = Some(plan.prompt_text.clone());
                 live.pending_images = images;
                 live.connection.new_session_with_mcp(workdir, &mcp)
@@ -1396,7 +1448,7 @@ impl Workspace {
             cx.notify();
             return;
         }
-        live.mode.on_event(&event, live.session_config.as_mut());
+        (live.mode).on_event(&event, live.native.as_ref(), live.session_config.as_mut());
         if self.beside_turn(key, &event, cx) {
             return;
         }
@@ -1711,7 +1763,7 @@ impl Workspace {
                 return;
             };
             match gate {
-                PromptGate::Wait => {}
+                PromptGate::Wait => self.watch_autopilot(key, cx),
                 PromptGate::Refuse(reason) => blocked = Some(reason),
                 gate => {
                     if let PromptGate::Tell(said) = gate {
@@ -1720,7 +1772,14 @@ impl Workspace {
                     live.held_for_plan = false;
                     let prompt = live.pending_prompt.take().unwrap_or_default();
                     let images = std::mem::take(&mut live.pending_images);
-                    match send_prompt(&live.connection, &session_id, &prompt, &images) {
+                    let sent = send_prompt(
+                        &live.connection,
+                        &live.provider,
+                        &session_id,
+                        &prompt,
+                        &images,
+                    );
+                    match sent {
                         Ok(()) => {
                             if let Some(recorder) = live.recorder.as_mut() {
                                 recorder.prompt_dispatched(&session_id);
@@ -1957,6 +2016,13 @@ impl Workspace {
         }
         if let Some(why) = unpicked {
             self.abandon_unpicked(key, Some(why), cx);
+        }
+        // Only what the agent itself reports: a turn being ended is left alone.
+        if matches!(
+            event,
+            AgentEvent::ConfigOptionsUpdated { .. } | AgentEvent::ConfigOptionAnswered { .. }
+        ) {
+            self.hold_autopilot(key, cx);
         }
     }
 
@@ -2637,7 +2703,7 @@ impl Workspace {
         }
         self.runtime_mode = mode;
         if let Some(chat) = self.open.as_ref().map(|open| open.thread.id.clone()) {
-            self.push_mode_to_live(&chat);
+            self.push_mode_to_live(&chat, cx);
         }
         cx.notify();
     }
@@ -2674,7 +2740,7 @@ impl Workspace {
                 self.drop_held_command(&key, plan_hold::TURNED_OFF, cx);
             }
         }
-        self.push_mode_to_live(chat);
+        self.push_mode_to_live(chat, cx);
     }
 
     /// The key in `live` of the turn of `chat` that runs.
@@ -2699,7 +2765,7 @@ impl Workspace {
 
     /// Gives `chat` the modes its composer shows, in the main window or its
     /// own, and asks its agent to switch to them.
-    pub(super) fn push_mode_to_live(&mut self, chat: &ThreadId) {
+    fn ask_live_mode(&mut self, chat: &ThreadId) {
         let shown = (self.open.as_ref()).is_some_and(|open| open.thread.id == *chat);
         // The composer already belongs to the next draft.
         if shown && self.holding_send() {
@@ -2732,7 +2798,8 @@ impl Workspace {
         };
         live.mode.interaction = interaction;
         let runtime = self.engine.provider_runtime_mode(&live.provider, runtime);
-        if live.recorder.is_some() && plan_hold::acts_unasked(live, runtime) {
+        let keeps = plan_hold::acts_unasked(live, runtime) || plan_hold::no_switch(live, runtime);
+        if live.recorder.is_some() && keeps {
             self.notice = Some(
                 "This reply keeps Full access until it ends or you stop it. The new mode applies \
                  from the next message."
@@ -2742,7 +2809,15 @@ impl Workspace {
         let (Some(native), Some(config)) = (live.native.clone(), &live.session_config) else {
             return;
         };
-        if let Some(mode) = mode_switch(&live.provider, runtime, interaction, config) {
+        let mode = mode_switch(&live.provider, runtime, interaction, config);
+        // Also for a reply that runs: Supervised holds from now on.
+        if let Some(value) = autopilot_to_ask(live, runtime)
+            && let Err(error) = request_autopilot(live, &native, value)
+        {
+            self.fail("The agent couldn't switch Autopilot now", error);
+            return;
+        }
+        if let Some(mode) = mode {
             // Muse fixes a session's permissions for the reply that runs.
             if live.recorder.is_some() && live.provider == "muse" {
                 self.notice = Some(

@@ -811,28 +811,61 @@ pub(super) fn pick_agent_by_name(choices: &[(String, String)], query: &str) -> O
 }
 
 /// Sends a prompt, as text alone or text followed by those of `media` the
-/// agent advertised it takes.
+/// agent of `provider` takes.
 pub(super) fn send_prompt(
     connection: &AgentConnection,
+    provider: &str,
     session_id: &str,
     text: &str,
     media: &[PromptBlock],
 ) -> perihelion_acp::Result<()> {
-    let taken: Vec<_> = media
-        .iter()
-        .filter(|block| match block {
-            PromptBlock::Audio { .. } => connection.supports_audio(),
-            PromptBlock::Image { .. } => connection.supports_images(),
-            // A skill called at the end of the message.
-            PromptBlock::Text(_) => true,
-        })
-        .collect();
+    let taken = taken_media(connection, provider, media);
     if taken.is_empty() {
         return connection.prompt(session_id, text);
     }
     let mut blocks = vec![PromptBlock::Text(text.to_string())];
     blocks.extend(taken.into_iter().cloned());
     connection.prompt_blocks(session_id, &blocks)
+}
+
+/// Those of `media` the agent takes: what it advertised, and of the recordings
+/// what T3 Code sends it.
+pub(super) fn taken_media<'a>(
+    connection: &AgentConnection,
+    provider: &str,
+    media: &'a [PromptBlock],
+) -> Vec<&'a PromptBlock> {
+    let (audio, images) = (connection.supports_audio(), connection.supports_images());
+    let mut wav_left = MAX_WAV_BYTES;
+    media
+        .iter()
+        .filter(|block| match block {
+            PromptBlock::Audio {
+                mime_type,
+                data_base64,
+            } => {
+                let padding = data_base64.bytes().rev().take_while(|b| *b == b'=').count();
+                let bytes = (data_base64.len() / 4 * 3 - padding) as u64;
+                audio && takes_audio(provider, mime_type, bytes, &mut wav_left)
+            }
+            PromptBlock::Image { .. } => images,
+            // A skill called at the end of the message.
+            PromptBlock::Text(_) => true,
+        })
+        .collect()
+}
+
+/// Antigravity takes every format [`split_images`] lets through. The others get
+/// WAV, up to 10 MiB a message.
+fn takes_audio(provider: &str, mime_type: &str, bytes: u64, wav_left: &mut u64) -> bool {
+    if provider == "antigravity" {
+        return true;
+    }
+    let fits = mime_type == "audio/wav" && bytes <= *wav_left;
+    if fits {
+        *wav_left -= bytes;
+    }
+    fits
 }
 
 /// Whether `memory` fits the lower-cased filter `query`: its text or its anchor.
@@ -862,23 +895,37 @@ pub(super) fn image_mime(path: &std::path::Path) -> Option<&'static str> {
     }
 }
 
-/// Most WAV audio sent inline with one message, as T3 Code allows ACP agents.
-pub(super) const MAX_AUDIO_BYTES: u64 = 10 * 1024 * 1024;
+/// Largest recording sent inline, and most image and audio data in one message:
+/// what T3 Code sends Antigravity, whose `agy` refuses more.
+pub(super) const MAX_AUDIO_BYTES: u64 = 20 * 1024 * 1024;
+const MAX_MEDIA_BYTES: u64 = 30 * 1024 * 1024;
+/// Most WAV audio sent inline with one message to the other agents.
+const MAX_WAV_BYTES: u64 = 10 * 1024 * 1024;
 
-pub(super) fn is_wav(path: &std::path::Path) -> bool {
-    path.extension()
-        .is_some_and(|e| e.eq_ignore_ascii_case("wav"))
+/// MIME type of a recording an agent may take inline, by extension.
+pub(super) fn audio_mime(path: &std::path::Path) -> Option<&'static str> {
+    match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
+        "wav" => Some("audio/wav"),
+        "mp3" => Some("audio/mpeg"),
+        "aac" => Some("audio/aac"),
+        "flac" => Some("audio/flac"),
+        "m4a" => Some("audio/mp4"),
+        "ogg" | "oga" | "opus" => Some("audio/ogg"),
+        "weba" => Some("audio/webm"),
+        _ => None,
+    }
 }
 
 /// Splits attached files into images and recordings small enough to send inline
 /// (as absolute paths) and everything else, which stays an `@path` reference.
+/// What the agent takes of them is settled by [`encode_images`] and
+/// [`taken_media`].
 pub(super) fn split_images(
     files: &[String],
     workdir: &std::path::Path,
 ) -> (Vec<PathBuf>, Vec<String>) {
     let mut images = Vec::new();
     let mut others = Vec::new();
-    let mut audio = 0;
     for file in files {
         let path = workdir.join(file);
         // A folder named like a picture or a recording travels as its path.
@@ -886,16 +933,12 @@ pub(super) fn split_images(
             .ok()
             .filter(|meta| meta.is_file())
             .map_or(u64::MAX, |meta| meta.len());
-        let inline = if is_wav(&path) {
-            let fits = size <= MAX_AUDIO_BYTES - audio;
-            if fits {
-                audio += size;
-            }
-            fits
+        let limit = if audio_mime(&path).is_some() {
+            Some(MAX_AUDIO_BYTES)
         } else {
-            image_mime(&path).is_some() && size <= MAX_IMAGE_BYTES
+            image_mime(&path).map(|_| MAX_IMAGE_BYTES)
         };
-        if inline {
+        if limit.is_some_and(|limit| size <= limit) {
             images.push(path);
         } else {
             others.push(file.clone());
@@ -904,35 +947,61 @@ pub(super) fn split_images(
     (images, others)
 }
 
-/// Reads and encodes `paths` as image and audio prompt blocks. Unreadable files are
-/// logged and skipped.
-pub(super) fn encode_images(paths: &[PathBuf]) -> Vec<PromptBlock> {
-    paths
-        .iter()
-        .filter_map(|path| {
-            let mime = if is_wav(path) {
-                None
-            } else {
-                Some(image_mime(path)?)
-            };
-            match std::fs::read(path) {
-                Ok(bytes) => Some(match mime {
-                    Some(mime) => PromptBlock::Image {
-                        mime_type: mime.to_string(),
-                        data_base64: base64_encode(&bytes),
-                    },
-                    None => PromptBlock::Audio {
-                        mime_type: "audio/wav".to_string(),
-                        data_base64: base64_encode(&bytes),
-                    },
-                }),
-                Err(error) => {
-                    log::warn!("couldn't read attachment {}: {error}", path.display());
-                    None
-                }
-            }
+/// Whether a recording begins as a file of `mime` does.
+fn begins_as(mime: &str, bytes: &[u8]) -> bool {
+    let at = |ix: usize, magic: &[u8]| bytes.get(ix..ix + magic.len()) == Some(magic);
+    // An MPEG or ADTS frame: eleven or twelve set bits.
+    let frame = |mask: u8, want: u8| {
+        bytes.first() == Some(&0xff) && bytes.get(1).is_some_and(|b| b & mask == want)
+    };
+    match mime {
+        "audio/wav" => at(0, b"RIFF") && at(8, b"WAVE"),
+        "audio/mpeg" => at(0, b"ID3") || frame(0xe0, 0xe0),
+        "audio/aac" => at(0, b"ID3") || at(0, b"ADIF") || frame(0xf6, 0xf0),
+        "audio/flac" => at(0, b"fLaC"),
+        "audio/mp4" => at(4, b"ftyp"),
+        "audio/ogg" => at(0, b"OggS"),
+        "audio/webm" => at(0, &[0x1a, 0x45, 0xdf, 0xa3]),
+        _ => false,
+    }
+}
+
+/// Reads and encodes `paths` as image and audio prompt blocks, as many as one
+/// message carries. A recording the agent of `provider` does not take (`audio`
+/// is whether it takes any) is not read and uses up nothing. Unreadable files
+/// are logged and skipped.
+pub(super) fn encode_images(paths: &[PathBuf], provider: &str, audio: bool) -> Vec<PromptBlock> {
+    let (mut media, mut wav_left) = (0, MAX_WAV_BYTES);
+    let mut encode = |path: &PathBuf| {
+        let recording = audio_mime(path);
+        let mime = recording.or_else(|| image_mime(path))?;
+        let unread = |error| log::warn!("couldn't read attachment {}: {error}", path.display());
+        let size = std::fs::metadata(path).map_err(unread).ok()?.len();
+        let mut wav = wav_left;
+        if recording.is_some() && !(audio && takes_audio(provider, mime, size, &mut wav))
+            || size > MAX_MEDIA_BYTES - media
+        {
+            return None;
+        }
+        let bytes = std::fs::read(path).map_err(unread).ok()?;
+        // The name alone does not make it a recording.
+        if recording.is_some() && !begins_as(mime, &bytes) {
+            return None;
+        }
+        (media, wav_left) = (media + size, wav);
+        let (mime_type, data_base64) = (mime.to_string(), base64_encode(&bytes));
+        Some(match recording {
+            Some(_) => PromptBlock::Audio {
+                mime_type,
+                data_base64,
+            },
+            None => PromptBlock::Image {
+                mime_type,
+                data_base64,
+            },
         })
-        .collect()
+    };
+    paths.iter().filter_map(&mut encode).collect()
 }
 
 pub(super) use perihelion_engine::base64_encode;
@@ -1522,19 +1591,68 @@ mod tests {
     #[test]
     fn recordings_travel_inline_up_to_the_limit() {
         let dir = tempfile::tempdir().unwrap();
-        let big = vec![0u8; (MAX_AUDIO_BYTES / 2 + 1) as usize];
+        let mut big = vec![0u8; (MAX_AUDIO_BYTES * 3 / 4 + 1) as usize];
+        big[..12].copy_from_slice(b"RIFF\0\0\0\0WAVE");
         std::fs::write(dir.path().join("a.wav"), &big).unwrap();
         std::fs::write(dir.path().join("b.WAV"), &big).unwrap();
-        std::fs::write(dir.path().join("c.m4a"), b"m").unwrap();
+        std::fs::write(dir.path().join("c.m4a"), b"\0\0\0\x18ftypM4A ").unwrap();
         std::fs::create_dir(dir.path().join("d.wav")).unwrap();
         let files = ["a.wav", "b.WAV", "c.m4a", "d.wav"].map(str::to_owned);
         let (inline, others) = split_images(&files, dir.path());
-        assert_eq!(inline, [dir.path().join("a.wav")]);
-        assert_eq!(others, ["b.WAV", "c.m4a", "d.wav"]);
-        assert!(matches!(
-            &encode_images(&inline)[..],
-            [PromptBlock::Audio { mime_type, .. }] if mime_type == "audio/wav"
-        ));
+        assert_eq!(others, ["d.wav"]);
+        // The second recording is past what one message carries.
+        let blocks = encode_images(&inline, "antigravity", true);
+        let mimes: Vec<_> = (blocks.iter())
+            .map(|block| match block {
+                PromptBlock::Audio { mime_type, .. } => mime_type.as_str(),
+                _ => "not audio",
+            })
+            .collect();
+        assert_eq!(mimes, ["audio/wav", "audio/mp4"]);
+    }
+
+    #[test]
+    fn a_recording_the_agent_does_not_take_leaves_the_picture_its_room() {
+        let dir = tempfile::tempdir().unwrap();
+        let write = |name: &str, head: &[u8], len: u64| {
+            let mut bytes = head.to_vec();
+            bytes.resize(len as usize, 0);
+            std::fs::write(dir.path().join(name), bytes).unwrap();
+        };
+        write("a.mp3", b"ID3", MAX_AUDIO_BYTES);
+        write("b.wav", b"RIFF\0\0\0\0WAVE", MAX_WAV_BYTES);
+        write("c.png", b"x", 4);
+        write("d.wav", b"not a recording", 16);
+        let files = ["d.wav", "a.mp3", "b.wav", "c.png"].map(str::to_owned);
+        let (inline, _) = split_images(&files, dir.path());
+        let sent = |provider: &str, audio| -> Vec<String> {
+            (encode_images(&inline, provider, audio).into_iter())
+                .map(|block| match block {
+                    PromptBlock::Audio { mime_type, .. } | PromptBlock::Image { mime_type, .. } => {
+                        mime_type
+                    }
+                    _ => "other".into(),
+                })
+                .collect()
+        };
+        assert_eq!(sent("codex", false), ["image/png"]);
+        // Codex takes WAV alone: the MP3 uses up nothing.
+        assert_eq!(sent("codex", true), ["audio/wav", "image/png"]);
+        // Antigravity takes both recordings, which fill the message.
+        assert_eq!(sent("antigravity", true), ["audio/mpeg", "audio/wav"]);
+    }
+
+    #[test]
+    fn only_antigravity_takes_every_format_and_size() {
+        let mut left = MAX_WAV_BYTES;
+        let mut takes =
+            |provider: &str, mime: &str, bytes| takes_audio(provider, mime, bytes, &mut left);
+        assert!(takes("antigravity", "audio/mpeg", MAX_AUDIO_BYTES));
+        assert!(!takes("codex", "audio/mpeg", 3));
+        assert!(!takes("codex", "audio/wav", MAX_WAV_BYTES + 3));
+        assert!(takes("codex", "audio/wav", MAX_WAV_BYTES / 2 + 3));
+        // What went is counted.
+        assert!(!takes("codex", "audio/wav", MAX_WAV_BYTES / 2 + 3));
     }
 
     #[test]
@@ -1681,7 +1799,7 @@ mod tests {
         let (images, others) = split_images(&files, &dir);
         assert_eq!(images, [dir.join("a.PNG")]);
         assert_eq!(others, ["notes.txt", "gone.png"]);
-        let blocks = encode_images(&images);
+        let blocks = encode_images(&images, "codex", false);
         assert!(matches!(
             blocks.as_slice(),
             [PromptBlock::Image { mime_type, data_base64 }]

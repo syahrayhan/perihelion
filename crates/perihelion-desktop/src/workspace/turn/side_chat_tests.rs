@@ -114,6 +114,41 @@ fn a_side_question_is_asked_in_a_tab_of_its_own_and_its_answer_comes_back(cx: &m
 }
 
 #[gpui_kit::test]
+fn a_delegated_subagents_tab_has_a_message_box_of_its_own(cx: &mut TestAppContext) {
+    let fake = started(cx);
+    let child = fake.workspace.read_with(cx, |ws, _| {
+        let project = ws.open.as_ref().unwrap().project.id.clone();
+        let child = (ws.engine)
+            .create_thread(&project, "Delegated", Isolation::ProjectRoot)
+            .unwrap()
+            .id;
+        let parent = fake.thread.clone();
+        (ws.engine.store())
+            .modify_thread(&child, |thread| thread.parent_thread_id = Some(parent))
+            .unwrap();
+        child
+    });
+    fake.act(cx, |ws, w, cx| {
+        let pick = ws.composer_pick();
+        ws.keep_chat_pick(child.clone(), pick);
+        ws.open_helper(&child, false, w, cx);
+        let input = ws.side_boxes[&child].input.clone();
+        input.update(cx, |state, cx| {
+            state.set_value("look again", w, cx);
+            state.focus(w, cx);
+        });
+    });
+    draw(&fake, cx);
+    cx.update_window(fake.frame, |_, w, app| w.press("enter", app))
+        .unwrap();
+    fake.wait(cx, |ws| {
+        !ws.thread_busy(&child) && fake.prompts().len() == 2
+    });
+    assert_eq!(fake.open_thread_id(cx), fake.thread);
+    assert!(fake.prompts().pop().unwrap().contains("look again"));
+}
+
+#[gpui_kit::test]
 fn closing_a_side_chat_nobody_wrote_in_deletes_it(cx: &mut TestAppContext) {
     let fake = started(cx);
     let close = |cx: &mut TestAppContext| {

@@ -998,6 +998,9 @@ impl Engine {
                 let args = &over.extra_args;
                 crate::agent_args::apply(&choice.provider, args, &mut launch, &mut options);
             }
+            if choice.provider == "kiro" {
+                crate::kiro::use_v3(&mut launch, workdir);
+            }
             if for_chat {
                 crate::agent_args::hear_background(&choice.provider, &mut options);
             }

@@ -49,7 +49,7 @@ impl Workspace {
     /// The permissions show beside the picker while they differ from the
     /// default of the settings. The picker's bottom edge always has them.
     fn shows_permission_chip(&self) -> bool {
-        (self.runtime_mode != self.settings.runtime_mode || self.strip_has_permissions())
+        (self.shown_mode() != self.settings.runtime_mode || self.strip_has_permissions())
             && self.has_usable_agent()
     }
 
@@ -602,6 +602,40 @@ mod tests {
             assert_eq!(view.read(app).shown_mode(), RuntimeMode::ApprovalRequired);
             assert!(w.try_find("permission-auto").is_some());
             assert!(w.try_find("permission-full-access").is_none());
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn a_mode_an_agent_lacks_runs_as_supervised_and_shows_so(cx: &mut TestAppContext) {
+        use RuntimeMode::{ApprovalRequired as Ask, Auto, AutoAcceptEdits as Edits, FullAccess};
+        let (view, frame, _, _dirs) =
+            crate::workspace::shortcuts::tests::window_with_chats(cx, &["One"]);
+        cx.update_window(frame, |_, w, app| {
+            view.update(app, |ws, cx| {
+                sign_in(ws, cx);
+                for (provider, offered) in [
+                    ("kiro", vec![Ask, FullAccess]),
+                    ("pi", vec![Ask, Edits, FullAccess]),
+                    ("muse", vec![Ask, Auto, FullAccess]),
+                    ("fx", vec![Ask, Auto, FullAccess]),
+                ] {
+                    ws.agents[0].provider = provider.into();
+                    assert_eq!(ws.offered_modes(), offered, "{provider}");
+                }
+                ws.agents[0].provider = "kiro".into();
+                ws.composer_scopes = HashSet::from([ws.agents[0].provider_scope()]);
+                // The default of new chats, which alone would show nothing.
+                ws.settings.runtime_mode = Auto;
+                ws.runtime_mode = Auto;
+                assert_eq!(ws.shown_mode(), Ask);
+                assert!(ws.shows_permission_chip());
+                ws.open_permissions(w, cx);
+            });
+            w.render_frame(app);
+            w.render_frame(app);
+            assert!(w.try_find("permission-full-access").is_some());
+            assert!(w.try_find("permission-auto").is_none());
         })
         .unwrap();
     }

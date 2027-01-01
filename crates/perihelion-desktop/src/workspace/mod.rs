@@ -622,6 +622,8 @@ pub struct Workspace {
     project_picker: render::draft_hero::ProjectPicker,
     /// The blank chat whose message moves to the one being opened.
     moving_draft: Option<ThreadId>,
+    /// Where the chat being created is to work, after a background start.
+    carried_workspace: Option<WorkspaceChoice>,
     /// Set while a new chat is made that the user did not ask for.
     stand_in: Option<onward::StandIn>,
     /// The new chat the user asked for while that one was made.
@@ -906,6 +908,7 @@ mod conflicts;
 mod cross_review;
 mod delivery_marker;
 pub(crate) mod details_rows;
+mod details_tasks;
 mod device_names;
 mod devices;
 mod snapshot_card;
@@ -1060,6 +1063,7 @@ mod side_chat;
 mod sidebar;
 mod sidebar_edge;
 mod sidebar_search;
+mod sign_out;
 mod snapshots;
 mod snooze;
 mod spec;
@@ -1498,6 +1502,7 @@ impl Workspace {
             model_search,
             project_picker: render::draft_hero::ProjectPicker::new(window, cx),
             moving_draft: None,
+            carried_workspace: None,
             asked: None,
             stand_in: None,
             carried_pick: None,
@@ -2074,6 +2079,7 @@ impl Workspace {
         self.ensure_surface(window, cx);
         self.refresh_subagent_list();
         self.sample_servers(cx);
+        self.sample_automations(cx);
         self.right.note(thread_id);
         self.sync_browser(cx);
         self.apply_composer_draft(draft, !popped, window, cx);

@@ -775,7 +775,7 @@ impl Workspace {
             self.interaction_mode = self.settings.interaction_mode;
             if let Some(chat) = self.open.as_ref().map(|open| open.thread.id.clone()) {
                 self.window_modes.remove(&chat);
-                self.push_mode_to_live(&chat);
+                self.push_mode_to_live(&chat, cx);
             }
         }
         if perihelion_engine::Background::of(&self.settings).git_fetch_secs != fetched_every {

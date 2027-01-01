@@ -431,6 +431,12 @@ impl Workspace {
         {
             return;
         }
+        // No turn takes it: asked now, not when it would leave the queue.
+        if self.asks_to_sign_out(draft.text.trim()) {
+            self.ask_sign_out_here(window, cx);
+            self.clear_composer(window, cx);
+            return;
+        }
         let Some(open) = &self.open else { return };
         let id = self.queue.push_draft(open.thread.id.clone(), draft);
         self.clear_composer(window, cx);

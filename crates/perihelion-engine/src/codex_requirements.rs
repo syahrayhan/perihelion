@@ -141,8 +141,16 @@ fn allowed(file: &Path, plists: &[PathBuf]) -> Option<Vec<RuntimeMode>> {
 }
 
 impl Engine {
-    /// The modes `provider` offers. Read once: a changed file holds from the next start.
+    /// The modes `provider` offers: those it has, less what Codex's requirements rule out.
+    /// Those are read once: a changed file holds from the next start.
     pub fn allowed_runtime_modes(&self, provider: &str) -> Vec<RuntimeMode> {
+        // What these agents have no such mode for, as in T3 Code.
+        let lacks: &[RuntimeMode] = match provider {
+            "kiro" => &[RuntimeMode::AutoAcceptEdits, RuntimeMode::Auto],
+            "pi" => &[RuntimeMode::Auto],
+            "fx" | "muse" => &[RuntimeMode::AutoAcceptEdits],
+            _ => &[],
+        };
         let mut read = self
             .inner
             .codex_modes
@@ -155,10 +163,12 @@ impl Engine {
             })
             .clone()
         });
-        codex.flatten().unwrap_or_else(|| RuntimeMode::ALL.to_vec())
+        let mut modes = codex.flatten().unwrap_or_else(|| RuntimeMode::ALL.to_vec());
+        modes.retain(|mode| !lacks.contains(mode));
+        modes
     }
 
-    /// `mode` as `provider` can run it: a ruled-out one runs as Supervised.
+    /// `mode` as `provider` can run it: one it lacks runs as Supervised, never looser.
     pub fn provider_runtime_mode(&self, provider: &str, mode: RuntimeMode) -> RuntimeMode {
         if self.allowed_runtime_modes(provider).contains(&mode) {
             mode
