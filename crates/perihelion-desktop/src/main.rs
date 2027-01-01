@@ -351,7 +351,7 @@ fn main() {
         let engine = engine.clone();
         let data_dir = data_dir.clone();
         move |cx| {
-            if cx.windows().is_empty() {
+            if perihelion_desktop::snapshot::no_windows(cx) {
                 open_main_window(engine.clone(), data_dir.clone(), cx);
             }
         }
@@ -460,7 +460,7 @@ async fn answer(
     };
     let changed = message || matches!(call.command, AppCommand::ProjectAdd { .. });
     cx.update(|cx| {
-        if changed && (message || !cx.windows().is_empty()) {
+        if changed && (message || !perihelion_desktop::snapshot::no_windows(cx)) {
             deliver(workspace::Incoming::Changed, engine, data_dir, cx);
         }
     });

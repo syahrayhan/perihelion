@@ -16,3 +16,4 @@ GPUI has no way to zoom a whole window: `rem` sizes scale, pixel sizes do not.
 - `src/platform.rs`: the Services menu is the submenu, not the item that holds it.
 - `src/window.rs`: the viewport, scale factor, mouse position, events, native view hit tests and
   input method rectangles go through them.
+- `src/window.rs`: a `.app` bundle dragged to another app shows its own icon, not a folder's.

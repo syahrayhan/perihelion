@@ -1,13 +1,16 @@
 //! A screen that is not this computer's.
 
 use std::any::Any;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
 use async_channel::Sender;
 
-use perihelion_engine::snapshots::{Accessibility, Bounds, CaptureError, Chord, FrontApp, Window};
+use perihelion_engine::snapshots::{
+    Accessibility, Bounds, CaptureError, Chord, FrontApp, SettingsWindow, Window,
+};
 
-use super::{Permission, System, Taken};
+use super::{Panel, Permission, System, Taken};
 
 pub(crate) struct State {
     pub(crate) windows: Vec<Window>,
@@ -32,6 +35,22 @@ pub(crate) struct State {
     pub(crate) fire: Option<Sender<()>>,
     /// How many overlay windows let clicks through.
     pub(crate) passed: usize,
+    /// None: not run from an app bundle.
+    pub(crate) bundle: Option<PathBuf>,
+    pub(crate) settings: SettingsWindow,
+    /// Where the floating window was put, each time it moved.
+    pub(crate) placed: Vec<Option<Bounds>>,
+    pub(crate) revealed: Vec<PathBuf>,
+}
+
+struct FakePanel(Weak<Fake>);
+
+impl Panel for FakePanel {
+    fn place(&self, at: Option<Bounds>) {
+        if let Some(fake) = self.0.upgrade() {
+            fake.lock().placed.push(at);
+        }
+    }
 }
 
 struct Registration(Weak<Fake>);
@@ -82,6 +101,10 @@ impl Fake {
                     taken: false,
                     fire: None,
                     passed: 0,
+                    bundle: None,
+                    settings: SettingsWindow::Closed,
+                    placed: Vec::new(),
+                    revealed: Vec::new(),
                 }),
                 this.clone(),
             )
@@ -181,5 +204,21 @@ impl System for Fake {
 
     fn ask(&self, permission: Permission) {
         self.lock().asked.push(permission);
+    }
+
+    fn app_bundle(&self) -> Option<PathBuf> {
+        self.lock().bundle.clone()
+    }
+
+    fn settings_window(&self) -> SettingsWindow {
+        self.lock().settings
+    }
+
+    fn panel(&self, _: &mut gpui_kit::Window) -> Option<Box<dyn Panel>> {
+        Some(Box::new(FakePanel(self.1.clone())))
+    }
+
+    fn reveal(&self, path: &Path) {
+        self.lock().revealed.push(path.to_owned());
     }
 }
