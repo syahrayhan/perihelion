@@ -34,6 +34,14 @@ impl Output {
         String::from_utf8_lossy(&self.stdout).trim().to_string()
     }
 
+    /// Standard output as one path: only the newline git ends it with is cut,
+    /// as a folder name may end in a space.
+    pub fn path(&self) -> std::path::PathBuf {
+        String::from_utf8_lossy(&self.stdout)
+            .trim_end_matches('\n')
+            .into()
+    }
+
     /// Standard output as lossy UTF-8, untouched.
     pub fn raw_text(&self) -> String {
         String::from_utf8_lossy(&self.stdout).into_owned()
