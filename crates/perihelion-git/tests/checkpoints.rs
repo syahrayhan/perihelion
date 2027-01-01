@@ -473,3 +473,24 @@ fn restore_keeps_local_files_when_a_turn_changed_gitignore() {
     assert_eq!(t.read(".gitignore"), "local.env\nsub/\n");
     assert!(!t.exists("new/.gitignore"));
 }
+
+#[test]
+fn restore_keeps_a_gitignore_inside_an_ignored_folder() {
+    let Some(t) = common::init_with_commit() else {
+        return;
+    };
+    t.write(".gitignore", "vendor/\n");
+    t.write("vendor/.gitignore", "*.log\n");
+    t.write("a/vendor/.gitignore", "*.tmp\n");
+    t.commit_all("rules");
+    let cp = create_checkpoint(&t.root, "before").unwrap();
+
+    // The turn stops ignoring them, and makes rules of its own that do too.
+    t.write(".gitignore", "");
+    t.write("a/.gitignore", "!vendor/\n");
+    restore_checkpoint(&t.root, &cp.id).unwrap();
+
+    assert_eq!(t.read("vendor/.gitignore"), "*.log\n");
+    assert_eq!(t.read("a/vendor/.gitignore"), "*.tmp\n");
+    assert!(!t.exists("a/.gitignore"));
+}

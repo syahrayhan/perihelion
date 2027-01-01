@@ -349,12 +349,17 @@ pub fn restore_checkpoint(worktree: &Path, id: &str) -> Result<()> {
     }
     // The ignore rules are the checkpoint's again by now. What they ignore was
     // not in it whether it was there or not, so a turn that unignored a local
-    // file must not cost it. A `.gitignore` the turn made goes first.
-    let (rules, last): (Vec<_>, Vec<_>) = last
+    // file must not cost it. A `.gitignore` the turn made goes first, unless
+    // it is in what they ignore.
+    let (mut rules, last): (Vec<_>, Vec<_>) = last
         .into_iter()
         .partition(|rel| rel.rsplit('/').next() == Some(".gitignore"));
+    // Outermost first: one that goes must not speak for those below it.
+    rules.sort_by_key(|rel| rel.matches('/').count());
     for rel in &rules {
-        delete(&root, rel)?;
+        if check_ignored(&root, std::slice::from_ref(rel), &["--no-index"])?.is_empty() {
+            delete(&root, rel)?;
+        }
     }
     let kept = check_ignored(&root, &last, &["--no-index"])?;
     for rel in last.iter().filter(|rel| !kept.contains(*rel)) {
