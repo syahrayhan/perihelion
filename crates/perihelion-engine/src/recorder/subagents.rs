@@ -223,7 +223,7 @@ impl TurnRecorder {
     }
 
     /// Whether the subagent that runs `session` is over.
-    fn has_ended(&self, session: &str) -> bool {
+    pub fn has_ended(&self, session: &str) -> bool {
         match self.subagents.children.get(session) {
             Some(child) => child.recorder.finished,
             None => self

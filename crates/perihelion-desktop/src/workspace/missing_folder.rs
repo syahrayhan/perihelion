@@ -137,6 +137,9 @@ impl Workspace {
                     this.preparing.remove(id);
                 }
                 then(this, &chats, changed, window, cx);
+                for id in &chats {
+                    this.replay_held(id, cx);
+                }
             });
         })
         .detach();

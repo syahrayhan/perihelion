@@ -98,6 +98,7 @@ impl Workspace {
                 this.preparing.remove(&thread_id);
                 this.rewinding.remove(&thread_id);
                 this.finish_rewind(asked, rewound, window, cx);
+                this.replay_held(&thread_id, cx);
             });
         })
         .detach();

@@ -176,7 +176,33 @@ fn follows(event: &AgentEvent) -> bool {
             | AgentEvent::Usage { .. }
             | AgentEvent::Subagent { .. }
             | AgentEvent::SessionMessage { .. }
+            // What a request is judged by goes with the turn it is asked in.
+            | AgentEvent::ToolPaths { .. }
+            | AgentEvent::McpCall { .. }
+            | AgentEvent::McpApproval { .. }
     )
+}
+
+/// The session that asks with `event`.
+fn asked_by(event: &AgentEvent) -> Option<&str> {
+    match event {
+        AgentEvent::PermissionRequest { session_id, .. } => Some(session_id),
+        AgentEvent::Question { session_id, .. } => session_id.as_deref(),
+        _ => None,
+    }
+}
+
+/// Tells the agent that nobody will answer what `event` asks.
+fn refuse(live: &Live, event: &AgentEvent) {
+    match event {
+        AgentEvent::PermissionRequest { request_id, .. } => {
+            let _ = (live.connection).respond_permission(request_id, PermissionDecision::Cancelled);
+        }
+        AgentEvent::Question { request_id, .. } => {
+            let _ = live.connection.respond_question(request_id, None);
+        }
+        _ => {}
+    }
 }
 
 /// Whether `event` waits for an answer from the user.
@@ -250,6 +276,15 @@ impl Workspace {
                 let changes = earlier.apply_background(event);
                 let subagents = earlier.take_subagent_changes();
                 let done = !earlier.lingers();
+                // A subagent that ended waits for no answer.
+                let (left, held) = std::mem::take(&mut live.beside.held)
+                    .into_iter()
+                    .partition(|held| asked_by(held).is_some_and(|by| earlier.has_ended(by)));
+                live.beside.held = held;
+                let left: Vec<AgentEvent> = left;
+                for event in &left {
+                    refuse(live, event);
+                }
                 let thread = live.thread_id.clone();
                 if done {
                     live.beside.earlier = None;
@@ -297,18 +332,8 @@ impl Workspace {
                     held.push((key.clone(), live.generation, events));
                     continue;
                 }
-                for event in events {
-                    match event {
-                        AgentEvent::PermissionRequest { request_id, .. } => {
-                            let _ = live
-                                .connection
-                                .respond_permission(&request_id, PermissionDecision::Cancelled);
-                        }
-                        AgentEvent::Question { request_id, .. } => {
-                            let _ = live.connection.respond_question(&request_id, None);
-                        }
-                        _ => {}
-                    }
+                for event in &events {
+                    refuse(live, event);
                 }
             }
         }

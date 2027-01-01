@@ -44,6 +44,11 @@ case "$line" in
       ask s1 "rm target"
       printf '{"jsonrpc":"2.0","method":"$/cancel_request","params":{"requestId":99}}\n'
       say s1 "Built."; ended 1 ) & ;;
+  *twice*) reply "$id" '"result":{"stopReason":"end_turn"}'
+    ( go go; say s1 "One."; ended 1; say s1 "Two."
+      printf '{"jsonrpc":"2.0","id":99,"method":"session/request_permission","params":{"sessionId":"s1","toolCall":{"toolCallId":"p1","title":"Clean","kind":"execute","rawInput":{"command":"rm -rf target"}},"options":[{"optionId":"allow","name":"Allow","kind":"allow_once"},{"optionId":"reject","name":"Reject","kind":"reject_once"}]}}\n' ) & ;;
+  *quits*) sub running; ended 1; reply "$id" '"result":{"stopReason":"end_turn"}'
+    ( go go; ask a "rm target"; go end; sub idle ) & ;;
   *permission*) sub running; ended 1; reply "$id" '"result":{"stopReason":"end_turn"}'
     ( go go; ask a "rm target" ) & ;;
   *serves*) tasks '[{"task_id":"b1","task_type":"local_bash","description":"npm run dev"}]'
@@ -496,6 +501,77 @@ fn what_goes_on_behind_a_second_agents_turn_is_kept_whole(cx: &mut TestAppContex
         "{texts:?}"
     );
     assert_eq!(run.statuses(cx), [RunStatus::Completed; 3]);
+}
+
+/// What a request is judged by is held with it: the end of a held turn before it
+/// would else take away the command a rule forbids.
+#[gpui_kit::test]
+fn a_rule_holds_for_what_was_asked_in_a_second_held_turn(cx: &mut TestAppContext) {
+    let run = Run::new(cx, "twice");
+    run.second_agent(cx);
+    let engine = run.engine(cx);
+    engine
+        .set_chat_runtime_mode(&run.0.thread, RuntimeMode::FullAccess)
+        .unwrap();
+    run.0.act(cx, |ws, _, _| {
+        ws.settings.permission_rules = "deny execute rm -rf*".into();
+    });
+    run.0.file("go");
+    run.0.wait(cx, |ws| {
+        ws.live.get(&run.0.key).is_some_and(|live| {
+            let last = live.beside.held.last();
+            matches!(last, Some(AgentEvent::PermissionRequest { .. }))
+        })
+    });
+    assert!(run.0.answers().is_empty());
+    run.0.file("done");
+    run.0.wait(cx, |_| !run.0.answers().is_empty());
+    assert!(
+        run.0.answers()[0].contains("reject"),
+        "{:?}",
+        run.0.answers()
+    );
+}
+
+#[gpui_kit::test]
+fn a_held_request_goes_with_the_subagent_that_asked(cx: &mut TestAppContext) {
+    let run = Run::new(cx, "quits");
+    run.second_agent(cx);
+    run.0.file("go");
+    run.0
+        .wait(cx, |ws| !ws.live[&run.0.key].beside.held.is_empty());
+    assert!(run.0.answers().is_empty());
+    run.0.file("end");
+    run.0.wait(cx, |_| !run.0.answers().is_empty());
+    assert!(run.0.answers()[0].contains("cancelled"));
+    assert_eq!(run.statuses(cx).len(), 2);
+}
+
+/// What was said while the chat was held for a change that failed.
+#[gpui_kit::test]
+fn a_change_that_fails_lets_go_of_what_was_held(cx: &mut TestAppContext) {
+    let run = Run::new(cx, "plain");
+    let thread = run.0.thread.clone();
+    run.0.act(cx, |ws, window, cx| {
+        ws.while_busy(
+            vec![thread.clone()],
+            |_| Err(perihelion_engine::Error::Invalid("no".into())),
+            Workspace::after_folder_change,
+            window,
+            cx,
+        );
+        let generation = ws.live[&run.0.key].generation;
+        let said = AgentEvent::MessageChunk {
+            session_id: "s1".into(),
+            text: "By the way.".into(),
+        };
+        ws.on_agent_event(&run.0.key, generation, said, cx);
+        assert!(!ws.live[&run.0.key].beside.held.is_empty());
+    });
+    run.0.wait(cx, |ws| run.shows(ws, "By the way."));
+    run.0
+        .workspace
+        .read_with(cx, |ws, _| assert!(run.running(ws)));
 }
 
 /// The end of one agent's turn starts none for what the other said.
