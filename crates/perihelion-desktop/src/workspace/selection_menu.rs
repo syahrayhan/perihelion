@@ -10,7 +10,7 @@ use gpui_kit::{
 use perihelion_core::{ThreadId, now_ms};
 
 use super::Workspace;
-use super::sidebar::{CommitsNote, ThreadFlags, local_only_note};
+use super::sidebar::{CommitsNote, ThreadFlags, local_only_note, tasks_note};
 use crate::menus::{self, Entry};
 
 /// What a row does with the chats that were picked when the menu opened.
@@ -257,6 +257,12 @@ impl Workspace {
                         .to_owned();
                     for (title, note) in &notes {
                         description.push_str(&format!(" {title}: {}", note.text));
+                    }
+                    let engine = owner.upgrade().map(|this| this.read(cx).engine.clone());
+                    if let Some(tasks) =
+                        engine.and_then(|engine| tasks_note(&engine, &ids, "Their"))
+                    {
+                        description.push_str(&format!(" {tasks}"));
                     }
                     crate::dialogs::alert(window, cx, move |alert, _, _| {
                         let (owner, ids) = (owner.clone(), ids.clone());

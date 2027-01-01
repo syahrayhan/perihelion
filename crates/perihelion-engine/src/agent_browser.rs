@@ -576,7 +576,7 @@ impl Engine {
 
     /// Gives the session `launch` opens for `chat` the device tools.
     pub fn offer_device_tools(&self, launch: &mut McpLaunch, chat: &ThreadId) {
-        if self.agent_device_access() {
+        if self.agent_device_access(chat) {
             self.offer_bridge_tools(launch, chat, "devices", |session| session.allow_devices());
         }
     }

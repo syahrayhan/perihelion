@@ -87,9 +87,16 @@ impl Engine {
             .find(|method| allowed.contains(method)))
     }
 
-    /// The project `dir` belongs to: its own folder or a chat's worktree.
+    /// The settings as the project of the folder `dir` has them.
+    pub fn folder_settings(&self, dir: &Path) -> Result<crate::AppSettings> {
+        self.settings_for(self.project_of_folder(dir)?.as_ref())
+    }
+
+    /// The project `dir` belongs to: its own folder or a chat's worktree, else
+    /// a repository it links or a chat's worktree of that.
     fn project_of_folder(&self, dir: &Path) -> Result<Option<perihelion_core::ProjectId>> {
-        for project in self.projects()? {
+        let projects = self.projects()?;
+        for project in &projects {
             let is = |folder: &str| Path::new(folder) == dir;
             if is(&project.root_path)
                 || self
@@ -97,7 +104,22 @@ impl Engine {
                     .iter()
                     .any(|t| t.worktree_path.as_deref().is_some_and(is))
             {
+                return Ok(Some(project.id.clone()));
+            }
+        }
+        // Then what a project only links, and its chats' worktrees of that.
+        for project in projects {
+            let linked = self.linked_repos(&project.id)?;
+            if linked.is_empty() {
+                continue;
+            }
+            if linked.iter().any(|repo| Path::new(&repo.root_path) == dir) {
                 return Ok(Some(project.id));
+            }
+            for thread in self.threads(&project.id)? {
+                if self.thread_worktrees(&thread)?.iter().any(|own| own == dir) {
+                    return Ok(Some(project.id));
+                }
             }
         }
         Ok(None)
@@ -176,5 +198,38 @@ mod tests {
         assert_eq!(start(&[Merge]), None);
         engine.save_project_defaults(&project.id, &own("")).unwrap();
         assert_eq!(start(&all), Some(Squash));
+    }
+
+    #[test]
+    fn a_linked_repository_and_its_worktrees_take_the_projects_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(data.path()).unwrap();
+        let project = engine.create_demo_project(&dir.path().join("app")).unwrap();
+        // A repository to link that is no project of its own.
+        let other = engine
+            .create_demo_project(&dir.path().join("elsewhere/api"))
+            .unwrap();
+        engine.remove_project(&other.id).unwrap();
+        let api = engine
+            .link_repo(&project.id, &dir.path().join("elsewhere/api"))
+            .unwrap();
+        let chat = engine
+            .create_thread(&project.id, "Both", crate::Isolation::Worktree)
+            .unwrap();
+        let own = crate::ProjectDefaults {
+            remove_agent_credits: Some(true),
+            ..Default::default()
+        };
+        engine.save_project_defaults(&project.id, &own).unwrap();
+        let taken = |dir: &Path| {
+            let settings = engine.folder_settings(dir).unwrap();
+            settings.remove_agent_credits_on_merge
+        };
+        assert!(taken(Path::new(&api.root_path)));
+        let trees = engine.thread_worktrees(&chat).unwrap();
+        assert_eq!(trees.len(), 2);
+        assert!(taken(&trees[1]));
+        assert!(!taken(dir.path()), "no project's folder");
     }
 }

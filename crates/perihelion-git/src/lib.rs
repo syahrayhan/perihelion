@@ -31,6 +31,7 @@ mod fake_server;
 mod feedback;
 mod forge;
 mod forgejo;
+mod gh_api;
 mod gh_auth;
 mod git;
 mod gitcafe;
@@ -100,6 +101,7 @@ pub use feedback::{FeedbackItem, FeedbackKind, parse_github_feedback, pr_feedbac
 pub use forge::{
     BitbucketAccounts, BitbucketToken, HostSignIn, HostTokens, ReadBitbucketToken, ReadHostToken,
     SOURCE_HOSTS, SourceHosts, host_sign_in, refresh_sign_ins, set_source_hosts,
+    take_bitbucket_env,
 };
 pub use gh_auth::{
     GhAccounts, GhLogin, HostLogins, ReadToken, check_github_token, env_token_variable,
@@ -171,9 +173,9 @@ pub use repo::{
     tracks_folder, untracking_parent,
 };
 pub use safety::{
-    WorktreeSafety, branch_holding_head, branch_is_safe, branch_tip, git_dir, holds_only_checkout,
-    holds_repository, ignored_folders, is_removable, keep_branch, no_local_work,
-    unlock_initializing, unreferenced_commits, worktree_safety,
+    WorktreeSafety, branch_holding_head, branch_is_safe, branch_tip, delete_untracked, git_dir,
+    holds_only_checkout, holds_repository, ignored_folders, is_removable, keep_branch,
+    no_local_work, unlock_initializing, unreferenced_commits, worktree_safety,
 };
 pub use search::{
     ContentMatches, ContentQuery, LineMatch, MAX_FILES, MAX_MATCHES, PatternError, list_files,

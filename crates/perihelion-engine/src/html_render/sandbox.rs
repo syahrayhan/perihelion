@@ -64,6 +64,23 @@ const BOOTSTRAP: &str = r#"(() => {
   });
 })();"#;
 
+/// Called with a function that takes whether a wheel was left over: the page
+/// could not scroll further that way. In the chat, what the host saw of that
+/// wheel then scrolls the transcript, as in a browser.
+pub(crate) const WHEEL: &str = r#"((send) => window.addEventListener("wheel", (event) => {
+  if (!event.isTrusted || event.ctrlKey || !event.deltaY) return;
+  const down = event.deltaY > 0;
+  const root = document.scrollingElement || document.documentElement;
+  const room = (node) => down
+    ? node.scrollTop + node.clientHeight < node.scrollHeight - 1
+    : node.scrollTop > 0;
+  const scrolls = (node) => /auto|scroll/.test(getComputedStyle(node).overflowY) && room(node);
+  const taken = event.composedPath().some((node) => node instanceof Element && node !== root && scrolls(node))
+    || (getComputedStyle(root).overflowY !== "hidden" && room(root));
+  // Asked late: a listener added after this one may still take the wheel.
+  setTimeout(() => send(!taken && !event.defaultPrevented));
+}, { passive: true }))"#;
+
 /// For a preview: what the page logs, and what it fails to load.
 const CONSOLE: &str = r#"(() => {
   const send = (level, parts) => {
@@ -124,7 +141,9 @@ fn document(page: &str, root_css: &str, first: &str) -> String {
     };
     let markup = format!(
         "<meta charset=\"utf-8\">{viewport}<style>{root_css}{BASE_CSS}</style>\
-         <script>{first}{BOOTSTRAP}</script>"
+         <script>{first}{BOOTSTRAP}\n\
+         {WHEEL}((free) => {{ try {{ window.ipc.postMessage(JSON.stringify({{ kind: \"wheel\", free }})); }} \
+         catch (_) {{}} }});</script>"
     );
     // Before the page's own styles, so they win. A doctype stays first.
     let doctype = page
@@ -193,6 +212,9 @@ pub enum PageEvent {
     /// The user clicked a web link; ask before opening it.
     Link(String),
     Escape,
+    /// A wheel over the page, and whether the page left it for what is around
+    /// it. How far it was turned is not the page's to say.
+    Wheel(bool),
     /// A line of a previewed page's console.
     Console {
         level: &'static str,
@@ -231,6 +253,7 @@ pub fn page_event(message: &str) -> Option<PageEvent> {
         "ready" => height().map(PageEvent::Ready),
         "size" => height().map(PageEvent::Size),
         "escape" => Some(PageEvent::Escape),
+        "wheel" => message["free"].as_bool().map(PageEvent::Wheel),
         "selection" => {
             let text = message["text"].as_str()?.chars();
             // Plain text: no controls, and nothing that reorders what is shown.
@@ -303,6 +326,12 @@ mod tests {
             Some(PageEvent::Ready(20_000))
         );
         assert_eq!(event(r#"{"kind":"size","height":-1}"#), None);
+        assert_eq!(
+            event(r#"{"kind":"wheel","free":true}"#),
+            Some(PageEvent::Wheel(true))
+        );
+        assert_eq!(event(r#"{"kind":"wheel","dy":2000}"#), None);
+        assert!(visual_document("<p>", "").contains(r#"kind: "wheel""#));
         assert_eq!(event(r#"{"kind":"link","url":"file:///etc/passwd"}"#), None);
         assert_eq!(event(r#"{"kind":"link","url":"javascript:1"}"#), None);
         assert_eq!(

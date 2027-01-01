@@ -360,7 +360,7 @@ impl Workspace {
         let element_id = |prefix: &str| SharedString::from(format!("{prefix}-{}", item.id));
         let streaming = open.running.is_some() && item.status == ItemStatus::InProgress;
         let text = if streaming {
-            streamed_text(self.settings.streaming_mode, &item.text)
+            streamed_text(self.streaming_mode(&open.project.id), &item.text)
         } else {
             &item.text
         };

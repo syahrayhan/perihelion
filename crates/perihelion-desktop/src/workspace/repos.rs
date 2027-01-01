@@ -153,7 +153,7 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui_kit::{TestAppContext, base::Root, px, size};
+    use gpui_kit::{TestAppContext, base::Root, px, size, test::TestWindowExt as _};
     use std::process::Command;
 
     fn git(dir: &std::path::Path, args: &[&str]) {
@@ -236,5 +236,30 @@ mod tests {
         assert_eq!(pushed, "app: Pushed.");
         let pushed = told(&|ws, cx| ws.push_branch(cx));
         assert!(pushed.starts_with("app: Pushed."), "{pushed}");
+
+        // While a publish from the card runs, its Cancel sets what stops it.
+        let cancel = std::sync::Arc::<std::sync::atomic::AtomicBool>::default();
+        cx.update_window(frame.into(), |_, window, app| {
+            view.update(app, |ws, cx| {
+                ws.open_thread(&here, window, cx);
+                ws.show_git_actions(true, cx);
+                ws.publishing.insert(here.clone(), cancel.clone());
+                cx.notify();
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(frame.into(), |_, window, app| {
+            window.render_frame(app);
+            window.click("toggle-details", app);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(frame.into(), |_, window, app| {
+            window.render_frame(app);
+            window.click("git-cancel", app);
+        })
+        .unwrap();
+        assert!(cancel.load(std::sync::atomic::Ordering::Relaxed));
     }
 }

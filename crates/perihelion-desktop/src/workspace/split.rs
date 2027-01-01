@@ -136,11 +136,11 @@ impl Workspace {
         } else {
             let hidden = perihelion_engine::hidden_items(items, self.settings.tool_calls, running);
             let shown = items.iter().zip(hidden).filter(|(_, hidden)| !hidden);
+            let streaming = self.streaming_mode(&split.thread.project_id);
             let rows: Vec<AnyElement> = shown
                 .filter_map(|(item, _)| {
                     let chat = popped.is_some().then_some(&split.thread.id);
                     let window = popped.as_deref_mut();
-                    let streaming = self.settings.streaming_mode;
                     split_row(self, item, running, streaming, chat, window, cx)
                 })
                 .collect();

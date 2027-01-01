@@ -124,6 +124,31 @@ pub(super) struct CommitsNote {
     pub(super) only_there: bool,
 }
 
+/// How many scheduled tasks a delete of `chats` takes with it.
+pub(super) fn tasks_note(engine: &Engine, chats: &[ThreadId], whose: &str) -> Option<String> {
+    count_note(engine.scheduled_tasks_bound_to(chats).ok()?.len(), whose)
+}
+
+fn count_note(tasks: usize, whose: &str) -> Option<String> {
+    match tasks {
+        0 => None,
+        1 => Some(format!("{whose} scheduled task is deleted too.")),
+        count => Some(format!("{whose} {count} scheduled tasks are deleted too.")),
+    }
+}
+
+/// What removing a project does.
+fn removal_note(engine: &Engine, project: &ProjectId) -> String {
+    let mut said = "The project and its chat history leave Perihelion. Files on disk, including \
+        worktrees, are not touched."
+        .to_owned();
+    let tasks = engine.scheduled_tasks_of_project(project);
+    if let Some(note) = count_note(tasks.map_or(0, |tasks| tasks.len()), "Its chats'") {
+        said = format!("{said} {note}");
+    }
+    said
+}
+
 /// What to say about commits of the chat `id` that are only on a local branch,
 /// or only in its worktree. Blocking: it runs git.
 pub(super) fn local_only_note(engine: &Engine, id: &ThreadId) -> Option<CommitsNote> {
@@ -271,7 +296,7 @@ impl Workspace {
                     if self.terminal_at_work(thread) {
                         0
                     } else {
-                        self.engine.quiet_days(&self.settings, &thread.id)
+                        self.engine.quiet_days(&self.settings, thread)
                     },
                     now_ms(),
                 ),
@@ -1784,6 +1809,10 @@ impl Workspace {
         window: &mut Window,
         cx: &mut App,
     ) {
+        let tasks = delete
+            .then(|| owner.upgrade())
+            .flatten()
+            .and_then(|this| tasks_note(&this.read(cx).engine, std::slice::from_ref(&id), "Its"));
         crate::dialogs::alert(window, cx, move |alert, _, _| {
             let owner = owner.clone();
             let id = id.clone();
@@ -1791,7 +1820,7 @@ impl Workspace {
                 let mut description = "This permanently deletes the thread history. A clean \
                     worktree is removed; one with uncommitted or unfinished work stays on disk."
                     .to_owned();
-                if let Some(note) = &note {
+                for note in note.iter().chain(&tasks) {
                     description = format!("{description} {note}");
                 }
                 alert
@@ -1824,15 +1853,14 @@ impl Workspace {
         cx: &mut App,
     ) {
         let owner = owner.clone();
+        let Some(this) = owner.upgrade() else { return };
+        let description = removal_note(&this.read(cx).engine, &project.id);
         crate::dialogs::alert(window, cx, move |alert, _, _| {
             let owner = owner.clone();
             let id = project.id.clone();
             alert
                 .title(format!("Remove {} from Perihelion?", project.name))
-                .description(
-                    "The project and its chat history leave Perihelion. Files on disk, including \
-                     worktrees, are not touched.",
-                )
+                .description(description.clone())
                 .ok_text("Remove")
                 .ok_variant(ButtonVariant::Danger)
                 .confirm()
@@ -1861,6 +1889,35 @@ mod tests {
         let said = after_delete(Some(note(false)), &kept[..1]).unwrap();
         assert!(said.starts_with("2 commits. Locked, or") && said.ends_with("/w/app."));
         assert_eq!(after_delete(None, &[]), None);
+    }
+
+    #[test]
+    fn removing_a_project_names_the_tasks_of_its_chats() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(&dir.path().join("data")).unwrap();
+        let project = engine
+            .create_demo_project(&dir.path().join("demo"))
+            .unwrap();
+        assert!(removal_note(&engine, &project.id).ends_with("not touched."));
+        for title in ["One", "Two"] {
+            let chat = engine
+                .create_thread(&project.id, title, Isolation::ProjectRoot)
+                .unwrap();
+            let task = perihelion_engine::ScheduledTask {
+                name: title.into(),
+                prompt: "Look.".into(),
+                destination: perihelion_engine::TaskDestination::Continue,
+                thread_id: Some(chat.id),
+                ..Default::default()
+            };
+            let now = perihelion_engine::local_now();
+            engine.save_scheduled_task(task, &now).unwrap();
+        }
+        let said = removal_note(&engine, &project.id);
+        assert!(
+            said.ends_with("Its chats' 2 scheduled tasks are deleted too."),
+            "{said}"
+        );
     }
 
     #[test]

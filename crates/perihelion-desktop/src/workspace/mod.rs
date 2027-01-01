@@ -11,7 +11,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
@@ -74,7 +74,7 @@ pub(crate) use shortcuts::{
     NextThread, OpenBranchMenu, OpenUsage, OpenWorkspaceMenu, PopOutThread, PreviousThread,
     PreviousWorktree, ReopenClosedPanel, StopTurn, UndoThreadAction,
 };
-pub(crate) use turn::{kept_models, kept_tuning_options};
+pub(crate) use turn::{kept_models, kept_tuning_options, with_kept_models};
 pub(crate) use util::{age, favorite_key, local_clock, short_path};
 
 gpui_kit::actions!(
@@ -608,6 +608,12 @@ pub struct Workspace {
     skills: agent_commands::SkillList,
     /// Providers whose model list is being fetched in the background.
     probing_models: HashSet<String>,
+    /// When each provider may be asked for its model list again.
+    models_ask_after: HashMap<String, Instant>,
+    /// Bumped when a sign-in changes, so an answer to the earlier one is dropped.
+    models_epoch: u64,
+    /// Asks an agent for its models; `None` in tests, which start no agent.
+    model_probe: Option<turn::ModelProbe>,
     /// The search box of the model picker, its lower-cased text, and whether
     /// the picker is open.
     model_search: Entity<InputState>,
@@ -787,7 +793,8 @@ pub struct Workspace {
     /// Room the card took from the messages at the last render.
     card_inset: Cell<Pixels>,
     /// Chats whose branch is being committed, pushed or opened as a PR.
-    publishing: HashSet<ThreadId>,
+    /// The chats publishing now, each with what stops it.
+    publishing: HashMap<ThreadId, std::sync::Arc<std::sync::atomic::AtomicBool>>,
     /// Project folders whose repository is being created on a source host.
     publishing_repositories: HashSet<PathBuf>,
     /// Folders with a git step running, shared with the review views.
@@ -1481,6 +1488,9 @@ impl Workspace {
             known_commands: HashMap::new(),
             skills: Default::default(),
             probing_models: HashSet::new(),
+            models_ask_after: HashMap::new(),
+            models_epoch: 0,
+            model_probe: (!cfg!(test)).then_some(turn::probe_session_config as turn::ModelProbe),
             model_search,
             project_picker: render::draft_hero::ProjectPicker::new(window, cx),
             moving_draft: None,
@@ -1589,7 +1599,7 @@ impl Workspace {
             chat_area: Rc::default(),
             details_over_chat: false,
             card_inset: Cell::new(px(0.)),
-            publishing: HashSet::new(),
+            publishing: HashMap::new(),
             publishing_repositories: HashSet::new(),
             git_busy: {
                 let busy = git_busy(cx);
