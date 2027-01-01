@@ -134,7 +134,9 @@ impl Workspace {
         };
         let notes = self.take_plan_notes(window, cx);
         self.set_interaction_mode(InteractionMode::Default, cx);
-        self.open_compare_bar(&standalone_prompt(&plan, &notes), window, cx);
+        // An agent wrote the plan: no `$name` in it calls a skill.
+        let task = agent_commands::as_not_typed(standalone_prompt(&plan, &notes));
+        self.open_compare_bar(&task, window, cx);
     }
 
     /// Hides the card for this plan; the next plan brings it back.

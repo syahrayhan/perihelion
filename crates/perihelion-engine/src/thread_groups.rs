@@ -5,7 +5,8 @@ use perihelion_core::{ThreadId, now_ms};
 use serde_json::{Value, json};
 
 use crate::agent_tools::{AgentAnswer, AgentEffect};
-use crate::{Engine, Error, Result};
+use crate::project_meta::checked_icon;
+use crate::{Engine, Error, ProjectIcon, Result};
 
 pub use perihelion_store::ThreadGroup;
 
@@ -25,6 +26,11 @@ pub fn thread_group_name(text: &str) -> String {
         .collect();
     let name: String = words.join(" ").chars().take(NAME_MAX).collect();
     name.trim_end().to_owned()
+}
+
+/// The icon chosen for `group`, an emoji or a monogram.
+pub fn thread_group_icon(group: &ThreadGroup) -> Option<ProjectIcon> {
+    serde_json::from_str(group.icon.as_deref()?).ok()
 }
 
 fn named(text: &str) -> Result<String> {
@@ -67,6 +73,18 @@ impl Engine {
         Ok(self.inner.store.rename_thread_group(id, &name)?)
     }
 
+    /// Gives the group `id` an emoji or monogram; `None` takes it away.
+    pub fn set_thread_group_icon(&self, id: &str, icon: Option<ProjectIcon>) -> Result<()> {
+        let json = checked_icon(icon)?
+            .map(|icon| serde_json::to_string(&icon))
+            .transpose()
+            .map_err(|e| Error::Invalid(format!("couldn't save the icon: {e}")))?;
+        Ok(self
+            .inner
+            .store
+            .set_thread_group_icon(id, json.as_deref())?)
+    }
+
     pub fn dissolve_thread_group(&self, id: &str) -> Result<()> {
         Ok(self.inner.store.dissolve_thread_group(id)?)
     }
@@ -100,6 +118,19 @@ impl Engine {
             if id.is_empty() || id.len() > ID_MAX || !id.chars().all(plain) || name.is_empty() {
                 return Err("group requires `group` with an id and name; the id is a UUID.".into());
             }
+            // Checked before anything is written.
+            let icon = match &args["group"]["icon"] {
+                Value::Null => None,
+                icon => serde_json::from_value::<ProjectIcon>(icon.clone())
+                    .ok()
+                    .and_then(|icon| checked_icon(Some(icon)).ok())
+                    .ok_or(
+                        "icon is {\"emoji\": \"…\"} or \
+                         {\"monogram\": {\"letters\": \"AB\", \"color\": 0}}.",
+                    )?,
+            };
+            // As for the name, joining a group takes it as it is.
+            let ours = current.is_some() || !groups.iter().any(|group| group.id == id);
             let name = match (current, groups.iter().find(|group| group.id == id)) {
                 (Some(current), _) if current.id != id => {
                     return Err(format!(
@@ -123,7 +154,13 @@ impl Engine {
                     name
                 }
             };
-            json!({"id": id, "name": name})
+            if ours && icon.is_some() {
+                self.set_thread_group_icon(id, icon).map_err(failed)?;
+            }
+            let icon = (self.thread_groups().map_err(failed)?.iter())
+                .find(|group| group.id == id)
+                .and_then(thread_group_icon);
+            json!({"id": id, "name": name, "icon": icon})
         };
         Ok(AgentAnswer::with(
             json!({"chatId": chat.to_string(), "group": group}),
@@ -243,6 +280,37 @@ mod tests {
         assert!(listed(&engine).is_empty());
         assert_eq!(engine.threads(&chats[0].project_id).unwrap().len(), 2);
         assert!(engine.create_thread_group("", &[a]).is_err());
+    }
+
+    #[test]
+    fn a_group_keeps_its_icon_until_it_is_gone() {
+        let (_dir, engine, _, chats) = chats(&["a", "b"]);
+        let a = chats[0].id.clone();
+        let icon = |engine: &Engine| thread_group_icon(&engine.thread_groups().unwrap()[0]);
+        let ask = |icon: Value| {
+            engine.group_for_agent(
+                &a,
+                "group",
+                &json!({"group": {"id": "g1", "name": "Ship", "icon": icon}}),
+            )
+        };
+        assert!(ask(json!({"image": "/etc/passwd"})).is_err());
+        assert!(ask(json!({"emoji": "no"})).is_err());
+        assert!(listed(&engine).is_empty());
+        ask(json!({"emoji": "🚀"})).unwrap();
+        assert_eq!(icon(&engine), Some(ProjectIcon::Emoji("🚀".into())));
+        ask(json!({"monogram": {"letters": "ab", "color": 3}})).unwrap();
+        let monogram = ProjectIcon::Monogram {
+            letters: "ab".into(),
+            color: Some(3),
+        };
+        assert_eq!(icon(&engine), Some(monogram));
+        engine.set_thread_group_icon("g1", None).unwrap();
+        assert_eq!(icon(&engine), None);
+        ask(json!({"emoji": "🚀"})).unwrap();
+        engine.leave_thread_group(std::slice::from_ref(&a)).unwrap();
+        let left = engine.inner.store.get_setting("thread_group_icon.g1");
+        assert_eq!(left.unwrap(), None);
     }
 
     #[test]

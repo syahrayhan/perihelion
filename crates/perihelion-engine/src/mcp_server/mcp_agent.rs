@@ -224,11 +224,11 @@ fn all() -> Vec<Value> {
         tool(
             "thread_group",
             false,
-            "Put a chat in a thread group of the sidebar, or take it out. Omit `chat_id` for this chat. `group` needs `group` {id, name}: chats that share an id form one group. Reuse a group by passing its id and name exactly as `list_chats` shows them, or use a new UUID and a short topic name. A new name on the chat's own group renames the group. To organize loose chats, group only chats that have no group. A chat in another group needs `ungroup` first.",
+            "Put a chat in a thread group of the sidebar, or take it out. Omit `chat_id` for this chat. `group` needs `group` {id, name, icon?}: chats that share an id form one group. Reuse a group by passing its id and name exactly as `list_chats` shows them, or use a new UUID and a short topic name. For a new group, set `icon`: {\"emoji\": \"🚀\"} or {\"monogram\": {\"letters\": \"AB\", \"color\": 0-17}} that fits the work. A new name or icon on the chat's own group changes the group. To organize loose chats, group only chats that have no group. A chat in another group needs `ungroup` first.",
             json!({
                 "chat_id": id(),
                 "action": {"type": "string", "enum": ["group", "ungroup"]},
-                "group": {"type": "object", "properties": {"id": id(), "name": id()}, "required": ["id", "name"]},
+                "group": {"type": "object", "properties": {"id": id(), "name": id(), "icon": {"type": "object"}}, "required": ["id", "name"]},
             }),
             &["action"],
         ),

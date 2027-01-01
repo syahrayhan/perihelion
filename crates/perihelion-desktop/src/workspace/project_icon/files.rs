@@ -35,8 +35,12 @@ impl Drop for ImageFiles {
 }
 
 impl ImageFiles {
-    /// Starts listing `root` off the UI thread.
-    pub(super) fn new(root: PathBuf, window: &mut Window, cx: &mut Context<IconEditor>) -> Self {
+    /// Starts listing `root` off the UI thread; without one there is nothing to list.
+    pub(super) fn new(
+        root: Option<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<IconEditor>,
+    ) -> Self {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search image files…"));
         let typed = cx.subscribe(&search, |this, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
@@ -45,8 +49,13 @@ impl ImageFiles {
             }
         });
         let cancel = Arc::new(AtomicBool::new(false));
+        let listed = root.is_some();
+        let root = root.unwrap_or_default();
         let (folder, stop) = (root.clone(), cancel.clone());
         let listing = cx.spawn(async move |this, cx| {
+            if !listed {
+                return;
+            }
             let listed = cx
                 .background_spawn(async move {
                     perihelion_git::cancellable(stop, || perihelion_git::list_files(&folder)).map(

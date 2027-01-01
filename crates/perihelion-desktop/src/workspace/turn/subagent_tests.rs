@@ -32,6 +32,7 @@ done"#;
 fn subagents_ask_in_their_parents_chat_and_open_read_only(cx: &mut TestAppContext) {
     let fake = Fake::with_agent(cx, TWO_SUBAGENTS);
     fake.act(cx, |ws, window, cx| {
+        ws.settings.open_changes_proactively = true;
         ws.agent_ix = ws
             .agents
             .iter()
@@ -52,6 +53,8 @@ fn subagents_ask_in_their_parents_chat_and_open_read_only(cx: &mut TestAppContex
     assert!(fake.requests("initialize")[0].contains("\"subagents\""));
     fake.workspace.read_with(cx, |ws, _| {
         assert_eq!(ws.native_subagents.get(&fake.thread), Some(&8));
+        // Their start opened the tab.
+        assert_eq!(ws.surface(), Some(Surface::Subagents));
     });
 
     fake.act(cx, |ws, _, cx| {

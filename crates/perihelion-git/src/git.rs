@@ -44,6 +44,123 @@ thread_local! {
     static CANCEL: RefCell<Option<Arc<AtomicBool>>> = const { RefCell::new(None) };
 }
 
+thread_local! {
+    /// Whether git commands on this thread run hooks; `None` goes by the folder they run in.
+    static HOOKS: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// The folders holding code from outside, told to [`keep_hooks_off`].
+static OUTSIDE: std::sync::RwLock<Vec<PathBuf>> = std::sync::RwLock::new(Vec::new());
+
+/// From now on runs no hook for a git command in `dir` or below, unless the user or an agent
+/// asked for it: the code there is from outside, and a tracked hooks folder would run it.
+pub fn keep_hooks_off(dir: &Path) {
+    let mut outside = OUTSIDE
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    for dir in [Some(dir.to_path_buf()), dir.canonicalize().ok()]
+        .into_iter()
+        .flatten()
+    {
+        if !outside.contains(&dir) {
+            outside.push(dir);
+        }
+    }
+}
+
+/// Sets, until dropped, whether git commands on this thread run hooks.
+pub(crate) struct Hooks(Option<bool>);
+
+impl Hooks {
+    fn set(run: bool) -> Self {
+        Self(HOOKS.replace(Some(run)))
+    }
+
+    /// For what the user or an agent asked for, a commit, a push or a merge: hooks run also
+    /// in a folder of code from outside, unless the caller switched them off.
+    pub(crate) fn asked_for() -> Self {
+        Self::set(HOOKS.get().unwrap_or(true))
+    }
+}
+
+impl Drop for Hooks {
+    fn drop(&mut self) {
+        HOOKS.set(self.0);
+    }
+}
+
+/// Runs `run` with no git hook run by any git command it starts on this thread, those of
+/// `gh` and `glab` too: for code from outside, which a tracked hooks folder would run.
+pub fn without_hooks<T>(run: impl FnOnce() -> T) -> T {
+    let _off = Hooks::set(false);
+    run()
+}
+
+/// Whether a git command in `dir` on this thread runs no hook.
+pub(crate) fn hooks_off(dir: &Path) -> bool {
+    if let Some(run) = HOOKS.get() {
+        return !run;
+    }
+    let outside = OUTSIDE
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if outside.is_empty() {
+        return false;
+    }
+    let real = dir.canonicalize().ok();
+    outside.iter().any(|folder| {
+        dir.starts_with(folder) || real.as_ref().is_some_and(|real| real.starts_with(folder))
+    })
+}
+
+const COUNT: &str = "GIT_CONFIG_COUNT";
+/// What `-c` passes on. It wins over the [`COUNT`] variables.
+const PARAMETERS: &str = "GIT_CONFIG_PARAMETERS";
+
+/// The variables that switch every hook off, after the entries the environment already
+/// names in `kept` and `parameters`. Key and value apart, not `-c`: a hook's name may hold `=`.
+fn hooks_off_env(
+    kept: Option<OsString>,
+    parameters: Option<OsString>,
+    configured: Vec<crate::push_hooks::ConfiguredHook>,
+) -> Vec<(String, OsString)> {
+    let mut count: usize = kept
+        .and_then(|count| count.to_str()?.parse().ok())
+        .unwrap_or(0);
+    let off = configured
+        .into_iter()
+        .map(|hook| (format!("hook.{}.enabled", hook.name), "false"));
+    let mut parameters = parameters.filter(|held| !held.is_empty());
+    // Quoted as Git quotes what `-c` was given.
+    let quoted = |word: &str| format!("'{}'", word.replace('\'', r"'\''").replace('!', r"'\!'"));
+    let mut vars = Vec::new();
+    for (key, value) in std::iter::once(("core.hooksPath".to_owned(), "/dev/null")).chain(off) {
+        if let Some(held) = &mut parameters {
+            held.push(format!(" {}={}", quoted(&key), quoted(value)));
+        }
+        vars.push((format!("GIT_CONFIG_KEY_{count}"), key.into()));
+        vars.push((format!("GIT_CONFIG_VALUE_{count}"), value.into()));
+        count += 1;
+    }
+    vars.push((COUNT.to_owned(), count.to_string().into()));
+    vars.extend(parameters.map(|held| (PARAMETERS.to_owned(), held)));
+    vars
+}
+
+/// The hooks Git's configuration names for `dir`, to switch off.
+fn hooks_to_switch_off(dir: &Path) -> Result<Vec<crate::push_hooks::ConfiguredHook>> {
+    // Reading them is a git command itself, which runs no hook.
+    let _on = Hooks::set(true);
+    crate::push_hooks::configured_hooks(dir)
+}
+
+/// What a `gh` or `glab` call in `dir` needs, so that its git runs no hook.
+pub(crate) fn hooks_off_vars(dir: &Path) -> Result<Vec<(String, OsString)>> {
+    let configured = hooks_to_switch_off(dir)?;
+    let [count, parameters] = [COUNT, PARAMETERS].map(std::env::var_os);
+    Ok(hooks_off_env(count, parameters, configured))
+}
+
 /// Runs `run`, stopping any git command it starts on this thread once `cancel` is set. A
 /// stopped command fails with a "cancelled" I/O error; what already finished stays.
 pub fn cancellable<T>(cancel: Arc<AtomicBool>, run: impl FnOnce() -> T) -> T {
@@ -152,22 +269,15 @@ impl<'a> Git<'a> {
 
     /// Starts no hook: neither a file of the hooks folder nor a `configured` one.
     pub fn without_hooks(mut self, configured: Vec<crate::push_hooks::ConfiguredHook>) -> Self {
-        // As variables, not `-c`: a hook's name may hold `=`.
-        let kept: usize = std::env::var("GIT_CONFIG_COUNT")
-            .ok()
-            .and_then(|count| count.parse().ok())
-            .unwrap_or(0);
-        let off = configured
-            .into_iter()
-            .map(|hook| (format!("hook.{}.enabled", hook.name), "false"));
-        let mut count = kept;
-        for (key, value) in std::iter::once(("core.hooksPath".to_owned(), "/dev/null")).chain(off) {
-            self = self
-                .env(format!("GIT_CONFIG_KEY_{count}"), key)
-                .env(format!("GIT_CONFIG_VALUE_{count}"), value);
-            count += 1;
+        let [count, parameters] = [COUNT, PARAMETERS].map(|name| {
+            let own = self.envs.iter().rev().find(|(key, _)| key == name);
+            own.map(|(_, value)| value.clone())
+                .or_else(|| std::env::var_os(name))
+        });
+        for (key, value) in hooks_off_env(count, parameters, configured) {
+            self = self.env(key, value);
         }
-        self.env("GIT_CONFIG_COUNT", count.to_string())
+        self
     }
 
     /// For a fetch nobody waits at a prompt for: no password dialog may open, as in T3 Code.
@@ -197,7 +307,11 @@ impl<'a> Git<'a> {
         self
     }
 
-    pub fn run(self) -> Result<Output> {
+    pub fn run(mut self) -> Result<Output> {
+        if hooks_off(self.dir) {
+            let configured = hooks_to_switch_off(self.dir)?;
+            self = self.without_hooks(configured);
+        }
         let described = describe(&self.args);
         let mut cmd = Command::new("git");
         cmd.arg("-C")
@@ -586,6 +700,31 @@ pub fn commit_of(dir: &Path, rev: &str) -> Result<Option<String>> {
     Ok((out.code == 0).then(|| out.text()))
 }
 
+/// The full name of the ref that `rev` names, such as `refs/heads/main`; `None` for a commit,
+/// a detached `HEAD` and a name that several refs have.
+pub fn full_ref(dir: &Path, rev: &str) -> Result<Option<String>> {
+    let out = Git::new(
+        dir,
+        ["rev-parse", "--verify", "--quiet", "--symbolic-full-name"],
+    )
+    .args(&["--end-of-options", rev])
+    .allow_exit(1)
+    .run()?;
+    let name = out.text();
+    Ok((out.code == 0 && name.starts_with("refs/")).then_some(name))
+}
+
+/// Whether the history of `of` holds the commit `rev`. False when one of them is not there.
+pub fn is_in_history(dir: &Path, rev: &str, of: &str) -> Result<bool> {
+    let (Some(rev), Some(of)) = (commit_of(dir, rev)?, commit_of(dir, of)?) else {
+        return Ok(false);
+    };
+    let out = Git::new(dir, ["merge-base", "--is-ancestor", &rev, &of])
+        .allow_exit(1)
+        .run()?;
+    Ok(out.code == 0)
+}
+
 /// The branch checked out in `dir`; `None` on a detached `HEAD`.
 ///
 /// Read as the full ref: a tag of the branch's name makes git's short form `heads/name`.
@@ -761,6 +900,32 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn inherited_parameters_do_not_turn_hooks_on_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let run = |args: &[&str]| Git::new(dir.path(), args.iter().copied()).run().unwrap();
+        run(&["init", "-q"]);
+        // A name that needs the quoting.
+        for (key, value) in [("event", "post-checkout"), ("command", "true")] {
+            run(&["config", &format!("hook.it's!.{key}"), value]);
+        }
+        // As a `git -c` around the app leaves them.
+        let inherited = "'core.hooksPath'='.githooks' 'user.name'='Kept' \
+                         'hook.it'\\''s'\\!'.enabled'='true'";
+        let read = |key: &str| {
+            let configured = crate::push_hooks::configured_hooks(dir.path()).unwrap();
+            Git::new(dir.path(), ["config", "--get", key])
+                .env(PARAMETERS, inherited)
+                .without_hooks(configured)
+                .run()
+                .unwrap()
+                .text()
+        };
+        assert_eq!(read("core.hooksPath"), "/dev/null");
+        assert_eq!(read("hook.it's!.enabled"), "false");
+        assert_eq!(read("user.name"), "Kept");
+    }
 
     #[test]
     fn timeout_kills_long_running_child() {

@@ -186,11 +186,14 @@ impl Engine {
         // A project's own script never runs for a chat that has to ask first.
         let asked = args["runSetupScript"].as_bool().unwrap_or(true);
         let allowed = self.chat_runtime_mode(caller) == RuntimeMode::FullAccess;
+        let outside = self
+            .is_outside_worktree(&path.to_string_lossy())
+            .map_err(error)?;
         let handoff = Handoff {
             run: run.as_str().to_owned(),
             path: path.clone(),
             branch: branch.to_owned(),
-            setup: asked && allowed,
+            setup: asked && allowed && !outside,
             stopped: false,
         };
         let row = serde_json::to_string(&handoff).map_err(error)?;
@@ -227,6 +230,10 @@ impl Engine {
             .to_owned();
         if asked && !allowed {
             note.push_str(" Project setup scripts do not run for a chat below Full access.");
+        } else if asked && outside {
+            note.push_str(
+                " Project setup scripts do not run on the code of a linked pull request.",
+            );
         }
         Ok(json!({
             "worktreePath": path.display().to_string(),
