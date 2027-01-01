@@ -26,6 +26,12 @@ fn claimed_key(thread_id: &ThreadId) -> String {
     format!("agent_claimed:{thread_id}")
 }
 
+/// The claimed request, when it wakes a chat with results: it is queued again
+/// should the app close before its turn begins, as nothing else holds them.
+fn claimed_wake_key(thread_id: &ThreadId) -> String {
+    format!("claimed_wake:{thread_id}")
+}
+
 /// A message whose turn was cancelled while it was being prepared.
 fn cancelled_key(thread_id: &ThreadId) -> String {
     format!("cancelled_turn:{thread_id}")
@@ -224,6 +230,14 @@ impl Engine {
             self.inner
                 .store
                 .set_setting(&claimed_key(&request.thread_id), &request.text)?;
+            let wake = claimed_wake_key(&request.thread_id);
+            if request.wake {
+                let value = serde_json::to_string(request)
+                    .map_err(|e| Error::Invalid(format!("couldn't store the request: {e}")))?;
+                self.inner.store.set_setting(&wake, &value)?;
+            } else {
+                self.inner.store.delete_setting(&wake)?;
+            }
         }
         Ok(taken)
     }
@@ -374,6 +388,19 @@ impl Engine {
         for (key, _) in store.settings_with_prefix("agent_claimed:")? {
             let chat = ThreadId::from(key["agent_claimed:".len()..].to_owned());
             store.delete_setting(&key)?;
+            // Stopped meanwhile, the results are not wanted any more.
+            let wake = store.get_setting(&claimed_wake_key(&chat))?;
+            if let Some(mut request) = wake
+                .and_then(|value| serde_json::from_str::<AgentRequest>(&value).ok())
+                .filter(|_| store.get_setting(&cancelled_key(&chat)).is_ok_and(|c| c.is_none()))
+                && store.get_thread(&chat)?.is_some()
+            {
+                store.delete_setting(&claimed_wake_key(&chat))?;
+                let at = request.created_at;
+                request.key = format!("{REQUEST_PREFIX}{at:016}:{}", ItemId::generate());
+                self.save_agent_request(&request)?;
+                continue;
+            }
             if store.get_thread(&chat)?.is_some()
                 && self.chat_progress(&chat)? == ChatProgress::Queued
                 && !self
@@ -610,6 +637,28 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn results_taken_but_not_delivered_are_queued_again_at_the_next_start() {
+        let data = tempfile::tempdir().unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(data.path()).unwrap();
+        let project = engine.add_project(folder.path()).unwrap();
+        let isolation = crate::threads::Isolation::ProjectRoot;
+        let chat = engine.create_thread(&project.id, "P", isolation).unwrap().id;
+        let mut request: AgentRequest =
+            serde_json::from_str(r#"{"thread_id":"c","text":"done","created_at":1}"#).unwrap();
+        (request.thread_id, request.wake) = (chat, true);
+        request.key = format!("{REQUEST_PREFIX}1");
+        engine.save_agent_request(&request).unwrap();
+        assert!(engine.claim_agent_request(&request).unwrap());
+        assert!(engine.pending_agent_requests().unwrap().is_empty());
+
+        engine.settle_lost_turns().unwrap();
+        let again = engine.pending_agent_requests().unwrap();
+        assert_eq!(again.len(), 1);
+        assert!(again[0].wake && again[0].text == "done");
+    }
 
     #[test]
     fn a_queued_request_does_not_change_hands_while_a_stop_runs() {
