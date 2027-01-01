@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- A link with `pr=` opens the chat linked to that pull request, or asks to check it out in a new worktree, without running setup scripts, Git hooks or actions.
+- Drag a thread group's heading to move the whole group, and give a group an icon in Edit group; agents can set the icon too.
+- With proactive panels on, the Subagents tab opens when a subagent starts, without taking the place of a tab you opened.
+
+### Changed
+- A `$skill` inside a workflow's template does not call the skill.
+- Claude runs a skill named with `$` on any line of a message, not only at its start.
+- A rule in `keybindings.json` can take the keys of Find, close, hide and minimize.
+
+### Fixed
+- Recalling a sent message brings its thread mentions back.
+- Words of an issue, a spec, a failed check or a tour call no `$skill`.
+- The up arrow brings back only messages you sent, not those of the app or an agent.
+
 ## [0.2.1] - 2026-12-28
 
 ### Fixed
@@ -17,9 +32,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [0.2.0] - 2026-12-27
 
 ### Added
-- A link with `pr=` opens the chat linked to that pull request, or asks to check it out in a new worktree, without running setup scripts, Git hooks or actions.
-- Drag a thread group's heading to move the whole group, and give a group an icon in Edit group; agents can set the icon too.
-- With proactive panels on, the Subagents tab opens when a subagent starts, without taking the place of a tab you opened.
 - A project can override branch naming, title instructions, the models that write text, commit style, review guide instructions, settling, device access, continuing after an update and reply streaming.
 - Worktree cleanup can keep only worktrees with edited tracked files, also covers folders of chats without a project, and lists folders nothing knows.
 - Settings → Projects pins, unpins, archives and unarchives projects.
@@ -445,9 +457,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `/side`, "Ask in side chat" for text selected in a reply, "Add to chat" on a side chat answer, and "Fork from this response".
 
 ### Changed
-- A `$skill` inside a workflow's template does not call the skill.
-- Claude runs a skill named with `$` on any line of a message, not only at its start.
-- A rule in `keybindings.json` can take the keys of Find, close, hide and minimize.
 - Deleting a chat deletes the scheduled tasks bound to it, and the question before says how many.
 - Clicking a visual on macOS runs it in place. Full screen stays on its button, and the buttons sit beside the visual.
 - Markdown markers and link addresses in the message box are dimmed while the cursor is elsewhere.
@@ -565,7 +574,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - CI runs `cargo clippy` and `cargo test` with `--locked`.
 
 ### Fixed
-- Recalling a sent message brings its thread mentions back.
 - Restoring a checkpoint no longer changes files outside a project folder that its repository does not track.
 - A project folder inside a repository that does not track it is refused a worktree, with that repository named, instead of getting a copy of all of it.
 - The first browser tab follows the app's new address again after it was closed and reopened, and a page you opened stays when the chat gets a worktree.
