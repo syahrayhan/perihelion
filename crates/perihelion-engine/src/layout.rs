@@ -468,7 +468,9 @@ impl Engine {
             .and_then(|()| self.adopt(plan, &repos, &before, &there, (dir, branch)))
             .and_then(|()| {
                 let now = beside(root, checkouts)?;
-                let left = left::record(root, &previous, &there, &was, &now, read);
+                // Someone may be at work in a folder that was there already.
+                let shared = plan.folder && !new;
+                let left = left::record(root, &previous, (&there, &was), &now, shared, read);
                 self.set_layout_left(root, &left)
             });
         if made.is_err() {
@@ -727,6 +729,12 @@ impl Engine {
         .into_iter()
         .map(|(name, value)| (format!("PERIHELION_{name}"), value))
         .collect();
+        // Git took its time over the checkouts since the first look.
+        let names = left::holding(root, &removal.checkouts, &self.layout_left(root)?)?;
+        if !names.is_empty() {
+            let root = root.to_path_buf();
+            return Err(Error::FolderHeld { root, names });
+        }
         // The command gets the folder as it made it.
         if folder && is_boundary(&main.join(".git")) {
             let _ = std::fs::remove_file(main.join(".git"));

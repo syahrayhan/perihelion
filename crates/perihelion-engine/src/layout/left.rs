@@ -61,7 +61,17 @@ pub(super) fn whole(path: &Path) -> Option<Made> {
     }
 }
 
-/// The paths, kinds, sizes, times and link targets below `dir`, links not
+#[cfg(unix)]
+fn mode(meta: &std::fs::Metadata) -> u32 {
+    std::os::unix::fs::MetadataExt::mode(meta)
+}
+
+#[cfg(not(unix))]
+fn mode(meta: &std::fs::Metadata) -> u32 {
+    meta.permissions().readonly().into()
+}
+
+/// The paths, kinds, modes, sizes, times and link targets below `dir`, links not
 /// followed and no file opened. What Finder and Perihelion put there is not
 /// counted. `None` past `most` entries or when something can't be read.
 fn digest(dir: &Path, most: usize) -> Option<String> {
@@ -78,14 +88,17 @@ fn digest(dir: &Path, most: usize) -> Option<String> {
             }
             let meta = std::fs::symlink_metadata(&path).ok()?;
             let name = path.strip_prefix(dir).ok()?.as_os_str().to_owned();
+            // Not the change time: a link to the file in another project's
+            // packages moves it.
+            let mode = mode(&meta);
             let what = if meta.is_dir() {
                 folders.push(path);
-                "folder".to_owned()
+                format!("folder {mode}")
             } else if meta.is_symlink() {
                 format!("link {:?}", std::fs::read_link(&path).ok()?)
             } else {
                 let (file, size) = (meta.is_file(), meta.len());
-                format!("{file} {size} {:?}", meta.modified().ok()?)
+                format!("{file} {mode} {size} {:?}", meta.modified().ok()?)
             };
             seen.insert(name, what);
         }
@@ -101,20 +114,25 @@ pub(super) fn name(root: &Path, path: &Path) -> String {
 /// What to remember once `create` ended: of `now`, what the run made (it was
 /// not `there`), and what an earlier run left that was still as recorded when
 /// this one started (`was`). What the user changed since keeps its old record,
-/// and what was never recorded stays unrecorded.
+/// and what was never recorded stays unrecorded. In a `shared` folder what came
+/// or changed during the run may be someone's work, so only links are new there.
 pub(super) fn record(
     root: &Path,
     previous: &Left,
-    there: &BTreeSet<PathBuf>,
-    was: &BTreeMap<PathBuf, Made>,
+    (there, was): (&BTreeSet<PathBuf>, &BTreeMap<PathBuf, Made>),
     now: &BTreeSet<PathBuf>,
+    shared: bool,
     read: fn(&Path) -> Option<Made>,
 ) -> Left {
     now.iter()
         .filter_map(|path| {
             let name = name(root, path);
             let before = previous.get(&name);
-            let ours = !there.contains(path) || (before.is_some() && was.get(path) == before);
+            let new = !there.contains(path);
+            let ours = match shared {
+                true => new && path.is_symlink(),
+                false => new || (before.is_some() && was.get(path) == before),
+            };
             let made = match ours {
                 true => read(path),
                 false => before.cloned(),

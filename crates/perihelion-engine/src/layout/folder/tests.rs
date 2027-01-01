@@ -593,17 +593,21 @@ fn what_is_new_or_changed_in_a_folder_of_the_commands_holds_it() {
     shop.engine.archive_thread(&chat.id, true).unwrap();
     assert!(!layout_root(&dir).unwrap().exists());
 
-    // A new file, a changed one of the same size, and a link.
-    for (path, link) in [
-        ("docs/more/plan.md", false),
-        ("docs/readme", false),
-        ("docs/to", true),
+    // A new file, a changed one of the same size, a link, and a file made executable.
+    let write = |path: &Path| std::fs::write(path, "two").unwrap();
+    let link = |path: &Path| std::os::unix::fs::symlink("/", path).unwrap();
+    let allow = |path: &Path| {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    for (path, change) in [
+        ("docs/more/plan.md", &write as &dyn Fn(&Path)),
+        ("docs/readme", &write),
+        ("docs/to", &link),
+        ("docs/readme", &allow),
     ] {
         let (chat, dir) = shop.made();
-        match link {
-            true => std::os::unix::fs::symlink(&shop.root, dir.join(path)).unwrap(),
-            false => std::fs::write(dir.join(path), "two").unwrap(),
-        }
+        change(&dir.join(path));
         let error = shop.engine.archive_thread(&chat.id, true).unwrap_err();
         assert!(error.to_string().contains("/docs"), "{path}: {error}");
         let report = shop.clean_up();
@@ -752,4 +756,148 @@ fn a_branch_made_while_waiting_for_the_project_is_not_deleted() {
         assert!(waiting.join().unwrap().is_err());
     });
     git(&shop.root.join("api"), &["rev-parse", "--verify", "mine"]);
+}
+
+#[test]
+fn what_appears_while_a_restore_runs_is_not_taken_for_the_commands() {
+    let shop = shop();
+    let late = shop.tmp.path().join("late");
+    // Run again it makes what is missing, while someone writes in the folder.
+    let create = format!(
+        "[ -e \"$PERIHELION_WORKTREE_PROJECT_PATH/docs\" ] && sh {}\n\
+         for repo in $PERIHELION_WORKTREE_REPOSITORIES; do\n\
+         at=\"$PERIHELION_WORKTREE_PROJECT_PATH/${{repo#\"$PERIHELION_PROJECT_ROOT\"/}}\"\n\
+         [ -e \"$at\" ] || git -C \"$repo\" worktree add -q \"$at\" \
+         \"$PERIHELION_WORKTREE_BRANCH\" 2>/dev/null || git -C \"$repo\" worktree add -q -b \
+         \"$PERIHELION_WORKTREE_BRANCH\" \"$at\" || exit 1\ndone\n{CREATE_DOCS}",
+        late.display()
+    );
+    shop.laid(&create, Some(REMOVE));
+    for path in ["docs/plan.md", "plan.md", "plans/one.md"] {
+        let (chat, dir) = shop.made();
+        let plan = dir.join(path);
+        std::fs::write(
+            &late,
+            format!(
+                "mkdir -p '{}'; echo mine > '{}'",
+                plan.parent().unwrap().display(),
+                plan.display()
+            ),
+        )
+        .unwrap();
+        std::fs::remove_dir_all(dir.join("api")).unwrap();
+        shop.engine.restore_worktree(&chat.id).unwrap();
+        assert!(dir.join("api/.git").is_file() && plan.is_file(), "{path}");
+        assert!(shop.engine.archive_thread(&chat.id, true).is_err());
+        assert!(plan.is_file(), "{path}");
+    }
+}
+
+#[test]
+fn what_is_written_while_git_looks_at_the_checkouts_stays() {
+    let shop = shop();
+    let at = |name: &str| shop.tmp.path().join(name);
+    // Git runs it for each look at `api`.
+    std::fs::write(
+        at("filter"),
+        format!(
+            "cat\necho x >> '{0}'\n\
+             [ \"$(wc -l < '{0}' | tr -d ' ')\" = \"$(cat '{1}')\" ] && sh '{2}'\ntrue\n",
+            at("looks").display(),
+            at("last").display(),
+            at("write").display()
+        ),
+    )
+    .unwrap();
+    let api = shop.root.join("api");
+    std::fs::write(api.join(".gitattributes"), "a.txt filter=late\n").unwrap();
+    git(&api, &["add", "-A"]);
+    git(&api, &["commit", "-qm", "filter"]);
+    let filter = format!("sh '{}'", at("filter").display());
+    git(&api, &["config", "filter.late.clean", &filter]);
+    shop.laid(&format!("{CREATE}\n{CREATE_DOCS}"), Some(REMOVE));
+    std::fs::write(at("last"), "0").unwrap();
+    let archive = || {
+        let (chat, dir) = shop.made();
+        let plan = dir.join("docs/plan.md");
+        std::fs::write(at("write"), format!("echo mine > '{}'", plan.display())).unwrap();
+        // The same words anew, so that Git reads them each time.
+        std::fs::write(dir.join("api/a.txt"), "a\n").unwrap();
+        std::fs::write(at("looks"), "").unwrap();
+        let done = shop.engine.archive_thread(&chat.id, true);
+        (done, plan)
+    };
+    archive().0.unwrap();
+    let looks = std::fs::read_to_string(at("looks")).unwrap();
+    assert!(looks.lines().count() > 1, "{looks}");
+    // Now someone writes during the last of them.
+    std::fs::write(at("last"), looks.lines().count().to_string()).unwrap();
+    let (done, plan) = archive();
+    assert!(plan.is_file(), "{done:?}");
+    assert!(done.unwrap_err().to_string().contains("docs"));
+}
+
+#[test]
+fn what_no_restore_can_bring_back_does_not_run_the_command_each_time() {
+    let shop = shop();
+    shop.laid(CREATE, None);
+    let (chat, dir) = shop.made();
+
+    // A folder that was moved away and linked back.
+    let moved = shop.tmp.path().join("moved");
+    std::fs::rename(dir.join("packages"), &moved).unwrap();
+    std::os::unix::fs::symlink(&moved, dir.join("packages")).unwrap();
+    let error = shop.engine.restore_worktree(&chat.id).unwrap_err();
+    assert!(error.to_string().contains("is in the way"), "{error}");
+    std::fs::remove_file(dir.join("packages")).unwrap();
+    std::fs::rename(&moved, dir.join("packages")).unwrap();
+
+    // A repository that was started anew.
+    let api = shop.root.join("api");
+    std::fs::remove_dir_all(dir.join("api")).unwrap();
+    assert!(shop.engine.restorable_worktree(&chat.id));
+    std::fs::remove_dir_all(api.join(".git")).unwrap();
+    git(&api, &["init", "-q", "-b", "main"]);
+    assert!(!shop.engine.restorable_worktree(&chat.id));
+}
+
+#[test]
+fn the_links_around_a_repository_added_later_do_not_keep_the_folder() {
+    let shop = shop();
+    let deep = shop.root.join("x/y/deep");
+    std::fs::create_dir_all(&deep).unwrap();
+    std::fs::write(shop.root.join("x/note"), "note").unwrap();
+    shop.laid(CREATE, Some(REMOVE));
+    let (chat, dir) = shop.made();
+    std::fs::remove_dir_all(layout_root(&dir).unwrap()).unwrap();
+    shop.declare(&format!("{CREATE}\ntrue"), Some(REMOVE));
+    shop.engine.restore_worktree(&chat.id).unwrap();
+    assert!(dir.join("x").is_symlink());
+
+    git(&deep, &["init", "-q", "-b", "main"]);
+    git(&deep, &["commit", "-q", "--allow-empty", "-m", "one"]);
+    let repo = shop.engine.link_repo(&shop.project.id, &deep).unwrap();
+    shop.engine
+        .set_thread_repo(&chat.id, &repo.root_path, true, &[])
+        .unwrap();
+    assert!(dir.join("x/y/deep/.git").is_file() && dir.join("x/note").is_symlink());
+    shop.allow();
+    shop.engine.archive_thread(&chat.id, true).unwrap();
+    assert!(!layout_root(&dir).unwrap().exists());
+    assert!(shop.root.join("x/note").is_file());
+}
+
+#[test]
+fn a_detached_checkout_leaves_no_branch_for_a_commit_that_has_one() {
+    let shop = shop();
+    shop.laid(CREATE, None);
+    let (chat, dir) = shop.made();
+    let api = shop.root.join("api");
+    git(&api, &["commit", "-q", "--allow-empty", "-m", "newer"]);
+    git(&dir.join("api"), &["checkout", "-q", "--detach", "main"]);
+    let branches = || git(&api, &["branch", "--format=%(refname:short)"]);
+    let before = branches();
+    std::fs::remove_dir_all(dir.join("api")).unwrap();
+    shop.engine.restore_worktree(&chat.id).unwrap();
+    assert_eq!(branches(), before);
 }

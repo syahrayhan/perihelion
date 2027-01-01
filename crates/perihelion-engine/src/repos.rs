@@ -301,6 +301,10 @@ impl Engine {
                     }
                     self.remember_worktree(&dir);
                     self.note_layout_repo(main, &repo.root_path, true)?;
+                    if let Some((_, opened)) = taken {
+                        let project = self.project_of(&thread.project_id)?;
+                        self.note_opened_link(&project, main, &opened)?;
+                    }
                     self.init_worktree_submodules(&thread.project_id, &dir);
                     warning = self.take_worktree_warning(&dir);
                 }

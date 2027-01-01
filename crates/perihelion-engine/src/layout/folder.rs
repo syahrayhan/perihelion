@@ -158,6 +158,20 @@ impl Engine {
         self.set_layout_repos(main, &repos)
     }
 
+    /// Notes the links made below `opened`, a link until a repository's
+    /// checkout had to go below it, as Perihelion's own.
+    pub(crate) fn note_opened_link(
+        &self,
+        project: &Project,
+        main: &Path,
+        opened: &Path,
+    ) -> Result<()> {
+        match layout_root(main) {
+            Some(root) => self.note_layout_links(root, opened, &self.folder_places(project, main)?),
+            None => Ok(()),
+        }
+    }
+
     /// Whether a checkout the chat `id` had in the laid-out folder `main` is
     /// gone. Cheap enough for the UI thread.
     pub(crate) fn lost_layout_checkout(
@@ -181,6 +195,8 @@ impl Engine {
                 && !left_out.contains(&repo.root_path)
                 && Path::new(&repo.root_path).join(".git").exists()
                 && self.repo_checkout(project, main, repo).is_none()
+                // No restore brings back one without a commit.
+                && born(Path::new(&repo.root_path))
         })
     }
 
@@ -347,7 +363,7 @@ impl Engine {
             let at = self.repo_dir(&project.id, dir, repo);
             if at.join(".git").symlink_metadata().is_err() {
                 missing.push(repo.clone());
-            } else if !repo.discovered {
+            } else if !(repo.discovered && at.join(".git").is_dir()) {
                 // Resuming there would work on what is not the chat's.
                 return Err(Error::Invalid(format!(
                     "Perihelion can't make this chat's worktree again: {} is in the way. Move it \

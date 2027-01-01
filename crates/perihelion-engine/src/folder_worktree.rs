@@ -411,7 +411,9 @@ impl Engine {
                 // Still on git's list although the folder is gone.
                 if (here || on_it) && !worktree.path.exists() {
                     // Commits made on no branch would have nothing left to hold them.
-                    if worktree.branch.is_none() {
+                    if worktree.branch.is_none()
+                        && perihelion_git::branch_holding(git.root(), &worktree.head)?.is_none()
+                    {
                         perihelion_git::keep_branch(git.root(), branch, &worktree.head)?;
                     }
                     git.remove_worktree(&worktree.path, false)?;
