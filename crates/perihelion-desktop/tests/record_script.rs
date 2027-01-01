@@ -60,6 +60,18 @@ fn main() {
         }
     }
 
+    /// Lets WebKit work until `condition` holds in the page, however busy the machine is.
+    fn until(page: &WKWebView, condition: &str) {
+        let end = Instant::now() + Duration::from_secs(30);
+        while js(page, &format!("String({condition})")) != "true" {
+            assert!(Instant::now() < end, "never came: {condition}");
+            run_loop_for(Duration::from_millis(10));
+        }
+    }
+
+    const LOADED: &str = r#"location.href === "https://example.invalid/"
+        && document.readyState === "complete""#;
+
     /// What the key badge shows after `a` is pressed with `focus` focused.
     fn key_drawn(page: &WKWebView, focus: &str) -> String {
         js(
@@ -94,7 +106,7 @@ fn main() {
         );
         page
     };
-    run_loop_for(Duration::from_secs(1));
+    until(&page, LOADED);
     js(
         &page,
         &format!(
@@ -123,14 +135,10 @@ fn main() {
         document.getElementById("frame").contentWindow.location.href = URL.createObjectURL(next);
         """#,
     );
-    run_loop_for(Duration::from_secs(1));
-    assert_eq!(
-        js(
-            &page,
-            r#"document.getElementById("frame").contentDocument.querySelector("input")
-                ?.style.webkitTextFillColor ?? "no field""#,
-        ),
-        "transparent"
+    until(
+        &page,
+        r#"document.getElementById("frame").contentDocument?.querySelector("input")
+            ?.style.webkitTextFillColor === "transparent""#,
     );
     println!("record_script: keys and a navigated frame are covered");
 }
