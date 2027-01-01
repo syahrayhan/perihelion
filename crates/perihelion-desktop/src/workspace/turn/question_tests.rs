@@ -521,8 +521,8 @@ fn the_composer_has_the_keyboard_again_once_a_question_is_gone(cx: &mut TestAppC
     assert_eq!(in_composer(&fake, cx), "after");
 }
 
-#[gpui_kit::test]
-fn the_enter_of_an_answer_pressed_twice_sends_no_draft(cx: &mut TestAppContext) {
+/// A question is up and the composer holds half a thought.
+fn asked_over_a_draft(cx: &mut TestAppContext) -> Fake {
     let fake = asked(cx);
     fake.act(cx, |ws, w, cx| {
         // Nothing sent from the composer may reach an agent of this machine.
@@ -531,6 +531,51 @@ fn the_enter_of_an_answer_pressed_twice_sends_no_draft(cx: &mut TestAppContext) 
         ws.composer
             .update(cx, |state, cx| state.set_value("half a thought", w, cx));
     });
+    fake
+}
+
+/// The next press of `key` while it is held down.
+fn repeat_in_main(fake: &Fake, cx: &mut TestAppContext, key: &str) {
+    cx.update_window(fake.frame, |_, window, app| {
+        app.set_global(send_keys::Held(true));
+        window.key_down(key, true, app);
+        app.set_global(send_keys::Held(false));
+    })
+    .unwrap();
+    cx.run_until_parked();
+}
+
+#[gpui_kit::test]
+fn a_bound_send_key_still_held_from_an_answer_sends_no_draft(cx: &mut TestAppContext) {
+    let fake = asked_over_a_draft(cx);
+    on_to_the_text(&fake, cx);
+    type_in_main(&fake, cx, "because", "secondary-enter");
+    until_answered(&fake, cx);
+    // The first repeat is the first the workspace hears of this key being held.
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(600));
+    repeat_in_main(&fake, cx, "secondary-enter");
+    assert_eq!(fake.prompts().len(), 1);
+    assert_eq!(in_composer(&fake, cx), "half a thought");
+}
+
+#[gpui_kit::test]
+fn a_letter_held_before_a_bound_send_key_holds_nothing_back(cx: &mut TestAppContext) {
+    let fake = asked_over_a_draft(cx);
+    on_to_the_text(&fake, cx);
+    type_in_main(&fake, cx, "because", "enter");
+    until_answered(&fake, cx);
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(600));
+    repeat_in_main(&fake, cx, "x");
+    type_in_main(&fake, cx, "", "secondary-enter");
+    fake.wait(cx, |_| fake.prompts().len() == 2);
+    assert!(fake.prompts()[1].contains("half a thought"));
+}
+
+#[gpui_kit::test]
+fn the_enter_of_an_answer_pressed_twice_sends_no_draft(cx: &mut TestAppContext) {
+    let fake = asked_over_a_draft(cx);
     on_to_the_text(&fake, cx);
     type_in_main(&fake, cx, "because", "enter");
     until_answered(&fake, cx);
@@ -553,9 +598,7 @@ fn the_enter_of_an_answer_pressed_twice_sends_no_draft(cx: &mut TestAppContext) 
     cx.executor()
         .advance_clock(std::time::Duration::from_millis(600));
     for key in ["enter", "secondary-enter"] {
-        cx.update_window(fake.frame, |_, window, app| window.key_down(key, true, app))
-            .unwrap();
-        cx.run_until_parked();
+        repeat_in_main(&fake, cx, key);
     }
     assert_eq!(fake.prompts().len(), 1);
     assert_eq!(in_composer(&fake, cx), "half a thought");

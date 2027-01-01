@@ -43,7 +43,8 @@ pub(super) struct CardFocus {
     pub(super) held_by_last: bool,
     /// The chats whose card went, and when, or when Enter was last held back for them.
     went: HashMap<ThreadId, Instant>,
-    /// The key being handled repeats because it is held down.
+    /// The last key no binding took repeats because it is held down: right for what a
+    /// message box reports, stale for a bound key, see `send_keys::key_repeats`.
     pub(super) repeats: bool,
 }
 
@@ -86,15 +87,16 @@ impl Workspace {
     }
 
     /// Whether an Enter in `chat`'s message box belongs to the card that stood there
-    /// before: pressed twice, or still held, however late the first repeat comes.
-    pub(super) fn enter_of_card(&mut self, chat: &ThreadId, cx: &App) -> bool {
+    /// before: pressed twice, or still held, which `repeats` says however late the first
+    /// repeat comes.
+    pub(super) fn enter_of_card(&mut self, chat: &ThreadId, repeats: bool, cx: &App) -> bool {
         let now = cx.background_executor().now();
         match self.card_focus.went.get_mut(chat) {
             Some(at) if now.duration_since(*at) < SAME_ENTER => {
                 *at = now;
                 true
             }
-            _ => self.card_focus.repeats,
+            _ => repeats,
         }
     }
 
