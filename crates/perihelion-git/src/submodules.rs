@@ -538,7 +538,12 @@ mod tests {
         std::fs::write(root.join(".gitmodules"), listed).unwrap();
         assert_eq!(declared_submodules(roots), found);
         // A folder that is a root itself is not listed a second time.
-        assert_eq!(declared_submodules(&[root, mid]), [(1, leaf)]);
+        assert_eq!(declared_submodules(&[root.clone(), mid]), [(1, leaf)]);
+        // A committed link must not have a file outside read.
+        let elsewhere = tmp.path().join("listed");
+        std::fs::rename(root.join(".gitmodules"), &elsewhere).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, root.join(".gitmodules")).unwrap();
+        assert_eq!(declared_submodules(std::slice::from_ref(&root)), []);
         assert!(!is_checkout_root(&outside.join("missing")));
     }
 
