@@ -12,7 +12,7 @@ pub(super) struct SplitPane {
     pub(super) thread: Thread,
     project_name: String,
     pub(super) items: Vec<Item>,
-    scroll: ScrollHandle,
+    pub(super) scroll: ScrollHandle,
 }
 
 impl SplitPane {
@@ -141,7 +141,12 @@ impl Workspace {
                 .filter_map(|(item, _)| {
                     let chat = popped.is_some().then_some(&split.thread.id);
                     let window = popped.as_deref_mut();
-                    split_row(self, item, running, streaming, chat, window, cx)
+                    let find = chat.map(|_| &split.scroll);
+                    let row = split_row(self, item, running, streaming, chat, window, cx)?;
+                    Some(match find {
+                        Some(scroll) => self.found_row(item, row, scroll),
+                        None => row,
+                    })
                 })
                 .collect();
             div()
@@ -295,7 +300,12 @@ fn split_row(
                                     .when(!prompt.is_empty(), |chips| chips.mb_1p5()),
                             )
                         })
-                        .when(!prompt.is_empty(), |this| this.child(prompt.to_owned()))
+                        .when(!prompt.is_empty(), |this| match popped {
+                            Some(_) => {
+                                this.child(workspace.found_text(item, prompt, 0, &mut 0, cx))
+                            }
+                            None => this.child(prompt.to_owned()),
+                        })
                         .children(review_comments::sent_comments(&item.id, comments, cx)),
                 )
                 .into_any_element()
@@ -307,7 +317,10 @@ fn split_row(
             .w_full()
             .min_w_0()
             .text_sm()
-            .child(item.text.clone())
+            .child(match popped {
+                Some(_) => workspace.found_text(item, &item.text, 0, &mut 0, cx),
+                None => item.text.clone().into_any_element(),
+            })
             .into_any_element(),
         ItemKind::AssistantMessage => {
             let text = if running && item.status == ItemStatus::InProgress {
@@ -328,6 +341,10 @@ fn split_row(
                 state.update(cx, |state, cx| state.set_text(&shown, cx));
                 state
             });
+            if let Some(state) = &state {
+                workspace.mark_found(item, state, cx);
+                workspace.note_found_reply(item, state);
+            }
             let view = match &state {
                 Some(state) => TextView::new(state),
                 None => TextView::markdown(id("message"), shown),

@@ -29,6 +29,8 @@ pub(super) struct Popout {
     pub(super) shells: Option<popout_terminal::Shells>,
     /// The thread details card, while it is open.
     pub(super) details: Option<popout_details::Details>,
+    /// Find in its transcript, while its bar is open.
+    pub(super) find: Option<thread_find::PopFind>,
 }
 
 struct PopoutView {
@@ -151,6 +153,7 @@ impl Workspace {
                 boxed: Default::default(),
                 shells: None,
                 details: None,
+                find: None,
             },
         );
         self.rehome_items(thread_id, cx);
@@ -398,6 +401,9 @@ impl Workspace {
         };
         let drop_on = thread_id.clone();
         let chat = v_flex()
+            // Find has a key of its own here, as in the main window's chat.
+            .key_context("PerihelionChat")
+            .relative()
             .size_full()
             .min_w_0()
             .min_h_0()
@@ -418,6 +424,7 @@ impl Workspace {
                     .children(cards)
                     .child(composer),
             )
+            .children(self.render_popped_find(thread_id, items, cx))
             .into_any_element();
         let below = self.render_popped_body(thread_id, chat, window, cx);
         let details = self.render_popped_details(thread_id, cx);
@@ -1112,6 +1119,16 @@ impl Render for PopoutView {
             }))
             .on_action(cx.listener(|this, _: &CiteSelection, window, cx| {
                 this.on_chat(cx, |owner, _, cx| owner.cite_selection(window, cx))
+            }))
+            .on_action(cx.listener(|this, _: &OpenThreadFind, window, cx| {
+                this.on_chat(cx, |owner, chat, cx| {
+                    owner.popped_open_find(chat, window, cx)
+                })
+            }))
+            .on_action(cx.listener(|this, _: &OpenRootThreadFind, window, cx| {
+                this.on_chat(cx, |owner, chat, cx| {
+                    owner.popped_open_find(chat, window, cx)
+                })
             }))
             .on_action(|_: &MinimizeWindow, window, _| window.minimize_window());
         forwards!(
