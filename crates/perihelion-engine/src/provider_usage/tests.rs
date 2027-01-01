@@ -6,6 +6,7 @@ fn win(label: &str, pct: f64, minutes: Option<u64>, reset: Option<i64>) -> Usage
         amount: UsageAmount::UsedPercent(pct),
         window_minutes: minutes,
         resets_at: reset,
+        overage_allowed: false,
     }
 }
 

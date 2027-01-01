@@ -109,6 +109,7 @@ fn pool_windows(quota: &AccountQuotaSnapshot, now: i64) -> (Vec<UsageWindow>, bo
                 amount: UsageAmount::UsedPercent(meter.used_percent?),
                 window_minutes: None,
                 resets_at: resets.map(OffsetDateTime::unix_timestamp),
+                overage_allowed: false,
             })
         }));
         used_up += usize::from(windows[before..].iter().any(|window| {
