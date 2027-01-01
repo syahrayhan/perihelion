@@ -104,7 +104,7 @@ impl Workspace {
         Some(self.make_browser(chat, slot, window, cx))
     }
 
-    fn make_browser(
+    pub(super) fn make_browser(
         &mut self,
         chat: ThreadId,
         slot: u8,
@@ -311,7 +311,13 @@ impl Workspace {
 
     /// Tab 0 follows the worktree's app, so an address it is given has to be kept
     /// as the choice there, or showing the tab would lead it away.
-    fn keep_app_page_of(&mut self, chat: &ThreadId, slot: u8, url: &str, cx: &mut Context<Self>) {
+    pub(super) fn keep_app_page_of(
+        &mut self,
+        chat: &ThreadId,
+        slot: u8,
+        url: &str,
+        cx: &mut Context<Self>,
+    ) {
         if slot == 0 {
             self.keep_app_page(chat, url, cx);
         }

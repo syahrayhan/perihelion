@@ -408,10 +408,30 @@ impl Workspace {
                     this.comment_cite(&cite, value, cx);
                 }
                 InputEvent::PressEnter { .. } => {
-                    this.cite_comment = None;
-                    this.composer
-                        .update(cx, |state, cx| state.focus(window, cx));
-                    cx.notify();
+                    let window = window.window_handle();
+                    let of = input.entity_id();
+                    // Nothing is posted: the words are saved as they land.
+                    crate::dictate_box::send(
+                        of,
+                        this,
+                        cx,
+                        |_, _| (),
+                        move |this, cx| {
+                            // Another citation's box may be open by now.
+                            let open = this.cite_comment.as_ref();
+                            if open.is_none_or(|edit| edit.input.entity_id() != of) {
+                                return;
+                            }
+                            this.cite_comment = None;
+                            let composer = this.composer.clone();
+                            cx.defer(move |cx| {
+                                let _ = window.update(cx, |_, window, cx| {
+                                    composer.update(cx, |state, cx| state.focus(window, cx));
+                                });
+                            });
+                            cx.notify();
+                        },
+                    );
                 }
                 _ => {}
             },
@@ -424,10 +444,24 @@ impl Workspace {
         cx.notify();
     }
 
-    fn comment_cite(&mut self, id: &str, comment: String, cx: &mut Context<Self>) {
+    pub(super) fn comment_cite(&mut self, id: &str, comment: String, cx: &mut Context<Self>) {
         let made = self.cites_made.iter_mut().map(|(_, r)| r);
         for reference in self.attached_references.iter_mut().chain(made) {
             reference.set_comment(id, &comment);
+        }
+        // Dictated words can arrive once the citation's chat was left.
+        let cited = |r: &ChatReference| r.quote.as_ref().is_some_and(|quote| quote.id == id);
+        let left: Vec<ThreadId> = (self.drafts.iter())
+            .filter(|(_, draft)| draft.references.iter().any(cited))
+            .map(|(thread, _)| thread.clone())
+            .collect();
+        for thread in left {
+            let draft = self.parked_draft(&thread);
+            for reference in &mut draft.references {
+                reference.set_comment(id, &comment);
+            }
+            let draft = draft.clone();
+            self.persist_composer_draft(&thread, &draft);
         }
         self.schedule_composer_draft_save(cx);
         cx.notify();
@@ -438,11 +472,18 @@ impl Workspace {
         let held = (self.attached_references.iter())
             .any(|r| r.quote.as_ref().is_some_and(|c| c.id == edit.id));
         held.then(|| {
-            div()
+            h_flex()
                 .id("cite-comment")
                 .test_support()
                 .w_full()
-                .child(Input::new(&edit.input).small())
+                .gap_1()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(Input::new(&edit.input).small()),
+                )
+                .child(crate::dictate_box::mic(&edit.input))
                 .into_any_element()
         })
     }

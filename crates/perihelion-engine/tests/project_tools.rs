@@ -7,7 +7,8 @@ use std::sync::atomic::AtomicBool;
 use common::Fixture;
 use perihelion_core::Thread;
 use perihelion_engine::{
-    AgentCatalog, AgentEffect, Isolation, RuntimeMode, Schedule, ScheduledTask, TaskDestination,
+    AgentCatalog, AgentEffect, Isolation, RuntimeMode, Schedule, ScheduledTask, SecretAsk,
+    TaskDestination,
 };
 use serde_json::{Value, json};
 
@@ -247,4 +248,45 @@ fn an_agent_adds_an_mcp_server_and_its_secret_shows_only_as_stored() {
             .unwrap_err()
             .contains("full-access")
     );
+}
+
+#[test]
+fn a_secret_ref_gives_a_tool_the_value_once_and_the_agent_never() {
+    let s = Setup::new();
+    let ask = SecretAsk::parse(&json!({"label": "Key", "reason": "For the server"})).unwrap();
+    let saved = |chat| {
+        s.fx.engine
+            .save_secret_answer(chat, &ask, &["k3y-value".to_owned()])
+            .unwrap()
+    };
+    let answer = saved(&s.chat.id);
+    assert_eq!(answer["status"], "saved");
+    assert!(!answer.to_string().contains("k3y-value"), "{answer}");
+    let secret_ref = answer["secretRef"].as_str().unwrap();
+    let add = |name: &str, secret_ref: &str| {
+        let env = json!({"KEY": {"secretRef": secret_ref, "prefix": "Bearer "}});
+        let server = json!({"command": "docs-server", "env": env});
+        s.call("mcp_server_update", json!({"name": name, "server": server}))
+    };
+    let (reply, effects) = add("docs", secret_ref).unwrap();
+    assert_eq!(
+        reply["servers"]["docs"]["env"]["KEY"],
+        json!({"stored": true})
+    );
+    assert!(!format!("{reply}{effects:?}").contains("k3y-value"));
+    let again = add("more", secret_ref).unwrap_err();
+    assert!(again.contains("already used"), "{again}");
+
+    // Another chat's ref is not this one's.
+    let other = s.fx.thread("Other", Isolation::ProjectRoot);
+    let theirs = saved(&other.id);
+    let refused = add("more", theirs["secretRef"].as_str().unwrap()).unwrap_err();
+    assert!(refused.contains("does not exist"), "{refused}");
+    assert!(
+        add("more", "secret-ref:nothing")
+            .unwrap_err()
+            .contains("not valid")
+    );
+    let settings = serde_json::to_string(&s.fx.engine.settings().unwrap()).unwrap();
+    assert!(!settings.contains("k3y-value"));
 }

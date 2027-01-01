@@ -99,7 +99,8 @@ impl Pane {
     pub(super) fn holds_state(&self, cx: &App) -> bool {
         let value = self.comment.read(cx).value();
         let typed = !value.is_empty() && !self.was_posted(&value);
-        typed || self.editing.is_some() || self.busy
+        let dictated = crate::dictate_box::on(self.comment.entity_id(), cx);
+        typed || dictated || self.editing.is_some() || self.busy
     }
 
     /// Whether the comment box only waits to be emptied.
@@ -209,6 +210,32 @@ impl PrView {
             .panes
             .iter_mut()
             .find(|pane| pane.is(account, key))
+    }
+
+    /// Posts what `comment`, the shown issue's box, holds, to the audience
+    /// ticked at the press.
+    fn post_tracker_comment(
+        &mut self,
+        comment: Entity<TextareaState>,
+        reply_to_customer: bool,
+        cx: &mut Context<Self>,
+    ) {
+        // Another issue may be shown once dictated words arrive.
+        let shown = |this: &Self, _: &App| {
+            let (account, key) = this.tracked.shown.as_ref()?;
+            let pane = this.tracked.panes.iter().find(|p| p.is(account, key))?;
+            Some(pane.comment.entity_id())
+        };
+        crate::dictate_box::send(comment.entity_id(), self, cx, shown, move |this, cx| {
+            let body = comment.read(cx).value().to_string();
+            if !body.trim().is_empty() {
+                let action = TrackerAction::Comment {
+                    body,
+                    reply_to_customer,
+                };
+                this.change_tracker_issue(Some(action), cx);
+            }
+        });
     }
 
     /// Applies `action`, if any, to the shown issue and reads it again.
@@ -528,6 +555,7 @@ impl PrView {
                         .items_center()
                         .gap_3()
                         .children(audience)
+                        .child(crate::dictate_box::mic(&comment))
                         .child(
                             Button::new("tracker-comment")
                                 .primary()
@@ -536,14 +564,8 @@ impl PrView {
                                 .accessibility_label(send)
                                 .disabled(busy)
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    let body = value.read(cx).value().to_string();
-                                    if !body.trim().is_empty() {
-                                        let comment = TrackerAction::Comment {
-                                            body,
-                                            reply_to_customer,
-                                        };
-                                        this.change_tracker_issue(Some(comment), cx);
-                                    }
+                                    let value = value.clone();
+                                    this.post_tracker_comment(value, reply_to_customer, cx)
                                 })),
                         ),
                 )
@@ -699,11 +721,67 @@ impl PrView {
 #[cfg(test)]
 mod tests {
     use super::super::PrLayout;
+    use super::super::PrView;
     use super::super::tests::open;
-    use gpui_kit::{AppContext as _, TestAppContext, test::TestWindowExt as _};
+    use gpui_kit::{AppContext as _, Context, TestAppContext, Window, test::TestWindowExt as _};
     use perihelion_engine::{
         TrackerAction, TrackerIssue, TrackerIssueDetail, TrackerKind, TrackerState,
     };
+
+    #[gpui_kit::test]
+    fn a_dictated_comment_is_never_posted_on_another_tracker_issue(cx: &mut TestAppContext) {
+        use gpui_kit::component::WindowExt as _;
+        let (view, window, _data) = open(cx);
+        cx.update_window(window.into(), |_, window, app| {
+            let show = |view: &mut PrView, key: &str, window: &mut Window, cx: &mut Context<_>| {
+                view.show_tracker_issue("a".into(), key.into(), window, cx);
+            };
+            let comment = view.update(app, |view, cx| {
+                show(view, "OPS-1", window, cx);
+                view.shown_tracker_pane().unwrap().comment.clone()
+            });
+            comment.update(app, |state, cx| state.set_value("for one", window, cx));
+            let held = crate::dictate_box::held_send(comment.entity_id(), app);
+            for (other, posted) in [(Some("OPS-2"), false), (None, true)] {
+                view.update(app, |view, cx| {
+                    show(view, "OPS-1", window, cx);
+                    view.post_tracker_comment(comment.clone(), true, cx);
+                    if let Some(other) = other {
+                        show(view, other, window, cx);
+                    }
+                    view.shown_tracker_pane().unwrap().busy = false;
+                });
+                let then = held.borrow_mut().take().unwrap();
+                then(window, app);
+                let busy = view.update(app, |view, _| view.shown_tracker_pane().unwrap().busy);
+                assert_eq!(busy, posted);
+                assert_eq!(window.notifications(app).len(), 1);
+            }
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn an_empty_box_waits_for_its_words_while_another_one_is_shown(cx: &mut TestAppContext) {
+        let (view, window, _data) = open(cx);
+        cx.update_window(window.into(), |_, window, app| {
+            let id = view.update(app, |view, cx| {
+                view.show_tracker_issue("a".into(), "OPS-1".into(), window, cx);
+                let pane = view.shown_tracker_pane().unwrap();
+                pane.busy = false;
+                pane.comment.entity_id()
+            });
+            let _held = crate::dictate_box::held_send(id, app);
+            view.update(app, |view, cx| {
+                view.show_tracker_issue("a".into(), "OPS-2".into(), window, cx);
+                assert!(view.holds_state(cx));
+                view.show_tracker_issue("a".into(), "OPS-1".into(), window, cx);
+                let pane = view.shown_tracker_pane().unwrap();
+                assert_eq!(pane.comment.entity_id(), id);
+            });
+        })
+        .unwrap();
+    }
 
     #[gpui_kit::test]
     fn a_tracker_issue_draws_its_row_and_pane(cx: &mut TestAppContext) {

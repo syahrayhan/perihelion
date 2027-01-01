@@ -29,11 +29,14 @@ const TTL: Duration = Duration::from_secs(6 * 60 * 60);
 const RETRY: Duration = Duration::from_secs(5 * 60);
 
 /// The agent CLIs Perihelion knows how to check, in the order they are updated.
-pub(crate) const VENDORS: [Vendor; 4] = [
+pub(crate) const VENDORS: [Vendor; 7] = [
     Vendor::Codex,
     Vendor::Claude,
     Vendor::Antigravity,
     Vendor::Muse,
+    Vendor::OpenCode,
+    Vendor::Fx,
+    Vendor::Pi,
 ];
 
 pub(crate) fn provider_id(vendor: Vendor) -> &'static str {
@@ -42,6 +45,9 @@ pub(crate) fn provider_id(vendor: Vendor) -> &'static str {
         Vendor::Claude => "claude-code",
         Vendor::Antigravity => "antigravity",
         Vendor::Muse => "muse",
+        Vendor::OpenCode => "opencode",
+        Vendor::Fx => "fx",
+        Vendor::Pi => "pi",
     }
 }
 
@@ -51,6 +57,9 @@ pub(crate) fn provider_name(vendor: Vendor) -> &'static str {
         Vendor::Claude => "Claude Code",
         Vendor::Antigravity => "Antigravity",
         Vendor::Muse => "Muse Code",
+        Vendor::OpenCode => "OpenCode",
+        Vendor::Fx => "Fx",
+        Vendor::Pi => "Pi",
     }
 }
 
@@ -237,6 +246,8 @@ pub(crate) fn unused(settings: &AppSettings, vendor: Vendor, accounts: &[Provide
 
 /// Whether one window runs an agent right now.
 type AtWork = Box<dyn Fn(&App) -> bool>;
+/// Whether a process of the provider is open, at work or not.
+type Open = Box<dyn Fn(&str, &App) -> bool>;
 
 /// What is known of a newer Perihelion.
 #[derive(Default)]
@@ -266,8 +277,10 @@ pub(crate) struct Updates {
     /// Waiting updates; one started by itself names the release that waited.
     queue: VecDeque<(Vendor, Option<String>)>,
     at_work: Vec<AtWork>,
+    open: Vec<Open>,
     worker: Option<Task<()>>,
     watcher: Option<Task<()>>,
+    registry: Option<Task<()>>,
     pub(crate) app: AppState,
     /// What was just updated, and to which version, for a short while.
     pub(crate) succeeded: Vec<(Vendor, Option<String>)>,
@@ -287,6 +300,10 @@ pub(crate) struct Installing {
 /// A missing program was just installed.
 pub(crate) struct Installed;
 impl EventEmitter<Installed> for Updates {}
+
+/// Agents added from the registry were updated, so their programs changed.
+pub(crate) struct RegistryUpdated;
+impl EventEmitter<RegistryUpdated> for Updates {}
 
 /// What a failed installer said last, which names the cause.
 pub(crate) fn failure_text(failure: UpdateFailure) -> String {
@@ -321,8 +338,10 @@ pub(crate) fn shared(engine: &Engine, cx: &mut App) -> Entity<Updates> {
             agents: HashMap::new(),
             queue: VecDeque::new(),
             at_work: Vec::new(),
+            open: Vec::new(),
             worker: None,
             watcher: None,
+            registry: None,
             app: AppState::default(),
             succeeded: Vec::new(),
             forget_succeeded: None,
@@ -349,6 +368,17 @@ impl Updates {
     /// Asked before an update starts by itself; a window adds what it runs.
     pub(crate) fn add_work(&mut self, at_work: impl Fn(&App) -> bool + 'static) {
         self.at_work.push(Box::new(at_work));
+    }
+
+    /// Asked before an update that would take files from under an open process.
+    pub(crate) fn add_open(&mut self, open: impl Fn(&str, &App) -> bool + 'static) {
+        self.open.push(Box::new(open));
+    }
+
+    /// Their updates replace the files a process of theirs still reads.
+    fn holds_update(&self, vendor: Vendor, cx: &App) -> bool {
+        matches!(vendor, Vendor::OpenCode | Vendor::Fx | Vendor::Pi)
+            && self.open.iter().any(|open| open(provider_id(vendor), cx))
     }
 
     pub(crate) fn agent(&self, vendor: Vendor) -> Option<&Agent> {
@@ -531,6 +561,7 @@ impl Updates {
     fn sweep(&mut self, cx: &mut Context<Self>) {
         self.update_by_itself(now_ms(), cx);
         self.check_app(false, cx);
+        self.update_registry(cx);
         if self
             .engine
             .settings()
@@ -545,9 +576,37 @@ impl Updates {
     fn may_update_by_itself(&self, cx: &App) -> bool {
         self.engine
             .settings()
-            .is_ok_and(|s| s.auto_update_providers && s.check_provider_releases)
+            .is_ok_and(|s| s.auto_update_providers)
+            && self.may_fetch_and_install(cx)
+    }
+
+    /// Release checks are allowed and no agent is at work.
+    fn may_fetch_and_install(&self, cx: &App) -> bool {
+        self.engine
+            .settings()
+            .is_ok_and(|s| s.check_provider_releases)
             && !self.engine.agents_busy()
             && !self.at_work.iter().any(|at_work| at_work(cx))
+    }
+
+    /// Agents from the registry update without being asked, as in T3 Code.
+    fn update_registry(&mut self, cx: &mut Context<Self>) {
+        if !self.may_fetch_and_install(cx) {
+            return;
+        }
+        let engine = self.engine.clone();
+        self.registry = Some(cx.spawn(async move |this, cx| {
+            let updated = cx
+                .background_spawn(async move { engine.update_registry_agents() })
+                .await;
+            match updated {
+                Ok(updated) if !updated.is_empty() => {
+                    let _ = this.update(cx, |_, cx| cx.emit(RegistryUpdated));
+                }
+                Ok(_) => {}
+                Err(error) => log::warn!("couldn't check the ACP Registry: {error}"),
+            }
+        }));
     }
 
     pub(crate) fn update_by_itself(&mut self, now_ms: i64, cx: &mut Context<Self>) {
@@ -777,7 +836,12 @@ impl Updates {
             .clone()
             .or_else(|| removed.and_then(|c| c.update.clone()));
         let check = merged(known, found);
-        let by_itself = || !paused && !check.replaces && self.may_update_by_itself(cx);
+        let by_itself = || {
+            !paused
+                && !check.replaces
+                && !self.holds_update(vendor, cx)
+                && self.may_update_by_itself(cx)
+        };
         let allowed = self.eligible(vendor) && (due.is_none() || by_itself());
         let count = |this: &Self| {
             this.engine
@@ -881,6 +945,7 @@ pub(crate) mod tests {
                 args: vec!["upgrade".into()],
                 env: vec![],
             }),
+            held: None,
         }
     }
 
@@ -1076,6 +1141,41 @@ pub(crate) mod tests {
             this.tools.inspect = Arc::new(|_| release("1.0.0", "2.0.0"));
             this.update_by_itself(later, cx);
         });
+        cx.run_until_parked();
+        assert_eq!(ran.lock().expect("ran").len(), 1);
+    }
+
+    #[gpui_kit::test]
+    fn an_update_that_replaces_files_waits_for_the_agents_processes(cx: &mut TestAppContext) {
+        let data = tempfile::tempdir().expect("tempdir");
+        let engine = Engine::open(data.path()).expect("engine");
+        engine
+            .update_settings(|s| {
+                s.auto_update_providers = true;
+                s.set_power_profile(PowerProfile::Performance);
+            })
+            .expect("save");
+        let ran = Arc::new(Mutex::new(Vec::new()));
+        let open = Arc::new(AtomicBool::new(true));
+        let updates = cx.update(|cx| shared(&engine, cx));
+        let tools = fake(Arc::new(AtomicBool::new(true)), ran.clone());
+        let is_open = open.clone();
+        updates.update(cx, |this, cx| {
+            this.tools = tools;
+            this.add_open(move |provider, _| {
+                provider == "opencode" && is_open.load(Ordering::SeqCst)
+            });
+            this.check(Vendor::OpenCode, false, cx);
+        });
+        cx.run_until_parked();
+        // Counted by the real clock, so the release has waited its day by then.
+        updates.update(cx, |this, cx| this.update_by_itself(0, cx));
+        let later = now_ms() + 2 * 86_400_000;
+        updates.update(cx, |this, cx| this.update_by_itself(later, cx));
+        cx.run_until_parked();
+        assert!(ran.lock().expect("ran").is_empty(), "its process is open");
+        open.store(false, Ordering::SeqCst);
+        updates.update(cx, |this, cx| this.update_by_itself(later, cx));
         cx.run_until_parked();
         assert_eq!(ran.lock().expect("ran").len(), 1);
     }

@@ -549,7 +549,7 @@ impl Workspace {
             .into_iter()
             .filter_map(|comment_box| {
                 let draft = comment_box.read(cx).draft(cx);
-                comment_box.update(cx, |comment_box, cx| comment_box.cancel(cx));
+                comment_box.update(cx, |comment_box, cx| comment_box.leave(cx));
                 draft
             })
             .collect();

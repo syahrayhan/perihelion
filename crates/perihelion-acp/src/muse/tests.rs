@@ -1164,3 +1164,25 @@ fn a_workflow_that_outlives_its_turn_still_ends_its_agents() {
     let last = rig.updates("subagent_update").pop().unwrap();
     assert_eq!(last["state"]["state"], "unknown");
 }
+
+#[test]
+fn muses_limits_reach_the_app_as_it_reports_them() {
+    let mut rig = Rig::new();
+    let usage = json!({"jsonrpc": "2.0", "method": "usage/changed", "params": {
+        "window": {"usedPercent": 41.5, "resetsAtMs": 1_767_323_045_000_u64},
+        "weekly": {"usedPercent": 120, "resetsAtMs": 1_767_323_045_000_u64},
+    }});
+    let effects = rig.adapter.muse_line(&usage.to_string(), rig.now);
+    rig.run(effects);
+    let sent = rig.client.pop().unwrap();
+    assert_eq!(sent["method"], "quota/status_update");
+    let meters = &sent["params"]["pools"][0]["meters"];
+    assert_eq!(meters[0]["usedPercent"], 41.5);
+    assert_eq!(meters[0]["resetsAt"], "2026-01-02T03:04:05Z");
+    assert_eq!(meters[1]["usedPercent"], 100.0);
+    let snapshot = crate::account_quota::AccountQuotaSnapshot::parse(&sent["params"]).unwrap();
+    assert_eq!(snapshot.pools[0].meters[1].label.as_deref(), Some("Weekly"));
+
+    rig.send(json!({"jsonrpc": "2.0", "id": 9, "method": "quota/status", "params": {}}));
+    assert_eq!(rig.client.pop().unwrap()["result"], sent["params"]);
+}

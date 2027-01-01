@@ -646,7 +646,10 @@ impl PrView {
             || self
                 .composers
                 .values()
-                .any(|input| !input.read(cx).value().is_empty())
+                .any(|input| {
+                    let dictated = crate::dictate_box::on(input.entity_id(), cx);
+                    dictated || !input.read(cx).value().is_empty()
+                })
             || !self.title_input.read(cx).value().is_empty()
             || !self.body_input.read(cx).value().is_empty()
             || self.issue_panes().any(|pane| pane.holds_state(cx))
@@ -761,6 +764,14 @@ impl PrView {
             (Load::Ready(detail), list::ListTab::PullRequests) => {
                 Some((detail.info.number, detail.state))
             }
+            _ => None,
+        }
+    }
+
+    /// The pull request on screen, told from one of the same number elsewhere.
+    fn shown_pull(&self) -> Option<(RepoId, u64)> {
+        match &self.detail {
+            Load::Ready(detail) => Some((detail.repository.clone(), detail.info.number)),
             _ => None,
         }
     }
