@@ -65,6 +65,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - In a chat's own window the model picker no longer offers an agent that is off, misses one that is on only for its project, or opens out of sight.
+- `/goal clear` and `/goal pause` reach the agent that holds the goal, whichever agent is picked now.
 - A submodule with a broken `.git` no longer stops the snapshot of its project.
 - Repositories in a folder whose name ends in a space are read and changed in that folder.
 - A message sent into the running turn closes the secret request the turn waits on.
