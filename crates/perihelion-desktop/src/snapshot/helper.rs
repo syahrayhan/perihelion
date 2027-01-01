@@ -25,6 +25,8 @@ use crate::motion::Button;
 /// How often Settings is looked for, and every how many looks the permission.
 const TICK: Duration = Duration::from_millis(250);
 const TICKS_PER_CHECK: u64 = 4;
+/// How long Settings may take to open.
+const TICKS_TO_OPEN: u64 = 60 * TICKS_PER_CHECK;
 
 /// Follows Settings for the one helper. Dropping it stops that.
 struct Watch(#[allow(dead_code)] Task<()>);
@@ -91,7 +93,7 @@ pub(crate) fn show(permission: Permission, owner: &Window, cx: &mut App) {
             return;
         };
         let Ok(Some(panel)) = opened.update(cx, |_, window, _| system.panel(window)) else {
-            return;
+            return cx.update(close);
         };
         let (mut found, mut placed) = (false, None);
         for tick in 0_u64.. {
@@ -108,6 +110,9 @@ pub(crate) fn show(permission: Permission, owner: &Window, cx: &mut App) {
                 return cx.update(close);
             }
             found |= matches!(settings, SettingsWindow::Open { .. });
+            if !found && tick >= TICKS_TO_OPEN {
+                return cx.update(close);
+            }
             if granted || (found && settings == SettingsWindow::Closed) {
                 return cx.update(|cx| finish(owner, cx));
             }
@@ -332,6 +337,16 @@ mod tests {
         settings(&asked, SettingsWindow::Closed, cx);
         assert!(helpers(cx).is_empty());
         assert_eq!(cx.update(|app| app.active_window()), Some(asked.owner));
+    }
+
+    #[gpui_kit::test]
+    fn it_does_not_wait_for_settings_for_ever(cx: &mut TestAppContext) {
+        let asked = setup(cx);
+        ask(&asked, Permission::ScreenRecording, cx);
+        tick(cx, TICKS_TO_OPEN - 1);
+        assert_eq!(helpers(cx).len(), 1);
+        tick(cx, 2);
+        assert!(helpers(cx).is_empty());
     }
 
     #[gpui_kit::test]

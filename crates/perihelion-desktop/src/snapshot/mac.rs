@@ -10,10 +10,11 @@ use async_channel::Sender;
 
 use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::AnyObject;
-use objc2::{AllocAnyThread as _, Message, class, msg_send};
+use objc2::{AllocAnyThread as _, MainThreadOnly as _, Message, class, msg_send};
 use objc2_app_kit::{
-    NSBitmapImageFileType, NSBitmapImageRep, NSDeviceRGBColorSpace, NSGraphicsContext, NSImage,
-    NSRunningApplication, NSView, NSWindow, NSWindowCollectionBehavior, NSWorkspace,
+    NSApplication, NSBitmapImageFileType, NSBitmapImageRep, NSDeviceRGBColorSpace,
+    NSGraphicsContext, NSImage, NSRunningApplication, NSView, NSWindow, NSWindowCollectionBehavior,
+    NSWorkspace,
 };
 use objc2_foundation::{NSArray, NSDictionary, NSNumber, NSPoint, NSRect, NSSize, NSString, NSURL};
 use perihelion_engine::snapshots::{
@@ -573,8 +574,11 @@ impl System for Mac {
         window.setCollectionBehavior(
             window.collectionBehavior() | NSWindowCollectionBehavior::IgnoresCycle,
         );
+        // Its title put it in the Window menu, where it is no window of the app.
+        window.setExcludedFromWindowsMenu(true);
+        NSApplication::sharedApplication(window.mtm()).removeWindowsItem(&window);
         // SAFETY: GPUI's pop-up windows are NSPanels, which have this setter. A
-        // click on nothing that takes text then leaves the keyboard where it is.
+        // click should then leave the keyboard where it is.
         let _: () = unsafe { msg_send![&*window, setBecomesKeyOnlyIfNeeded: true] };
         Some(Box::new(Floating(window)))
     }
