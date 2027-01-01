@@ -553,8 +553,8 @@ pub use triage::{
     TRIAGE_AGENTS, TRIAGE_PLAYBOOK_NAME, TriageAgent, triage_prompt, write_terminal_playbook,
 };
 pub use turn::{
-    Automation, Steer, TurnPlan, Unsent, UserMessageContext, automation_of, by_app, delivery_of,
-    joined_turn,
+    Automation, BACKGROUND_TURN_TEXT, Steer, TurnPlan, Unsent, UserMessageContext, automation_of,
+    by_app, delivery_of, is_background_turn, joined_turn,
 };
 pub use turn_changes::RepoTurnChanges;
 pub use watch::{WATCH_FAILURE_LIMIT, WATCH_WAKE_LIMIT, WatchWake};

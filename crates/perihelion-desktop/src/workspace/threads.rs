@@ -604,7 +604,7 @@ impl Workspace {
             .iter()
             .flat_map(|entry| &entry.threads)
             .any(|thread| thread.id == *thread_id && self.terminal_at_work(thread));
-        if at_work {
+        if at_work || self.awaits_background(thread_id) {
             return;
         }
         match self.engine.settle_for_pr(thread_id, pull) {
@@ -789,6 +789,11 @@ impl Workspace {
             cx.notify();
             return;
         }
+        if doomed.iter().any(|id| self.works_in_background(id)) {
+            self.notice = Some(keep_awake::WORKS_ON.into());
+            cx.notify();
+            return;
+        }
         if let Err(error) = self.engine.remove_project(&project_id) {
             self.fail("Couldn't remove the project", error);
             cx.notify();
@@ -886,6 +891,9 @@ impl Workspace {
         let chats = self.with_side_chats(&thread_id);
         if chats.iter().any(|id| self.thread_busy(id)) {
             return Err(Some("Stop the agent before removing this thread.".into()));
+        }
+        if chats.iter().any(|id| self.works_in_background(id)) {
+            return Err(Some(keep_awake::WORKS_ON.into()));
         }
         // Nothing works in the folders that go, nor starts there meanwhile.
         let hold = match delete.then(|| self.hold_worktrees_of(&thread_id, cx)) {

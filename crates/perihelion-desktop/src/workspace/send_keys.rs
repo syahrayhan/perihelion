@@ -219,10 +219,11 @@ pub(super) fn lets_steer(text: &str, items: &[Item]) -> bool {
 
 /// Whether the last turn of `items` compacts the chat.
 pub(super) fn compacts(items: &[Item]) -> bool {
-    let asked = items
-        .iter()
-        .rev()
-        .find(|item| item.kind == ItemKind::UserMessage && !perihelion_engine::joined_turn(item));
+    let asked = items.iter().rev().find(|item| {
+        item.kind == ItemKind::UserMessage
+            && !perihelion_engine::joined_turn(item)
+            && !perihelion_engine::is_background_turn(item)
+    });
     asked.is_some_and(|item| item.text.trim_start().starts_with("/compact"))
 }
 

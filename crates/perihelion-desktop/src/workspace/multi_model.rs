@@ -291,6 +291,7 @@ impl Workspace {
                 }
                 this.hold_draft_for_waits(&source, &sent);
                 this.report_models(&source, started, failed, draft, window, cx);
+                this.replay_held(&source, cx);
             });
         })
         .detach();

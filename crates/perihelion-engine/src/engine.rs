@@ -291,6 +291,7 @@ impl Engine {
         let store = &self.inner.store;
         let mut settled = 0;
         store.end_open_subagents(now_ms())?;
+        store.end_open_commands()?;
         for project in store.list_projects()? {
             for thread in store.list_threads(&project.id)? {
                 // A turn is written before its chat says it runs.
@@ -321,9 +322,14 @@ impl Engine {
                             .get_session(&run.session_id)?
                             .map(|session| (session.provider_scope(), session.model))
                             .unwrap_or_default();
-                        if latest
-                            .as_ref()
-                            .is_none_or(|turn| turn.interrupted_at <= run.started_at)
+                        // A turn of the agent's own has no message to send again.
+                        let own = items.iter().any(|item| {
+                            item.run_id.as_ref() == Some(&run.id) && crate::is_background_turn(item)
+                        });
+                        if !own
+                            && latest
+                                .as_ref()
+                                .is_none_or(|turn| turn.interrupted_at <= run.started_at)
                         {
                             latest = Some(crate::InterruptedTurn {
                                 thread_id: thread.id.clone(),
@@ -994,6 +1000,9 @@ impl Engine {
             }
             if choice.provider == "kiro" {
                 crate::kiro::use_v3(&mut launch, workdir);
+            }
+            if for_chat {
+                crate::agent_args::hear_background(&choice.provider, &mut options);
             }
             let github = match for_chat {
                 true => self.hand_github_token(&choice.provider, &mut launch, workdir)?,

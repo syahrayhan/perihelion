@@ -13,6 +13,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `/logout` in an Antigravity chat asks, with the number of other chats at work, and then signs its account out.
 - Side chats, Automations and Agent tasks can be switched on and off in thread details.
 - Kiro runs with its V3 engine where the version has it, and its agents can be picked in the composer.
+- What an agent does after its turn has ended is kept in the chat, under "Background activity updated".
+- Usage limits of Claude and Codex offer "Resume at reset" and "Snooze until reset".
 - Annotate any page in your own browser tab: pick elements, draw regions and strokes, try other styles and write a comment. It all goes into the chat's draft with a picture.
 - On macOS an HTML file of the workspace is shown as a page in the file viewer; its source is one click away.
 - Agents over ACP, GitHub Copilot and Antigravity included, can write titles, branch names, commit messages and pull request text.
@@ -33,6 +35,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Antigravity gets audio in every format and size it accepts, not only WAV.
 - An agent that unsettles its chat before it merges a pull request keeps the chat open.
 - Kiro runs Autopilot only in Full access. Below it, Kiro gets a message only once it has confirmed that Autopilot is off, and a reply is stopped if Autopilot comes back on.
+- Work an agent leaves running is known: the chat shows as working while the agent waits for it. Commands and monitors, which may be servers left on, only keep the agent from being closed.
 - A browser recording runs for up to two hours, stops before the disk is full, and says why when it ended by itself.
 - A `$skill` inside a workflow's template does not call the skill.
 - Claude runs a skill named with `$` on any line of a message, not only at its start.

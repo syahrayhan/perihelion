@@ -229,10 +229,12 @@ impl Workspace {
             .clone()
             .filter(|_| task.destination != TaskDestination::NewThread);
         // The user's own follow-ups go first, and a paused queue stays paused.
-        if bound
-            .as_ref()
-            .is_some_and(|thread| self.thread_busy(thread) || self.queue.has(thread))
-        {
+        if bound.as_ref().is_some_and(|thread| {
+            self.thread_busy(thread)
+                || self.queue.has(thread)
+                || task.destination == TaskDestination::FreshSession
+                    && self.works_in_background(thread)
+        }) {
             let result = self.engine.requeue_task_run(&dispatch);
             self.log_task_error(result);
             self.redraw_task_page(cx);
