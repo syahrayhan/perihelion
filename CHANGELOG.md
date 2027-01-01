@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- A project's switch for an MCP server goes away with the server, and a new server of that name starts switched on.
+
 ## [0.2.1] - 2026-12-28
 
 ### Fixed
