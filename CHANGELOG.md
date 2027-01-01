@@ -48,6 +48,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A rule in `keybindings.json` can take the keys of Find, close, hide and minimize.
 
 ### Fixed
+- After a Stop, an agent that goes on by itself once its background work ends can ask for permissions and answers again; they were refused without a word until your next message.
+- The question before removing a project with many chats appears faster.
 - A slash in a commit message no longer drops `feature/` from the branch name.
 - Only one microphone opens at a time, and closing a chat's own window ends its dictation.
 - A message being recorded keeps a Stop when the side panel covers the chat.
