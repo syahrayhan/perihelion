@@ -450,3 +450,26 @@ fn a_restore_turns_files_into_folders_and_back() {
     assert_eq!(read("Case.txt"), "case\n");
     assert_eq!(read("Été.txt"), "summer\n");
 }
+
+#[test]
+fn restore_keeps_local_files_when_a_turn_changed_gitignore() {
+    let Some(t) = common::init_with_commit() else {
+        return;
+    };
+    t.write(".gitignore", "local.env\nsub/\n");
+    t.write("local.env", "token");
+    t.write("sub/mine.log", "mine");
+    t.commit_all("rules");
+    let cp = create_checkpoint(&t.root, "before").unwrap();
+
+    // The turn stops ignoring both and adds rules of its own in a folder.
+    t.write(".gitignore", "");
+    t.write("new/.gitignore", "*.tmp\n");
+    t.write("new/out.txt", "made");
+    restore_checkpoint(&t.root, &cp.id).unwrap();
+
+    assert_eq!(t.read("local.env"), "token");
+    assert_eq!(t.read("sub/mine.log"), "mine");
+    assert_eq!(t.read(".gitignore"), "local.env\nsub/\n");
+    assert!(!t.exists("new/.gitignore"));
+}

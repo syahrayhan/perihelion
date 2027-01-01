@@ -645,8 +645,18 @@ pub fn is_ignored(dir: &Path, path: &Path) -> bool {
 }
 
 /// Which of `paths`, relative to the checkout at `dir`, git ignores. Empty outside a
-/// checkout. The names go through stdin, so none can be read as an option.
+/// checkout.
 pub fn ignored_paths(dir: &Path, paths: &[String]) -> HashSet<String> {
+    check_ignored(dir, paths, &[]).unwrap_or_default()
+}
+
+/// [`ignored_paths`] that says when git could not tell. The names go through
+/// stdin, so none can be read as an option.
+pub(crate) fn check_ignored(
+    dir: &Path,
+    paths: &[String],
+    flags: &[&str],
+) -> Result<HashSet<String>> {
     let mut input = Vec::new();
     for path in paths {
         // The `./` keeps a name that starts with `:` from being read as pathspec magic.
@@ -655,22 +665,21 @@ pub fn ignored_paths(dir: &Path, paths: &[String]) -> HashSet<String> {
         input.push(0);
     }
     if paths.is_empty() {
-        return HashSet::new();
+        return Ok(HashSet::new());
     }
-    let Ok(out) = Git::new(dir, ["check-ignore", "-z", "--stdin"])
+    let out = Git::new(dir, ["check-ignore", "-z", "--stdin"])
+        .args(flags)
         .env("GIT_LITERAL_PATHSPECS", "0")
         .stdin(input)
         // Status 1: none of them is ignored.
         .allow_exit(1)
-        .run()
-    else {
-        return HashSet::new();
-    };
-    out.stdout
+        .run()?;
+    Ok(out
+        .stdout
         .split(|byte| *byte == 0)
         .filter_map(|name| std::str::from_utf8(name).ok()?.strip_prefix("./"))
         .map(str::to_string)
-        .collect()
+        .collect())
 }
 
 /// Returns true when a working `git` binary is on `PATH`.

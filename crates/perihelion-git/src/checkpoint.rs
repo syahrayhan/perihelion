@@ -12,7 +12,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 
 use crate::changes::{DiffRange, diff_range};
-use crate::git::{Git, TempIndex, absolute, head_sha, snapshot_tree};
+use crate::git::{Git, TempIndex, absolute, check_ignored, head_sha, snapshot_tree};
 use crate::{Error, Result};
 
 const REF_PREFIX: &str = "refs/perihelion/checkpoints/";
@@ -347,7 +347,17 @@ pub fn restore_checkpoint(worktree: &Path, id: &str) -> Result<()> {
             .stdin(stdin)
             .run()?;
     }
-    for rel in &last {
+    // The ignore rules are the checkpoint's again by now. What they ignore was
+    // not in it whether it was there or not, so a turn that unignored a local
+    // file must not cost it. A `.gitignore` the turn made goes first.
+    let (rules, last): (Vec<_>, Vec<_>) = last
+        .into_iter()
+        .partition(|rel| rel.rsplit('/').next() == Some(".gitignore"));
+    for rel in &rules {
+        delete(&root, rel)?;
+    }
+    let kept = check_ignored(&root, &last, &["--no-index"])?;
+    for rel in last.iter().filter(|rel| !kept.contains(*rel)) {
         delete(&root, rel)?;
     }
     Ok(())
