@@ -197,6 +197,28 @@ fn a_background_subagents_request_is_asked_and_answered(cx: &mut TestAppContext)
     assert_eq!(run.statuses(cx), [RunStatus::Completed; 2]);
 }
 
+/// What was asked while a new session was prepared has no turn to answer it.
+#[gpui_kit::test]
+fn a_request_held_for_a_session_that_is_replaced_is_refused(cx: &mut TestAppContext) {
+    let run = Run::new(cx, "permission");
+    let thread = run.0.thread.clone();
+    run.0.act(cx, |ws, _, _| {
+        ws.preparing.insert(thread.clone());
+    });
+    run.0.file("go");
+    run.0
+        .wait(cx, |ws| !ws.live[&run.0.key].beside.held.is_empty());
+    assert!(run.0.answers().is_empty());
+    run.0.act(cx, |ws, _, cx| {
+        ws.preparing.remove(&thread);
+        ws.live.get_mut(&run.0.key).unwrap().native = None;
+        ws.replay_held(&thread, cx);
+    });
+    run.0.wait(cx, |_| !run.0.answers().is_empty());
+    assert!(run.0.answers()[0].contains("cancelled"));
+    assert_eq!(run.statuses(cx), [RunStatus::Completed]);
+}
+
 #[gpui_kit::test]
 fn stop_ends_a_turn_of_the_agents_own(cx: &mut TestAppContext) {
     let run = Run::new(cx, "wakes");

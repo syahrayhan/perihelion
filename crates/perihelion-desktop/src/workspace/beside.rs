@@ -241,9 +241,24 @@ impl Workspace {
         for (key, live) in &mut self.live {
             if live.thread_id == *thread && !live.beside.held.is_empty() {
                 let events = std::mem::take(&mut live.beside.held);
-                // A new session has nothing to do with what the old one said.
+                // A new session has nothing to do with what the old one said,
+                // and no one is left to answer what it asked.
                 if live.native.is_some() {
                     held.push((key.clone(), live.generation, events));
+                    continue;
+                }
+                for event in events {
+                    match event {
+                        AgentEvent::PermissionRequest { request_id, .. } => {
+                            let _ = live
+                                .connection
+                                .respond_permission(&request_id, PermissionDecision::Cancelled);
+                        }
+                        AgentEvent::Question { request_id, .. } => {
+                            let _ = live.connection.respond_question(&request_id, None);
+                        }
+                        _ => {}
+                    }
                 }
             }
         }
