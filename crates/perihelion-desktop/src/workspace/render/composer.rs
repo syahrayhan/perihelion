@@ -314,10 +314,9 @@ impl Workspace {
                         waiting.is_some()
                             || !controls.has_draft
                                 && !self.recording()
-                                && !self
-                                    .attached_files
-                                    .iter()
-                                    .any(|file| util::is_wav(std::path::Path::new(file))),
+                                && !self.attached_files.iter().any(|file| {
+                                    util::audio_mime(std::path::Path::new(file)).is_some()
+                                }),
                     )
                     .tooltip(
                         waiting

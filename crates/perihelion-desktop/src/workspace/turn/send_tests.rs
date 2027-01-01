@@ -110,6 +110,77 @@ fn the_other_chord_starts_in_the_background_then_goes_to_the_next_chat(cx: &mut 
     assert_eq!(fake.prompts().len(), 2);
 }
 
+#[gpui_kit::test]
+fn a_background_start_keeps_the_base_branch_or_takes_the_worktrees(cx: &mut TestAppContext) {
+    use perihelion_engine::WorkspaceChoice;
+    cx.update(|app| {
+        gpui_kit::init(app);
+        crate::workspace::init(app);
+    });
+    for existing in [false, true] {
+        let fake = Fake::new(cx);
+        commit(fake.folder.path());
+        let beside = tempfile::tempdir().unwrap();
+        let tree = beside.path().join("tree");
+        let git = |args: &[&str]| {
+            let done = std::process::Command::new("git")
+                .args(args)
+                .current_dir(fake.folder.path())
+                .output()
+                .unwrap();
+            assert!(done.status.success(), "{args:?}");
+        };
+        git(&["branch", "topic"]);
+        git(&[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "other",
+            tree.to_str().unwrap(),
+        ]);
+        let choice = if existing {
+            WorkspaceChoice::Existing {
+                path: tree.canonicalize().unwrap().display().to_string(),
+                branch: Some("other".into()),
+            }
+        } else {
+            WorkspaceChoice::NewWorktree {
+                base: Some("topic".into()),
+                from_origin: false,
+            }
+        };
+        fake.act(cx, |ws, w, cx| {
+            ws.agent_ix = (ws.agents.iter())
+                .position(|a| a.provider == fake.choice.provider)
+                .unwrap();
+            ws.choose_workspace(choice.clone(), w, cx);
+        });
+        fake.wait(cx, |ws| {
+            ws.open.as_ref().is_some_and(|o| o.workspace == choice)
+        });
+        fake.type_message(cx, "first task");
+        fake.press(cx, &primary("enter"));
+        fake.wait(cx, |ws| {
+            ws.open.as_ref().is_some_and(|o| o.thread.id != fake.thread)
+                && !ws.creating
+                && fake.idle(ws)
+                && fake.prompts().len() == 1
+        });
+        // A chat in a worktree hands on its branch, not the folder.
+        let next = match choice {
+            WorkspaceChoice::Existing { branch, .. } => WorkspaceChoice::NewWorktree {
+                base: branch,
+                from_origin: false,
+            },
+            choice => choice,
+        };
+        fake.workspace.read_with(cx, |ws, _| {
+            assert_eq!(ws.open.as_ref().unwrap().workspace, next);
+        });
+    }
+}
+
 /// Settings → Send shortcut, applied as the app applies it.
 fn send_with_cmd_enter(ws: &mut Workspace, cx: &mut gpui_kit::Context<Workspace>) {
     let mut settings = ws.settings.clone();

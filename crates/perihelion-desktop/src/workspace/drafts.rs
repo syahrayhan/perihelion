@@ -89,7 +89,7 @@ impl ComposerDraft {
             || self
                 .files
                 .iter()
-                .any(|file| util::is_wav(std::path::Path::new(file)))
+                .any(|file| util::audio_mime(std::path::Path::new(file)).is_some())
     }
 
     pub(super) fn prompt(&self) -> String {

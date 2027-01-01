@@ -174,7 +174,7 @@ pub fn mode_standing(
     // OpenCode's modes are agents, not permission levels: what it asks about
     // is set as it starts, see `opencode_rules`.
     if config.available_modes.is_empty()
-        || provider == "opencode"
+        || matches!(provider, "opencode" | "kiro")
         || runtime == RuntimeMode::FullAccess
         || current.is_some()
             && current == acp_mode_for(provider, runtime, interaction, config).as_deref()
@@ -228,9 +228,10 @@ impl Engine {
     /// with can run it.
     pub fn chat_runtime_mode(&self, chat: &ThreadId) -> RuntimeMode {
         let mode = self.stored_runtime_mode(chat);
-        // Only Codex is limited: nothing to look up while no requirement is.
+        // Every agent has these two, unless Codex's requirements rule the second out.
         if mode == RuntimeMode::ApprovalRequired
-            || self.allowed_runtime_modes("codex").contains(&mode)
+            || mode == RuntimeMode::FullAccess
+                && self.allowed_runtime_modes("codex").contains(&mode)
         {
             return mode;
         }
@@ -457,8 +458,9 @@ fn known_mode_ids(provider: &str, mode: RuntimeMode) -> Option<&'static [&'stati
         "gemini" => [&["default"], &["autoEdit"], &[], &["yolo"]],
         // Muse has no mode that accepts edits, as in T3 Code.
         "muse" => [&["supervised"], &[], &["auto"], &["full-access"]],
-        // Its modes are agents, not permission levels.
-        "opencode" => [&[], &[], &[], &[]],
+        // Its modes are agents, not permission levels. Kiro's permissions are its
+        // `autopilot` option.
+        "opencode" | "kiro" => [&[], &[], &[], &[]],
         _ => return None,
     };
     Some(match mode {

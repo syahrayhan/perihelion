@@ -74,6 +74,8 @@ fn offered(live: &Live) -> impl Iterator<Item = &(String, String)> {
         config.is_some_and(|config| {
             config.config_options.iter().any(|o| {
                 o.id == *id
+                    // Plan mode holds Kiro's plan agent over the picked one.
+                    && !(o.id == "mode" && live.mode.interaction == InteractionMode::Plan)
                     && (offers(o, value) || live.declared.contains(pick))
                     && is_tuning_option(&o.id, o.category.as_deref())
             })

@@ -158,7 +158,8 @@ impl Workspace {
         })
     }
 
-    /// A subagent's or helper's chat in the panel, followed and not typed into.
+    /// A subagent's or helper's chat in the panel. One Perihelion delegated takes
+    /// messages here; one an agent started itself is only followed.
     pub(super) fn render_thread_tab(
         &self,
         slot: u32,
@@ -221,6 +222,14 @@ impl Workspace {
                     ),
             );
         let body = self.pane_body(pane, &pane.items, running, None, cx);
+        // What a delegated one asks to do is answered beside its box.
+        let permission = (native.is_none())
+            .then(|| {
+                (self.live.values())
+                    .filter(|live| live.thread_id == id)
+                    .find_map(Live::permission)
+            })
+            .flatten();
         Some(
             v_flex()
                 .id("thread-tab")
@@ -229,7 +238,19 @@ impl Workspace {
                 .min_w_0()
                 .child(header)
                 .child(body)
+                .children(permission.map(|permission| {
+                    div().flex_none().p_2().child(self.render_permission(
+                        &permission,
+                        Some(&id),
+                        cx,
+                    ))
+                }))
                 .children(self.pane_question(&id))
+                .children(
+                    (native.is_none())
+                        .then(|| self.render_side_box(&id, running, cx))
+                        .flatten(),
+                )
                 .when(native.is_some(), |tab| {
                     tab.child(
                         div()

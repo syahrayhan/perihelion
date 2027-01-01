@@ -446,7 +446,10 @@ impl Engine {
             }
             "unsnooze" => self.wake_thread(id),
             "settle" => self.settle_threads(&[id], true),
-            "unsettle" => self.settle_threads(&[id], false),
+            "unsettle" => {
+                self.keep_open(id).map_err(error)?;
+                self.settle_threads(&[id], false)
+            }
             "archive" => {
                 // As the sidebar, which does not archive a chat at work.
                 let run = self.store().latest_run(chat).map_err(|e| e.to_string())?;

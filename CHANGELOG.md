@@ -11,6 +11,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A chat in its own window has a side panel, its terminals and its thread details; its message box has the `@`, `/` and `$` menus, dictation, quoting and compaction.
 - In such a window you can find in the transcript, remove one review comment at a time, and follow a quote to the window that shows it.
 - A scheduled task set to "Steer or start" joins the running turn where the agent can take it.
+- A delegated subagent's side tab has its own message box: send, queue and steer without leaving the main chat.
+- A chat dropped on another project's folder opens "Move to project…" with that project first.
+- `/logout` in an Antigravity chat asks, with the number of other chats at work, and then signs its account out.
+- Side chats, Automations and Agent tasks can be switched on and off in thread details.
+- Kiro runs with its V3 engine where the version has it, and its agents can be picked in the composer.
 - What an agent does after its turn has ended is kept in the chat, under "Background activity updated".
 - Usage limits of Claude and Codex offer "Resume at reset" and "Snooze until reset".
 - Annotate any page in your own browser tab: pick elements, draw regions and strokes, try other styles and write a comment. It all goes into the chat's draft with a picture.
@@ -30,6 +35,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - The Find bar no longer covers what it jumps to.
+- Permission modes an agent does not have are no longer offered. A chat that has one runs as Supervised and says so.
+- Antigravity gets audio in every format and size it accepts, not only WAV.
+- An agent that unsettles its chat before it merges a pull request keeps the chat open.
+- Kiro runs Autopilot only in Full access. Below it, Kiro gets a message only once it has confirmed that Autopilot is off, and a reply is stopped if Autopilot comes back on.
 - Work an agent leaves running is known: the chat shows as working while the agent waits for it. Commands and monitors, which may be servers left on, only keep the agent from being closed.
 - A browser recording runs for up to two hours, stops before the disk is full, and says why when it ended by itself.
 - A `$skill` inside a workflow's template does not call the skill.
@@ -38,6 +47,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - Only one microphone opens at a time, and closing a chat's own window ends its dictation.
+- A chat started in the background keeps the base branch, "from origin" and the worktree you chose.
+- "Unpin group" also unpins the group's snoozed chats.
 - Words dictated into a file or diff comment box stay with the chat and the line they were started on.
 - Recalling a sent message brings its thread mentions back.
 - Words of an issue, a spec, a failed check or a tour call no `$skill`.

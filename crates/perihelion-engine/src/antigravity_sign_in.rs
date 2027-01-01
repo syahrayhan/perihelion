@@ -49,6 +49,14 @@ impl Engine {
         ))
     }
 
+    /// Removes `account`'s saved sign-in: its token and its API key. No CLI
+    /// runs. Blocks: the Keychain may ask first.
+    pub fn sign_out_antigravity(&self, account: &ProviderAccount) -> Result<()> {
+        let dir = self.provider_account_dir(account)?;
+        self.forget_antigravity_key(account)?;
+        perihelion_acp::forget_antigravity_token(&dir).map_err(|e| Error::io("signing out", e))
+    }
+
     /// Signing out drops the account's key, whatever method it is set to, and
     /// goes from a key or a project back to the Google account.
     pub fn forget_antigravity_key(&self, account: &ProviderAccount) -> Result<()> {

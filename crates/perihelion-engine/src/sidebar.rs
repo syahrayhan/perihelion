@@ -62,6 +62,9 @@ impl AppSettings {
     }
 }
 
+/// Setting key of [`Engine::keep_open`], followed by the chat.
+const KEPT_OPEN: &str = "kept-open:";
+
 impl Engine {
     /// Whether `id` follows the automatic settle rules or never settles by itself.
     pub fn set_auto_settle(&self, id: &str, follow: bool) -> Result<AppSettings> {
@@ -71,6 +74,15 @@ impl Engine {
                 s.keep_active.push(id.to_owned());
             }
         })
+    }
+
+    /// An agent unsettled `id` for work or a question that is left: no pull
+    /// request settles it until the user says something again.
+    pub(crate) fn keep_open(&self, id: &str) -> Result<()> {
+        let now = perihelion_core::now_ms().to_string();
+        Ok(self
+            .store()
+            .set_setting(&format!("{KEPT_OPEN}{id}"), &now)?)
     }
 
     /// Settles a chat once when its pull request merged or closed. Without a
@@ -122,7 +134,13 @@ impl Engine {
             .get(&key)
             .filter(|_| brought_back)
             .map_or(0, |snooze| snooze.at);
-        if pull.ended_at == 0 || pull.ended_at < self.spoken_at(&thread)?.max(snoozed_at) {
+        let spoken = self.spoken_at(&thread)?;
+        if pull.ended_at == 0 || pull.ended_at < spoken.max(snoozed_at) {
+            return Ok(None);
+        }
+        let kept = self.store().get_setting(&format!("{KEPT_OPEN}{key}"))?;
+        let kept_at = kept.and_then(|at| at.parse::<perihelion_core::TimestampMs>().ok());
+        if kept_at.is_some_and(|at| at >= spoken) {
             return Ok(None);
         }
         let mark = SettleMark {
@@ -279,6 +297,14 @@ mod tests {
         engine.settle_threads(&[thread.id.as_str()], false).unwrap();
         assert!(!settle(&engine, &thread.id, 7, "MERGED"));
         assert!(settle(&engine, &thread.id, 8, "CLOSED"));
+
+        // An agent that keeps its chat open for what is left holds off the next.
+        engine.keep_open(thread.id.as_str()).unwrap();
+        assert!(!settle(&engine, &thread.id, 9, "MERGED"));
+        engine
+            .store()
+            .set_setting(&format!("kept-open:{}", thread.id), "0")
+            .unwrap();
 
         // One that ended before the chat was made, or at an unknown time, is
         // not the chat's.

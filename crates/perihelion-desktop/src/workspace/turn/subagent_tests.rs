@@ -196,6 +196,8 @@ fn subagents_ask_in_their_parents_chat_and_open_read_only(cx: &mut TestAppContex
     cx.update_window(fake.frame, |_, window, app| {
         window.render_frame(app);
         assert!(window.find("thread-tab").visible());
+        // One the agent started itself takes no message.
+        assert!(fake.workspace.read(app).side_boxes.is_empty());
         window.click("thread-tab-main", app);
     })
     .unwrap();

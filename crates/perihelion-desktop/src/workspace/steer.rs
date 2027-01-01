@@ -10,7 +10,7 @@ use perihelion_engine::{
 
 use super::composer_attachments::AttachmentSelection;
 use super::queue::QueuedPrompt;
-use super::turn::live_key;
+use super::turn::{autopilot_unsaid, live_key};
 use super::*;
 
 /// How long after its turn ended a steer may still be answered.
@@ -95,7 +95,12 @@ impl Workspace {
             && live.recorder.is_some()
             && live.pending_prompt.is_none()
             && live.picking.is_none()
-            && !live.stop_requested;
+            && !live.stop_requested
+            && !autopilot_unsaid(
+                live,
+                self.engine
+                    .agent_runtime_mode(&live.thread_id, &live.provider),
+            );
         if ready { Way::Join } else { Way::Wait }
     }
 
@@ -166,6 +171,7 @@ impl Workspace {
             return;
         };
         let provider = live.provider.clone();
+        let audio = live.connection.supports_audio();
         let Some(item) = (self.queue.for_thread(&thread_id))
             .find(|item| item.id == id)
             .cloned()
@@ -228,7 +234,8 @@ impl Workspace {
                 .background_spawn(async move {
                     let captures = selected.captures.clone();
                     let sent = selected.record(&workdir);
-                    let mut images = encode_images(&split_images(&files, &workdir).0);
+                    let images = split_images(&files, &workdir).0;
+                    let mut images = encode_images(&images, &provider, audio);
                     let call = said.zip(choice).and_then(|(said, choice)| {
                         let on = project.as_ref();
                         agent_commands::skill_call(&engine, &choice, on, &workdir, &said)
@@ -388,12 +395,8 @@ impl Workspace {
             return self.steered(token, SteerOutcome::PromptRequired, cx);
         };
         let mut blocks = vec![PromptBlock::Text(steering.context.joined_prompt(&text))];
-        blocks.extend(images.into_iter().filter(|block| match block {
-            PromptBlock::Audio { .. } => live.connection.supports_audio(),
-            PromptBlock::Image { .. } => live.connection.supports_images(),
-            // A skill called at the end of the message.
-            PromptBlock::Text(_) => true,
-        }));
+        let taken = taken_media(&live.connection, &live.provider, &images);
+        blocks.extend(taken.into_iter().cloned());
         if let Err(error) = live.connection.steer(&native, &blocks, token) {
             log::warn!("steering a turn: {error}");
             self.steered(token, SteerOutcome::Failed, cx);
