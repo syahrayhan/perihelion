@@ -79,12 +79,6 @@ impl Workspace {
         } else {
             (self.chat_turn(chat)).map(|(target, choice)| (choice, target.model))
         };
-        // `/logout` asks the user, which a turn of its own does.
-        if let Some((choice, _)) = &picked
-            && self.sign_out_refusal(choice, &item.draft.text).is_some()
-        {
-            return Way::Wait;
-        }
         if picked
             .is_none_or(|(choice, model)| live_key(chat, &choice) != key || model != live.model)
             || self.interaction_for(chat) != live.mode.interaction
