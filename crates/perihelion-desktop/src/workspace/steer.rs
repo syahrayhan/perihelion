@@ -389,8 +389,14 @@ impl Workspace {
             live.generation == steering.generation
                 && !live.stop_requested
                 && (live.recorder.as_ref()).is_some_and(|r| *r.run_id() == steering.run)
+                && !autopilot_unsaid(
+                    live,
+                    self.engine
+                        .agent_runtime_mode(&live.thread_id, &live.provider),
+                )
         });
-        // The turn ended or was stopped while the files were read.
+        // While the files were read the turn ended or was stopped, or the chat
+        // left Full access and Kiro has not turned Autopilot off yet.
         let Some((live, native)) = live.and_then(|live| Some((live, live.native.clone()?))) else {
             return self.steered(token, SteerOutcome::PromptRequired, cx);
         };

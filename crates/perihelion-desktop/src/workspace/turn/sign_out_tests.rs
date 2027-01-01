@@ -265,6 +265,15 @@ fn the_question_counts_the_other_chats_that_are_working(cx: &mut gpui_kit::TestA
             .insert(format!("{other}:{}", choice.provider_scope()), live);
         let said = ws.sign_out_warning(&choice, &fake.thread);
         assert!(said.contains("1 other chat"), "{said}");
+        // Work its agent waits for shows the chat as working without a turn.
+        for live in ws.live.values_mut() {
+            live.recorder = None;
+        }
+        assert_eq!(ws.sign_out_warning(&choice, &fake.thread), alone);
+        for live in ws.live.values_mut() {
+            live.beside.awaited = true;
+        }
+        assert_eq!(ws.sign_out_warning(&choice, &fake.thread), said);
     });
 }
 

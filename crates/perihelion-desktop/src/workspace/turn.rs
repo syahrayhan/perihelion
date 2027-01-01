@@ -1222,6 +1222,7 @@ impl Workspace {
         live.beside.session = Some(plan.session.id.clone());
         live.beside.own = None;
         live.beside.stopped = false;
+        live.beside.halted = false;
         live.answered.clear();
         // What the composer shows by now.
         if let Some(late) = late {
@@ -1816,6 +1817,7 @@ impl Workspace {
             }
             // Claude's adapter drops what a cancel cut off by itself.
             live.beside.stopped |= live.stop_requested && !live.beside.reports_ends;
+            live.beside.halted = live.stop_requested;
             live.tool_changes.clear();
             live.mcp.calls.clear();
             live.mcp.approvals.clear();
