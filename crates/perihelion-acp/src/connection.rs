@@ -2153,6 +2153,11 @@ impl AgentConnection {
         )
     }
 
+    /// The turn the agent took up by itself is over, though it did not say so.
+    pub fn own_turn_over(&self) {
+        lock(&self.core.state).own_turn = false;
+    }
+
     /// Cancel the running turn of a session. Permission requests of that
     /// session that are still open are answered as cancelled. The turn ends
     /// with [`AgentEvent::PromptFinished`] (usually `cancelled`).

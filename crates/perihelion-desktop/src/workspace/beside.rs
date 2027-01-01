@@ -47,6 +47,8 @@ pub(super) struct Beside {
     pub(super) awaited: bool,
     /// Work of this agent is noted as running, see `follow_lost_work`.
     pub(super) noted: bool,
+    /// The last prompt carried the news of lost work.
+    pub(super) told: bool,
     /// The agent says when its model turns end.
     pub(super) reports_ends: bool,
     /// What came while a turn was being prepared, to be recorded in it.
@@ -488,6 +490,7 @@ impl Workspace {
         if own.quiet < if done { SETTLED } else { QUIET } {
             return true;
         }
+        live.connection.own_turn_over();
         let finished = AgentEvent::PromptFinished {
             session_id: session.clone(),
             stop_reason: "end_turn".to_owned(),

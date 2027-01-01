@@ -401,6 +401,10 @@ impl Workspace {
         self.withdraw_prompt(key, why, cx);
         if let Some(live) = self.live.remove(key) {
             live.connection.shutdown();
+            // Ended here, it sends no `Exited` that would say so.
+            if live.beside.noted {
+                self.note_lost_work(&live.thread_id);
+            }
         }
         cx.notify();
     }
