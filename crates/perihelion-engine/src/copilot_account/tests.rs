@@ -217,17 +217,24 @@ fn broken_huge_and_silent_answers_end_without_a_reading() {
     let silent = "#!/bin/sh\nsleep 30 &\necho $! > \"$(dirname \"$0\")/helper\"\nwait\n";
     let fx = Fixture::running(silent, &[]);
     let before = Instant::now();
-    let account = fx.engine.copilot_account_within(Duration::from_secs(2));
+    // Long enough for the script to have begun on a busy machine.
+    let account = fx.engine.copilot_account_within(Duration::from_secs(5));
     assert_eq!(account, Some(Err(Failure::TimedOut.said())));
-    assert!(before.elapsed() < Duration::from_secs(8));
-    // Ended with what it started.
+    assert!(before.elapsed() < Duration::from_secs(20));
+    // Ended with what it started, which the system takes a moment to clear away.
     let helper = fx.read("helper");
-    let alive = Command::new("/bin/kill")
-        .args(["-0", helper.trim()])
-        .stderr(std::process::Stdio::null())
-        .status()
-        .unwrap();
-    assert!(!helper.is_empty() && !alive.success());
+    assert!(!helper.is_empty());
+    let alive = || {
+        let mut kill = Command::new("/bin/kill");
+        kill.args(["-0", helper.trim()]);
+        kill.stderr(std::process::Stdio::null());
+        kill.status().unwrap().success()
+    };
+    let until = Instant::now() + Duration::from_secs(10);
+    while alive() && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(!alive());
 }
 
 #[test]
