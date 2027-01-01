@@ -166,6 +166,47 @@ fn a_submodule_the_turn_removed_is_named() {
 }
 
 #[test]
+fn a_submodule_no_longer_tracked_or_replaced_by_a_link_is_told_rightly() {
+    let (fx, chat, message, workdir) = turn();
+    let (mid, leaf) = (workdir.join("libs/mid"), workdir.join("libs/mid/leaf"));
+    git(&mid, &["rm", "-q", "--cached", "leaf"]);
+    std::fs::write(mid.join(".gitignore"), "leaf\n").unwrap();
+    std::fs::write(leaf.join("a.txt"), "by the agent\n").unwrap();
+    let rewind = fx.engine.rewind_thread(&chat.id, &message, true).unwrap();
+    assert_eq!(read(leaf.join("a.txt")), "committed\n");
+    assert_eq!(rewind.left_alone, Vec::<String>::new());
+
+    let (fx, chat, message, workdir) = turn();
+    let mid = workdir.join("libs/mid");
+    let other = fx.project_dir.parent().unwrap().join("leaf");
+    std::fs::remove_dir_all(&mid).unwrap();
+    std::os::unix::fs::symlink(&other, &mid).unwrap();
+    std::fs::write(other.join("a.txt"), "the user's\n").unwrap();
+    let rewind = fx.engine.rewind_thread(&chat.id, &message, true).unwrap();
+    assert_eq!(rewind.left_alone, ["libs/mid"]);
+    assert_eq!(read(other.join("a.txt")), "the user's\n");
+}
+
+#[test]
+fn a_broken_submodule_inside_another_stops_neither_snapshot_nor_rewind() {
+    let (fx, chat, message, workdir) = turn();
+    let (mid, leaf) = (workdir.join("libs/mid"), workdir.join("libs/mid/leaf"));
+    std::fs::write(leaf.join(".git"), "gitdir: /nonexistent\n").unwrap();
+    std::fs::write(workdir.join("a.txt"), "by the agent\n").unwrap();
+    std::fs::write(mid.join("a.txt"), "by the agent\n").unwrap();
+    fx.engine.checkpoint_agent_turn(&chat.id, 2);
+    let found = fx.engine.checkpoints(&chat.id).unwrap();
+    assert!(found.iter().any(|c| c.label.starts_with("run-2 ")));
+
+    let rewind = fx.engine.rewind_thread(&chat.id, &message, true).unwrap();
+    assert_eq!(read(workdir.join("a.txt")), "committed\n");
+    assert_eq!(read(mid.join("a.txt")), "committed\n");
+    let failed: Vec<_> = rewind.failed.iter().map(|(name, _)| name).collect();
+    assert_eq!(failed, ["libs/mid/leaf"]);
+    assert_eq!(rewind.left_alone, Vec::<String>::new());
+}
+
+#[test]
 fn a_broken_submodule_costs_only_its_own_snapshot() {
     let (fx, chat, _, workdir) = turn();
     let mid = workdir.join("libs/mid");

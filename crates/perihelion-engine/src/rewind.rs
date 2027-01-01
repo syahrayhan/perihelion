@@ -129,10 +129,10 @@ impl Engine {
             Vec::new()
         });
         let own = self.is_repo(thread).then_some((None, workdir));
-        let dirs: Vec<_> = repos
-            .iter()
-            .map(|repo| (Some(repo.name.as_str()), repo.path.as_path()))
-            .chain(own)
+        // In the order of a rewind, so that the limit on submodules leaves out the same ones.
+        let dirs: Vec<_> = own
+            .into_iter()
+            .chain((repos.iter()).map(|repo| (Some(repo.name.as_str()), repo.path.as_path())))
             .collect();
         let modules = declared_submodules(&dirs);
         // At once: a project can hold many repositories.
@@ -247,15 +247,18 @@ impl Engine {
                 .collect();
             // Listed before and after: a restore brings back the `.gitmodules` of then.
             let mut modules = declared_submodules(&mine);
-            // What each folder held then: its snapshot, and the submodules of it that are gone.
+            // What each folder held then: its snapshot, and the submodules it may have lost.
             let mut then: Vec<(PathBuf, String)> = Vec::new();
-            let mut gone = Vec::new();
+            let mut gone: Vec<(String, PathBuf)> = Vec::new();
+            let mut lost = |of: Option<&str>, root: &Path, paths: Vec<PathBuf>| {
+                gone.extend((paths.into_iter()).map(|path| (submodule_name(of, root, &path), path)))
+            };
             let own = restore(&workdir, &label, unmoved)?;
             files_restored = own.is_some();
             if let Some(own) = own
                 && let Some(root) = repo_root(&workdir)
             {
-                gone.extend((own.gone.into_iter()).map(|path| (None, root.clone(), path)));
+                lost(None, &root, own.gone);
                 then.push((root, own.id));
             }
             // One that fails is named with why; the rest go on.
@@ -271,11 +274,8 @@ impl Engine {
                 match done {
                     Ok(Some(done)) => {
                         files_restored = true;
-                        let name = Some(repo.name.as_str());
                         if let Some(root) = repo_root(&repo.path) {
-                            gone.extend(
-                                (done.gone.into_iter()).map(|path| (name, root.clone(), path)),
-                            );
+                            lost(Some(&repo.name), &root, done.gone);
                             then.push((root, done.id));
                         }
                     }
@@ -307,10 +307,7 @@ impl Engine {
                 match done {
                     Ok(Some(done)) => {
                         files_restored = true;
-                        for path in done.gone {
-                            let name = submodule_name(Some(&module.name), &module.path, &path);
-                            left_alone.push(name);
-                        }
+                        lost(Some(&module.name), &module.path, done.gone);
                         then.push((module.path, done.id));
                     }
                     // Quiet only when it is certainly as it was then.
@@ -334,11 +331,14 @@ impl Engine {
                 }
             }
             // Removed since: there is no folder to put their files back into.
-            for (of, root, path) in gone {
-                if path.join(".git").symlink_metadata().is_err() {
-                    left_alone.push(submodule_name(of, &root, &path));
-                }
-            }
+            // A link in its place leads to some other repository.
+            left_alone.extend(
+                (gone.into_iter())
+                    .filter(|(_, path)| {
+                        path.is_symlink() || path.join(".git").symlink_metadata().is_err()
+                    })
+                    .map(|(name, _)| name),
+            );
         }
 
         self.drop_rewound_answer_files(&thread.id, ordinal)?;
@@ -411,6 +411,51 @@ mod tests {
         assert!(restore(&web, &label, false).unwrap().is_none());
         engine.forget_repo_checkpoints(&thread);
         assert!(restore(&api, &label, false).unwrap().is_none());
+    }
+
+    #[test]
+    fn the_limit_on_submodules_keeps_those_of_the_chats_own_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let git = |dir: &Path, args: &[&str]| {
+            let ran = std::process::Command::new("git")
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+                .args(args)
+                .current_dir(dir)
+                .output();
+            assert!(ran.unwrap().status.success());
+        };
+        let repo = |name: &str, modules: usize| {
+            let dir = tmp.path().join(name);
+            let mut listed = String::new();
+            for path in (0..modules).map(|n| format!("m{n}")) {
+                std::fs::create_dir_all(dir.join(&path)).unwrap();
+                git(&dir.join(&path), &["init", "-q"]);
+                git(
+                    &dir.join(&path),
+                    &["commit", "-q", "--allow-empty", "-m", "one"],
+                );
+                listed.push_str(&format!("[submodule \"{path}\"]\n\tpath = {path}\n"));
+            }
+            std::fs::write(dir.join(".gitmodules"), listed).unwrap();
+            git(&dir, &["init", "-q"]);
+            git(&dir, &["add", "-A"]);
+            // Else a repository of the project, not a submodule.
+            git(&dir, &["submodule", "absorbgitdirs"]);
+            dir
+        };
+        let (app, api) = (repo("app", 1), repo("api", 32));
+        let engine = Engine::in_memory(&tmp.path().join("data")).unwrap();
+        let project = engine.add_project(&app).unwrap();
+        engine.link_repo(&project.id, &api).unwrap();
+        let thread = engine
+            .create_thread(&project.id, "t", Isolation::ProjectRoot)
+            .unwrap();
+        let workdir = engine.workdir(&thread).unwrap();
+        assert!(engine.checkpoint_turn(&thread, &workdir, 1).is_empty());
+        let taken = |dir: PathBuf| perihelion_git::list_checkpoints(&dir).unwrap().len();
+        assert_eq!(taken(app.join("m0")), 1);
+        let of_api = (0..32).map(|n| taken(api.join(format!("m{n}"))));
+        assert_eq!(of_api.sum::<usize>(), 31);
     }
 
     #[test]

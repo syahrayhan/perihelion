@@ -580,6 +580,36 @@ mod tests {
     }
 
     #[test]
+    fn a_broken_submodule_in_a_submodule_stops_no_snapshot() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = project(tmp.path());
+        let mid = root.join("libs/mid");
+        git(
+            &root,
+            &["submodule", "update", "-q", "--init", "--recursive"],
+        );
+        std::fs::write(mid.join("leaf/.git"), "gitdir: /nonexistent\n").unwrap();
+        std::fs::write(root.join("file"), "changed").unwrap();
+        for moved in [false, true] {
+            if moved {
+                git(&mid, &["commit", "-q", "--allow-empty", "-m", "moved"]);
+            }
+            let head = Git::new(&mid, ["rev-parse", "HEAD"]).run().unwrap().text();
+            // A repository can ask for the look inside by name.
+            for ignore in ["", "none", "untracked"] {
+                let key = "submodule.libs/mid.ignore";
+                git(&root, &["config", "--replace-all", key, ignore]);
+                let checkpoint = crate::create_checkpoint(&root, ignore).unwrap();
+                let at = |path: &str| format!("{}:{path}", checkpoint.id);
+                let pinned = Git::new(&root, ["rev-parse", &at("libs/mid")]).run();
+                assert_eq!(pinned.unwrap().text(), head, "{ignore:?}");
+                let file = Git::new(&root, ["show", &at("file")]).run();
+                assert_eq!(file.unwrap().text(), "changed");
+            }
+        }
+    }
+
+    #[test]
     fn a_submodule_amid_a_rebase_or_without_a_commit_stops_no_snapshot() {
         let tmp = tempfile::tempdir().unwrap();
         let root = project(tmp.path());

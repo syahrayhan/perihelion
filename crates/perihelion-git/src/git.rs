@@ -890,11 +890,15 @@ impl Drop for TempIndex {
 /// files, honouring ignore rules) and returns its id. The real index is never modified.
 pub(crate) fn snapshot_tree(dir: &Path) -> Result<String> {
     let idx = TempIndex::new(dir, true)?;
-    if let Err(error) = idx.git(dir, ["add", "-A"]).run() {
+    if let Err(error) = idx.git(dir, ["add", "-A"]).config(PINS_ONLY).run() {
         add_around_broken_submodules(dir, &idx, error)?;
     }
     Ok(idx.git(dir, ["write-tree"]).run()?.text())
 }
+
+/// Only the commit a submodule is at gets staged. Without this Git also looks for changed files
+/// in it, which fails when a submodule inside it is broken.
+const PINS_ONLY: &str = "diff.ignoreSubmodules=dirty";
 
 /// A submodule whose `.git` leads nowhere stops `add -A`. Adds everything else, so that its
 /// pin stays as it is staged; fails with `error` when no submodule is broken.
@@ -915,6 +919,7 @@ fn add_around_broken_submodules(dir: &Path, idx: &TempIndex, error: Error) -> Re
     }
     let mut add = idx
         .git(&root, ["add", "-A", "--", ":/"])
+        .config(PINS_ONLY)
         .env("GIT_LITERAL_PATHSPECS", "0");
     for path in broken {
         add = add.arg(path);
