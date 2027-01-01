@@ -9,7 +9,7 @@ use perihelion_engine::SubagentStatus;
 
 /// Ends the prompt at once, then, once the test says so, goes on by itself:
 /// what it does is named by the message.
-const AGENT: &str = r#"log=$0
+const AGENT: &str = r#"log=$0; open=
 while IFS= read -r line; do
 printf '%s\n' "$line" >> "$log"
 id=${line#*\"id\":}; id=${id%%[!0-9]*}
@@ -26,9 +26,11 @@ case "$line" in
 *'"method":"initialize"'*) reply "$id" '"result":{"protocolVersion":1,"agentCapabilities":{}}' ;;
 *'"method":"session/new"'*) reply "$id" '"result":{"sessionId":"s1"}' ;;
 *'"error":'*) ;;
-*'"id":99,'*cancelled*) say s1 "Not answered." ;;
+*'"id":99,'*cancelled*) if [ -e "$log.silent" ]; then sub running; else say s1 "Not answered."; fi ;;
 *'"id":99,'*) say s1 "Answered."; ended 1 ;;
-*'"method":"session/cancel"'*) [ -e "$log.silent" ] || say s1 "Too late." ;;
+*'"method":"session/cancel"'*) if [ -n "$open" ]; then
+    ended 1; reply "$open" '"result":{"stopReason":"cancelled"}'; open=; sub running
+  elif [ ! -e "$log.silent" ]; then say s1 "Too late."; fi ;;
 *'"method":"session/prompt"'*)
   case "$line" in
   # First: a handed over history names the messages below.
@@ -58,6 +60,7 @@ case "$line" in
   # `a` goes on, which alone opens a turn, and the agent sums up after its end.
   *rejoins*) sub running; ended 1; reply "$id" '"result":{"stopReason":"end_turn"}'
     ( go go; sub idle; sub running; go end; sub idle; say s1 "Summary."; ended 1 ) & ;;
+  *consults*) open=$id; sub running; ask a "rm target" ;;
   *inquires*) ended 1; reply "$id" '"result":{"stopReason":"end_turn"}'
     ( go go; ask s1 "rm target" ) & ;;
   # Two subagents; `a` ends and is then taken up again, with no word of it.
@@ -349,6 +352,39 @@ fn what_the_agent_says_after_a_stopped_subagent_is_kept(cx: &mut TestAppContext)
     run.0.file("end");
     run.0.wait(cx, |ws| run.shows(ws, "Summary."));
     assert_eq!(run.statuses(cx)[1], RunStatus::Interrupted);
+}
+
+/// Claude's adapter says so again once a subagent's request is answered.
+#[gpui_kit::test]
+fn a_subagent_stopped_while_it_asks_starts_no_turn(cx: &mut TestAppContext) {
+    let run = Run::new(cx, "permission");
+    run.0.file("silent");
+    run.0.file("go");
+    run.0.wait(cx, |ws| {
+        run.running(ws) && ws.live[&run.0.key].permission().is_some()
+    });
+    run.0.act(cx, |ws, _, cx| ws.stop(cx));
+    run.0
+        .wait(cx, |_| !run.0.requests("session/cancel").is_empty());
+    std::thread::sleep(Duration::from_millis(100));
+    cx.run_until_parked();
+    run.0.act(cx, |ws, _, _| assert!(!run.running(ws)));
+    let stopped = [RunStatus::Completed, RunStatus::Interrupted];
+    assert_eq!(run.statuses(cx), stopped);
+
+    // The same in a turn of the user's.
+    let run = Run::new(cx, "plain");
+    run.0.file("silent");
+    run.0.send(cx, TurnMessage::Typed("consults".into()));
+    run.0.wait(cx, |ws| {
+        (ws.live.get(&run.0.key)).is_some_and(|live| live.permission().is_some())
+    });
+    run.0.act(cx, |ws, _, cx| ws.stop(cx));
+    run.0.wait(cx, |ws| !run.running(ws));
+    std::thread::sleep(Duration::from_millis(100));
+    cx.run_until_parked();
+    run.0.act(cx, |ws, _, _| assert!(!run.running(ws)));
+    assert_eq!(run.statuses(cx), stopped);
 }
 
 #[gpui_kit::test]

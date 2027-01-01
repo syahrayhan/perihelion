@@ -35,6 +35,9 @@ pub(super) struct Beside {
     pub(super) own: Option<OwnTurn>,
     /// The user stopped the work: what trails in starts no turn.
     pub(super) stopped: bool,
+    /// The last turn was stopped. A subagent may say once more that it runs,
+    /// when a stop refused what it asked: that alone starts no turn either.
+    pub(super) halted: bool,
     /// The agent says it has commands or monitors running.
     pub(super) tasks: bool,
     /// Among them is work whose end it waits for.
@@ -166,7 +169,7 @@ fn starts_a_turn(live: &Live, event: &AgentEvent) -> bool {
             session_id,
             state: Some(perihelion_acp::SubagentState::Running),
             ..
-        } => own(session_id) && live.beside.reports_ends,
+        } => own(session_id) && live.beside.reports_ends && !live.beside.halted,
         _ => false,
     }
 }
@@ -239,6 +242,7 @@ impl Workspace {
             return None;
         }
         live.beside.stopped = false;
+        live.beside.halted = false;
         live.beside.reports_ends = true;
         if let Some(recorder) = &mut live.recorder {
             recorder.let_subagents_outlive();
@@ -492,8 +496,8 @@ impl Workspace {
         let Some(own) = live.beside.own.as_ref().filter(|_| live.stop_requested) else {
             return;
         };
-        // Where only a subagent worked, no model turn is open whose end would
-        // take this back, and what the agent says next is new.
+        // Where only a subagent was seen at work, most likely no model turn is
+        // open whose end would take this back, so what the agent says is new.
         live.beside.stopped = own.spoke || !live.beside.reports_ends;
         let Some(session_id) = live.native.clone() else {
             return;
