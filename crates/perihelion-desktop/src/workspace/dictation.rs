@@ -411,6 +411,20 @@ impl Workspace {
         }
     }
 
+    /// The shortcut in the own window of `chat`: for the comment box that has
+    /// the keyboard, else for the message.
+    pub(super) fn dictate_in_window(
+        &mut self,
+        chat: &ThreadId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match dictate_box::focused(window, cx) {
+            Some(into) => self.dictate_into(into, false, window, cx),
+            None => self.toggle_dictation_in(Some(chat), false, window, cx),
+        }
+    }
+
     fn microphone_open(&self) -> bool {
         self.dictation
             .sessions
@@ -475,17 +489,7 @@ impl Workspace {
         }
         match self.settings.voice.destination {
             _ if self.records_raw(of) => self.start_dictation(of, None, by_key, None, window, cx),
-            None => {
-                if of.is_some() {
-                    // Settings are in the main window.
-                    self.in_main(cx, |this, window, cx| {
-                        window.activate_window();
-                        this.open_voice_settings(window, cx);
-                    });
-                } else {
-                    self.open_voice_settings(window, cx);
-                }
-            }
+            None => self.open_voice_settings(window, cx),
             Some(Destination::Off) => {}
             destination => self.start_dictation(of, destination, by_key, None, window, cx),
         }
@@ -506,6 +510,13 @@ impl Workspace {
     }
 
     fn open_voice_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Settings are in the main window.
+        if self.window_chat(window).is_some() {
+            return self.in_main(cx, |this, window, cx| {
+                window.activate_window();
+                this.open_voice_settings(window, cx);
+            });
+        }
         if self.panel != Panel::Settings {
             self.open_settings(window, cx);
         }
@@ -1375,29 +1386,43 @@ impl Workspace {
         let composer = self.panel == Panel::Chat
             && !chat.is_some_and(|id| self.popped(id))
             && !self.right_panel_maximized();
-        (!composer && self.box_records()).then(|| {
-            let pill = h_flex()
-                .id("recording-away")
-                .test_support()
-                .occlude()
-                .gap_2()
-                .items_center()
-                .px_3()
-                .py_1()
-                .rounded_full()
-                .border_1()
-                .border_color(cx.theme().border)
-                .bg(cx.theme().background)
-                .shadow_lg();
-            h_flex()
-                .absolute()
-                .top_3()
-                .left_0()
-                .right_0()
-                .justify_center()
-                .child(self.stop_box_recording(pill, "dictation-stop-away", cx))
-                .into_any_element()
-        })
+        (!composer && self.box_records()).then(|| self.recording_pill(cx))
+    }
+
+    /// The same in the own window of `chat`, for a box of that window.
+    pub(super) fn render_popped_recording_away(
+        &self,
+        chat: &ThreadId,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let here = (self.boxed()).is_some_and(|session| session.window.as_ref() == Some(chat));
+        (here && self.box_records() && self.popped_panel_covers(chat, window))
+            .then(|| self.recording_pill(cx))
+    }
+
+    fn recording_pill(&self, cx: &mut Context<Self>) -> AnyElement {
+        let pill = h_flex()
+            .id("recording-away")
+            .test_support()
+            .occlude()
+            .gap_2()
+            .items_center()
+            .px_3()
+            .py_1()
+            .rounded_full()
+            .border_1()
+            .border_color(cx.theme().border)
+            .bg(cx.theme().background)
+            .shadow_lg();
+        h_flex()
+            .absolute()
+            .top_3()
+            .left_0()
+            .right_0()
+            .justify_center()
+            .child(self.stop_box_recording(pill, "dictation-stop-away", cx))
+            .into_any_element()
     }
 
     /// The controls beside Send.

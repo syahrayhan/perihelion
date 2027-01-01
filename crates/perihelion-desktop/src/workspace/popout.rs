@@ -437,6 +437,7 @@ impl Workspace {
             .into_any_element();
         let below = self.render_popped_body(thread_id, chat, window, cx);
         let details = self.render_popped_details(thread_id, cx);
+        let recording = self.render_popped_recording_away(thread_id, window, cx);
         Some(
             v_flex()
                 .id("popout-chat")
@@ -448,6 +449,7 @@ impl Workspace {
                 .child(header)
                 .child(v_flex().flex_1().min_h_0().w_full().child(below))
                 .children(details)
+                .children(recording)
                 .into_any_element(),
         )
     }
@@ -1132,7 +1134,7 @@ impl Render for PopoutView {
             // A press starts and another stops; holding the keys is the main window's.
             .on_action(cx.listener(|this, _: &Dictate, window, cx| {
                 this.on_chat(cx, |owner, chat, cx| {
-                    owner.toggle_dictation_in(Some(chat), false, window, cx)
+                    owner.dictate_in_window(chat, window, cx)
                 })
             }))
             .on_action(cx.listener(|this, _: &CiteSelection, window, cx| {

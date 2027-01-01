@@ -775,6 +775,14 @@ impl Workspace {
     }
 
     /// The panel of the window of `id` beside `chat`, or over it in a narrow window.
+    /// Whether the panel stands over the chat in the window of `id`, which
+    /// `window` is, and not beside it.
+    pub(super) fn popped_panel_covers(&self, id: &ThreadId, window: &Window) -> bool {
+        let tabs = self.right.tabs.get(id).filter(|tabs| tabs.open);
+        let narrow = window.viewport_size().width < px(BESIDE_MIN_W);
+        tabs.is_some_and(|tabs| tabs.maximized || narrow)
+    }
+
     pub(super) fn render_popped_body(
         &mut self,
         id: &ThreadId,
@@ -802,13 +810,11 @@ impl Workspace {
             self.ensure_popped_view(id, &mut panel, surface, window, cx);
         }
         let column = self.render_popped_column(id, &panel, surface, cx);
-        let maximized = self.right.tabs.get(id).is_some_and(|tabs| tabs.maximized);
-        let width = window.viewport_size().width;
         let columns = panel.columns.clone();
         if let Some(popout) = self.popouts.get_mut(id) {
             popout.panel = Some(panel);
         }
-        if maximized || width < px(BESIDE_MIN_W) {
+        if self.popped_panel_covers(id, window) {
             return column;
         }
         div()

@@ -74,6 +74,11 @@ impl Workspace {
                 _typed: typed,
             };
             if let Some(popout) = self.popouts.get_mut(id) {
+                // The bar takes its room from the transcript, whose end stays in view.
+                let scroll = &popout.pane.scroll;
+                if scroll.offset().y <= px(1.) - scroll.max_offset().y {
+                    scroll.scroll_to_bottom();
+                }
                 popout.find = Some(find);
             }
         }
@@ -414,6 +419,12 @@ mod tests {
         cx.update_window(window, |_, window, app| window.press("secondary-f", app))
             .unwrap();
         draw(cx);
+        draw(cx);
+        ws.read_with(cx, |ws, _| {
+            let scroll = &ws.popouts[&one].pane.scroll;
+            let end = -scroll.max_offset().y;
+            assert!(end < bottom && scroll.offset().y == end, "{end:?}");
+        });
         ws.update(cx, |ws, cx| ws.popped_find_typed(&one, "needle", cx));
         draw(cx);
         draw(cx);

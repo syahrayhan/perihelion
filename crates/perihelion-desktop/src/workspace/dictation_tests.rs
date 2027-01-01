@@ -1246,6 +1246,97 @@ fn one_microphone_is_open_in_the_whole_app(cx: &mut TestAppContext) {
     });
 }
 
+/// The comment box of the file tab in the window of chat One, drawn and with
+/// the keyboard.
+fn file_comment_box(
+    t: &Setup,
+    cx: &mut TestAppContext,
+    window: AnyWindowHandle,
+) -> Entity<InputState> {
+    let one = t.ids[0].clone();
+    let chat = one.clone();
+    t.update(cx, move |view, _, cx| {
+        let file = view.draft_workdir(&chat).unwrap().join("a.rs");
+        std::fs::write(&file, "one\ntwo\n").unwrap();
+        view.popped_open_file(&chat, &file, true, cx);
+    });
+    cx.run_until_parked();
+    let owner = t.owner.clone();
+    let input = cx
+        .update_window(window, |_, w, app| {
+            w.render_frame(app);
+            let panel = owner.read(app).popouts[&one].panel.as_ref().unwrap();
+            let comment_box = panel.file_box.clone();
+            comment_box.update(app, |held, cx| held.open(line(1), w, cx));
+            comment_box.read(app).input.clone()
+        })
+        .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, w, app| {
+        w.render_frame(app);
+        input.update(app, |input, cx| input.focus(w, cx));
+        w.render_frame(app);
+    })
+    .unwrap();
+    input
+}
+
+#[gpui_kit::test]
+fn the_shortcut_in_a_window_is_for_the_comment_box_with_the_keyboard(cx: &mut TestAppContext) {
+    let (t, window) = popped_out(cx);
+    let input = file_comment_box(&t, cx, window);
+    let shortcut = |cx: &mut TestAppContext| {
+        cx.update_window(window, |_, w, app| w.press("secondary-shift-d", app))
+            .unwrap();
+        cx.run_until_parked();
+    };
+    shortcut(cx);
+    let of = input.entity_id();
+    t.update(cx, move |view, _, _| {
+        let into = view.boxed().and_then(|s| s.into.as_ref()).unwrap();
+        assert_eq!(into.id(), of);
+    });
+    assert_eq!(t.open_microphones(), 1);
+    shortcut(cx);
+    assert_eq!(t.open_microphones(), 0);
+    assert_eq!(box_text(cx, &input), "ship the fix");
+}
+
+#[gpui_kit::test]
+fn a_windows_box_records_with_a_stop_where_its_panel_covers_the_message(cx: &mut TestAppContext) {
+    let (t, window) = popped_out(cx);
+    let input = file_comment_box(&t, cx, window);
+    record_in_box(&t, cx, window, &input);
+    let one = t.ids[0].clone();
+    t.update(cx, move |view, _, cx| {
+        if !view.right.tabs[&one].maximized {
+            view.popped_toggle_size(&one, cx);
+        }
+    });
+    cx.run_until_parked();
+    press(cx, window, "dictation-stop-away");
+    assert_eq!(t.open_microphones(), 0);
+    assert_eq!(box_text(cx, &input), "ship the fix");
+}
+
+#[gpui_kit::test]
+fn a_windows_box_sets_up_voice_in_the_main_window(cx: &mut TestAppContext) {
+    let (t, window) = popped_out(cx);
+    t.update(cx, |view, _, _| view.settings.voice.destination = None);
+    let input = file_comment_box(&t, cx, window);
+    let (owner, into) = (t.owner.clone(), crate::dictate_box::TextBox::from(&input));
+    cx.update_window(window, |_, w, app| {
+        w.activate_window();
+        owner.update(app, |view, cx| view.dictate_into(into, false, w, cx));
+    })
+    .unwrap();
+    cx.run_until_parked();
+    t.update(cx, |view, w, _| {
+        assert!(view.panel == Panel::Settings && w.is_window_active());
+    });
+    assert_eq!(t.open_microphones(), 0);
+}
+
 #[gpui_kit::test]
 fn closing_the_window_ends_what_was_recorded_in_it(cx: &mut TestAppContext) {
     for way in ["its close button", "bring back", "archive"] {
