@@ -821,6 +821,8 @@ pub struct Workspace {
     branch_notice: branch_notice::BranchNotice,
     /// Chats whose worktree was not made, with why; `None` after Stop.
     setup_failed: HashMap<ThreadId, Option<String>>,
+    /// The worktree setups that are shown step by step.
+    setups: setup_card::SetupCards,
     /// The new-branch bar above the composer is open.
     branch_bar_open: bool,
     branch_input: Entity<InputState>,
@@ -1063,6 +1065,7 @@ pub(crate) mod row_badges;
 mod row_card;
 #[cfg(test)]
 mod settings_tests;
+mod setup_card;
 mod setup_failed;
 mod ship;
 mod shortcuts;
@@ -1632,6 +1635,7 @@ impl Workspace {
             rename_input,
             branch_notice: Default::default(),
             setup_failed: HashMap::new(),
+            setups: Default::default(),
             branch_bar_open: false,
             branch_input,
             delegate_bar_open: false,

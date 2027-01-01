@@ -13,6 +13,7 @@ use perihelion_engine::{ProjectAction, normalize_address, stop_process};
 use super::workspace_choice::{draft_of, task_of};
 use super::*;
 use crate::terminal_view::TerminalExited;
+use perihelion_engine::{SetupProgress, SetupStep, StepState};
 
 // shortcut: every chat is looked at on each tick, as the sidebar does on each
 // redraw; note settling where it happens if thousands of chats make it show.
@@ -198,7 +199,12 @@ impl Workspace {
         let found = self.engine.store().get_thread(thread).ok().flatten()?;
         let dir = self.engine.workdir(&found).ok()?;
         let env = self.engine.worktree_env(&found).unwrap_or_default();
-        let view = self.start_action(dir.clone(), thread, action, env, false, window, cx)?;
+        let Some(view) = self.start_action(dir.clone(), thread, action, env, false, window, cx)
+        else {
+            self.setup_action_not_started(thread);
+            return None;
+        };
+        self.follow_setup_script(thread, &view, dir.clone(), cx);
         let shown = (self.open.as_ref()).is_some_and(|open| open.thread.id == *thread);
         if shown && self.terminal_dir() == dir {
             self.show_action(dir, &view, action, false, window, cx);
@@ -297,19 +303,32 @@ impl Workspace {
         self.preparing.insert(thread.clone());
         let stop = Arc::new(AtomicBool::new(false));
         self.hold_for_action(&thread, &action, stop.clone());
+        // A chat made for one of several models has its card already.
+        let has_card = self
+            .setup_of(&thread)
+            .is_some_and(|setup| setup.state(SetupStep::Script) == Some(StepState::Pending));
+        if !has_card {
+            let setup = SetupProgress::new(&setup_card::SCRIPT_FIRST);
+            self.add_setup_card(&thread, setup, cx);
+        }
+        self.setup_action_taken(&thread, &action);
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
             Self::run_worktree_action(&this, thread.clone(), action, &stop, cx).await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.preparing.remove(&thread);
                 let (unsent, task) = (draft_of(&message), task_of(&message));
-                let started = if stop.load(Ordering::Relaxed) {
+                let stopped = stop.load(Ordering::Relaxed);
+                let started = if stopped {
                     this.notice = Some("Stopped. Nothing was sent.".into());
                     false
                 } else {
                     this.launch_turn(target, choice, message, images, window, cx)
                 };
                 if !started {
+                    let why = this.notice.as_ref().map(ToString::to_string);
+                    let why = why.unwrap_or_default();
+                    this.setup_not_sent(&thread, (!stopped).then_some(why.as_str()));
                     if let Some(dispatch) = &task {
                         let why = this.notice.clone();
                         let why = why.as_deref().unwrap_or("Couldn't start the turn.");

@@ -68,6 +68,8 @@ mod queue_tests;
 #[cfg(test)]
 mod send_tests;
 #[cfg(test)]
+mod setup_card_tests;
+#[cfg(test)]
 mod side_chat_tests;
 #[cfg(test)]
 mod sign_out_tests;
@@ -769,6 +771,7 @@ impl Workspace {
         if self.open.as_ref().is_some_and(|o| o.thread.id == thread_id) {
             self.unseen.remove(&thread_id);
         }
+        let made_again = self.setup_message_leaves(&thread_id, restore, cx);
         if restore {
             self.watch_submodules(cx);
         }
@@ -793,8 +796,17 @@ impl Workspace {
                 .background_spawn(async move {
                     // Refused before anything is made for it.
                     engine.check_agent_on(&planned, &turn_choice)?;
-                    if restore {
-                        engine.restore_worktree(&planned)?;
+                    match &made_again {
+                        Some(setup) => {
+                            setup.watch(|| engine.restore_worktree(&planned))?;
+                            setup.set(
+                                perihelion_engine::SetupStep::Agent,
+                                perihelion_engine::StepState::Running,
+                                None,
+                            );
+                        }
+                        None if restore => engine.restore_worktree(&planned)?,
+                        None => {}
                     }
                     // A (re)started agent first tries to bring the thread's
                     // stored native session back, so the turn need not hand
@@ -977,6 +989,8 @@ impl Workspace {
                             ),
                             cx,
                         );
+                        let why = (!started).then(|| this.notice.clone().unwrap_or_default());
+                        this.setup_agent_ends(&thread_id, why.as_deref());
                         if started && !mcp.problems.is_empty() {
                             this.notice_about(&thread_id, mcp.problems.join(" "));
                         }
@@ -1021,6 +1035,7 @@ impl Workspace {
                         this.engine.agent_turn_failed(&thread_id, &reason);
                         this.ask_about_scripts_again(&thread_id, &error, cx);
                         this.fail_about(&thread_id, "Couldn't start the turn", error);
+                        this.setup_agent_ends(&thread_id, Some(&reason));
                         // Offer another folder when the worktree stays gone.
                         if restore && !retry_folder.is_dir() {
                             this.missing_folder = Some(thread_id.clone());

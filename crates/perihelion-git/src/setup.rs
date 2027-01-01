@@ -290,7 +290,11 @@ pub fn init_submodules(dir: &Path, recursive: bool) -> Result<()> {
     }
     // A cleanup asks the reflog whether a commit was left behind.
     let mut git = Git::new(dir, ["submodule", "update", "--init", "--checkout"])
-        .config("core.logAllRefUpdates=true");
+        .config("core.logAllRefUpdates=true")
+        .reports_progress();
+    if git.is_reporting() {
+        git = git.arg("--progress");
+    }
     if recursive {
         git = git.arg("--recursive");
     }

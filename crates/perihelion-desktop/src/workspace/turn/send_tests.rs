@@ -8,6 +8,7 @@ use gpui_kit::TestAppContext;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::test::TestWindowExt as _;
 use perihelion_engine::SendShortcut;
+use perihelion_engine::{SetupStep, StepState};
 
 fn primary(key: &str) -> String {
     let main = if cfg!(target_os = "macos") {
@@ -345,13 +346,20 @@ fn several_models_each_get_the_prompt_in_a_worktree_of_their_own(cx: &mut TestAp
         let notice = ws.notice.clone().unwrap_or_default();
         assert!(notice.contains("Started 2 chats"), "{notice}");
         assert!(notice.contains("Couldn't start Gone"), "{notice}");
-        let made = ws
-            .projects
-            .iter()
+        let made: Vec<_> = (ws.projects.iter())
             .flat_map(|entry| &entry.threads)
             .filter(|thread| thread.worktree_path.is_some())
-            .count();
-        assert_eq!(made, 2);
+            .collect();
+        assert_eq!(made.len(), 2);
+        // Each chat has a card of its own, with what ran for it.
+        for thread in made {
+            let setup = ws.setup_of(&thread.id).unwrap().snapshot();
+            let state = |step| setup.stage(step).unwrap().state;
+            assert_eq!(state(SetupStep::Checkout), StepState::Done);
+            assert_eq!(state(SetupStep::Fetch), StepState::Skipped);
+            assert_eq!(state(SetupStep::Agent), StepState::Done);
+            assert_eq!(setup.path, thread.worktree_path);
+        }
         let left = &ws.multi_models[&fake.thread];
         assert_eq!(left.len(), 1);
         assert_eq!(left[0].scope, "gone");

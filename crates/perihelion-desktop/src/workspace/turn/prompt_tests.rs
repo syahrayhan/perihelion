@@ -134,6 +134,14 @@ impl Fake {
         std::fs::write(self.log.with_extension("how"), how).unwrap();
     }
 
+    pub(super) fn act_read<T>(
+        &self,
+        cx: &mut gpui_kit::TestAppContext,
+        read: impl FnOnce(&Workspace) -> T,
+    ) -> T {
+        self.workspace.read_with(cx, |ws, _| read(ws))
+    }
+
     pub(super) fn act(
         &self,
         cx: &mut gpui_kit::TestAppContext,
