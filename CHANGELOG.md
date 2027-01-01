@@ -46,6 +46,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A rule in `keybindings.json` can take the keys of Find, close, hide and minimize.
 
 ### Fixed
+- After an agent's question is answered or gone, what you type goes to the message box again, in the main window and in a chat's own window.
+- Pressing Enter twice on an answer no longer sends the draft in the message box.
 - Only one microphone opens at a time, and closing a chat's own window ends its dictation.
 - A message being recorded keeps a Stop when the side panel covers the chat.
 - A chat started in the background keeps the base branch, "from origin" and the worktree you chose.
