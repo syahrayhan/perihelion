@@ -1868,6 +1868,8 @@ mod changed_settings_ui_tests {
             browser_search_engine: perihelion_engine::BrowserSearchEngine::Custom,
             // Shows the advanced background rows.
             auto_fetch_secs: Some(0),
+            // Shows the row under it.
+            project_folders: true,
             ..AppSettings::default()
         };
         let (_data, _, view, window) = open(&settings, cx);

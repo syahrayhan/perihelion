@@ -139,6 +139,8 @@ pub enum PaletteEvent {
     FindInThread,
     FindOnPage,
     CopyChatLink,
+    /// The copy key over a highlighted chat.
+    CopyThreadLink(ThreadId),
     /// The composer's text as a link; with its repository and model too.
     CopyPromptLink(bool),
     ToggleThreadGrouping,

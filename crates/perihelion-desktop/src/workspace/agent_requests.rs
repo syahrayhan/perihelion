@@ -237,6 +237,7 @@ impl Workspace {
             asked: request.text.clone(),
             fresh: request.fresh,
             by_app: !request.user || request.wake,
+            news: request.wake && !request.user,
         };
         if !self.launch_turn(target, choice, message, Vec::new(), window, cx) {
             if let Err(error) = self.engine.requeue_agent_request(&request) {

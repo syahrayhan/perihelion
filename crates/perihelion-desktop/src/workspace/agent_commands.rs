@@ -102,6 +102,14 @@ pub(super) fn typed_words(message: &TurnMessage) -> Option<&str> {
 /// The last skill named wins, as in T3 Code. A name in code, in a quote or in a prompt
 /// a link, the app or an agent wrote calls nothing.
 pub(super) fn claude_skill_call(skills: &[perihelion_engine::Skill], text: &str) -> Option<String> {
+    skill_call_of(skills.iter().map(|skill| skill.name.as_str()), text)
+}
+
+/// [`claude_skill_call`] by the names of the skills alone.
+pub(super) fn skill_call_of<'a>(
+    names: impl Iterator<Item = &'a str> + Clone,
+    text: &str,
+) -> Option<String> {
     const AFTER: &str = "*~.,;:!?…)]}\"'’”»";
     let text = [LINK_PROMPT, APP_PROMPT].iter().fold(text, |text, mark| {
         text.split_once(mark).map_or(text, |(typed, _)| typed)
@@ -119,7 +127,7 @@ pub(super) fn claude_skill_call(skills: &[perihelion_engine::Skill], text: &str)
             let after = after.trim_start_matches(|c| AFTER.contains(c));
             after.is_empty() || after.starts_with(char::is_whitespace)
         };
-        let name = (skills.iter().map(|skill| skill.name.as_str()))
+        let name = (names.clone())
             .filter(|name| rest.strip_prefix(name).is_some_and(ends))
             .max_by_key(|name| name.len())?;
         let after = &rest[name.len()..];
@@ -272,7 +280,8 @@ impl Workspace {
     /// Reads the picked agent's skills in the background, once per agent and
     /// folder while a list that shows them is open.
     pub(super) fn load_skills(&mut self, of: Option<&ThreadId>, cx: &mut Context<Self>) {
-        let (Some((.., workdir)), Some(choice)) = (self.box_chat(of), self.agent_of(of)) else {
+        let (Some((chat, _, workdir)), Some(choice)) = (self.box_chat(of), self.agent_of(of))
+        else {
             return;
         };
         let key = self.skills_key(of);
@@ -284,11 +293,20 @@ impl Workspace {
             skills: None,
         };
         let (engine, of) = (self.engine.clone(), of.cloned());
+        let (session, thread) = (turn::live_key(&chat, &choice), chat.clone());
         cx.spawn(async move |this, cx| {
-            let skills = cx
-                .background_spawn(async move { engine.skills(&choice, &workdir) })
+            let (skills, names) = cx
+                .background_spawn(async move {
+                    let skills = engine.skills(&choice, &workdir);
+                    let names = queued_skill::names_switched_on(&engine, &thread, &skills);
+                    (skills, names)
+                })
                 .await;
             let _ = this.update(cx, |this, cx| {
+                // One added since its turn began is no plain word of that turn either.
+                if this.running_key(&chat).as_ref() == Some(&session) {
+                    this.queue.skills.names.insert(chat, names);
+                }
                 let list = this.skills_mut(of.as_ref());
                 if list.key == key {
                     list.skills = Some(skills);

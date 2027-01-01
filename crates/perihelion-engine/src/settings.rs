@@ -909,6 +909,8 @@ pub struct AppSettings {
     pub fast_worktree_checkout: bool,
     /// The warning at the top of Settings, Labs was dismissed.
     pub labs_warning_accepted: bool,
+    /// Labs: a short background update folds once a newer reply replaces it.
+    pub fold_background_updates: bool,
     /// Threads in project folders take a second line.
     pub two_line_folder_rows: bool,
     /// E-mail addresses, IP addresses and API keys are painted over on screen.
@@ -1213,6 +1215,7 @@ impl Default for AppSettings {
             worktrees_dir: String::new(),
             fast_worktree_checkout: false,
             labs_warning_accepted: false,
+            fold_background_updates: false,
             two_line_folder_rows: false,
             broadcast_mode: false,
             delete_old_tool_calls: false,
