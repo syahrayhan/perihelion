@@ -293,7 +293,7 @@ impl Workspace {
                 && perihelion_engine::is_settled(
                     thread,
                     self.settings.settle_marks.get(thread.id.as_str()).copied(),
-                    if self.terminal_at_work(thread) || self.works_in_background(&thread.id) {
+                    if self.terminal_at_work(thread) || self.awaits_background(&thread.id) {
                         0
                     } else {
                         self.engine.quiet_days(&self.settings, thread)
@@ -1079,7 +1079,7 @@ impl Workspace {
             return false;
         }
         self.native_subagents.contains_key(&thread.id)
-            || self.works_in_background(&thread.id)
+            || self.awaits_background(&thread.id)
             || self.engine.watches_any(&thread.id)
             || self.projects.iter().any(|entry| {
                 entry.threads.iter().any(|child| {

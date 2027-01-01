@@ -171,10 +171,13 @@ fn reset_time(lower: &str, now: TimestampMs, local: &TimeZone) -> Option<Timesta
     }
     // Codex names the day unless it is today, and leaves out the seconds, so
     // the next minute is the first one past the reset.
-    if let Some((_, rest)) = lower.split_once("try again at ") {
-        return clock_time(rest, now, local, false)
-            .map(|at| at + 60_000)
-            .filter(|at| *at > now);
+    // "Try again at 3:37 PM", but "Try again Sep 14 at 7:20 PM".
+    let codex = ["try again at ", "try again "].iter().find_map(|lead| {
+        let (_, rest) = lower.split_once(lead)?;
+        clock_time(rest, now, local, false)
+    });
+    if let Some(at) = codex {
+        return Some(at + 60_000).filter(|at| *at > now);
     }
     ["resets at ", "reset at ", "resets "]
         .iter()
@@ -473,6 +476,11 @@ mod tests {
         assert_eq!(resets(today), Some(at("2023-11-15T08:38:00Z")));
         let dated = "You've hit your usage limit. Try again at Nov 17th, 2023 12:05 AM.";
         assert_eq!(resets(dated), Some(at("2023-11-16T17:06:00Z")));
+        let bare = "You've hit your usage limit. Try again Nov 17 at 7:20 PM.";
+        assert_eq!(resets(bare), Some(at("2023-11-17T12:21:00Z")));
+        // Words after "try again" that are no time leave the rest to be read.
+        let later = "Usage limit reached, try again later. Resets 3:37 pm";
+        assert_eq!(resets(later), Some(at("2023-11-15T08:37:00Z")));
         // Without a day it is today, so a past one says nothing.
         let past = "You've hit your usage limit. Try again at 1:00 AM.";
         assert_eq!(resets(past), None);

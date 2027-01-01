@@ -37,6 +37,8 @@ pub(super) struct Beside {
     pub(super) stopped: bool,
     /// The agent says it has commands or monitors running.
     pub(super) tasks: bool,
+    /// Among them is work whose end it waits for.
+    pub(super) awaited: bool,
     /// The agent says when its model turns end.
     pub(super) reports_ends: bool,
     /// What came while a turn was being prepared, to be recorded in it.
@@ -65,6 +67,24 @@ impl Beside {
         }
     }
 
+    /// Forgets the held request `event` takes back. `false` when it takes none.
+    fn withdraw(&mut self, event: &AgentEvent) -> bool {
+        let (AgentEvent::PermissionWithdrawn { request_id: gone }
+        | AgentEvent::QuestionWithdrawn { request_id: gone }) = event
+        else {
+            return false;
+        };
+        let before = self.held.len();
+        self.held.retain(|held| {
+            !matches!(
+                held,
+                AgentEvent::PermissionRequest { request_id, .. }
+                    | AgentEvent::Question { request_id, .. } if request_id == gone
+            )
+        });
+        self.held.len() < before
+    }
+
     /// The turn that just ended, kept for what still works under it.
     pub(super) fn keep(&mut self, done: Option<TurnRecorder>) {
         self.earlier = done.and_then(TurnRecorder::into_lingering);
@@ -74,11 +94,18 @@ impl Beside {
 
 impl Live {
     /// Whether the agent still has work though no turn runs: a subagent, a
-    /// command or a monitor.
+    /// command or a monitor. Closing its process would end it.
     pub(super) fn works_on(&self) -> bool {
-        !self.background.is_empty()
+        self.awaits()
             || self.beside.tasks
             || (self.beside.earlier.as_ref()).is_some_and(TurnRecorder::runs_commands)
+    }
+
+    /// Whether that work is more than commands and monitors. Those are as often
+    /// a server the agent left on, whose end never comes, so as in T3 Code they
+    /// neither show the chat as working nor keep the computer awake.
+    pub(super) fn awaits(&self) -> bool {
+        !self.background.is_empty() || self.beside.awaited
     }
 
     /// Tells `recorder` what this agent may leave running after a turn.
@@ -132,6 +159,24 @@ fn starts_a_turn(live: &Live, event: &AgentEvent) -> bool {
         } => own(session_id) && !entries.is_empty(),
         _ => false,
     }
+}
+
+/// Whether `event` goes on with what came before it, so that it is held when
+/// that is.
+fn follows(event: &AgentEvent) -> bool {
+    matches!(
+        event,
+        AgentEvent::MessageChunk { .. }
+            | AgentEvent::ThoughtChunk { .. }
+            | AgentEvent::AssistantImage { .. }
+            | AgentEvent::ToolCall { .. }
+            | AgentEvent::ToolCallUpdate { .. }
+            | AgentEvent::ToolImages { .. }
+            | AgentEvent::Plan { .. }
+            | AgentEvent::Usage { .. }
+            | AgentEvent::Subagent { .. }
+            | AgentEvent::SessionMessage { .. }
+    )
 }
 
 /// Whether `event` waits for an answer from the user.
@@ -216,14 +261,19 @@ impl Workspace {
                 return !exited;
             }
         }
-        let Some(live) = self.live.get(key) else {
+        let Some(live) = self.live.get_mut(key) else {
             return false;
         };
-        if !asks && !starts_a_turn(live, event) {
+        if live.beside.withdraw(event) {
+            return true;
+        }
+        let goes_on = !live.beside.held.is_empty() && follows(event);
+        if !asks && !goes_on && !starts_a_turn(live, event) {
             return false;
         }
         // A chat has one turn at a time, also with a second agent behind it.
-        if self.thread_busy(&live.thread_id) {
+        let thread = live.thread_id.clone();
+        if self.thread_busy(&thread) {
             if let Some(live) = self.live.get_mut(key) {
                 live.beside.held.push(event.clone());
             }

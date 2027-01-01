@@ -15,7 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - With proactive panels on, the Subagents tab opens when a subagent starts, without taking the place of a tab you opened.
 
 ### Changed
-- Commands and monitors an agent leaves running count as work until they end: the chat shows as working, does not settle, and its agent is not closed.
+- Work an agent leaves running is known: the chat shows as working while the agent waits for it. Commands and monitors, which may be servers left on, only keep the agent from being closed.
 - A `$skill` inside a workflow's template does not call the skill.
 - Claude runs a skill named with `$` on any line of a message, not only at its start.
 - A rule in `keybindings.json` can take the keys of Find, close, hide and minimize.

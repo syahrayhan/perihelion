@@ -849,10 +849,12 @@ pub(crate) fn sdk_message_event(params: &Value) -> Option<AgentEvent> {
                 .then_some(AgentEvent::TurnEnded { session_id, failed })
         }
         "system" if message["subtype"] == "background_tasks_changed" => {
-            let running = !message.get("tasks")?.as_array()?.is_empty();
+            let tasks = message.get("tasks")?.as_array()?;
             Some(AgentEvent::BackgroundTasks {
                 session_id,
-                running,
+                running: !tasks.is_empty(),
+                // Monitors are of this type too.
+                awaited: tasks.iter().any(|task| task["task_type"] != "local_bash"),
             })
         }
         _ => None,

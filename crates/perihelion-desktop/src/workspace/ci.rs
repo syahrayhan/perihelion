@@ -218,7 +218,7 @@ impl Workspace {
             .iter()
             .flat_map(|entry| entry.threads.iter())
             .filter(|thread| !self.thread_busy(&thread.id))
-            .filter(|thread| !self.works_in_background(&thread.id))
+            .filter(|thread| !self.awaits_background(&thread.id))
             .filter(|thread| {
                 thread.worktree_path.is_some() || self.engine.has_pull_request(&thread.id)
             })

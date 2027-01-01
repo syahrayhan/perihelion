@@ -605,6 +605,9 @@ pub enum AgentEvent {
         session_id: String,
         /// Whether any is left.
         running: bool,
+        /// Whether one of them is more than a command or a monitor, which is
+        /// as often a server left on as something to wait for.
+        awaited: bool,
     },
     /// A model turn ended, however it was started: Claude's adapter says so
     /// for turns no prompt began, which no [`AgentEvent::PromptFinished`]

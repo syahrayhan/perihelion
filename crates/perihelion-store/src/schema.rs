@@ -15,6 +15,7 @@ pub(crate) const MIGRATIONS: &[&str] = &[
     MIGRATION_8,
     MIGRATION_9,
     MIGRATION_10,
+    MIGRATION_11,
 ];
 
 const MIGRATION_1: &str = r#"
@@ -261,4 +262,10 @@ CREATE TABLE thread_group_members (
     group_id  TEXT NOT NULL REFERENCES thread_groups(id) ON DELETE CASCADE,
     joined_at INTEGER NOT NULL
 );
+"#;
+
+/// The commands still running, which the next start of the app ends.
+const MIGRATION_11: &str = r#"
+CREATE INDEX items_open_commands ON items(thread_id)
+    WHERE kind = 'command_execution' AND status = 'in_progress';
 "#;

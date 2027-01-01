@@ -596,7 +596,7 @@ impl Workspace {
             .iter()
             .flat_map(|entry| &entry.threads)
             .any(|thread| thread.id == *thread_id && self.terminal_at_work(thread));
-        if at_work || self.works_in_background(thread_id) {
+        if at_work || self.awaits_background(thread_id) {
             return;
         }
         match self.engine.settle_for_pr(thread_id, pull) {

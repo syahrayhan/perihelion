@@ -34,6 +34,13 @@ impl Workspace {
         !self.preparing.is_empty() || self.live.values().any(|live| live.recorder.is_some())
     }
 
+    /// Whether the agent of `thread` has work left whose end is waited for.
+    pub(super) fn awaits_background(&self, thread: &ThreadId) -> bool {
+        self.live
+            .values()
+            .any(|live| live.thread_id == *thread && live.awaits())
+    }
+
     /// Whether the agent of `thread` still works though no turn runs. Closing
     /// its process would end that work.
     pub(super) fn works_in_background(&self, thread: &ThreadId) -> bool {
@@ -45,7 +52,7 @@ impl Workspace {
     /// An agent runs for this window, or a chat's check does.
     pub(super) fn agents_at_work(&self) -> bool {
         self.chats_at_work()
-            || self.background_agents_at_work()
+            || self.live.values().any(Live::awaits)
             || self
                 .checks
                 .values()
@@ -54,7 +61,7 @@ impl Workspace {
 
     fn has_active_work(&self) -> bool {
         self.chats_at_work()
-            || self.background_agents_at_work()
+            || self.live.values().any(Live::awaits)
             || !self.ship_waiting.is_empty()
             || !self.ci_waiting.is_empty()
     }
@@ -70,8 +77,12 @@ impl Live {
     /// Notes which subagents the agent says are at work. The chat's rows cannot
     /// tell: the end of the turn closes them all.
     pub(super) fn follow_background(&mut self, event: &AgentEvent) {
-        if let AgentEvent::BackgroundTasks { running, .. } = event {
+        if let AgentEvent::BackgroundTasks {
+            running, awaited, ..
+        } = event
+        {
             self.beside.tasks = *running;
+            self.beside.awaited = *awaited;
         }
         let AgentEvent::Subagent {
             subagent_id,

@@ -24,6 +24,7 @@ go() { while [ ! -e "$log.$1" ]; do [ -e "$log" ] || exit; sleep 0.02; done; }
 case "$line" in
 *'"method":"initialize"'*) reply "$id" '"result":{"protocolVersion":1,"agentCapabilities":{}}' ;;
 *'"method":"session/new"'*) reply "$id" '"result":{"sessionId":"s1"}' ;;
+*'"error":'*) ;;
 *'"id":99,'*) say s1 "Answered."; ended 1 ;;
 *'"method":"session/cancel"'*) say s1 "Too late." ;;
 *'"method":"session/prompt"'*)
@@ -36,9 +37,19 @@ case "$line" in
     ( go go; ended 0; say s1 "The build passed."
       upd s1 '{"sessionUpdate":"tool_call","toolCallId":"t2","title":"cargo test","kind":"execute","status":"completed"}'
       go end; ended 1 ) & ;;
+  *steps*) reply "$id" '"result":{"stopReason":"end_turn"}'
+    ( go go; say s1 "Building."
+      upd s1 '{"sessionUpdate":"tool_call","toolCallId":"t3","title":"cargo build","kind":"execute","status":"in_progress"}'
+      upd s1 '{"sessionUpdate":"tool_call_update","toolCallId":"t3","title":"cargo build --release","status":"completed"}'
+      ask s1 "rm target"
+      printf '{"jsonrpc":"2.0","method":"$/cancel_request","params":{"requestId":99}}\n'
+      say s1 "Built."; ended 1 ) & ;;
   *permission*) sub running; ended 1; reply "$id" '"result":{"stopReason":"end_turn"}'
     ( go go; ask a "rm target" ) & ;;
   *serves*) tasks '[{"task_id":"b1","task_type":"local_bash","description":"npm run dev"}]'
+    ended 1; reply "$id" '"result":{"stopReason":"end_turn"}'
+    ( go go; tasks '[]' ) & ;;
+  *awaits*) tasks '[{"task_id":"m1","task_type":"mcp_task","description":"deploy"}]'
     ended 1; reply "$id" '"result":{"stopReason":"end_turn"}'
     ( go go; tasks '[]' ) & ;;
   *limited*) reply "$id" '"error":{"code":-32003,"message":"Quota exceeded","data":{"resetsAt":"2099-01-01T00:00:00Z","other":"kept out"}}' ;;
@@ -90,6 +101,59 @@ impl Run {
         let child = engine.subagents_of(&self.0.thread).unwrap().pop().unwrap();
         let items = engine.thread_view(&child.thread_id).unwrap().items;
         (items.into_iter().map(|i| i.text).collect(), child.status)
+    }
+
+    /// Gives the chat a worktree, and the pull request of it that was merged.
+    fn merged_pull(&self, cx: &mut TestAppContext) -> perihelion_engine::PullNow {
+        let engine = self.engine(cx);
+        let store = engine.store();
+        let mut own = store.get_thread(&self.0.thread).unwrap().unwrap();
+        own.worktree_path = Some(self.0.folder.path().display().to_string());
+        store.update_thread(&own).unwrap();
+        self.0.act(cx, |ws, _, _| ws.reload_projects());
+        perihelion_engine::PullNow {
+            url: "https://github.com/o/r/pull/1".into(),
+            number: 1,
+            state: "MERGED".into(),
+            ended_at: perihelion_core::now_ms() + 1000,
+        }
+    }
+
+    /// A second agent of the chat, whose turn lasts until the file `done`.
+    fn second_agent(&self, cx: &mut TestAppContext) {
+        let engine = self.engine(cx);
+        let id = engine
+            .add_custom_provider(perihelion_engine::CustomProviderConfig {
+                id: String::new(),
+                label: "Other fake".into(),
+                program: "/bin/sh".into(),
+                args: vec![
+                    "-c".into(),
+                    AGENT.into(),
+                    self.0.file_path("").display().to_string(),
+                ],
+                env: Vec::new(),
+                default_model: "default".into(),
+                enabled: true,
+                registry: None,
+            })
+            .unwrap();
+        let other = engine
+            .workspace_agents()
+            .into_iter()
+            .find(|agent| agent.provider == id)
+            .unwrap();
+        let target = TurnTarget {
+            thread_id: self.0.thread.clone(),
+            workdir: self.0.folder.path().into(),
+            model: None,
+            options: Vec::new(),
+        };
+        self.0.act(cx, |ws, window, cx| {
+            let message = TurnMessage::Typed("hangs".into());
+            assert!(ws.launch_turn(target, other, message, Vec::new(), window, cx));
+        });
+        self.0.wait(cx, |ws| ws.preparing.is_empty());
     }
 
     fn statuses(&self, cx: &mut TestAppContext) -> Vec<RunStatus> {
@@ -289,8 +353,8 @@ fn work_in_the_background_holds_what_would_close_the_agent(cx: &mut TestAppConte
 }
 
 #[gpui_kit::test]
-fn a_command_left_running_counts_as_work_until_the_agent_says_it_ended(cx: &mut TestAppContext) {
-    let run = Run::new(cx, "serves");
+fn work_the_agent_waits_for_shows_as_working_until_it_ends(cx: &mut TestAppContext) {
+    let run = Run::new(cx, "awaits");
     let thread = run.0.thread.clone();
     run.0.workspace.read_with(cx, |ws, _| {
         assert!(!ws.thread_busy(&thread));
@@ -304,16 +368,7 @@ fn a_command_left_running_counts_as_work_until_the_agent_says_it_ended(cx: &mut 
         assert!(!ws.thread_flags(&row).settled);
     });
     // Neither its merged pull request nor idle compaction puts the chat away.
-    let mut own = run.engine(cx).store().get_thread(&thread).unwrap().unwrap();
-    own.worktree_path = Some(run.0.folder.path().display().to_string());
-    run.engine(cx).store().update_thread(&own).unwrap();
-    run.0.act(cx, |ws, _, _| ws.reload_projects());
-    let pull = perihelion_engine::PullNow {
-        url: "https://github.com/o/r/pull/1".into(),
-        number: 1,
-        state: "MERGED".into(),
-        ended_at: perihelion_core::now_ms() + 1000,
-    };
+    let pull = run.merged_pull(cx);
     run.0.act(cx, |ws, _, cx| {
         ws.settle_for_pr(&thread, &pull);
         let row = ws.listed(&thread).unwrap().clone();
@@ -330,6 +385,30 @@ fn a_command_left_running_counts_as_work_until_the_agent_says_it_ended(cx: &mut 
     });
     // It was no turn.
     assert_eq!(run.statuses(cx), [RunStatus::Completed]);
+}
+
+/// It is as often a server left on, whose end never comes.
+#[gpui_kit::test]
+fn a_command_left_running_holds_only_what_would_end_it(cx: &mut TestAppContext) {
+    let run = Run::new(cx, "serves");
+    let thread = run.0.thread.clone();
+    let pull = run.merged_pull(cx);
+    run.0.act(cx, |ws, window, cx| {
+        assert!(ws.works_in_background(&thread));
+        assert!(!ws.agents_at_work());
+        let row = ws.listed(&thread).unwrap().clone();
+        assert_eq!(ws.listed_status(&row), perihelion_core::ThreadStatus::Idle);
+        assert!(!ws.may_compact_unasked(&row, cx));
+        let refused = ws.start_removal(thread.clone(), false, window, cx);
+        assert_eq!(
+            refused.err().flatten().as_deref(),
+            Some(keep_awake::WORKS_ON)
+        );
+        ws.settle_for_pr(&thread, &pull);
+        assert!(ws.settings.settle_marks.contains_key(thread.as_str()));
+        // Settled, it keeps its agent.
+        assert!(ws.works_in_background(&thread));
+    });
 }
 
 /// A fresh session and a move to another folder would both end the work.
@@ -371,39 +450,7 @@ fn neither_a_fresh_session_nor_a_move_ends_work_in_the_background(cx: &mut TestA
 #[gpui_kit::test]
 fn a_second_agents_turn_is_not_interrupted_by_the_firsts_own(cx: &mut TestAppContext) {
     let run = Run::new(cx, "wakes");
-    let engine = run.engine(cx);
-    let id = engine
-        .add_custom_provider(perihelion_engine::CustomProviderConfig {
-            id: String::new(),
-            label: "Other fake".into(),
-            program: "/bin/sh".into(),
-            args: vec![
-                "-c".into(),
-                AGENT.into(),
-                run.0.file_path("").display().to_string(),
-            ],
-            env: Vec::new(),
-            default_model: "default".into(),
-            enabled: true,
-            registry: None,
-        })
-        .unwrap();
-    let other = engine
-        .workspace_agents()
-        .into_iter()
-        .find(|agent| agent.provider == id)
-        .unwrap();
-    let target = TurnTarget {
-        thread_id: run.0.thread.clone(),
-        workdir: run.0.folder.path().into(),
-        model: None,
-        options: Vec::new(),
-    };
-    run.0.act(cx, |ws, window, cx| {
-        let message = TurnMessage::Typed("hangs".into());
-        assert!(ws.launch_turn(target, other, message, Vec::new(), window, cx));
-    });
-    run.0.wait(cx, |ws| ws.preparing.is_empty());
+    run.second_agent(cx);
     run.0.file("go");
     run.0.file("end");
     run.0.wait(cx, |ws| {
@@ -422,6 +469,55 @@ fn a_second_agents_turn_is_not_interrupted_by_the_firsts_own(cx: &mut TestAppCon
     let place = |said: &str| texts.iter().position(|t| t == said).unwrap();
     assert!(place("Other done.") < place("Background activity updated"));
     assert!(place("Background activity updated") < place("The build passed."));
+}
+
+/// Held with its beginning are its end and what was taken back.
+#[gpui_kit::test]
+fn what_goes_on_behind_a_second_agents_turn_is_kept_whole(cx: &mut TestAppContext) {
+    let run = Run::new(cx, "steps");
+    run.second_agent(cx);
+    run.0.file("go");
+    run.0.wait(cx, |ws| {
+        ws.live.get(&run.0.key).is_some_and(|live| {
+            let held = &live.beside.held;
+            matches!(held.last(), Some(AgentEvent::TurnEnded { .. }))
+                && !held
+                    .iter()
+                    .any(|event| matches!(event, AgentEvent::PermissionRequest { .. }))
+        })
+    });
+    run.0.file("done");
+    run.0.wait(cx, |ws| {
+        run.shows(ws, "Built.") && !ws.thread_busy(&run.0.thread)
+    });
+    let texts = run.texts(cx);
+    assert!(
+        texts.iter().any(|t| t == "cargo build --release"),
+        "{texts:?}"
+    );
+    assert_eq!(run.statuses(cx), [RunStatus::Completed; 3]);
+}
+
+/// The end of one agent's turn starts none for what the other said.
+#[gpui_kit::test]
+fn a_force_stop_forgets_what_was_held(cx: &mut TestAppContext) {
+    let run = Run::new(cx, "wakes");
+    run.second_agent(cx);
+    run.0.file("go");
+    run.0.wait(cx, |ws| {
+        ws.live
+            .get(&run.0.key)
+            .is_some_and(|live| !live.beside.held.is_empty())
+    });
+    run.0.act(cx, |ws, _, cx| {
+        ws.force_stop(&run.0.thread, None, cx).unwrap();
+        assert!(ws.live.is_empty());
+        assert!(!ws.thread_busy(&run.0.thread));
+    });
+    assert_eq!(
+        run.statuses(cx),
+        [RunStatus::Completed, RunStatus::Interrupted]
+    );
 }
 
 /// The reset the adapter states is kept with the error, so a restart keeps it.
