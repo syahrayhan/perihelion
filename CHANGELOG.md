@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- On macOS a small window over System Settings helps with Screen Recording and Accessibility: drag Perihelion from it into the list, or click it to show the app in Finder.
 - What an agent changes in a Git submodule shows in the turn's changes as a repository of its own, and a rewind with files puts it back.
 - A chat in its own window can send one prompt to several models, each in a worktree of its own.
 - "Send now" on a queued skill offers to stop the running turn and send it, as Claude and Codex run a skill only in a turn of its own; agents can do the same with their queue tool.
