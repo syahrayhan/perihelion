@@ -2,6 +2,7 @@
 //! of `t3 usage limits`. It reads nothing and spends no reset.
 
 use super::*;
+use perihelion_engine::{AgentUsage, UsageWindow, is_plain_name};
 use serde_json::{Value, json};
 use time::format_description::well_known::Rfc3339;
 
@@ -85,7 +86,89 @@ fn reported(at: Option<OffsetDateTime>, snapshot: &AccountQuotaSnapshot) -> Opti
         .then(|| json!({"checkedAt": at.map_or(Value::Null, iso), "windows": windows}))
 }
 
+/// The windows of a running agent's pools, and whether one that is used up means that a
+/// task stops: of several pools, only when all are.
+fn pool_windows(quota: &AccountQuotaSnapshot, now: i64) -> (Vec<UsageWindow>, bool) {
+    let several = quota.pools.len() > 1;
+    let (mut windows, mut used_up) = (Vec::new(), 0);
+    for pool in &quota.pools {
+        // Only a plain name, and only when there are pools to tell apart: an agent may
+        // name one after the account.
+        let name = (pool.label.as_ref()).filter(|name| several && is_plain_name(name));
+        let before = windows.len();
+        windows.extend(pool.meters.iter().filter_map(|meter| {
+            let label: Vec<&str> = [name, meter.label.as_ref(), meter.window.as_ref()]
+                .into_iter()
+                .flatten()
+                .map(String::as_str)
+                .collect();
+            let resets = (meter.resets_at.as_deref())
+                .and_then(|at| OffsetDateTime::parse(at, &Rfc3339).ok());
+            Some(UsageWindow {
+                label: label.join(" · "),
+                amount: UsageAmount::UsedPercent(meter.used_percent?),
+                window_minutes: None,
+                resets_at: resets.map(OffsetDateTime::unix_timestamp),
+            })
+        }));
+        used_up += usize::from(windows[before..].iter().any(|window| {
+            matches!(window.amount, UsageAmount::UsedPercent(used) if used >= 100.)
+                && window.resets_at.is_none_or(|at| at > now)
+        }));
+    }
+    windows.truncate(MAX_METERS);
+    (windows, !several || used_up == quota.pools.len())
+}
+
 impl Workspace {
+    /// What a running agent of `choice` reported itself, with when.
+    fn running_quota(
+        &self,
+        choice: &AgentChoice,
+    ) -> Option<(Option<OffsetDateTime>, AccountQuotaSnapshot)> {
+        match self.bound_quota(choice) {
+            Some((_, live)) => {
+                let at = live.quota.as_ref().and_then(|b| b.checked_at);
+                Some((at, live.connection.cached_account_quota()?))
+            }
+            // Muse says its limits only while one of its chats runs.
+            None if choice.provider == "muse" => (self.live.values())
+                .filter(|live| live.provider == choice.provider)
+                .find_map(|live| live.connection.cached_account_quota())
+                .map(|quota| (None, quota)),
+            None => None,
+        }
+    }
+
+    /// The limits last read for `choice`, for agents to see while Settings lets them. Reads
+    /// nothing.
+    pub(in crate::workspace) fn agent_usage(&self, choice: &AgentChoice) -> Option<AgentUsage> {
+        if !self.settings.agent_usage_limits_visible
+            || !self.quota_allowed(&choice.provider_scope())
+        {
+            return None;
+        }
+        if let Some((at, reading)) = self.limits_reading_at(choice) {
+            return Some(AgentUsage {
+                checked_at: Some(at.unix_timestamp()),
+                reading: reading.clone(),
+                warns: true,
+            });
+        }
+        let (at, quota) = self.running_quota(choice)?;
+        let now = OffsetDateTime::now_utc().unix_timestamp();
+        let (windows, warns) = pool_windows(&quota, now);
+        Some(AgentUsage {
+            checked_at: at.map(OffsetDateTime::unix_timestamp),
+            reading: ProviderUsage::Reported {
+                source: "running agent",
+                windows,
+                credits: None,
+            },
+            warns,
+        })
+    }
+
     pub(in crate::workspace) fn limits_report(&self) -> Value {
         let mut accounts = Vec::new();
         let mut notices = Vec::new();
@@ -98,22 +181,9 @@ impl Workspace {
             let name = choice.label.clone();
             let found = match self.limits_reading_at(choice) {
                 Some((at, reading)) => limits(at, reading).map(Some),
-                None => {
-                    let live = match self.bound_quota(choice) {
-                        Some((_, live)) => live.connection.cached_account_quota().and_then(|q| {
-                            reported(live.quota.as_ref().and_then(|b| b.checked_at), &q)
-                        }),
-                        // Muse says its limits only while one of its chats runs.
-                        None if choice.provider == "muse" => self
-                            .live
-                            .values()
-                            .filter(|live| live.provider == choice.provider)
-                            .find_map(|live| live.connection.cached_account_quota())
-                            .and_then(|quota| reported(None, &quota)),
-                        None => None,
-                    };
-                    Ok(live)
-                }
+                None => Ok(self
+                    .running_quota(choice)
+                    .and_then(|(at, quota)| reported(at, &quota))),
             };
             match found {
                 Ok(Some(limits)) => accounts.push(json!({
@@ -164,5 +234,31 @@ impl Workspace {
             "quotaSources": sources,
             "notices": notices,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn several_pools_are_named_and_warn_only_when_all_are_used_up() {
+        let pool = |label: &str, used: f64| {
+            json!({"poolId": label, "label": label,
+                "meters": [{"meterId": "m", "window": "5h", "usedPercent": used}]})
+        };
+        let read = |pools: Vec<Value>| {
+            let quota: AccountQuotaSnapshot =
+                serde_json::from_value(json!({"pools": pools})).unwrap();
+            let (windows, warns) = pool_windows(&quota, 0);
+            let labels: Vec<String> = windows.into_iter().map(|window| window.label).collect();
+            (labels, warns)
+        };
+        // One pool needs no name.
+        assert_eq!(read(vec![pool("Pro", 100.)]), (vec!["5h".to_owned()], true));
+        let (labels, warns) = read(vec![pool("Pro", 100.), pool("me@example.com", 10.)]);
+        assert_eq!(labels, ["Pro · 5h", "5h"]);
+        assert!(!warns, "the other may be the one the task draws from");
+        assert!(read(vec![pool("Pro", 100.), pool("Max", 100.)]).1);
     }
 }

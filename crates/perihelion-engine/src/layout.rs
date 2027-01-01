@@ -304,7 +304,7 @@ impl Engine {
     ) -> Result<()> {
         let project = self.project_of(project_id)?;
         if self.project_layout(&project).is_some()
-            && self.caller_runtime_mode(asker) != RuntimeMode::FullAccess
+            && self.caller_mode_in(project_id, asker) != RuntimeMode::FullAccess
         {
             return Err(Error::Invalid(
                 "This project makes its worktrees with its own command, which an agent can \
