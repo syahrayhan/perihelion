@@ -124,7 +124,13 @@ impl Workspace {
         mut popped: Option<&mut Window>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        if items.is_empty() {
+        // The chat's own window shows its worktree being made, as the main one does.
+        let setup = popped.is_some().then(|| {
+            let preparing = self.preparing.contains(&split.thread.id);
+            self.render_setup_card(&split.thread.id, items, running || preparing, cx)
+        });
+        let setup = setup.flatten();
+        if items.is_empty() && setup.is_none() {
             v_flex()
                 .flex_1()
                 .p_4()
@@ -159,7 +165,15 @@ impl Workspace {
                 .min_h_0()
                 .overflow_y_scroll()
                 .track_scroll(&split.scroll)
-                .child(v_flex().w_full().min_w_0().p_4().gap_3().children(rows))
+                .child(
+                    v_flex()
+                        .w_full()
+                        .min_w_0()
+                        .p_4()
+                        .gap_3()
+                        .children(rows)
+                        .children(setup),
+                )
                 .into_any_element()
         }
     }

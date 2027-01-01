@@ -309,6 +309,13 @@ fn worth_retrying(url: &str, stderr: &str) -> bool {
     signs.iter().any(|sign| stderr.contains(sign))
 }
 
+/// How far git is with writing a checkout's files, from one line of its output.
+pub fn checkout_percent(line: &str) -> Option<u8> {
+    parse_progress(line)
+        .filter(|progress| progress.stage == CloneStage::CheckingOut)
+        .and_then(|progress| progress.percent)
+}
+
 /// Reads one `git clone --progress` line.
 fn parse_progress(line: &str) -> Option<CloneProgress> {
     let line = line.trim();

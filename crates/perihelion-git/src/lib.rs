@@ -87,6 +87,7 @@ pub use ci::{
     CiStatus, CiVerdict, actions_ids, check_failed, check_pending, ci_status, ci_verdict,
     failed_check_logs, parse_github_pr_with_head, parse_merge_facts, rerun_checks, tail_log,
 };
+pub use clone::checkout_percent;
 pub use clone::redact_urls;
 pub use clone::{
     CloneProgress, CloneStage, clone_folder_name, clone_repository, clone_repository_path,
@@ -111,7 +112,7 @@ pub use gh_auth::{
 };
 pub use git::{
     cancellable, cancelled, ignored_paths, is_git_available, is_ignored, keep_hooks_off,
-    run_with_input, without_hooks,
+    run_with_input, with_progress, without_hooks,
 };
 pub use git::{commit_of, full_ref, head_branch, is_in_history};
 pub use hosts::{HostCaps, host_caps, repo_caps};

@@ -187,6 +187,22 @@ pub(crate) fn uncancellable<T>(run: impl FnOnce() -> T) -> T {
     out
 }
 
+/// Told each line of a command that reports its progress.
+pub(crate) type Progress = Arc<dyn Fn(&str) + Send + Sync>;
+
+thread_local! {
+    static PROGRESS: RefCell<Option<Progress>> = const { RefCell::new(None) };
+}
+
+/// Runs `run`, telling `on_line` every line of the checkouts it starts on this thread: git
+/// draws its progress for them although nothing of ours is a terminal.
+pub fn with_progress<T>(on_line: Progress, run: impl FnOnce() -> T) -> T {
+    let outer = PROGRESS.replace(Some(on_line));
+    let out = run();
+    PROGRESS.set(outer);
+    out
+}
+
 /// Whether the step running in [`cancellable`] on this thread was stopped.
 pub fn cancelled() -> bool {
     CANCEL.with_borrow(|flag| {
@@ -206,6 +222,7 @@ pub(crate) struct Git<'a> {
     timeout: Duration,
     limit: u64,
     enough: Option<Enough>,
+    progress: Option<Progress>,
 }
 
 /// Told each piece of output; `true` stops the command.
@@ -230,7 +247,23 @@ impl<'a> Git<'a> {
             timeout: DEFAULT_TIMEOUT,
             limit: u64::MAX,
             enough: None,
+            progress: None,
         }
+    }
+
+    /// Reports this command's lines to [`with_progress`], when the caller asked for them.
+    pub fn reports_progress(mut self) -> Self {
+        self.progress = PROGRESS.with_borrow(Clone::clone);
+        if self.progress.is_some() {
+            // Git prints checkout progress only to a terminal or after a delay.
+            self = self.env("GIT_PROGRESS_DELAY", "0");
+        }
+        self
+    }
+
+    /// Whether [`Git::reports_progress`] found somebody listening.
+    pub fn is_reporting(&self) -> bool {
+        self.progress.is_some()
     }
 
     /// Keeps at most `bytes` + 1 of each output, so a longer one can be told.
@@ -358,6 +391,7 @@ impl<'a> Git<'a> {
             self.limit,
             false,
             self.enough,
+            self.progress,
         )
         .map_err(|e| match e.kind() {
             io::ErrorKind::NotFound => Error::GitNotFound,
@@ -429,6 +463,43 @@ fn drain<R: Read + Send + 'static>(
     })
 }
 
+/// [`drain`] that tells `on_line` each line as it arrives; git redraws progress with a
+/// carriage return. With `messages` the progress is left out of what is kept, so an error
+/// says only what went wrong.
+fn drain_lines<R: Read + Send + 'static>(
+    pipe: Option<R>,
+    on_line: Progress,
+    messages: bool,
+) -> thread::JoinHandle<Vec<u8>> {
+    thread::spawn(move || {
+        let mut kept = Vec::new();
+        let mut line = Vec::new();
+        let mut take = |line: &mut Vec<u8>, end: u8| {
+            let text = String::from_utf8_lossy(line);
+            on_line(&text);
+            if !messages || !text.contains("% (") {
+                kept.extend_from_slice(line);
+                kept.push(end);
+            }
+            line.clear();
+        };
+        if let Some(pipe) = pipe {
+            for byte in io::BufReader::new(pipe).bytes() {
+                let Ok(byte) = byte else { break };
+                if byte == b'\r' || byte == b'\n' {
+                    take(&mut line, b'\n');
+                } else {
+                    line.push(byte);
+                }
+            }
+        }
+        if !line.is_empty() {
+            take(&mut line, b'\n');
+        }
+        kept
+    })
+}
+
 /// [`drain`] into `kept`, readable while the child still runs, that sets `stop` once there is
 /// enough.
 fn drain_until<R: Read + Send + 'static>(
@@ -490,7 +561,7 @@ pub(crate) fn run_keeping_tail(
     timeout: Duration,
     limit: u64,
 ) -> io::Result<std::process::Output> {
-    run_child(cmd, None, timeout, limit, true, None).map(|(out, _)| out)
+    run_child(cmd, None, timeout, limit, true, None, None).map(|(out, _)| out)
 }
 
 /// [`run_command_with_timeout`] that also feeds `input` to the child's stdin from a thread and
@@ -501,7 +572,7 @@ pub fn run_with_input(
     timeout: Duration,
     limit: u64,
 ) -> io::Result<std::process::Output> {
-    run_child(cmd, input, timeout, limit, false, None).map(|(out, _)| out)
+    run_child(cmd, input, timeout, limit, false, None, None).map(|(out, _)| out)
 }
 
 fn run_child(
@@ -511,6 +582,7 @@ fn run_child(
     limit: u64,
     tail: bool,
     enough: Option<Enough>,
+    progress: Option<Progress>,
 ) -> io::Result<(std::process::Output, bool)> {
     cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
     if input.is_some() {
@@ -538,9 +610,15 @@ fn run_child(
             kept.clone(),
             stop.clone(),
         ),
-        None => drain(child.stdout.take(), limit, tail),
+        None => match &progress {
+            Some(on_line) => drain_lines(child.stdout.take(), on_line.clone(), false),
+            None => drain(child.stdout.take(), limit, tail),
+        },
     };
-    let err_t = drain(child.stderr.take(), limit, tail);
+    let err_t = match progress {
+        Some(on_line) => drain_lines(child.stderr.take(), on_line, true),
+        None => drain(child.stderr.take(), limit, tail),
+    };
     if let (Some(data), Some(mut pipe)) = (input, child.stdin.take()) {
         thread::spawn(move || {
             let _ = pipe.write_all(&data);

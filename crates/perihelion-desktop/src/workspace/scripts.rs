@@ -9,7 +9,7 @@ use perihelion_engine::WorktreeScripts;
 use crate::terminal_view::TerminalExited;
 
 /// Tab name of the setup script's terminal.
-const SETUP_TAB: &str = "Setup";
+pub(super) const SETUP_TAB: &str = "Setup";
 /// Tab name of the run script's terminal.
 const RUN_TAB: &str = "Run";
 

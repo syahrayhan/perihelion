@@ -514,9 +514,7 @@ fn repo_start(root: &Path, start: &RepoStart) -> Option<String> {
             continue;
         }
         if start.from_origin {
-            if let Err(error) = perihelion_git::fetch_origin(root) {
-                log::warn!("couldn't fetch before starting from {remote}: {error}");
-            }
+            crate::setup_progress::fetch_start(root, &remote);
             if has_remote() {
                 return Some(format!("refs/remotes/{remote}"));
             }
@@ -712,6 +710,19 @@ mod thread_tests {
         engine
             .make_workspace(&chat.id, &Default::default())
             .unwrap();
+        // A fetch is told: done where there is a server, and a warning once one failed.
+        use crate::{SetupStep::Fetch, StepState};
+        git(&web, &["remote", "add", "origin", api.to_str().unwrap()]);
+        let setup = crate::SetupProgress::new(&[Fetch]);
+        let start = RepoStart {
+            branch: None,
+            from_origin: true,
+        };
+        setup.watch(|| repo_start(&web, &start));
+        assert_eq!(setup.state(Fetch), Some(StepState::Done));
+        setup.watch(|| repo_start(&api, &start));
+        setup.watch(|| repo_start(&web, &start));
+        assert_eq!(setup.state(Fetch), Some(StepState::Warning));
         let made = engine.thread_of(&chat.id).unwrap();
         let main = PathBuf::from(made.worktree_path.unwrap());
         let head = |dir: &Path, rev: &str| git(dir, &["rev-parse", rev]);

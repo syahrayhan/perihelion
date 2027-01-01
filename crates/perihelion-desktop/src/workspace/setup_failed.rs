@@ -1,77 +1,27 @@
-//! What a chat offers after its worktree could not be made or was stopped:
-//! T3 Code's "Work locally", which sends the message in the project's checkout.
+//! T3 Code's "Work locally" after a worktree could not be made: the chat moves
+//! to the project's checkout and its message goes from there. While one is being
+//! made, `make_then_launch` does the same.
 
 use super::*;
 
 impl Workspace {
-    pub(super) fn render_setup_failed(
-        &self,
-        open: &OpenThread,
+    /// Moves the chat `id` to the project's checkout and sends what waits in
+    /// its message box, where the message that did not go is.
+    pub(super) fn work_locally(
+        &mut self,
+        id: &ThreadId,
+        window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        let why = self.setup_failed.get(&open.thread.id)?;
-        if self.preparing.contains(&open.thread.id) || open.thread.worktree_path.is_some() {
-            return None;
-        }
-        let palette = theme::palette(cx);
-        let dismissed = open.thread.id.clone();
-        Some(
-            h_flex()
-                .px_3()
-                .py_1p5()
-                .gap_2()
-                .text_xs()
-                .rounded(cx.theme().radius)
-                .border_1()
-                .border_color(cx.theme().border)
-                .bg(palette.inset)
-                .child(Icon::new(IconName::TriangleAlert).xsmall())
-                .child(
-                    v_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .child(if why.is_some() {
-                            "Worktree setup failed"
-                        } else {
-                            "Worktree setup cancelled"
-                        })
-                        .children(
-                            why.clone()
-                                .map(|why| div().text_color(palette.text_secondary).child(why)),
-                        ),
-                )
-                .child(
-                    Button::new("setup-work-locally")
-                        .ghost()
-                        .xsmall()
-                        .label("Work locally")
-                        .on_click(cx.listener(|this, _, window, cx| this.work_locally(window, cx))),
-                )
-                .child(
-                    Button::new("setup-failed-dismiss")
-                        .ghost()
-                        .xsmall()
-                        .icon(IconName::Close)
-                        .tooltip("Dismiss")
-                        .accessibility_label("Dismiss")
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.setup_failed.remove(&dismissed);
-                            cx.notify();
-                        })),
-                )
-                .into_any_element(),
-        )
-    }
-
-    /// Moves the open chat to the project's checkout and sends what is in the
-    /// composer, where the message that did not go is.
-    fn work_locally(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(open) = &self.open else { return };
-        let (thread_id, root) = (open.thread.id.clone(), open.workdir.clone());
+    ) {
+        let thread_id = id.clone();
+        let Ok(root) = self.engine.workdir_of(id) else {
+            return;
+        };
         if !self.claim_folder(&root, cx) {
             return;
         }
         self.setup_failed.remove(&thread_id);
+        self.drop_setup_card(&thread_id);
         let (engine, in_use) = (self.engine.clone(), self.terminal_folders());
         cx.spawn_in(window, async move |this, cx| {
             let id = thread_id.clone();
@@ -85,8 +35,13 @@ impl Workspace {
                 match moved {
                     Ok(_) => {
                         this.reload_projects();
-                        if this.open.as_ref().is_some_and(|o| o.thread.id == thread_id) {
+                        if this.shows(&thread_id) {
                             this.open_thread_inner(&thread_id, false, window, cx);
+                        }
+                        if this.popped(&thread_id) {
+                            this.reload_popouts();
+                            this.send_popped(&thread_id, false, window, cx);
+                        } else if this.shows(&thread_id) {
                             this.send(window, cx);
                         }
                     }
