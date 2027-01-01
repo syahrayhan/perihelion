@@ -121,7 +121,8 @@ impl Workspace {
     pub(super) fn sign_out_warning(&self, choice: &AgentChoice, chat: &ThreadId) -> String {
         let working: HashSet<&ThreadId> = self
             .sessions_of(choice)
-            .filter(|(_, live)| live.recorder.is_some() && live.thread_id != *chat)
+            .filter(|(_, live)| live.recorder.is_some() || live.awaits())
+            .filter(|(_, live)| live.thread_id != *chat)
             .map(|(_, live)| &live.thread_id)
             .collect();
         let others = match working.len() {

@@ -19,7 +19,7 @@ const SETTLED: u32 = 3;
 pub(super) struct OwnTurn {
     /// Looks since the agent last said something.
     quiet: u32,
-    /// The agent itself wrote or did something, not only asked for a subagent.
+    /// The agent itself wrote, did or asked something, not only a subagent.
     spoke: bool,
     /// A usage report closed its reply.
     closed: bool,
@@ -35,6 +35,11 @@ pub(super) struct Beside {
     pub(super) own: Option<OwnTurn>,
     /// The user stopped the work: what trails in starts no turn.
     pub(super) stopped: bool,
+    /// The last turn was stopped. A subagent may say once more that it runs,
+    /// when a stop refused what it asked: that alone starts no turn either.
+    // shortcut: one the agent takes up again by itself says just the same, so
+    // it is followed only once the agent speaks.
+    pub(super) halted: bool,
     /// The agent says it has commands or monitors running.
     pub(super) tasks: bool,
     /// Among them is work whose end it waits for.
@@ -61,7 +66,10 @@ impl Beside {
                     own.closed = false;
                 }
             }
-            AgentEvent::PermissionRequest { .. } | AgentEvent::Question { .. } => own.quiet = 0,
+            AgentEvent::PermissionRequest { .. } | AgentEvent::Question { .. } => {
+                own.quiet = 0;
+                own.spoke |= native.is_some() && asked_by(event) == native;
+            }
             AgentEvent::Usage { .. } => own.closed = true,
             _ => {}
         }
@@ -159,11 +167,15 @@ fn starts_a_turn(live: &Live, event: &AgentEvent) -> bool {
         } => own(session_id) && !entries.is_empty(),
         // One that had ended goes on, or a new one begins. Of an agent that
         // does not say when its turns end, such a turn would end the subagent.
+        // Only a new one comes with its title.
         AgentEvent::Subagent {
             session_id,
+            title,
             state: Some(perihelion_acp::SubagentState::Running),
             ..
-        } => own(session_id) && live.beside.reports_ends,
+        } => {
+            own(session_id) && live.beside.reports_ends && (title.is_some() || !live.beside.halted)
+        }
         _ => false,
     }
 }
@@ -236,6 +248,7 @@ impl Workspace {
             return None;
         }
         live.beside.stopped = false;
+        live.beside.halted = false;
         live.beside.reports_ends = true;
         if let Some(recorder) = &mut live.recorder {
             recorder.let_subagents_outlive();
@@ -486,10 +499,12 @@ impl Workspace {
         let Some(live) = self.live.get_mut(key) else {
             return;
         };
-        if live.beside.own.is_none() || !live.stop_requested {
+        let Some(own) = live.beside.own.as_ref().filter(|_| live.stop_requested) else {
             return;
-        }
-        live.beside.stopped = true;
+        };
+        // Where only a subagent was seen at work, most likely no model turn is
+        // open whose end would take this back, so what the agent says is new.
+        live.beside.stopped = own.spoke || !live.beside.reports_ends;
         let Some(session_id) = live.native.clone() else {
             return;
         };
