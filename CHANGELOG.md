@@ -48,6 +48,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A rule in `keybindings.json` can take the keys of Find, close, hide and minimize.
 
 ### Fixed
+- After a Stop, an agent that goes on by itself once its background work ends can ask for permissions and answers again; they were refused without a word until your next message.
+- The question before removing a project with many chats appears faster.
 - After an agent's question is answered or gone, what you type goes to the message box again, in the main window and in a chat's own window.
 - Pressing Enter twice on an answer no longer sends the draft in the message box.
 - A slash in a commit message no longer drops `feature/` from the branch name.
