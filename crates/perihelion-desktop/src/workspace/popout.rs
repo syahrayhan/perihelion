@@ -45,6 +45,8 @@ struct PopoutView {
     /// The draft's words as the box last had them.
     shown: String,
     focus: FocusHandle,
+    /// The message box was drawn last: no panel over it, no question in its place.
+    box_shown: bool,
     _subscriptions: [gpui_kit::Subscription; 6],
 }
 
@@ -998,7 +1000,12 @@ impl PopoutView {
             // the window's shortcuts would be dead.
             cx.on_focus_lost(window, |this, window, cx| {
                 // The kit looks after its own.
-                if !window.has_active_dialog(cx) && !window.has_active_sheet(cx) {
+                if window.has_active_dialog(cx) || window.has_active_sheet(cx) {
+                    return;
+                }
+                if this.box_shown {
+                    this.composer.focus_handle(cx).focus(window, cx);
+                } else {
                     this.focus.focus(window, cx);
                 }
             }),
@@ -1021,6 +1028,7 @@ impl PopoutView {
             composer,
             shown: String::new(),
             focus: cx.focus_handle(),
+            box_shown: true,
             _subscriptions: subscriptions,
         }
     }
@@ -1085,6 +1093,14 @@ impl Render for PopoutView {
                 state.set_selected_range(end..end, cx);
             });
         }
+        // The box that comes back takes the keyboard back.
+        let box_shown = (self.owner)
+            .read_with(cx, |owner, _| owner.popped_box_shown(&thread, window))
+            .unwrap_or(false);
+        if box_shown && !self.box_shown && self.focus.is_focused(window) {
+            self.composer.focus_handle(cx).focus(window, cx);
+        }
+        self.box_shown = box_shown;
         let composer = self.composer.clone();
         let body = self.owner.update(cx, |owner, cx| {
             owner.render_popout(&thread, &composer, window, cx)

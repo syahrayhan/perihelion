@@ -713,6 +713,80 @@ fn escape_leaves_the_turn_alone_while_the_box_has_text(cx: &mut TestAppContext) 
     fake.wait(cx, |_| fake.requests("session/cancel").len() == 1);
 }
 
+fn toggle_panel(fake: &Fake, cx: &mut TestAppContext, window: AnyWindowHandle) {
+    fake.act(cx, |ws, _, cx| {
+        ws.popped_toggle_panel(&fake.thread, cx);
+        // Over the chat, whatever the window's width.
+        if let Some(tabs) = ws.right.tabs.get_mut(&fake.thread) {
+            tabs.maximized = tabs.open;
+        }
+    });
+    found(cx, window, "popout-panel");
+    cx.run_until_parked();
+}
+
+#[gpui_kit::test]
+fn the_box_has_the_keyboard_again_once_the_panel_is_gone(cx: &mut TestAppContext) {
+    let (fake, window, _) = popped(cx, AGENT);
+    fake.how("hang");
+    write(cx, window, "first", "enter");
+    fake.wait(cx, |_| fake.prompts().len() == 1);
+    write(cx, window, "half a ", "");
+    toggle_panel(&fake, cx, window);
+    write(cx, window, "lost", "");
+    toggle_panel(&fake, cx, window);
+    write(cx, window, "sentence", "");
+    assert_eq!(draft(&fake, cx), "half a sentence");
+    assert_eq!(cancels_after_escape(&fake, window, cx), 0);
+}
+
+#[gpui_kit::test]
+fn a_question_takes_the_keyboard_from_the_box_and_gives_it_back(cx: &mut TestAppContext) {
+    let (fake, window, _) = popped(cx, question_tests::ASKS);
+    write(cx, window, "go", "enter");
+    fake.wait(cx, |ws| !ws.cards.is_empty());
+    found(cx, window, "question-stop");
+    cx.run_until_parked();
+    // Escape is the card's, as in the main window.
+    assert_eq!(cancels_after_escape(&fake, window, cx), 0);
+    click(cx, window, "question-stop");
+    fake.wait(cx, |ws| ws.cards.is_empty());
+    found(cx, window, "question-stop");
+    cx.run_until_parked();
+    write(cx, window, "after", "");
+    assert_eq!(draft(&fake, cx), "after");
+}
+
+#[gpui_kit::test]
+fn a_recording_keeps_a_stop_beside_a_question(cx: &mut TestAppContext) {
+    for in_window in [true, false] {
+        let (fake, window) = if in_window {
+            let (fake, window, _) = popped(cx, question_tests::ASKS);
+            write(cx, window, "go", "enter");
+            fake.wait(cx, |ws| !ws.cards.is_empty());
+            (fake, window)
+        } else {
+            let fake = question_tests::asked(cx);
+            let frame = fake.frame;
+            (fake, frame)
+        };
+        let microphone = crate::voice::fake::Fake::default();
+        cx.update(|app| crate::voice::install(std::sync::Arc::new(microphone.clone()), app));
+        cx.update_window(window, |_, w, app| {
+            fake.workspace.update(app, |ws, cx| {
+                ws.settings.voice.destination = Some(perihelion_engine::Destination::Mac);
+                let of = in_window.then_some(&fake.thread);
+                ws.toggle_dictation_in(of, false, w, cx);
+            })
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(microphone.0.lock().unwrap().open, 1, "{in_window}");
+        click(cx, window, "dictation-stop-away");
+        assert_eq!(microphone.0.lock().unwrap().open, 0, "{in_window}");
+    }
+}
+
 #[gpui_kit::test]
 fn a_message_does_not_steer_a_compaction(cx: &mut TestAppContext) {
     let (fake, window, _) = popped(cx, AGENT);

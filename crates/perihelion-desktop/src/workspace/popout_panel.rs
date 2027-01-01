@@ -782,6 +782,12 @@ impl Workspace {
         tabs.is_some_and(|tabs| tabs.maximized || narrow)
     }
 
+    /// Whether the window of `id`, which `window` is, shows its message box:
+    /// neither the panel nor a question stands in its place.
+    pub(super) fn popped_box_shown(&self, id: &ThreadId, window: &Window) -> bool {
+        !self.popped_panel_covers(id, window) && self.question_card_of(id).is_none()
+    }
+
     /// The panel of the window of `id` beside `chat`, or over it in a narrow window.
     pub(super) fn render_popped_body(
         &mut self,

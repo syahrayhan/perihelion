@@ -1372,7 +1372,7 @@ impl Workspace {
     pub(super) fn render_recording_away(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let chat = self.open.as_ref().map(|open| &open.thread.id);
         let composer = self.panel == Panel::Chat
-            && !chat.is_some_and(|id| self.popped(id))
+            && !chat.is_some_and(|id| self.popped(id) || self.question_card_of(id).is_some())
             && !self.right_panel_maximized();
         let mut sessions = [self.boxed(), self.dictating()].into_iter().flatten();
         let session = sessions.find(|s| s.records()).filter(|_| !composer)?;
@@ -1388,8 +1388,8 @@ impl Workspace {
     ) -> Option<AnyElement> {
         let boxed = (self.boxed()).filter(|session| session.window.as_ref() == Some(chat));
         let mut sessions = [boxed, self.dictating_in(Some(chat))].into_iter().flatten();
-        let covered = self.popped_panel_covers(chat, window);
-        let session = sessions.find(|s| s.records()).filter(|_| covered)?;
+        let shown = self.popped_box_shown(chat, window);
+        let session = sessions.find(|s| s.records()).filter(|_| !shown)?;
         Some(self.recording_pill(session, cx))
     }
 
