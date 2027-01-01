@@ -41,9 +41,10 @@ impl Row {
     fn covers(self, item: usize) -> bool {
         match self {
             Self::Item(i) | Self::Indented(i) => i == item,
-            Self::Header { start, end, .. } | Self::Fold { start, end, .. } => {
-                (start..end).contains(&item)
-            }
+            Self::Header { start, end, .. } => (start..end).contains(&item),
+            // The reply too, which a replaced update folds away. Shown, its own row is
+            // further down and is found first.
+            Self::Fold { start, end, .. } => (start..=end).contains(&item),
             Self::Working { .. } => false,
         }
     }
@@ -73,6 +74,8 @@ impl Rows {
         expanded: &HashSet<ItemId>,
         shown: ToolCallVisibility,
         revealed: Option<&ItemId>,
+        // Replies of updates that a newer one replaced, see `replaced_updates`.
+        replaced: &HashSet<ItemId>,
     ) -> Self {
         let mut hidden = perihelion_engine::hidden_items(items, shown, running);
         if let Some(at) = revealed.and_then(|id| items.iter().position(|item| item.id == *id)) {
@@ -97,11 +100,34 @@ impl Rows {
             let start = prompt + 1;
             let end = prompts.get(nth + 1).copied().unwrap_or(items.len());
             let latest = end == items.len();
+            let turn = &items[start..end];
+            // A replaced update folds whole, its news and its reply with it.
+            // Zen has no fold to open, so it keeps them.
+            let old = (start..end).find(|&i| replaced.contains(&items[i].id));
+            if let Some(reply) = old.filter(|_| shown != ToolCallVisibility::Zen) {
+                let folded = !expanded.contains(&items[reply].id);
+                rows.entries.push(Row::Fold {
+                    start: prompt,
+                    end: reply,
+                    folded,
+                });
+                if folded {
+                    rows.entries.extend(
+                        (start..reply)
+                            .filter(|&i| stays_out_of_fold(&items[i]))
+                            .map(Row::Item),
+                    );
+                    rows.push_steps(items, reply + 1..end, running, expanded);
+                } else {
+                    rows.entries.push(Row::Item(prompt));
+                    rows.push_steps(items, start..end, running, expanded);
+                }
+                continue;
+            }
             rows.entries.push(Row::Item(prompt));
             if latest && running {
                 rows.entries.push(Row::Working { prompt });
             }
-            let turn = &items[start..end];
             // The latest turn stays open while it works, and after a stop so
             // the reader sees where it got to.
             let open = turn
@@ -236,6 +262,7 @@ impl OpenThread {
             &self.expanded_runs,
             self.transcript.visibility.get(),
             self.transcript.revealed.borrow().as_ref(),
+            &self.transcript.replaced(self),
         );
         if let Some(reply) = next.folded_under(item) {
             self.expanded_runs.insert(self.items[reply].id.clone());
@@ -249,6 +276,8 @@ type PendingMarkdown = Rc<RefCell<HashMap<usize, WeakEntity<TextViewState>>>>;
 pub(super) struct Index {
     rows: RefCell<Option<Rc<Rows>>>,
     visibility: Cell<ToolCallVisibility>,
+    /// Labs "Fold background updates".
+    fold_updates: Cell<bool>,
     /// A message shown though the mode leaves it out: the reader jumped to it.
     revealed: RefCell<Option<ItemId>>,
     dirty_from: Cell<Option<usize>>,
@@ -271,11 +300,21 @@ impl Index {
     }
 
     /// Rebuilds the rows when another set of items is to be shown.
-    pub fn show(&self, visibility: ToolCallVisibility) {
+    pub fn show(&self, visibility: ToolCallVisibility, fold_updates: bool) {
         if self.visibility.replace(visibility) != visibility {
             self.revealed.take();
             self.dirty_from.set(Some(0));
         }
+        if self.fold_updates.replace(fold_updates) != fold_updates {
+            self.dirty_from.set(Some(0));
+        }
+    }
+
+    fn replaced(&self, open: &OpenThread) -> HashSet<ItemId> {
+        if !self.fold_updates.get() {
+            return HashSet::new();
+        }
+        perihelion_engine::replaced_updates(&open.items, open.running.is_some())
     }
 
     /// Shows `item` whatever the mode, until another is revealed or the mode
@@ -361,6 +400,7 @@ impl Index {
             &open.expanded_runs,
             self.visibility.get(),
             self.revealed.borrow().as_ref(),
+            &self.replaced(open),
         );
         new.bookmarked = new
             .markers
@@ -444,6 +484,100 @@ mod tests {
     }
 
     #[test]
+    fn a_replaced_update_folds_whole_with_its_news() {
+        let reply = |text: &str| {
+            let mut reply = item(ItemKind::AssistantMessage);
+            reply.text = text.into();
+            reply
+        };
+        let news = || {
+            let mut news = item(ItemKind::UserMessage);
+            news.detail = Some(serde_json::json!({"update": true}));
+            news
+        };
+        let items = [
+            item(ItemKind::UserMessage),
+            reply("Delegated."),
+            news(),
+            reply("One of two done."),
+            news(),
+            reply("All done."),
+        ];
+        let replaced = perihelion_engine::replaced_updates(&items, false);
+        let rows = |expanded: &HashSet<ItemId>, shown| {
+            Rows::new(&items, false, expanded, shown, None, &replaced)
+        };
+        let folded = rows(&HashSet::new(), ToolCallVisibility::ShowAll);
+        assert_eq!(
+            folded.entries,
+            [
+                Row::Item(0),
+                Row::Item(1),
+                Row::Fold {
+                    start: 2,
+                    end: 3,
+                    folded: true
+                },
+                Row::Item(4),
+                Row::Item(5),
+            ]
+        );
+        // A jump to the folded reply opens its fold.
+        assert_eq!(folded.folded_under(3), Some(3));
+        let open = rows(
+            &HashSet::from([items[3].id.clone()]),
+            ToolCallVisibility::ShowAll,
+        );
+        assert_eq!(
+            open.entries[2..5],
+            [
+                Row::Fold {
+                    start: 2,
+                    end: 3,
+                    folded: false
+                },
+                Row::Item(2),
+                Row::Item(3),
+            ]
+        );
+        // A reply in sight is its own row, folded or not.
+        assert_eq!(folded.row_for(5), 4);
+        assert_eq!(open.row_for(3), 4);
+        // Zen has no fold to open, so it keeps the update.
+        let zen = rows(&HashSet::new(), ToolCallVisibility::Zen);
+        assert!(zen.entries.contains(&Row::Item(3)), "{:?}", zen.entries);
+    }
+
+    #[test]
+    fn the_reply_of_a_folded_update_is_found_past_what_stayed_in_sight() {
+        let news = || {
+            let mut news = item(ItemKind::UserMessage);
+            news.detail = Some(serde_json::json!({"update": true}));
+            news
+        };
+        let reply = |text: &str| {
+            let mut reply = item(ItemKind::AssistantMessage);
+            reply.text = text.into();
+            reply
+        };
+        let items = [
+            item(ItemKind::UserMessage),
+            reply("Delegated."),
+            news(),
+            item(ItemKind::Error),
+            reply("One of two done."),
+            news(),
+            reply("All done."),
+        ];
+        let replaced = perihelion_engine::replaced_updates(&items, false);
+        let all = ToolCallVisibility::ShowAll;
+        let rows = Rows::new(&items, false, &HashSet::new(), all, None, &replaced);
+        assert_eq!(rows.entries[3], Row::Item(3), "the error stays in sight");
+        assert_eq!(rows.row_for(3), 3);
+        assert_eq!(rows.folded_under(4), Some(4));
+    }
+
+    #[test]
     fn a_published_page_stays_in_sight_and_is_not_the_answer() {
         let mut page = item(ItemKind::AssistantMessage);
         page.detail = Some(serde_json::json!({"html_render": {"title": "Sales", "height": 300}}));
@@ -462,6 +596,7 @@ mod tests {
             &HashSet::new(),
             ToolCallVisibility::ShowAll,
             None,
+            &HashSet::new(),
         );
         assert_eq!(
             rows.entries,
@@ -1004,6 +1139,7 @@ mod tests {
             &HashSet::new(),
             ToolCallVisibility::ShowAll,
             None,
+            &HashSet::new(),
         );
         assert_eq!(rows.entries.len(), 3);
         assert_eq!(rows.markers, [0, 10_001]);
@@ -1016,7 +1152,14 @@ mod tests {
     fn completed_expanded_live_and_running_tail_traces_keep_their_steps() {
         let mut items: Vec<_> = (0..3).map(|_| item(ItemKind::Reasoning)).collect();
         let expanded = HashSet::from([items[0].id.clone()]);
-        let rows = Rows::new(&items, false, &expanded, ToolCallVisibility::ShowAll, None);
+        let rows = Rows::new(
+            &items,
+            false,
+            &expanded,
+            ToolCallVisibility::ShowAll,
+            None,
+            &HashSet::new(),
+        );
         assert_eq!(
             rows.entries,
             [
@@ -1036,7 +1179,8 @@ mod tests {
                 true,
                 &HashSet::new(),
                 ToolCallVisibility::ShowAll,
-                None
+                None,
+                &HashSet::new()
             )
             .entries,
             live
@@ -1049,7 +1193,8 @@ mod tests {
                 false,
                 &HashSet::new(),
                 ToolCallVisibility::ShowAll,
-                None
+                None,
+                &HashSet::new()
             )
             .entries[..3],
             &live
@@ -1085,6 +1230,7 @@ mod tests {
             &HashSet::new(),
             ToolCallVisibility::ShowAll,
             None,
+            &HashSet::new(),
         );
         assert_eq!(running.entries[..5], first);
         assert_eq!(
@@ -1102,6 +1248,7 @@ mod tests {
             &HashSet::from([items[4].id.clone()]),
             ToolCallVisibility::ShowAll,
             None,
+            &HashSet::new(),
         );
         assert_eq!(opened.row_for(3), 4);
         assert_eq!(opened.folded_under(3), None);
@@ -1117,6 +1264,7 @@ mod tests {
             &HashSet::new(),
             ToolCallVisibility::ShowAll,
             None,
+            &HashSet::new(),
         );
         assert_eq!(with_picture.folded_under(6), Some(7));
         assert_eq!(with_picture.folded_under(8), None);
@@ -1129,6 +1277,7 @@ mod tests {
             &HashSet::new(),
             ToolCallVisibility::ShowAll,
             None,
+            &HashSet::new(),
         );
         assert_eq!(stopped.folded_under(6), None);
     }

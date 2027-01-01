@@ -409,6 +409,7 @@ mod tests {
             asked: WRITTEN.into(),
             fresh: false,
             by_app: false,
+            news: false,
         };
         for theirs in [
             TurnMessage::Text(WRITTEN.into()),

@@ -6,7 +6,7 @@ use gpui_kit::component::{
     ActiveTheme as _, Icon, Selectable as _, Sizable as _,
     button::{Button, ButtonVariants as _},
     h_flex,
-    input::{Backspace, Input},
+    input::{Backspace, Copy as CopyText, Input},
     kbd::Kbd,
     list::ListItem,
     live_region::LiveRegion,
@@ -18,7 +18,7 @@ use gpui_kit::{
     Modifiers, ParentElement as _, Render, Role, SharedString, StatefulInteractiveElement as _,
     Styled as _, StyledText, Window, div, prelude::FluentBuilder as _, px,
 };
-use perihelion_core::ThreadStatus;
+use perihelion_core::{ThreadId, ThreadStatus};
 
 use super::catalog::{Glyph, Row, Run};
 use super::files::Toggle;
@@ -121,6 +121,20 @@ fn glyph(glyph: &Glyph, selected: bool, cx: &App) -> AnyElement {
 }
 
 impl CommandPaletteView {
+    /// The chat the highlighted row opens, while the copy key is for it: text
+    /// selected in the field is copied instead.
+    fn copied_thread(&self, cx: &App) -> Option<ThreadId> {
+        if self.stale() || !self.query.read(cx).selected_value().is_empty() {
+            return None;
+        }
+        match &self.row(self.selected)?.run {
+            Run::Emit(
+                PaletteEvent::OpenThread(id) | PaletteEvent::OpenThreadAt { thread: id, .. },
+            ) => Some(id.clone()),
+            _ => None,
+        }
+    }
+
     fn render_row(
         &self,
         index: usize,
@@ -507,6 +521,12 @@ impl Render for CommandPaletteView {
                     this.back(window, cx);
                 }
             }))
+            .capture_action(cx.listener(|this, _: &CopyText, _, cx| {
+                if let Some(id) = this.copied_thread(cx) {
+                    cx.stop_propagation();
+                    this.finish(PaletteEvent::CopyThreadLink(id), cx);
+                }
+            }))
             .capture_key_down(cx.listener(Self::key_down))
             .capture_key_up(cx.listener(Self::key_up))
             .child(
@@ -570,6 +590,14 @@ impl Render for CommandPaletteView {
                     .text_color(muted)
                     .child(hint(&["↑", "↓"], "Navigate", cx))
                     .children(footer_word.map(|word| hint(&["Enter"], word, cx)))
+                    .when(self.copied_thread(cx).is_some(), |footer| {
+                        let keys: &[&str] = if cfg!(target_os = "macos") {
+                            &["⌘", "C"]
+                        } else {
+                            &["Ctrl", "C"]
+                        };
+                        footer.child(hint(keys, "Copy thread", cx))
+                    })
                     .when_some(browsing, |footer, (add, highlighted)| {
                         let keys: &[&str] = match (highlighted, cfg!(target_os = "macos")) {
                             (false, _) => &["Enter"],

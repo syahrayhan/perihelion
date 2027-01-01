@@ -892,7 +892,9 @@ impl Workspace {
             self.transcript_scroll.remeasure();
         }
         let blank = self.is_blank(open);
-        open.transcript.show(self.shown_tool_calls(&open.thread.id));
+        let fold_updates = self.settings.fold_background_updates;
+        open.transcript
+            .show(self.shown_tool_calls(&open.thread.id), fold_updates);
         let rows = open.transcript.sync(open, &self.transcript_scroll);
         v_flex()
             .relative()

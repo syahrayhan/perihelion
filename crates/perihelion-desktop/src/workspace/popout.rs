@@ -591,6 +591,7 @@ impl Workspace {
                     .into_any_element(),
             );
         }
+        out.extend(self.skill_question(thread_id, cx));
         out
     }
 
