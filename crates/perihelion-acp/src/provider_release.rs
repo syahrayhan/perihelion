@@ -227,6 +227,9 @@ enum Source {
     Native {
         codex_home: Option<PathBuf>,
     },
+    /// The bare program, where the vendor's installer puts its link. It has no
+    /// updater, and the installer takes its place.
+    Bare,
     /// An installer Perihelion does not run; the command to copy, when known.
     Manual(Option<String>),
     Unknown,
@@ -389,7 +392,24 @@ fn source(vendor: Vendor, found: &Path, canonical: &Path, home: Option<&Path>) -
     if vendor == Vendor::Pi && !release_binary && !real.contains("/node_modules/") {
         return Source::Native { codex_home: None };
     }
+    // Read in Codex's installer: it replaces this file, whatever it is.
+    if vendor == Vendor::Codex
+        && cfg!(unix)
+        && home.is_some_and(|h| canonical == h.join(".local/bin/codex"))
+        && !is_script(canonical)
+    {
+        return Source::Bare;
+    }
     Source::Unknown
+}
+
+/// A wrapper somebody wrote, or a file that can't be read.
+fn is_script(path: &Path) -> bool {
+    use std::io::Read as _;
+    let mut start = [0; 2];
+    std::fs::File::open(path)
+        .and_then(|mut file| file.read_exact(&mut start))
+        .map_or(true, |()| start == *b"#!")
 }
 
 fn is_muse_launcher(path: &Path) -> bool {
@@ -486,7 +506,7 @@ fn invocation(
             (vendor.cli(), args(&["update", "--self"]))
         }
         Source::Native { .. } => (vendor.cli(), args(&["update"])),
-        Source::Manual(_) | Source::Unknown => return None,
+        Source::Bare | Source::Manual(_) | Source::Unknown => return None,
     })
 }
 
@@ -515,6 +535,10 @@ fn plan(
 ) -> (Option<String>, Option<UpdateCommand>) {
     if let Source::Manual(command) = source {
         return (command.clone(), None);
+    }
+    if *source == Source::Bare {
+        let command = vendor.install_script().to_owned();
+        return (Some(command), Some(vendor.install_command()));
     }
     let allow_builds = matches!(source, Source::Pnpm { .. })
         && probe(resolve_program("pnpm").as_deref(), "--version")
@@ -727,6 +751,8 @@ pub struct ReleaseCheck {
     pub update: Option<UpdateCommand>,
     /// Why this Mac gets neither, whatever the install.
     pub held: Option<&'static str>,
+    /// `update` replaces a program the user put there: only when asked to.
+    pub replaces: bool,
 }
 impl ReleaseCheck {
     pub fn is_newer(&self) -> bool {
@@ -796,6 +822,13 @@ fn parse_release(vendor: Vendor, bytes: &[u8]) -> Option<Version> {
     }?;
     ver.pre.is_empty().then_some(ver)
 }
+const CODEX_CHANNEL: &str = "https://releases.openai.com/codex/channels/latest";
+
+fn parse_codex_channel(bytes: &[u8]) -> Option<Version> {
+    let val: serde_json::Value = serde_json::from_slice(bytes).ok()?;
+    let tag = val.get("tag_name")?.as_str()?.strip_prefix("rust-v")?;
+    version(tag).filter(|v| v.pre.is_empty())
+}
 fn parse_npm(package: &str, bytes: &[u8]) -> Option<Version> {
     let val: serde_json::Value = serde_json::from_slice(bytes).ok()?;
     (val.get("name")?.as_str()? == package).then_some(())?;
@@ -838,6 +871,10 @@ fn latest(
         let kind = if *cask { "cask" } else { "formula" };
         let url = format!("https://formulae.brew.sh/api/{kind}/{name}.json");
         return parse_brew(*cask, &fetch_https(&url, 512 * 1024)?);
+    }
+    // What Codex's own installer and updater install; npm can be ahead of it.
+    if vendor == Vendor::Codex && matches!(source, Source::Native { .. } | Source::Bare) {
+        return parse_codex_channel(&fetch_https(CODEX_CHANNEL, 1024 * 1024)?);
     }
     let own_releases = match vendor {
         Vendor::OpenCode | Vendor::Pi => false,
@@ -974,6 +1011,7 @@ pub fn check(vendor: Vendor, cli: &Path) -> ReleaseCheck {
         command,
         update,
         held,
+        replaces: found == Source::Bare,
     }
 }
 
@@ -1192,6 +1230,36 @@ mod tests {
             ),
             None
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_bare_codex_is_replaced_by_the_installer_and_a_script_is_not() {
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path().canonicalize().unwrap();
+        let cli = home.join(".local/bin/codex");
+        std::fs::create_dir_all(cli.parent().unwrap()).unwrap();
+        let owner = |vendor, cli: &Path| source(vendor, cli, cli, Some(&home));
+        std::fs::write(&cli, "#!/bin/sh\nexec my-codex\n").unwrap();
+        assert_eq!(owner(Vendor::Codex, &cli), Source::Unknown);
+        std::fs::write(&cli, b"\xcf\xfa\xed\xfe").unwrap();
+        assert_eq!(owner(Vendor::Codex, &cli), Source::Bare);
+        assert_eq!(owner(Vendor::Claude, &cli), Source::Unknown);
+        let elsewhere = home.join("codex");
+        std::fs::write(&elsewhere, b"\xcf\xfa\xed\xfe").unwrap();
+        assert_eq!(owner(Vendor::Codex, &elsewhere), Source::Unknown);
+
+        let (command, update) = plan(Vendor::Codex, &cli, &Source::Bare, None);
+        assert_eq!(command.as_deref(), Some(Vendor::Codex.install_script()));
+        assert_eq!(update, Some(Vendor::Codex.install_command()));
+    }
+
+    #[test]
+    fn codex_reads_its_channels_tag() {
+        let read = |tag: &str| parse_codex_channel(format!(r#"{{"tag_name":"{tag}"}}"#).as_bytes());
+        assert_eq!(read("rust-v0.180.0"), version("0.180.0"));
+        assert_eq!(read("rust-v0.181.0-alpha.1"), None);
+        assert_eq!(read("0.180.0"), None);
     }
 
     #[test]

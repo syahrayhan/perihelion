@@ -102,7 +102,7 @@ fn auth_key(provider: &str, account: Option<&str>) -> String {
     }
 }
 
-fn emit_acted(provider: Option<&str>, cx: &mut Context<SettingsView>) {
+pub(super) fn emit_acted(provider: Option<&str>, cx: &mut Context<SettingsView>) {
     cx.emit(SettingsEvent::AccountStatusChanged(AccountStatus::Acted(
         provider.map(str::to_owned),
     )));

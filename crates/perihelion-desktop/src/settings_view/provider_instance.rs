@@ -953,8 +953,10 @@ impl SettingsView {
                     Ok(saved) => {
                         let vars = saved.provider_env;
                         this.adopt_saved(|s| s.provider_env.clone_from(&vars), cx);
-                        // They can name another sign-in.
-                        this.probe_provider(perihelion_engine::scope_provider(&provider), cx);
+                        // They can name another sign-in, also when its status reads the same.
+                        let agent = perihelion_engine::scope_provider(&provider);
+                        super::providers::emit_acted(Some(agent), cx);
+                        this.probe_provider(agent, cx);
                         this.notice = None;
                         this.status = Some("Environment saved. New agent sessions use it.".into());
                         this.reload_env(&provider, &submitted, window, cx);
@@ -1193,21 +1195,35 @@ mod tests {
             Root::new(entity, window, app)
         });
         let view = view.unwrap();
-        cx.update_window(frame.into(), |_, window, app| {
-            view.update(app, |this, cx| {
-                this.select_instance("codex", window, cx);
-                let typed = EnvVar {
-                    name: "API_KEY".into(),
-                    value: "sk-typed".into(),
-                    sensitive: true,
-                    ..EnvVar::default()
-                };
-                this.instance.env = VarRows::new(&[typed], false, window, cx);
-                this.save_instance_env(window, cx);
-            });
-        })
-        .unwrap();
-        cx.run_until_parked();
+        let logins = std::rc::Rc::new(std::cell::Cell::new(0));
+        let _subscription = cx.update(|app| {
+            let logins = logins.clone();
+            app.subscribe(&view, move |_, event: &SettingsEvent, _| {
+                use crate::settings_view::AccountStatus::Acted;
+                if matches!(event, SettingsEvent::AccountStatusChanged(Acted(Some(p))) if p == "codex")
+                {
+                    logins.set(logins.get() + 1);
+                }
+            })
+        });
+        for key in ["sk-first", "sk-typed"] {
+            cx.update_window(frame.into(), |_, window, app| {
+                view.update(app, |this, cx| {
+                    this.select_instance("codex", window, cx);
+                    let typed = EnvVar {
+                        name: "API_KEY".into(),
+                        value: key.into(),
+                        sensitive: true,
+                        ..EnvVar::default()
+                    };
+                    this.instance.env = VarRows::new(&[typed], false, window, cx);
+                    this.save_instance_env(window, cx);
+                });
+            })
+            .unwrap();
+            cx.run_until_parked();
+        }
+        assert_eq!(logins.get(), 2, "another key is another login");
         cx.update_window(frame.into(), |_, _, app| {
             let this = view.read(app);
             assert_eq!(this.notice, None);

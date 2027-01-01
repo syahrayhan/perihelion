@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Bundle Perihelion.app and (by default) a DMG installer + SHA-256 checksum.
 # Usage: scripts/bundle-macos.sh [--dmg | --no-dmg] [--debug (unsigned .app only)]
-# Env:   CODESIGN_IDENTITY  signing identity; when non-empty the app is signed.
+# Env:   CODESIGN_IDENTITY  signing identity; empty gives a release app an ad-hoc signature.
 set -euo pipefail
 
 DMG_MODE="auto"
@@ -148,6 +148,12 @@ if [[ -n "${CODESIGN_IDENTITY:-}" ]]; then
   codesign --force --deep --options runtime --entitlements "$ROOT/scripts/entitlements.plist" \
     --sign "$CODESIGN_IDENTITY" "$APP_DIR"
   echo "Signed $APP_DIR"
+elif [[ "$PROFILE" == "release" ]]; then
+  # macOS calls a downloaded app without a sealed bundle damaged, and offers no way to open it.
+  codesign --force --deep --sign - "$APP_DIR"
+fi
+if [[ "$PROFILE" == "release" ]]; then
+  codesign --verify --deep --strict "$APP_DIR"
 fi
 
 echo "Bundled $APP_DIR (v$VERSION, $ARCH)"

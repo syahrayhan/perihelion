@@ -718,7 +718,10 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         match status {
-            AccountStatus::Acted(provider) => self.forget_limits(provider.as_deref()),
+            AccountStatus::Acted(provider) => {
+                self.forget_limits(provider.as_deref());
+                self.forget_models(provider.as_deref());
+            }
             AccountStatus::Probed {
                 provider,
                 key,
@@ -734,9 +737,16 @@ impl Workspace {
                 if changed || *asked && extract_email(status).is_none() {
                     self.replace_limits(provider, cx);
                 }
+                if changed {
+                    self.forget_models(Some(provider));
+                } else if *asked {
+                    // Asked by the user: read the list again, but keep this one.
+                    self.models_ask_after.clear();
+                }
                 if provider == "codex" {
                     self.read_wanted_codex(cx);
                 }
+                self.ensure_model_list(cx);
             }
         }
         self.composer_scopes = composer_scopes(&self.engine, &self.agents);

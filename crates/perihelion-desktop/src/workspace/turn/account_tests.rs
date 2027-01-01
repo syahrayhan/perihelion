@@ -175,3 +175,104 @@ fn saved_default_finds_its_account_and_survives_a_removed_one() {
     assert_eq!(agents[gone].provider, "codex");
     assert_eq!(default_agent_position("no-such-agent", &agents), None);
 }
+
+#[gpui_kit::test]
+fn an_agents_own_list_takes_the_place_of_the_built_in_models(cx: &mut gpui_kit::TestAppContext) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static ASKED: AtomicUsize = AtomicUsize::new(0);
+    fn answer(_: &Engine, _: &AgentChoice) -> Option<SessionConfig> {
+        // The first ask fails, as an agent without a network does.
+        (ASKED.fetch_add(1, Ordering::Relaxed) > 0).then(|| SessionConfig {
+            available_models: vec![perihelion_acp::ModelOption {
+                id: "brand-new".into(),
+                name: "Brand New".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        })
+    }
+    let data = tempfile::tempdir().unwrap();
+    let engine = Engine::open(data.path()).unwrap();
+    engine
+        .set_custom_models("codex", vec!["mine".to_owned()])
+        .unwrap();
+    cx.update(gpui_kit::init);
+    let mut workspace = None;
+    let for_ws = engine.clone();
+    cx.open_window(gpui_kit::size(px(1200.), px(780.)), |w, app| {
+        let entity = app.new(|cx| Workspace::new(for_ws, data.path().into(), w, cx));
+        workspace = Some(entity.clone());
+        Root::new(entity, w, app)
+    });
+    let workspace = workspace.unwrap();
+    let ask = |cx: &mut gpui_kit::TestAppContext| {
+        workspace.update(cx, |ws, cx| ws.load_models(ws.agent_ix, cx));
+        cx.run_until_parked();
+    };
+    let offered = |cx: &mut gpui_kit::TestAppContext| -> Vec<String> {
+        workspace.read_with(cx, |ws, _| {
+            ws.model_choices().into_iter().map(|(id, _)| id).collect()
+        })
+    };
+    workspace.update(cx, |ws, _| {
+        ws.agent_ix = ws.agents.iter().position(|a| a.id == "codex").unwrap();
+        ws.agents[ws.agent_ix].available = true;
+        ws.model_probe = Some(answer);
+    });
+    let built_in = offered(cx);
+    assert!(built_in.contains(&"gpt-6.3-astra".to_owned()));
+    ask(cx);
+    ask(cx);
+    assert_eq!(ASKED.load(Ordering::Relaxed), 1, "not again at once");
+    assert_eq!(offered(cx), built_in, "a failed ask takes nothing away");
+
+    workspace.update(cx, |ws, _| ws.models_ask_after.clear());
+    ask(cx);
+    ask(cx);
+    assert_eq!(ASKED.load(Ordering::Relaxed), 2, "a fresh list is kept");
+    // The pick keeps its place until another one is made.
+    assert_eq!(offered(cx), ["brand-new", "mine", "gpt-6.3-astra"]);
+    workspace.update(cx, |ws, _| ws.selected_model = Some("brand-new".into()));
+    assert_eq!(offered(cx), ["brand-new", "mine"]);
+    let settings = with_kept_models(&engine, engine.workspace_agents());
+    let codex = settings.iter().find(|a| a.id == "codex").unwrap();
+    let ids: Vec<_> = codex.models.iter().map(|m| m.id.as_str()).collect();
+    assert_eq!(ids, ["brand-new", "mine"]);
+
+    // Another login starts from the built-in list, also when the answer to the
+    // earlier one is still on its way.
+    let acted = crate::settings_view::AccountStatus::Acted(Some("codex".into()));
+    workspace.update(cx, |ws, cx| {
+        ws.selected_model = None;
+        ws.models_ask_after.clear();
+        ws.load_models(ws.agent_ix, cx);
+        ws.account_status_changed(&acted, cx);
+        ws.model_probe = None;
+    });
+    cx.run_until_parked();
+    assert_eq!(offered(cx), built_in);
+    assert!(kept_models(&engine, "codex").is_empty());
+    workspace.read_with(cx, |ws, _| assert!(ws.probing_models.is_empty()));
+}
+
+#[test]
+fn the_model_a_provider_was_added_with_stays() {
+    let model = |id: &str| PresetModel {
+        id: id.to_owned(),
+        label: id.to_owned(),
+    };
+    let mut choice = perihelion_engine::Engine::in_memory(tempfile::tempdir().unwrap().path())
+        .unwrap()
+        .agents()
+        .remove(0);
+    let shown = |choice: &AgentChoice, listed| -> Vec<String> {
+        presets_beside(choice, &["mine".to_owned()], listed)
+            .map(|m| m.id.clone())
+            .collect()
+    };
+    choice.models = vec![model("my-model"), model("mine")];
+    assert_eq!(shown(&choice, true), ["my-model", "mine"]);
+    choice.models.insert(0, model("other"));
+    assert_eq!(shown(&choice, true), ["mine"]);
+    assert_eq!(shown(&choice, false), ["other", "my-model", "mine"]);
+}

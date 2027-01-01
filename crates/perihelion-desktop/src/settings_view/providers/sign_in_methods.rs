@@ -148,6 +148,8 @@ impl SettingsView {
                     return;
                 }
                 this.notice = None;
+                // Another key or project is another login, with no terminal to say so.
+                emit_acted(Some("antigravity"), cx);
                 let Some(target) = this.account_target(&account) else {
                     return;
                 };

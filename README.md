@@ -35,10 +35,11 @@ Instead of wrapping a browser engine or locking you into a single model vendor, 
 - **Open ACP v1 Client** (`perihelion-acp`): Dynamic discovery and live switching of models, modes, and session config options (`thought_level`, `effort`, `variant`, `agent`), plus automatic forwarding of enabled **MCP servers** on session creation.
 - **Custom Providers & Binary Overrides**: Add any custom ACP binary/args or override paths directly in **Settings → Providers**, with an embedded **Interactive Auth Terminal** for CLI login.
 - **Project defaults**: Use a project’s **… → Project defaults** menu to set a previously verified named Codex or Claude account, a known model, or the shell for new interactive terminal tabs. Settings stay local. A missing default never sends through another account, and existing chats are unchanged.
-- **Named Codex and Claude accounts**: Use **Settings → Providers → Add account** to sign in, then rename or sign out of that profile. Unfinished sign-ins do not become selectable. Antigravity’s existing flow is unchanged; its account isolation is not verified by this feature.
+- **Named Codex and Claude accounts**: Use **Settings → Providers → Add account** to sign in, then rename or sign out of that profile. Unfinished sign-ins do not become selectable. A Google account added for Antigravity keeps its sign-in in its own folder, apart from the terminal's `agy`.
 - **Provider CLI updates**: Perihelion checks whether Codex (ChatGPT), Claude Code or Antigravity has a newer release than the installed CLI, not the ACP adapter, model or account. **Settings → Providers** updates them one at a time or all at once with the installer that owns them, or shows the command to copy. Checks are on by default (**Provider update checks** in **Settings → Maintenance**); installing by itself, a day after a release and only while no agent works, is off until you turn it on. Offline or unrecognized versions are shown as unknown, not “up to date”.
-  - Sources: [OpenAI Codex CLI](https://developers.openai.com/codex/cli/) (the official npm package), [Claude Code update channels](https://code.claude.com/docs/en/setup#update-claude-code) (stable reference unless a Homebrew latest install is recognized), and [Google Antigravity CLI](https://antigravity.google/docs/cli/reference/) (official macOS architecture manifest).
-  - Open the **Upgrade guide**, or **Copy upgrade command** if a newer release and its supported install method are known. Finish active sessions before upgrading. Perihelion does not execute installers, change accounts, or update live provider sessions. Custom launch paths show a guide only. This is independent of ACP Registry updates.
+  - Sources: [OpenAI Codex CLI](https://developers.openai.com/codex/cli/) (the release channel of its installer, or the official npm package), [Claude Code update channels](https://code.claude.com/docs/en/setup#update-claude-code) (stable reference unless a Homebrew latest install is recognized), and [Google Antigravity CLI](https://antigravity.google/docs/cli/reference/) (official macOS architecture manifest).
+  - Open the **Upgrade guide**, or **Copy upgrade command** if a newer release and its supported install method are known. Finish active sessions before upgrading. A Codex program put in `~/.local/bin` by hand is replaced by OpenAI's official installer, and only when you choose **Update**. Updates do not change accounts or live provider sessions. Custom launch paths show a guide only. This is independent of ACP Registry updates.
+- **Model lists**: Each agent is asked for its models once per start of the app and once a day, so new ones show up without a new version of Perihelion. A built-in list stands in until the agent answers.
 - **Reduced motion**: In **Settings → Appearance → Accessibility**, choose **Follow system** (default) or **Always reduce**. This applies immediately to Perihelion’s motion-aware controls and never changes your operating system preferences.
 - **Desktop notifications**: Filter completed, approval-needed, and failed events in **Settings → General → Notifications**, or receive automatic alerts only while Perihelion runs in the background. System alerts are separate from in-app approval prompts.
 - **Portable Context Handoff** (`perihelion-handoff`): Switch providers or models mid-conversation with budgeted, lossless history handoff—no summarization drift.
@@ -138,13 +139,23 @@ perihelion
 
 | Platform | What the project verifies and ships |
 |---|---|
-| macOS | Desktop builds and workspace tests run on the macOS 15 GitHub runner. Releases build a native-architecture DMG on that runner, not a universal binary. The bundle declares macOS 13.0 as its minimum; this does not mean that macOS 13, macOS 14, or Intel Macs are covered by CI. |
+| macOS | Desktop builds and workspace tests run on the macOS 15 GitHub runner. Releases build an Apple silicon DMG on that runner, not a universal binary. It has an ad-hoc signature and is not notarized. The bundle declares macOS 13.0 as its minimum; this does not mean that macOS 13, macOS 14, or Intel Macs are covered by CI. |
 | Linux | The code includes Linux paths for some features, but Linux desktop builds are not covered by CI and there is no official package. Treat source builds as experimental. |
 | Windows | The code includes Windows paths for some features, but Windows desktop builds are not covered by CI and there is no official package. Treat source builds as experimental. |
 
 Existing platform-specific shortcuts and code do not imply feature parity. The embedded browser and visual review, native PDF and media viewers, and iOS Simulator integration use macOS-specific components. Away from macOS, the Browser action opens the default browser instead.
 
+### Install on macOS
+
+1. Download `Perihelion-<version>-arm64.dmg` from the [latest release](https://github.com/syahrayhan/perihelion/releases/latest). It is built for Apple silicon; on an Intel Mac, [build from source](#build--run).
+2. Open the DMG and drag Perihelion to Applications.
+3. Open Perihelion. macOS stops it the first time, because the app is not notarized by Apple. Open **System Settings → Privacy & Security**, scroll down, choose **Open Anyway** and confirm. When the button is missing, open Perihelion once more first.
+
+Each release has a `.sha256` file beside the DMG. With both in one folder, `shasum -a 256 -c Perihelion-<version>-arm64.dmg.sha256` checks the download.
+
 ### Prerequisites
+
+To build Perihelion yourself you need:
 
 - **Rust** toolchain (see [`rust-toolchain.toml`](rust-toolchain.toml))
 - **macOS** for the documented bundle workflow (see [platform support](#platform-support))
