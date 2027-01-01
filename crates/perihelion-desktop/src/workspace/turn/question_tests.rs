@@ -3,7 +3,7 @@
 use super::prompt_tests::Fake;
 use super::*;
 use gpui_kit::TestAppContext;
-use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::test::{TestEventExt as _, TestWindowExt as _};
 
 /// Asks on its first prompt and ends the turn once it is answered.
 pub(super) const ASKS: &str = r#"while IFS= read -r line; do
@@ -466,4 +466,197 @@ fn an_agent_answers_a_question_and_nothing_else(cx: &mut TestAppContext) {
     let sent = fake.answers();
     assert_eq!(sent.len(), 1, "{sent:?}");
     assert!(sent[0].contains("\"store\":\"r\""), "{sent:?}");
+}
+
+/// Presses `keys` one after the other, or types them, in the main window.
+fn type_in_main(fake: &Fake, cx: &mut TestAppContext, text: &str, keys: &str) {
+    cx.update_window(fake.frame, |_, window, app| {
+        window.render_frame(app);
+        window.input(text, app);
+        window.render_frame(app);
+        if !keys.is_empty() {
+            window.press(keys, app);
+        }
+    })
+    .unwrap();
+    cx.run_until_parked();
+}
+
+fn in_composer(fake: &Fake, cx: &mut TestAppContext) -> String {
+    fake.workspace
+        .read_with(cx, |ws, cx| ws.composer.read(cx).value().to_string())
+}
+
+/// Picks the first option and goes on to the second question, whose answer is typed.
+fn on_to_the_text(fake: &Fake, cx: &mut TestAppContext) {
+    click(fake, cx, "question-option-0");
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(250));
+    cx.run_until_parked();
+}
+
+fn until_answered(fake: &Fake, cx: &mut TestAppContext) {
+    fake.wait(cx, |ws| ws.cards.is_empty() && fake.idle(ws));
+    // The draw without the card.
+    cx.update_window(fake.frame, |_, window, app| window.render_frame(app))
+        .unwrap();
+    cx.run_until_parked();
+}
+
+#[gpui_kit::test]
+fn the_composer_has_the_keyboard_again_once_a_question_is_gone(cx: &mut TestAppContext) {
+    // Answered with the mouse.
+    let fake = asked(cx);
+    on_to_the_text(&fake, cx);
+    click(&fake, cx, "question-submit");
+    until_answered(&fake, cx);
+    type_in_main(&fake, cx, "after", "");
+    assert_eq!(in_composer(&fake, cx), "after");
+    // Stopped, with the keyboard still in the card.
+    let fake = asked(cx);
+    type_in_main(&fake, cx, "", "");
+    click(&fake, cx, "question-stop");
+    until_answered(&fake, cx);
+    type_in_main(&fake, cx, "after", "");
+    assert_eq!(in_composer(&fake, cx), "after");
+}
+
+/// A question is up and the composer holds half a thought.
+fn asked_over_a_draft(cx: &mut TestAppContext) -> Fake {
+    let fake = asked(cx);
+    fake.act(cx, |ws, w, cx| {
+        // Nothing sent from the composer may reach an agent of this machine.
+        let mine = |a: &AgentChoice| a.provider == fake.choice.provider;
+        ws.agent_ix = ws.agents.iter().position(mine).unwrap();
+        ws.composer
+            .update(cx, |state, cx| state.set_value("half a thought", w, cx));
+    });
+    fake
+}
+
+/// The next press of `key` while it is held down.
+fn repeat_in_main(fake: &Fake, cx: &mut TestAppContext, key: &str) {
+    cx.update_window(fake.frame, |_, window, app| {
+        app.set_global(send_keys::Held(true));
+        window.key_down(key, true, app);
+        app.set_global(send_keys::Held(false));
+    })
+    .unwrap();
+    cx.run_until_parked();
+}
+
+#[gpui_kit::test]
+fn a_bound_send_key_still_held_from_an_answer_sends_no_draft(cx: &mut TestAppContext) {
+    let fake = asked_over_a_draft(cx);
+    on_to_the_text(&fake, cx);
+    type_in_main(&fake, cx, "because", "secondary-enter");
+    until_answered(&fake, cx);
+    // The first repeat is the first the workspace hears of this key being held.
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(600));
+    repeat_in_main(&fake, cx, "secondary-enter");
+    assert_eq!(fake.prompts().len(), 1);
+    assert_eq!(in_composer(&fake, cx), "half a thought");
+}
+
+#[gpui_kit::test]
+fn a_letter_held_before_a_bound_send_key_holds_nothing_back(cx: &mut TestAppContext) {
+    let fake = asked_over_a_draft(cx);
+    on_to_the_text(&fake, cx);
+    type_in_main(&fake, cx, "because", "enter");
+    until_answered(&fake, cx);
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(600));
+    repeat_in_main(&fake, cx, "x");
+    type_in_main(&fake, cx, "", "secondary-enter");
+    fake.wait(cx, |_| fake.prompts().len() == 2);
+    assert!(fake.prompts()[1].contains("half a thought"));
+}
+
+#[gpui_kit::test]
+fn the_enter_of_an_answer_pressed_twice_sends_no_draft(cx: &mut TestAppContext) {
+    let fake = asked_over_a_draft(cx);
+    on_to_the_text(&fake, cx);
+    type_in_main(&fake, cx, "because", "enter");
+    until_answered(&fake, cx);
+    type_in_main(&fake, cx, "", "enter");
+    type_in_main(&fake, cx, "", "secondary-enter");
+    // What a bound send key does, whatever the key.
+    let chats = |ws: &Workspace| {
+        let project = &ws.open.as_ref().unwrap().project.id;
+        ws.engine.store().list_threads(project).unwrap().len()
+    };
+    fake.act(cx, |ws, w, cx| {
+        let before = chats(ws);
+        ws.send_key(SendKey::NewThread, w, cx);
+        assert_eq!(chats(ws), before);
+    });
+    // Another chat's question goes in between.
+    fake.act(cx, |ws, _, cx| ws.card_went("other".to_owned().into(), cx));
+    type_in_main(&fake, cx, "", "enter");
+    // Held, the first repeat may come late.
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(600));
+    for key in ["enter", "secondary-enter"] {
+        repeat_in_main(&fake, cx, key);
+    }
+    assert_eq!(fake.prompts().len(), 1);
+    assert_eq!(in_composer(&fake, cx), "half a thought");
+    // An Enter of its own sends as ever.
+    type_in_main(&fake, cx, "", "enter");
+    fake.wait(cx, |_| fake.prompts().len() == 2);
+    assert!(fake.prompts()[1].contains("half a thought"));
+}
+
+/// Asks two things at once, and takes each back when the test says so.
+const ASKS_TWICE: &str = r#"log=$0
+while IFS= read -r line; do
+printf '%s\n' "$line" >> "$log"
+id=${line#*\"id\":}; id=${id%%[!0-9]*}
+reply() { printf '{"jsonrpc":"2.0","id":%s,%s}\n' "$id" "$1"; }
+ask() { printf '{"jsonrpc":"2.0","id":%s,"method":"elicitation/create","params":{"sessionId":"s1","mode":"form","message":"Pick","requestedSchema":{"type":"object","properties":{"why":{"type":"string","title":"Why"}}}}}\n' "$1"; }
+back() { while [ ! -e "$log.$1" ]; do [ -e "$log" ] || exit; sleep 0.02; done
+  printf '{"jsonrpc":"2.0","method":"$/cancel_request","params":{"requestId":%s}}\n' "$2"; }
+case "$line" in
+*'"method":"initialize"'*) reply '"result":{"protocolVersion":1,"agentCapabilities":{}}' ;;
+*'"method":"session/new"'*) reply '"result":{"sessionId":"s1"}' ;;
+*'"method":"session/prompt"'*) ask 98; ask 99; ( back one 98; back two 99 ) & ;;
+esac
+done"#;
+
+#[gpui_kit::test]
+fn the_composer_has_the_keyboard_again_after_two_questions_taken_back(cx: &mut TestAppContext) {
+    let fake = asked_by(cx, ASKS_TWICE);
+    fake.wait(cx, |ws| ws.cards.len() == 2);
+    type_in_main(&fake, cx, "", "");
+    for (file, left) in [("one", 1), ("two", 0)] {
+        fake.file(file);
+        fake.wait(cx, |ws| ws.cards.len() == left);
+        type_in_main(&fake, cx, "", "");
+    }
+    type_in_main(&fake, cx, "after", "");
+    assert_eq!(in_composer(&fake, cx), "after");
+}
+
+/// The composer holds another chat's draft by then.
+#[gpui_kit::test]
+fn a_question_answered_in_a_pane_leaves_the_composer_alone(cx: &mut TestAppContext) {
+    let fake = asked(cx);
+    type_in_main(&fake, cx, "", "");
+    fake.act(cx, |ws, w, cx| {
+        let project = ws.open.as_ref().unwrap().project.id.clone();
+        let other = (ws.engine)
+            .create_thread(&project, "Other", perihelion_engine::Isolation::ProjectRoot)
+            .unwrap();
+        ws.reload_projects();
+        ws.open_thread(&other.id, w, cx);
+        ws.open_split(&fake.thread, cx);
+    });
+    on_to_the_text(&fake, cx);
+    type_in_main(&fake, cx, "", "");
+    fake.act(cx, |ws, w, cx| ws.focus_handle.focus(w, cx));
+    click(&fake, cx, "question-submit");
+    until_answered(&fake, cx);
+    type_in_main(&fake, cx, "after", "");
+    assert_eq!(in_composer(&fake, cx), "");
 }

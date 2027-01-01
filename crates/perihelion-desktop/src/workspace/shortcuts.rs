@@ -1,7 +1,7 @@
 //! The keyboard shortcuts that move between chats and pages: jumping, cycling,
 //! history, stopping a turn, copying its pull request, themes and reopening.
 
-use gpui_kit::{Div, Modifiers, ModifiersChangedEvent, Stateful};
+use gpui_kit::{Div, KeyDownEvent, Modifiers, ModifiersChangedEvent, Stateful};
 
 use super::*;
 use gpui_kit::component::input as edit;
@@ -181,7 +181,10 @@ impl Workspace {
         // GPUI still gives a key that an interceptor stopped to the first listener on
         // the path: this one, so the next does not see a key that ran a user's rule.
         .capture_key_down(|_, _, _| {})
-        .capture_key_down(cx.listener(|this, _, _, _| this.undo.claims_undo = false))
+        .capture_key_down(cx.listener(|this, event: &KeyDownEvent, _, _| {
+            this.undo.claims_undo = false;
+            this.card_focus.repeats = event.is_held;
+        }))
         .on_modifiers_changed(
             cx.listener(|this, event: &ModifiersChangedEvent, window, cx| {
                 this.set_jump_hints(event.modifiers, window, cx);

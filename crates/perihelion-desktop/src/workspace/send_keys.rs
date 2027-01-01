@@ -22,6 +22,33 @@ pub(super) fn enter_press(setting: SendShortcut, secondary: bool, shift: bool) -
     }
 }
 
+/// What `key_repeats` says in a test.
+#[cfg(test)]
+pub(super) struct Held(pub(super) bool);
+
+#[cfg(test)]
+impl gpui_kit::Global for Held {}
+
+/// Whether the bound key being handled repeats because it is held down. No listener is
+/// told of a key that a binding took.
+// shortcut: only macOS says, so elsewhere a bound key held through a late first repeat
+// still sends; until GPUI hands it to actions.
+fn key_repeats(_cx: &App) -> bool {
+    #[cfg(test)]
+    if let Some(held) = _cx.try_global::<Held>() {
+        return held.0;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use objc2_app_kit::{NSApplication, NSEventType};
+        objc2::MainThreadMarker::new()
+            .and_then(|mtm| NSApplication::sharedApplication(mtm).currentEvent())
+            .is_some_and(|event| event.r#type() == NSEventType::KeyDown && event.isARepeat())
+    }
+    #[cfg(not(target_os = "macos"))]
+    false
+}
+
 impl Workspace {
     pub(super) fn composer_enter(
         &mut self,
@@ -30,6 +57,11 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let open = self.open.as_ref().map(|open| open.thread.id.clone());
+        let repeats = self.card_focus.repeats;
+        if open.is_some_and(|open| self.enter_of_card(&open, repeats, cx)) {
+            return;
+        }
         match enter_press(self.settings.send_shortcut, secondary, shift) {
             Some(false) => self.submit(window, cx),
             // The send keys have this chord; it comes here when none of them took it.
@@ -53,6 +85,7 @@ impl Workspace {
             return cx.propagate();
         };
         let (running, draft) = (open.running.is_some(), open.items.is_empty());
+        let chat = open.thread.id.clone();
         let applies = match key {
             SendKey::Alternate => running,
             SendKey::Background => draft && !running,
@@ -63,6 +96,9 @@ impl Workspace {
         // "send first queued", or the composer's own.
         if !applies || (self.current_draft(cx).is_empty() && !self.is_dictating()) {
             return cx.propagate();
+        }
+        if self.enter_of_card(&chat, key_repeats(cx), cx) {
+            return;
         }
         if key == SendKey::NewThread {
             self.send_and_new_thread(window, cx);
