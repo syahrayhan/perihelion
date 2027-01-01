@@ -81,12 +81,8 @@ fn install_bindings(cx: &mut App) {
         KeyBinding::new("shift-tab", SendBackTab, Some(KEY_CONTEXT)),
         #[cfg(target_os = "macos")]
         KeyBinding::new("cmd-c", CopyScreen, Some(KEY_CONTEXT)),
-        #[cfg(target_os = "macos")]
-        KeyBinding::new("cmd-v", PasteClipboard, Some(KEY_CONTEXT)),
         #[cfg(not(target_os = "macos"))]
         KeyBinding::new("ctrl-shift-c", CopyScreen, Some(KEY_CONTEXT)),
-        #[cfg(not(target_os = "macos"))]
-        KeyBinding::new("ctrl-shift-v", PasteClipboard, Some(KEY_CONTEXT)),
         #[cfg(not(target_os = "macos"))]
         KeyBinding::new("ctrl-c", SendInterrupt, Some(KEY_CONTEXT)),
         KeyBinding::new("shift-pageup", ScrollPageUp, Some(KEY_CONTEXT)),
@@ -105,6 +101,21 @@ fn install_bindings(cx: &mut App) {
         #[cfg(not(target_os = "macos"))]
         KeyBinding::new("ctrl-shift-a", edit::SelectAll, Some(KEY_CONTEXT)),
     ]);
+    cx.bind_keys(
+        paste_keys(std::env::consts::OS)
+            .iter()
+            .map(|keys| KeyBinding::new(keys, PasteClipboard, Some(KEY_CONTEXT))),
+    );
+}
+
+/// The keys that paste, by operating system, as in T3 Code.
+fn paste_keys(os: &str) -> &'static [&'static str] {
+    match os {
+        "macos" => &["cmd-v"],
+        // Ctrl+V reaches the shell elsewhere; Windows terminals paste with it.
+        "windows" => &["ctrl-v", "ctrl-shift-v"],
+        _ => &["ctrl-shift-v"],
+    }
 }
 
 /// What the child process is doing.
@@ -1855,7 +1866,7 @@ mod tests {
     // shadow Rust's `#[test]`.
     use super::{
         CellMetrics, GridPoint, Keystroke, Modifiers, Row, Selection, StyledRun, detect_last_url,
-        extract_selection, font, key_bytes, px, select_logical_line, select_token_at,
+        extract_selection, font, key_bytes, paste_keys, px, select_logical_line, select_token_at,
         should_auto_open_url, size, split_chars, url_at, visible_text,
     };
 
@@ -2505,5 +2516,12 @@ mod tests {
         window.run_until_parked();
         window.read(|app| assert!(!view.read(app).has_hovered_link()));
         assert!(opened.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn ctrl_v_pastes_on_windows_only() {
+        assert!(paste_keys("windows").contains(&"ctrl-v"));
+        assert!(!paste_keys("linux").contains(&"ctrl-v"));
+        assert_eq!(paste_keys("macos"), ["cmd-v"]);
     }
 }

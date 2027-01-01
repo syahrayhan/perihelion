@@ -424,6 +424,31 @@ mod tests {
     }
 
     #[test]
+    fn a_launch_made_before_a_sign_out_does_not_reach_the_terminals_sign_in() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(dir.path()).unwrap();
+        let work = engine.add_provider_account("antigravity", "Work").unwrap();
+        let api = sign_in("gemini-api-key", "", "");
+        engine
+            .set_antigravity_sign_in(&work, api, Some("fake-key"))
+            .unwrap();
+        let agents = engine.agents();
+        let choice = agents
+            .iter()
+            .find(|a| a.account.as_ref().is_some_and(|a| a.id == work.id))
+            .unwrap();
+        let in_a_file = |env: &[(String, String)]| {
+            env.iter()
+                .any(|(name, _)| name == "AGY_CLI_FORCE_FILE_TOKEN_STORAGE")
+        };
+        assert!(!in_a_file(&choice.launch.env));
+        engine.forget_antigravity_key(&work).unwrap();
+        let launch = engine.validated_account_launch(choice).unwrap();
+        assert!(in_a_file(&launch.env));
+        assert_eq!(launch.args, choice.launch.args);
+    }
+
+    #[test]
     fn an_account_follows_its_provider_again_once_its_key_is_gone() {
         let dir = tempfile::tempdir().unwrap();
         let engine = Engine::in_memory(dir.path()).unwrap();

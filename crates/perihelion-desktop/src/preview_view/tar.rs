@@ -271,6 +271,7 @@ fn list(input: impl Read, expanded: u64, until: Instant) -> Result<Archive, &'st
             encrypted: false,
             method: 0,
             offset: 0,
+            crc: 0,
         };
         match places.get(&name) {
             Some(&at) => entries[at] = entry,

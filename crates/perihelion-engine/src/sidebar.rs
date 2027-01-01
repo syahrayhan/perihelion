@@ -104,7 +104,11 @@ impl Engine {
         }
         let key = id.to_string();
         let settings = self.settings()?;
-        if (state == "MERGED" && !settings.auto_settle_merged)
+        let on_merge = self
+            .project_overrides(&thread.project_id)
+            .auto_settle_merged
+            .unwrap_or(settings.auto_settle_merged);
+        if (state == "MERGED" && !on_merge)
             || settings.keep_active.contains(&key)
             || settings.pinned_threads.contains(&key)
             || settings.settled_prs.get(&key) == Some(&number)

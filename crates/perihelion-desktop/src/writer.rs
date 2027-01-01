@@ -16,7 +16,7 @@ pub(crate) struct Writer {
 impl Writer {
     /// `None` while text generation for source control is off.
     pub(crate) fn new(engine: &Engine, thread: &ThreadId) -> Option<Self> {
-        let settings = engine.settings().ok()?;
+        let settings = engine.chat_settings(Some(thread)).ok()?;
         (*settings.text_generation.source_control() != TextModel::Off).then(|| Self {
             engine: engine.clone(),
             thread: thread.clone(),

@@ -123,8 +123,7 @@ pub fn host_caps(host: PrHost) -> HostCaps {
             stacks: false,
             ..all
         },
-        // T3 Code's list: issues are only read, and no comment goes on a line. Its stacks are
-        // not read here.
+        // T3 Code's list: issues are only read, and no comment goes on a line.
         PrHost::GitCafe => HostCaps {
             issue_writes: false,
             line_comments: false,
@@ -133,7 +132,6 @@ pub fn host_caps(host: PrHost) -> HostCaps {
             delete_branch: false,
             feedback: false,
             artifacts: false,
-            stacks: false,
             ..all
         },
         // T3 Code's list. Its stacks are not read here.

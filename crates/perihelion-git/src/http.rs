@@ -12,6 +12,7 @@ use crate::{Error, Result};
 const TIMEOUT: Duration = Duration::from_secs(if cfg!(test) { 10 } else { 30 });
 /// The most one answer may weigh.
 pub(crate) const ANSWER_BYTES: u64 = 16 * 1024 * 1024;
+const TOO_LARGE: &str = "The server's answer was too large.";
 
 /// How a request proves who asks.
 #[derive(Clone, Copy)]
@@ -22,12 +23,15 @@ pub(crate) enum Auth<'a> {
     Bearer(&'a str),
     /// A name and a secret; curl encodes them.
     Basic(&'a str, &'a str),
+    /// Nothing: for an address that signs itself.
+    None,
 }
 
 impl Auth<'_> {
     pub(crate) fn secret(&self) -> &str {
         match self {
             Self::Token(token) | Self::Bearer(token) | Self::Basic(_, token) => token,
+            Self::None => "",
         }
     }
 }
@@ -143,6 +147,7 @@ pub(crate) fn request(
         Auth::Token(token) => line("header", &format!("Authorization: token {token}")),
         Auth::Bearer(token) => line("header", &format!("Authorization: Bearer {token}")),
         Auth::Basic(user, secret) => line("user", &format!("{user}:{secret}")),
+        Auth::None => {}
     }
     if let Some(body) = body {
         line("header", "Content-Type: application/json");
@@ -188,17 +193,22 @@ pub(crate) fn request(
     let code = out.status.code();
     if !out.status.success() {
         // 6 and 7: the name or the connection failed, so nothing was sent.
-        return Ok(Err(NoReply {
-            message: format!(
+        let message = match code {
+            // `--max-filesize`: the host was reached, and said too much.
+            Some(63) => TOO_LARGE.to_owned(),
+            _ => format!(
                 "The server couldn't be reached (curl exit {}).",
                 code.map_or_else(|| "signal".to_owned(), |code| code.to_string())
             ),
+        };
+        return Ok(Err(NoReply {
+            message,
             sent: !matches!(code, Some(6 | 7)),
         }));
     }
     if out.stdout.len() as u64 > ANSWER_BYTES {
         return Ok(Err(NoReply {
-            message: "The server's answer was too large.".to_owned(),
+            message: TOO_LARGE.to_owned(),
             sent: true,
         }));
     }
@@ -218,9 +228,34 @@ pub(crate) fn request(
     }))
 }
 
+/// The answer at `location`, which the server at `from` sent a log reader on to: a place that
+/// signs its own address, so the sign-in is not taken there.
+pub(crate) fn request_signed(
+    location: &str,
+    from: &str,
+) -> Result<std::result::Result<Reply, NoReply>> {
+    // A plain address is followed only from a server that is plain itself, as a test's is.
+    if !location.starts_with("https://") && !from.starts_with("http://") {
+        return Err(Error::InvalidInput(
+            "The log's address is not a secure one.".to_owned(),
+        ));
+    }
+    request("GET", location, Auth::None, "*/*", None)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn an_answer_over_the_limit_is_too_large_not_unreachable() {
+        let body = "x".repeat(ANSWER_BYTES as usize + 1);
+        let (at, _) = crate::fake_server::serve(move |_| (200, String::new(), body.clone()));
+        let url = format!("http://{at}/log");
+        let reply = request("GET", &url, Auth::None, "*/*", None).unwrap();
+        assert_eq!(reply.err().unwrap().message, TOO_LARGE);
+    }
 
     #[test]
     fn https_is_https_in_any_case() {

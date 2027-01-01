@@ -1,11 +1,12 @@
 //! Turns: composer submit, slash commands, agent events, models and modes.
 
 use super::*;
+use perihelion_acp::PresetModel;
 use perihelion_engine::folder_check_applies;
 use perihelion_engine::{ModelChoice, ModelOption};
 
 /// The `(id, label)` pairs a session config lists.
-fn listed_models(config: Option<SessionConfig>) -> Vec<(String, String)> {
+fn listed_models(config: Option<&SessionConfig>) -> Vec<(String, String)> {
     let mut models = Vec::<(String, String)>::new();
     let mut push = |id: &str, label: &str| {
         if id != "default" && !id.is_empty() && !models.iter().any(|(known, _)| known == id) {
@@ -13,7 +14,7 @@ fn listed_models(config: Option<SessionConfig>) -> Vec<(String, String)> {
         }
     };
     if let Some(config) = config {
-        for model in config.available_models {
+        for model in &config.available_models {
             push(&model.id, &model.name);
         }
         for option in config.config_options.iter().filter(|o| is_model_option(o)) {
@@ -24,6 +25,13 @@ fn listed_models(config: Option<SessionConfig>) -> Vec<(String, String)> {
     }
     models
 }
+
+/// How long a model list is good for, so new models show up without a new
+/// version of the app, and how long a failed ask waits before the next one.
+const MODELS_FRESH: Duration = Duration::from_secs(24 * 60 * 60);
+const MODELS_RETRY: Duration = Duration::from_secs(60);
+
+pub(super) type ModelProbe = fn(&Engine, &AgentChoice) -> Option<SessionConfig>;
 
 mod model_options;
 mod picks;
@@ -2149,8 +2157,7 @@ impl Workspace {
     }
 
     /// Makes sure the picked agent's model list is known before its first
-    /// turn: from the store, else by asking the agent once in the background.
-    /// Only agents whose preset has no models of its own are asked.
+    /// turn: from the store, and by asking the agent in the background.
     pub(super) fn ensure_model_list(&mut self, cx: &mut Context<Self>) {
         if self.blocked_named_scope.is_some() {
             return;
@@ -2182,8 +2189,8 @@ impl Workspace {
         }
     }
 
-    /// Makes sure this agent's models are known, starting it for a moment to
-    /// ask when they aren't.
+    /// Makes sure this agent's models are known and current, starting it for a
+    /// moment to ask once per run of the app and once a day.
     pub(super) fn load_models(&mut self, agent: usize, cx: &mut Context<Self>) {
         self.load_kept_models(agent);
         let Some(choice) = self.agents.get(agent).cloned() else {
@@ -2192,34 +2199,41 @@ impl Workspace {
         // Restore a real chat's last options only in that chat. A probe opens
         // a fresh scratch session, so its defaults can be shared by this
         // account's chats but never by another account.
-        let thread_scope = self.config_scope(&choice);
         let provider = catalog_scope(&choice);
-        if self.known_configs.contains_key(&thread_scope)
-            || self.known_configs.contains_key(&provider)
-            || self.probing_models.contains(&provider)
+        let wait = self.models_ask_after.get(&provider);
+        if self.probing_models.contains(&provider)
+            || wait.is_some_and(|after| Instant::now() < *after)
+            || !choice.available
+            || choice.needs_account
+            || self.off_here(&choice)
+            || self.signed_out(&choice)
         {
             return;
         }
-        // Ids the user added say nothing about what the agent offers.
-        let scope = choice.provider_scope();
-        let custom = self.settings.custom_models_of(&scope);
-        let preset_has_models = choice
-            .models
-            .iter()
-            .any(|m| m.id != "default" && !custom.contains(&m.id));
-        if preset_has_models || !choice.available || choice.needs_account || self.off_here(&choice)
-        {
+        let Some(probe) = self.model_probe else {
             return;
-        }
+        };
         self.probing_models.insert(provider.clone());
         let engine = self.engine.clone();
+        let epoch = self.models_epoch;
         cx.spawn(async move |this, cx| {
             let config = cx
-                .background_spawn(async move { probe_session_config(&engine, &choice) })
+                .background_spawn(async move { probe(&engine, &choice) })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.probing_models.remove(&provider);
+                if this.models_epoch != epoch {
+                    this.ensure_model_list(cx);
+                    return;
+                }
+                let wait = config.as_ref().map_or(MODELS_RETRY, |_| MODELS_FRESH);
+                this.models_ask_after
+                    .insert(provider.clone(), Instant::now() + wait);
+                let known = listed_models(this.known_configs.get(&provider));
                 match config {
+                    // Options alone never take a known list away.
+                    Some(config)
+                        if listed_models(Some(&config)).is_empty() && !known.is_empty() => {}
                     Some(config) => this.remember_config(&provider, &config),
                     None => log::warn!("{provider} reported no model list"),
                 }
@@ -2229,7 +2243,43 @@ impl Workspace {
         .detach();
     }
 
-    /// Models to offer: what the live agent reports, then the preset's list.
+    /// A sign-in of `only` changed, or any: the models listed for the earlier
+    /// one say nothing about this one.
+    pub(super) fn forget_models(&mut self, only: Option<&str>) {
+        self.models_epoch += 1;
+        for choice in &self.agents {
+            if only.is_some_and(|only| only != choice.provider) {
+                continue;
+            }
+            let scope = catalog_scope(choice);
+            self.known_configs.remove(&scope);
+            self.models_ask_after.remove(&scope);
+            if let Err(error) = self.engine.store().delete_setting(&model_cache_key(&scope)) {
+                log::warn!("forgetting the {scope} model list: {error}");
+            }
+        }
+    }
+
+    /// The config whose models are on offer: the running agent's, else the
+    /// account's list, else what the chat kept, which can be older. A chat that
+    /// picks a provider of its own has a list only it knows.
+    fn models_config(&self) -> Option<&SessionConfig> {
+        let shown = self.composer_config();
+        let own = |config: &SessionConfig| config.config_options.iter().any(|o| o.id == "provider");
+        let live = self
+            .active_live()
+            .and_then(|live| live.session_config.as_ref());
+        if live.is_some() || shown.is_some_and(own) {
+            return shown;
+        }
+        let choice = self.agents.get(self.agent_ix)?;
+        self.known_configs
+            .get(&catalog_scope(choice))
+            .filter(|catalog| !listed_models(Some(catalog)).is_empty())
+            .or(shown)
+    }
+
+    /// Models to offer: what the agent reports, else the preset's list.
     pub(super) fn model_choices(&self) -> Vec<(String, String)> {
         let mut out: Vec<(String, String)> = Vec::new();
         let mut push = |id: &str, label: &str| {
@@ -2237,7 +2287,8 @@ impl Workspace {
                 out.push((id.to_string(), label.to_string()));
             }
         };
-        if let Some(config) = self.composer_config() {
+        let config = self.models_config();
+        if let Some(config) = config {
             for model in &config.available_models {
                 push(&model.id, &model.name);
             }
@@ -2251,10 +2302,18 @@ impl Workspace {
             }
         }
         if let Some(choice) = self.agents.get(self.agent_ix) {
-            for model in &choice.models {
+            let custom = self.settings.custom_models_of(&choice.provider_scope());
+            let listed = !listed_models(config).is_empty();
+            for model in presets_beside(choice, custom, listed) {
                 push(&model.id, &model.label);
             }
-            push(&choice.model, &model_label(&choice.model));
+            if !listed {
+                push(&choice.model, &model_label(&choice.model));
+            }
+            // The pick stays on show when the agent goes by another id for it.
+            if let Some(active) = self.active_model() {
+                push(&active, &model_label(&active));
+            }
         }
         out
     }
@@ -2271,13 +2330,16 @@ impl Workspace {
                 .flatten()
                 .and_then(|raw| serde_json::from_str::<SessionConfig>(&raw).ok())
         };
-        listed_models(self.known_configs.get(&scope).cloned().or_else(stored))
+        match self.known_configs.get(&scope) {
+            Some(known) => listed_models(Some(known)),
+            None => listed_models(stored().as_ref()),
+        }
     }
 
     /// The models an agent named in a session or probe of this run, or in one
     /// [`Self::load_kept_models`] read.
     pub(super) fn known_models(&self, choice: &AgentChoice) -> Vec<(String, String)> {
-        listed_models(self.known_configs.get(&catalog_scope(choice)).cloned())
+        listed_models(self.known_configs.get(&catalog_scope(choice)))
     }
 
     /// Effort / thinking style options for the picked provider.
@@ -2956,11 +3018,48 @@ pub(super) fn catalog_scope(choice: &AgentChoice) -> String {
     format!("catalog:{}", choice.provider_scope())
 }
 
+/// The models `choice` came with that belong next to the ones its agent
+/// listed itself: all while it listed none, else only the user's `custom` ids
+/// and the one model a provider the user added was given.
+pub(super) fn presets_beside<'a>(
+    choice: &'a AgentChoice,
+    custom: &'a [String],
+    listed: bool,
+) -> impl Iterator<Item = &'a PresetModel> {
+    let own = |m: &PresetModel| m.id == "default" || custom.contains(&m.id);
+    let single = choice.models.iter().filter(|m| !own(m)).count() == 1;
+    choice
+        .models
+        .iter()
+        .filter(move |m| !listed || single || own(m))
+}
+
+/// `agents`, each with the models it last reported in place of the built-in ones.
+pub(crate) fn with_kept_models(engine: &Engine, mut agents: Vec<AgentChoice>) -> Vec<AgentChoice> {
+    let settings = engine.settings().unwrap_or_default();
+    for agent in &mut agents {
+        let scope = agent.provider_scope();
+        let mut models: Vec<PresetModel> = kept_models(engine, &scope)
+            .into_iter()
+            .map(|(id, label)| PresetModel { id, label })
+            .collect();
+        let listed = !models.is_empty();
+        for model in presets_beside(agent, settings.custom_models_of(&scope), listed) {
+            if !models.iter().any(|known| known.id == model.id) {
+                models.push(model.clone());
+            }
+        }
+        agent.models = models;
+    }
+    agents
+}
+
 /// The models last reported for the instance `scope`, from the store.
 pub(crate) fn kept_models(engine: &Engine, scope: &str) -> Vec<(String, String)> {
     let key = model_cache_key(&format!("catalog:{scope}"));
     let stored = engine.store().get_setting(&key).ok().flatten();
-    listed_models(stored.and_then(|raw| serde_json::from_str::<SessionConfig>(&raw).ok()))
+    let stored = stored.and_then(|raw| serde_json::from_str::<SessionConfig>(&raw).ok());
+    listed_models(stored.as_ref())
 }
 
 /// The tuning options last reported for the instance `scope`, from the store.
@@ -3002,12 +3101,12 @@ fn model_cache_key(provider: &str) -> String {
 /// Starts `choice` in a scratch folder, opens a session, and returns the
 /// models and options it reports, then stops it. `None` after 30 seconds.
 /// Blocks, so call it off the UI thread.
-fn probe_session_config(engine: &Engine, choice: &AgentChoice) -> Option<SessionConfig> {
+pub(super) fn probe_session_config(engine: &Engine, choice: &AgentChoice) -> Option<SessionConfig> {
     let dir = std::env::temp_dir();
     let (connection, events) = engine.connect(choice, &dir).ok()?;
     let found = connection.new_session(dir).ok().and_then(|()| {
-        let deadline = std::time::Instant::now() + Duration::from_secs(30);
-        while std::time::Instant::now() < deadline {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while Instant::now() < deadline {
             match events.try_recv() {
                 Ok(AgentEvent::SessionConfig { config, .. }) => return Some(config),
                 // The session is up and no config came first: there is none.

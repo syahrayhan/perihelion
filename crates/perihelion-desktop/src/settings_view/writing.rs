@@ -162,6 +162,18 @@ impl WritingPanel {
         }
     }
 
+    /// The fields that write the picked project's own value.
+    #[cfg(test)]
+    pub(super) fn project_inputs(&self) -> [gpui_kit::EntityId; 5] {
+        [
+            self.title_instructions.entity_id(),
+            self.prefix.entity_id(),
+            self.branch_instructions.entity_id(),
+            self.custom_instructions.entity_id(),
+            self.guide_instructions.entity_id(),
+        ]
+    }
+
     /// Whether closing would lose a generator that is typed or still asked.
     pub(super) fn unfinished(&self, cx: &App) -> bool {
         !self.busy.is_empty()
@@ -171,7 +183,7 @@ impl WritingPanel {
     }
 
     pub(super) fn refresh_agents(&mut self, engine: &Engine) {
-        self.agents = engine.workspace_agents();
+        self.agents = crate::workspace::with_kept_models(engine, engine.workspace_agents());
     }
 }
 
@@ -467,6 +479,15 @@ impl SettingsView {
                     }),
                 ));
             }
+        }
+        // The agent may go by another id for the saved one now.
+        let saved = &self.settings.review_guide_model;
+        if let Some(TextModel::Agent { agent, model }) = saved
+            && !models.iter().any(|(_, known)| known == saved)
+            && let Some(choice) = self.writing.agents.iter().find(|a| a.id == *agent)
+        {
+            let name = format!("{}, {model}", choice.label).into();
+            models.push((name, saved.clone()));
         }
         models
     }
@@ -862,7 +883,8 @@ mod tests {
                 view.set_scope(Some(project.clone()), window, cx);
                 let prefix = view.writing.prefix.clone();
                 prefix.update(cx, |input, cx| input.set_value("typed", window, cx));
-                view.set(cx, |s| s.text_generation.branch_prefix = "typed".into());
+                // A setting no project has of its own.
+                view.set(cx, |s| s.suggest_next_prompt = !s.suggest_next_prompt);
             });
             window.render_frame(app);
             let saved = engine.settings().unwrap().text_generation.branch_prefix;
@@ -870,6 +892,32 @@ mod tests {
             assert_eq!(view.read(app).writing.prefix.read(app).value(), saved);
         })
         .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn the_saved_guide_model_stays_on_offer(cx: &mut TestAppContext) {
+        let data = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(data.path()).unwrap();
+        let saved = Some(TextModel::Agent {
+            agent: "codex".into(),
+            model: "gone-from-the-list".into(),
+        });
+        engine
+            .update_settings(|s| s.review_guide_model.clone_from(&saved))
+            .unwrap();
+        cx.update(gpui_kit::init);
+        let mut view = None;
+        cx.open_window(size(px(1000.), px(800.)), |window, app| {
+            let entity = app.new(|cx| SettingsView::new_unprobed(engine.clone(), None, window, cx));
+            view = Some(entity.clone());
+            Root::new(entity, window, app)
+        });
+        view.unwrap().update(cx, |view, _| {
+            view.writing.refresh_agents(&engine);
+            let listed = view.guide_models();
+            let shown = listed.iter().filter(|(_, value)| *value == saved);
+            assert_eq!(shown.count(), 1);
+        });
     }
 
     #[gpui_kit::test]
