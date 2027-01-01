@@ -85,7 +85,11 @@ fn reply_of(content: &[Value]) -> Value {
 /// nothing meanwhile, and the app refuses once the caller's turn has ended.
 fn wait_for_task(ask: &Ask, mut answer: Vec<Value>, wait: Duration) -> Result<Vec<Value>, String> {
     let start = Instant::now();
-    let task = json!({"taskId": reply_of(&answer)["taskId"]});
+    let first = reply_of(&answer);
+    let (task, warning) = (
+        json!({"taskId": first["taskId"]}),
+        first["usageWarning"].clone(),
+    );
     loop {
         let reply = reply_of(&answer);
         let ended = reply["workState"] == "result_available"
@@ -97,6 +101,10 @@ fn wait_for_task(ask: &Ask, mut answer: Vec<Value>, wait: Duration) -> Result<Ve
         if start.elapsed() >= wait {
             let mut reply = reply;
             reply["waitTimedOut"] = json!(true);
+            // `task_status` does not say it again.
+            if !warning.is_null() {
+                reply["usageWarning"] = warning;
+            }
             return Ok(vec![json!({"type": "text", "text": reply.to_string()})]);
         }
         std::thread::sleep(Duration::from_secs(1).min(wait.saturating_sub(start.elapsed())));
@@ -141,6 +149,7 @@ fn all() -> Vec<Value> {
         json!({"type": "object", "properties": {
             "providerInstanceId": text("Provider instance id from `orchestrator_capabilities`."),
             "driverKind": text("Prefer `providerInstanceId`."),
+            "projectId": text("Another project on this machine to run the task in; see `project_list`. Default: this chat's."),
             "model": id(),
             "options": {"type": "array", "items": {"type": "object", "properties": {"id": id(), "value": id()}},
                 "description": "Ids vary by provider; see `orchestrator_capabilities`."},
@@ -163,7 +172,7 @@ fn all() -> Vec<Value> {
                 "target": target(),
                 "title": id(),
                 "role": {"type": "string", "enum": ["implementation", "research", "review", "design", "test", "general"]},
-                "isolation": {"type": "string", "enum": ["shared", "worktree"], "description": "'shared' (default): parent checkout. 'worktree': new prepared checkout from the parent commit. Uncommitted edits stay out."},
+                "isolation": {"type": "string", "enum": ["shared", "worktree"], "description": "'shared' (default): parent checkout, or the folder of `target.projectId`. 'worktree': new prepared checkout from the parent commit, or that project's default branch. Uncommitted edits stay out."},
                 "mode": {"type": "string", "enum": ["async", "wait"], "description": "Default 'async'. 'wait' only if this turn needs the result. A question or approval ends the wait."},
                 "timeoutMs": {"type": "integer", "description": "Mode 'wait' only. At most 45 s. A timeout does not cancel the child."},
                 "clientRequestId": request_id(),
@@ -481,4 +490,19 @@ fn all() -> Vec<Value> {
             &["json"],
         ),
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_wait_that_times_out_keeps_the_usage_warning() {
+        let text = |reply: Value| vec![json!({"type": "text", "text": reply.to_string()})];
+        let ask = move |_: &str, _: &Value| Ok(text(json!({"workState": "working"})));
+        let first = text(json!({"taskId": "t", "usageWarning": "used up"}));
+        let reply = wait_for_task(&ask, first, Duration::from_millis(1)).unwrap();
+        assert_eq!(reply_of(&reply)["usageWarning"], "used up");
+        assert_eq!(reply_of(&reply)["waitTimedOut"], true);
+    }
 }

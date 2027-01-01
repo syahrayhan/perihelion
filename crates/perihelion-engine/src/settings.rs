@@ -1108,6 +1108,8 @@ pub struct AppSettings {
     /// wait for their replies through Perihelion's MCP server. Off unless the user
     /// turns it on, since each such message starts an agent turn.
     pub agents_manage_chats: bool,
+    /// Agents are told how much usage each provider has left. Off, as in T3 Code.
+    pub agent_usage_limits_visible: bool,
     pub workflows: Vec<WorkflowConfig>,
     pub linear_workspace: String,
     pub jira_site: String,
@@ -1304,6 +1306,7 @@ impl Default for AppSettings {
             dismissed_mcp_sign_ins: Vec::new(),
             share_chats_with_agents: false,
             agents_manage_chats: false,
+            agent_usage_limits_visible: false,
             workflows: Vec::new(),
             linear_workspace: String::new(),
             jira_site: String::new(),

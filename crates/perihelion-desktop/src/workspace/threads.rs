@@ -766,7 +766,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let doomed: HashSet<ThreadId> = self
+        let mut doomed: HashSet<ThreadId> = self
             .projects
             .iter()
             .filter(|entry| entry.project.id == project_id)
@@ -779,6 +779,12 @@ impl Workspace {
                     .map(|(_, thread)| thread.id.clone()),
             )
             .collect();
+        // What its chats delegated into other projects goes with them.
+        let elsewhere: Vec<ThreadId> = (doomed.iter())
+            .flat_map(|id| self.engine.tasks_deleted_with(id).unwrap_or_default())
+            .flat_map(|id| self.with_side_chats(&id))
+            .collect();
+        doomed.extend(elsewhere);
         let busy = doomed.iter().any(|id| self.preparing.contains(id))
             || self
                 .live
@@ -827,7 +833,7 @@ impl Workspace {
         if self
             .open
             .as_ref()
-            .is_some_and(|open| open.project.id == project_id)
+            .is_some_and(|open| open.project.id == project_id || doomed.contains(&open.thread.id))
         {
             if self.panel == Panel::Chat {
                 self.close_last_chat(window, cx);
@@ -911,7 +917,7 @@ impl Workspace {
             .as_ref()
             .is_some_and(|open| open.thread.id == thread_id);
         Ok(cx.spawn_in(window, async move |this, cx| {
-            let (before, note, warned, stopped, result) = cx
+            let (before, note, warned, stopped, elsewhere, result) = cx
                 .background_spawn(async move {
                     // What an undone archive puts back.
                     let before = engine.store().get_thread(&target).ok().flatten();
@@ -921,6 +927,10 @@ impl Workspace {
                     // Ahead of the delete, which would leave their turns unnamed.
                     let stopped: Vec<_> = (chats.iter().filter(|_| delete))
                         .map(|chat| engine.stop_delegated_tasks(chat))
+                        .collect();
+                    // Deleted along with it, so the window lets go of them too.
+                    let elsewhere: Vec<ThreadId> = (chats.iter().filter(|_| delete))
+                        .flat_map(|chat| engine.tasks_deleted_with(chat).unwrap_or_default())
                         .collect();
                     let result = if delete {
                         engine.delete_thread(&target, takes_folder)
@@ -933,7 +943,7 @@ impl Workspace {
                         .filter(|_| delete)
                         .and_then(|thread| thread.worktree_path.as_ref())
                         .and_then(|dir| engine.take_worktree_warning(std::path::Path::new(dir)));
-                    (before, note, warned, stopped, result)
+                    (before, note, warned, stopped, elsewhere, result)
                 })
                 .await;
             if let Some(hold) = hold {
@@ -945,14 +955,22 @@ impl Workspace {
                 }
                 let outcome = match result {
                     Ok(kept) => {
+                        // Read first: removing a task forgets its side chats.
+                        let tasks_gone: Vec<ThreadId> = (elsewhere.iter())
+                            .flat_map(|task| this.with_side_chats(task))
+                            .collect();
+                        for task in &elsewhere {
+                            this.thread_removed(task, window, cx);
+                        }
                         this.thread_removed(&thread_id, window, cx);
                         // Said here too, for those who turned the question off.
                         let said = sidebar::after_delete(note, &kept);
                         let said: Vec<_> = said.into_iter().chain(warned).collect();
                         if delete {
-                            this.drop_right_panels(|gone| *gone == thread_id, cx);
-                            this.drafts.remove(&thread_id);
-                            this.spare_drafts.remove(&thread_id);
+                            let gone = |id: &ThreadId| *id == thread_id || tasks_gone.contains(id);
+                            this.drop_right_panels(gone, cx);
+                            this.drafts.retain(|id, _| !gone(id));
+                            this.spare_drafts.retain(|id, _| !gone(id));
                         } else if let Some(before) = before {
                             let revert = undo::Revert::Archive(
                                 thread_id.clone(),

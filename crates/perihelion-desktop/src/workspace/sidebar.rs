@@ -124,9 +124,14 @@ pub(super) struct CommitsNote {
     pub(super) only_there: bool,
 }
 
-/// How many scheduled tasks a delete of `chats` takes with it.
+/// What a delete of `chats` takes with it: scheduled tasks, and tasks in other projects.
 pub(super) fn tasks_note(engine: &Engine, chats: &[ThreadId], whose: &str) -> Option<String> {
-    count_note(engine.scheduled_tasks_bound_to(chats).ok()?.len(), whose)
+    let scheduled = engine.scheduled_tasks_bound_to(chats).ok()?.len();
+    let who = if whose == "Its" { "it" } else { "they" };
+    let said: Vec<String> = (count_note(scheduled, whose).into_iter())
+        .chain(engine.tasks_elsewhere_note(chats, who))
+        .collect();
+    (!said.is_empty()).then(|| said.join(" "))
 }
 
 fn count_note(tasks: usize, whose: &str) -> Option<String> {
@@ -144,6 +149,11 @@ fn removal_note(engine: &Engine, project: &ProjectId) -> String {
         .to_owned();
     let tasks = engine.scheduled_tasks_of_project(project);
     if let Some(note) = count_note(tasks.map_or(0, |tasks| tasks.len()), "Its chats'") {
+        said = format!("{said} {note}");
+    }
+    let chats = engine.store().list_threads(project).unwrap_or_default();
+    let chats: Vec<ThreadId> = chats.into_iter().map(|chat| chat.id).collect();
+    if let Some(note) = engine.tasks_elsewhere_note(&chats, "its chats") {
         said = format!("{said} {note}");
     }
     said
@@ -1917,6 +1927,49 @@ mod tests {
         let said = removal_note(&engine, &project.id);
         assert!(
             said.ends_with("Its chats' 2 scheduled tasks are deleted too."),
+            "{said}"
+        );
+    }
+
+    #[test]
+    fn a_delete_names_the_tasks_that_go_from_other_projects() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(&dir.path().join("data")).unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        let project = engine
+            .create_demo_project(&dir.path().join("demo"))
+            .unwrap();
+        let there = engine.add_project(folder.path()).unwrap();
+        let chat = |project: &ProjectId| {
+            let made = engine.create_thread(project, "Chat", Isolation::ProjectRoot);
+            made.unwrap().id
+        };
+        let (one, two) = (chat(&project.id), chat(&project.id));
+        let delegate = |id: &str, parent: &ThreadId| {
+            let task = serde_json::json!({"id": id, "parent": parent, "child": chat(&there.id),
+                "title": "Task", "agent": "codex", "model": null, "own_project": true});
+            let key = format!("delegated_task:{id}");
+            engine.store().set_setting(&key, &task.to_string()).unwrap();
+        };
+        let chats = std::slice::from_ref(&one);
+        assert_eq!(tasks_note(&engine, chats, "Its"), None);
+        delegate("a", &one);
+        assert_eq!(
+            tasks_note(&engine, chats, "Its").unwrap(),
+            "1 task it started in another project is deleted too."
+        );
+        assert!(
+            removal_note(&engine, &project.id)
+                .ends_with("1 task its chats started in another project is deleted too.")
+        );
+        delegate("b", &two);
+        assert_eq!(
+            tasks_note(&engine, &[one, two], "Their").unwrap(),
+            "2 tasks they started in other projects are deleted too."
+        );
+        let said = removal_note(&engine, &project.id);
+        assert!(
+            said.ends_with("2 tasks its chats started in other projects are deleted too."),
             "{said}"
         );
     }

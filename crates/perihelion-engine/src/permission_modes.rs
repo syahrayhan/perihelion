@@ -289,6 +289,24 @@ impl Engine {
         })
     }
 
+    /// [`Self::caller_runtime_mode`] for something in `project`: when the caller's chat is
+    /// of another one, no more than that project's own mode either.
+    pub(crate) fn caller_mode_in(
+        &self,
+        project: &ProjectId,
+        caller: Option<&ThreadId>,
+    ) -> RuntimeMode {
+        let mode = self.caller_runtime_mode(caller);
+        let theirs = caller.and_then(|chat| self.store().get_thread(chat).ok().flatten());
+        if theirs.is_some_and(|chat| chat.project_id == *project) {
+            return mode;
+        }
+        match self.project_defaults(project) {
+            Ok(own) => own.runtime_mode.map_or(mode, |own| own.min(mode)),
+            Err(_) => RuntimeMode::ApprovalRequired,
+        }
+    }
+
     /// Why `caller` may not ask for anything: its chat was deleted.
     pub(crate) fn gone_caller_refusal(&self, caller: Option<&ThreadId>) -> Option<String> {
         let gone = !matches!(self.store().get_thread(caller?), Ok(Some(_)));

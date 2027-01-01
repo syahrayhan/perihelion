@@ -5,7 +5,8 @@ mod common;
 use common::Fixture;
 use perihelion_core::{Thread, ThreadId};
 use perihelion_engine::{
-    AgentCatalog, AgentEffect, AgentEntry, ChatProgress, Isolation, MAX_ACTIVE_TASKS, RuntimeMode,
+    AgentCatalog, AgentEffect, AgentEntry, AgentUsage, ChatProgress, Isolation, MAX_ACTIVE_TASKS,
+    ProviderUsage, RuntimeMode, UsageAmount, UsageWindow,
 };
 use serde_json::{Value, json};
 
@@ -52,6 +53,7 @@ impl Setup {
             available: true,
             models: Vec::new(),
             options: Vec::new(),
+            usage: None,
         };
         AgentCatalog {
             agents: vec![entry(&self.fx.a), entry(&self.fx.b)],
@@ -714,6 +716,7 @@ fn every_turn_an_agent_causes_asks_the_same_check() {
         available: true,
         models: Vec::new(),
         options: Vec::new(),
+        usage: None,
     });
     for chat in [parent, &other.id] {
         let why = engine
@@ -843,10 +846,25 @@ fn a_cancelled_child_being_prepared_never_begins() {
 /// Runs `call`, and presses Stop on the parent while the worktree it makes is
 /// being checked out.
 fn stopped_mid_way<T: Send>(setup: &Setup, call: impl FnOnce() -> T + Send) -> T {
+    let stop = || {
+        let engine = &setup.fx.engine;
+        engine.stop_delegated_tasks(&setup.parent.id).unwrap();
+    };
+    mid_checkout(setup, &setup.fx.project_dir, stop, call)
+}
+
+/// Runs `call`, and `meanwhile` while a worktree of `repo` that it makes is being
+/// checked out.
+fn mid_checkout<T: Send>(
+    setup: &Setup,
+    repo: &std::path::Path,
+    meanwhile: impl FnOnce(),
+    call: impl FnOnce() -> T + Send,
+) -> T {
     use std::os::unix::fs::PermissionsExt as _;
     let fx = &setup.fx;
     let (at, go) = (fx._tmp.path().join("at"), fx._tmp.path().join("go"));
-    let hook = fx.project_dir.join(".git/hooks/post-checkout");
+    let hook = repo.join(".git/hooks/post-checkout");
     std::fs::write(
         &hook,
         format!(
@@ -866,7 +884,7 @@ fn stopped_mid_way<T: Send>(setup: &Setup, call: impl FnOnce() -> T + Send) -> T
             std::thread::sleep(std::time::Duration::from_millis(25));
         }
         assert!(at.exists(), "the hook did not run");
-        fx.engine.stop_delegated_tasks(&setup.parent.id).unwrap();
+        meanwhile();
         std::fs::write(&go, "").unwrap();
         call.join().unwrap()
     })
@@ -892,6 +910,34 @@ fn stop_while_delegating_leaves_no_child() {
     // The stopped turn may do nothing more while it winds down.
     let late = setup.tool("delegate_task", json!({"task": "t"}));
     assert!(late.unwrap_err().contains("has ended"));
+}
+
+#[test]
+fn a_parent_deleted_while_its_tasks_worktree_is_made_leaves_none() {
+    for elsewhere in [false, true] {
+        let setup = Setup::new();
+        setup.share_chats(true);
+        let engine = &setup.fx.engine;
+        let project = match elsewhere {
+            true => setup.other_project("there"),
+            false => setup.fx.project.clone(),
+        };
+        let root = std::path::Path::new(&project.root_path);
+        let listed = || {
+            (
+                common::git(root, &["worktree", "list"]).lines().count(),
+                common::git(root, &["branch", "--list"]),
+            )
+        };
+        let before = listed();
+        let delete = || {
+            engine.delete_thread(&setup.parent.id, false).unwrap();
+        };
+        let args = json!({"task": "t", "isolation": "worktree",
+            "target": {"projectId": project.id.to_string()}});
+        mid_checkout(&setup, root, delete, || setup.tool("delegate_task", args)).unwrap_err();
+        assert_eq!(listed(), before, "elsewhere: {elsewhere}");
+    }
 }
 
 #[test]
@@ -1537,6 +1583,7 @@ fn a_bare_driver_is_the_account_in_use_and_an_instance_id_is_exact() {
         available: true,
         models: Vec::new(),
         options: Vec::new(),
+        usage: None,
     };
     // As the app lists them: the account in use before the own sign-in.
     let mut catalog = setup.catalog();
@@ -1563,4 +1610,450 @@ fn a_bare_driver_is_the_account_in_use_and_an_instance_id_is_exact() {
         assert_eq!(request.agent.as_deref(), Some(expected));
         assert!(request.exact);
     }
+}
+
+impl Setup {
+    fn share_chats(&self, on: bool) {
+        let mut settings = self.fx.engine.settings().unwrap();
+        settings.share_chats_with_agents = on;
+        self.fx.engine.save_settings(&settings).unwrap();
+    }
+
+    fn other_project(&self, name: &str) -> perihelion_core::Project {
+        self.fx
+            .engine
+            .create_demo_project(&self.fx._tmp.path().join(name))
+            .unwrap()
+    }
+
+    fn delegate_into(&self, project: &perihelion_core::ProjectId) -> Result<ThreadId, String> {
+        let args = json!({"task": "t", "target": {"projectId": project.to_string()}});
+        let reply = self.tool("delegate_task", args)?;
+        Ok(ThreadId::from(
+            reply["childThreadId"].as_str().unwrap().to_owned(),
+        ))
+    }
+
+    fn thread(&self, id: &ThreadId) -> Option<Thread> {
+        self.fx.engine.store().get_thread(id).unwrap()
+    }
+}
+
+#[test]
+fn another_project_is_reached_only_while_chats_are_shared() {
+    let setup = Setup::new();
+    let there = setup.other_project("there");
+    let refused = setup.delegate_into(&there.id).unwrap_err();
+    assert!(
+        refused.contains("Share chat history with agents"),
+        "{refused}"
+    );
+    // Unshared, a project that exists reads like one that does not.
+    let unknown = perihelion_core::ProjectId::from("no-such-project".to_owned());
+    assert_eq!(setup.delegate_into(&unknown).unwrap_err(), refused);
+
+    setup.share_chats(true);
+    assert!(
+        setup
+            .delegate_into(&unknown)
+            .unwrap_err()
+            .contains("not found")
+    );
+    let child = setup
+        .thread(&setup.delegate_into(&there.id).unwrap())
+        .unwrap();
+    assert_eq!(child.project_id, there.id);
+    assert_eq!(child.parent_thread_id, Some(setup.parent.id.clone()));
+    let folder = setup.fx.engine.workdir(&child).unwrap();
+    assert_eq!(folder, std::path::Path::new(&there.root_path));
+    // Its own project by name is the same as none.
+    setup.share_chats(false);
+    let own = setup.delegate_into(&setup.fx.project.id).unwrap();
+    assert_eq!(setup.thread(&own).unwrap().project_id, setup.fx.project.id);
+}
+
+#[test]
+fn a_task_elsewhere_takes_nothing_of_the_parents_folder() {
+    let setup = Setup::new();
+    setup.share_chats(true);
+    let there = setup.other_project("there");
+    let root = std::path::Path::new(&there.root_path);
+    let git = |args: &[&str]| {
+        let done = std::process::Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+            .args(args)
+            .current_dir(root)
+            .output()
+            .unwrap();
+        assert!(done.status.success(), "{args:?}");
+        String::from_utf8_lossy(&done.stdout).trim().to_owned()
+    };
+    let default = git(&["rev-parse", "HEAD"]);
+    git(&["switch", "-q", "-c", "topic"]);
+    git(&["commit", "-q", "--allow-empty", "-m", "on a topic"]);
+
+    // The parent works in a worktree of its own project, which means nothing there.
+    let parent = setup.fx.thread("Worktree", Isolation::Worktree);
+    setup
+        .fx
+        .engine
+        .begin_turn(&parent.id, &setup.fx.a, "go", false)
+        .unwrap();
+    let ask = |isolation: &str, project: &str| {
+        let args = json!({"task": "t", "isolation": isolation, "target": {"projectId": project}});
+        let reply = setup.tool_as(&parent.id, "delegate_task", args).unwrap();
+        let id = ThreadId::from(reply["childThreadId"].as_str().unwrap().to_owned());
+        setup.thread(&id).unwrap()
+    };
+    let shared = ask("shared", there.id.as_str());
+    assert_eq!((&shared.worktree_path, &shared.branch), (&None, &None));
+    assert_eq!(setup.fx.engine.workdir(&shared).unwrap(), root);
+
+    let isolated = ask("worktree", there.id.as_str());
+    let folder = setup.fx.engine.workdir(&isolated).unwrap();
+    assert_ne!(folder, root);
+    let head = std::process::Command::new("git")
+        .args(["rev-parse", "HEAD"])
+        .current_dir(&folder)
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&head.stdout).trim(), default);
+
+    // "No project" gives each task a folder of its own.
+    let scratch = setup.fx.engine.scratch_project().unwrap();
+    let loose = ask("shared", scratch.id.as_str());
+    let folder = setup.fx.engine.workdir(&loose).unwrap();
+    assert_ne!(folder, std::path::Path::new(&scratch.root_path));
+    assert!(folder.is_dir());
+}
+
+#[test]
+fn a_task_elsewhere_starts_from_origins_default_branch_without_a_local_one() {
+    let setup = Setup::new();
+    setup.share_chats(true);
+    let mut settings = setup.fx.engine.settings().unwrap();
+    settings.start_worktree_from_remote = false;
+    setup.fx.engine.save_settings(&settings).unwrap();
+    let there = setup.other_project("there");
+    let root = std::path::Path::new(&there.root_path);
+    let default = common::git(root, &["rev-parse", "HEAD"]);
+    common::git(root, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    let origin_head = ["symbolic-ref", "refs/remotes/origin/HEAD"];
+    common::git(
+        root,
+        &[&origin_head[..], &["refs/remotes/origin/main"]].concat(),
+    );
+    common::git(root, &["switch", "-q", "-c", "topic"]);
+    let commit = ["commit", "-q", "--allow-empty", "-m", "on a topic"];
+    common::git(root, &commit);
+    common::git(root, &["branch", "-q", "-D", "main"]);
+
+    let args = json!({"task": "t", "isolation": "worktree",
+        "target": {"projectId": there.id.to_string()}});
+    let reply = setup.tool("delegate_task", args).unwrap();
+    let child = ThreadId::from(reply["childThreadId"].as_str().unwrap().to_owned());
+    let folder = setup.fx.engine.workdir(&setup.thread(&child).unwrap());
+    let head = common::git(&folder.unwrap(), &["rev-parse", "HEAD"]);
+    assert_eq!(head, default);
+}
+
+#[test]
+fn no_task_goes_into_an_archived_project_or_one_whose_folder_is_gone() {
+    let setup = Setup::new();
+    setup.share_chats(true);
+    let engine = &setup.fx.engine;
+    let refused = |project: &perihelion_core::Project, why: &str| {
+        let error = setup.delegate_into(&project.id).unwrap_err();
+        assert!(error.contains(why), "{error}");
+        assert!(!error.contains(&project.root_path), "{error}");
+        assert!(engine.threads(&project.id).unwrap().is_empty());
+        assert!(engine.pending_agent_requests().unwrap().is_empty());
+    };
+    let archived = setup.other_project("archived");
+    engine.set_project_archived(&archived.id, true).unwrap();
+    refused(&archived, "is archived");
+    let gone = setup.other_project("gone");
+    std::fs::remove_dir_all(&gone.root_path).unwrap();
+    refused(&gone, "folder is gone");
+}
+
+#[test]
+fn a_task_elsewhere_holds_to_that_projects_limits() {
+    let setup = Setup::new();
+    setup.share_chats(true);
+    let engine = &setup.fx.engine;
+    engine
+        .set_chat_runtime_mode(&setup.parent.id, RuntimeMode::FullAccess)
+        .unwrap();
+    let there = setup.other_project("there");
+    let mut own = engine.project_defaults(&there.id).unwrap();
+    own.runtime_mode = Some(RuntimeMode::ApprovalRequired);
+    engine.save_project_defaults(&there.id, &own).unwrap();
+
+    let child = setup.delegate_into(&there.id).unwrap();
+    assert_eq!(
+        engine.chat_runtime_mode(&child),
+        RuntimeMode::ApprovalRequired
+    );
+    let args = json!({"task": "t", "runtimeMode": "full-access",
+        "target": {"projectId": there.id.to_string()}});
+    let refused = setup.tool("delegate_task", args).unwrap_err();
+    assert!(refused.contains("that project's mode"), "{refused}");
+
+    own.disabled_providers = vec![setup.fx.a.provider.clone()];
+    engine.save_project_defaults(&there.id, &own).unwrap();
+    // The catalog of this test still offers it: the project's switch alone refuses.
+    let args = json!({"task": "t", "target":
+        {"projectId": there.id.to_string(), "providerInstanceId": setup.fx.a.provider}});
+    let refused = setup.tool("delegate_task", args).unwrap_err();
+    assert!(
+        refused.contains("not available in that project"),
+        "{refused}"
+    );
+}
+
+/// Gives `project` its own permission mode.
+fn hold_project(setup: &Setup, project: &perihelion_core::ProjectId, mode: Option<RuntimeMode>) {
+    let engine = &setup.fx.engine;
+    let mut own = engine.project_defaults(project).unwrap();
+    own.runtime_mode = mode;
+    engine.save_project_defaults(project, &own).unwrap();
+}
+
+#[test]
+fn a_projects_mode_holds_the_agents_own_mode_options_too() {
+    let setup = Setup::new();
+    setup.share_chats(true);
+    let engine = &setup.fx.engine;
+    engine
+        .set_chat_runtime_mode(&setup.parent.id, RuntimeMode::FullAccess)
+        .unwrap();
+    let there = setup.other_project("there");
+    let option = |id: &str, category: &str| perihelion_acp::ConfigOption {
+        id: id.into(),
+        category: Some(category.into()),
+        ..Default::default()
+    };
+    let pair = |id: &str, value: &str| (id.to_owned(), value.to_owned());
+    // Kiro's `mode` picks an agent, which may have tools trusted of its own.
+    let mut catalog = setup.catalog();
+    catalog.agents[0].options = vec![option("mode", "agent"), option("effort", "thought_level")];
+    catalog.caller_options = vec![pair("mode", "yolo"), pair("effort", "high")];
+    let ask = |target: Value| {
+        let args = json!({"task": "t", "target": target});
+        let reply = engine
+            .agent_tool(&setup.parent.id, "delegate_task", &args, &catalog)?
+            .reply;
+        let child = reply["childThreadId"].as_str().unwrap();
+        let waiting = engine.pending_agent_requests().unwrap();
+        let request = waiting.into_iter().find(|r| r.thread_id.as_str() == child);
+        Ok::<_, String>(request.unwrap().options)
+    };
+    let explicit = json!({"projectId": there.id.to_string(),
+        "options": [{"id": "mode", "value": "yolo"}]});
+    let inherited = json!({"projectId": there.id.to_string()});
+
+    // A project without a mode of its own is as it was.
+    assert_eq!(ask(explicit.clone()).unwrap(), [pair("mode", "yolo")]);
+    assert_eq!(ask(inherited.clone()).unwrap(), catalog.caller_options);
+
+    hold_project(&setup, &there.id, Some(RuntimeMode::ApprovalRequired));
+    let refused = ask(explicit).unwrap_err();
+    assert!(refused.contains("That project's mode"), "{refused}");
+    assert_eq!(ask(inherited).unwrap(), [pair("effort", "high")]);
+    // The parent's own project is not held by it.
+    assert_eq!(ask(json!({})).unwrap(), catalog.caller_options);
+}
+
+#[test]
+fn a_projects_mode_holds_its_worktrees_command_and_actions_too() {
+    let setup = Setup::new();
+    setup.share_chats(true);
+    let engine = &setup.fx.engine;
+    engine
+        .set_chat_runtime_mode(&setup.parent.id, RuntimeMode::FullAccess)
+        .unwrap();
+    let action = perihelion_engine::ProjectAction {
+        id: "up".into(),
+        name: "Up".into(),
+        command: "true".into(),
+        run_on_worktree_create: true,
+        run_on_settle: true,
+        ..Default::default()
+    };
+    engine
+        .update_settings(|s| s.project_actions = vec![action])
+        .unwrap();
+    let there = setup.other_project("there");
+    let ask = json!({"task": "t", "isolation": "worktree",
+        "target": {"projectId": there.id.to_string()}});
+    for (mode, runs) in [(None, true), (Some(RuntimeMode::ApprovalRequired), false)] {
+        hold_project(&setup, &there.id, mode);
+        let reply = setup.tool("delegate_task", ask.clone()).unwrap();
+        let child = ThreadId::from(reply["childThreadId"].as_str().unwrap().to_owned());
+        let made = engine.take_worktree_action(&child).unwrap();
+        assert_eq!(made.is_some(), runs, "{mode:?}");
+        let chat = setup.thread(&child).unwrap();
+        assert_eq!(engine.settle_action(&chat).unwrap().is_some(), runs);
+    }
+
+    let layout = r#"{"worktreeLayout": {"create": "true", "remove": "true"}}"#;
+    std::fs::write(
+        std::path::Path::new(&there.root_path).join("perihelion.json"),
+        layout,
+    )
+    .unwrap();
+    let refused = setup.tool("delegate_task", ask).unwrap_err();
+    assert!(refused.contains("from a chat in Full access"), "{refused}");
+}
+
+#[test]
+fn a_task_elsewhere_goes_with_its_parent_but_does_not_move_with_it() {
+    let setup = Setup::new();
+    setup.share_chats(true);
+    let engine = &setup.fx.engine;
+    let there = setup.other_project("there");
+    let next = setup.other_project("next");
+    let (_, beside) = setup.delegate("beside");
+    let away = setup.delegate_into(&there.id).unwrap();
+    engine.begin_turn(&away, &setup.fx.a, "go", false).unwrap();
+    let below = setup
+        .tool_as(&away, "delegate_task", json!({"task": "below"}))
+        .unwrap();
+    let below = ThreadId::from(below["childThreadId"].as_str().unwrap().to_owned());
+
+    engine
+        .claim_agent_request(
+            &engine
+                .pending_agent_requests()
+                .unwrap()
+                .into_iter()
+                .find(|r| r.thread_id == below)
+                .unwrap(),
+        )
+        .unwrap();
+    assert_eq!(
+        engine.tasks_deleted_with(&setup.parent.id).unwrap(),
+        [away.clone(), below.clone()]
+    );
+    // Moving is refused mid-turn, so the parent's turn is over by then.
+    let idle = setup.fx.thread("Idle", Isolation::ProjectRoot);
+    engine
+        .begin_turn(&idle.id, &setup.fx.a, "go", false)
+        .unwrap();
+    let args = json!({"task": "t", "target": {"projectId": there.id.to_string()}});
+    let reply = setup.tool_as(&idle.id, "delegate_task", args).unwrap();
+    let stays = ThreadId::from(reply["childThreadId"].as_str().unwrap().to_owned());
+    engine.store().move_thread(&idle.id, &next.id).unwrap();
+    assert_eq!(setup.thread(&stays).unwrap().project_id, there.id);
+
+    engine.delete_thread(&setup.parent.id, false).unwrap();
+    assert!(setup.thread(&away).is_none(), "deleted with its parent");
+    assert!(setup.thread(&below).is_none(), "and what it delegated");
+    assert!(
+        setup.thread(&beside).is_some(),
+        "one beside its parent stays, as before"
+    );
+    assert!(setup.thread(&stays).is_some());
+
+    engine.remove_project(&next.id).unwrap();
+    assert!(
+        setup.thread(&stays).is_none(),
+        "deleted with its parent's project"
+    );
+}
+
+#[test]
+fn a_task_elsewhere_is_allowed_no_tool_its_parent_would_ask_for() {
+    let setup = Setup::new();
+    setup.share_chats(true);
+    let engine = &setup.fx.engine;
+    let there = setup.other_project("there");
+    let away = setup.delegate_into(&there.id).unwrap();
+    let theirs = engine
+        .create_thread(&there.id, "Theirs", Isolation::ProjectRoot)
+        .unwrap();
+    engine
+        .approve_tool(&theirs.id, "codex", "delegate_task")
+        .unwrap();
+    assert!(engine.tool_is_approved(&theirs.id, "codex", "delegate_task"));
+    assert!(!engine.tool_is_approved(&away, "codex", "delegate_task"));
+    engine
+        .approve_tool(&setup.parent.id, "codex", "delegate_task")
+        .unwrap();
+    assert!(engine.tool_is_approved(&away, "codex", "delegate_task"));
+}
+
+#[test]
+fn agents_see_usage_limits_only_while_the_user_lets_them() {
+    let setup = Setup::new();
+    let engine = &setup.fx.engine;
+    let window = |label: &str, used: f64, resets_at: Option<i64>| UsageWindow {
+        label: label.into(),
+        amount: UsageAmount::UsedPercent(used),
+        window_minutes: Some(300),
+        resets_at,
+    };
+    let mut catalog = setup.catalog();
+    catalog.agents[0].usage = Some(AgentUsage {
+        checked_at: Some(1_700_000_000),
+        reading: ProviderUsage::Reported {
+            source: "Claude account usage",
+            windows: vec![
+                window("Session", 99.75, Some(4_102_444_800)),
+                window("Weekly", 100., Some(4_102_444_800)),
+                // From before its reset.
+                window("Opus", 100., Some(1)),
+                window("someone@example.com", 10., None),
+            ],
+            credits: None,
+        },
+        warns: true,
+    });
+    let ask = |tool: &str, args: Value| {
+        let answer = engine.agent_tool(&setup.parent.id, tool, &args, &catalog);
+        answer.unwrap().reply
+    };
+    let agent = catalog.agents[0].id.clone();
+    let delegate = || {
+        ask(
+            "delegate_task",
+            json!({"task": "t", "target": {"providerInstanceId": agent}}),
+        )
+    };
+
+    let off = ask("orchestrator_capabilities", json!({}));
+    assert!(off["providers"][0].get("usage").is_none(), "{off}");
+    assert!(delegate().get("usageWarning").is_none());
+
+    let mut settings = engine.settings().unwrap();
+    assert!(!settings.agent_usage_limits_visible, "off from the start");
+    settings.agent_usage_limits_visible = true;
+    engine.save_settings(&settings).unwrap();
+    let on = ask("orchestrator_capabilities", json!({}));
+    assert_eq!(
+        on["providers"][0]["usage"],
+        json!({"checkedAt": "2023-11-14T22:13:20Z", "windows": [
+            {"label": "Session", "leftPercent": 1, "resetsAt": "2100-01-01T00:00:00Z"},
+            {"label": "Weekly", "leftPercent": 0, "resetsAt": "2100-01-01T00:00:00Z"},
+            {"label": "Limit", "leftPercent": 90},
+        ]})
+    );
+    assert!(on["providers"][1].get("usage").is_none(), "none was read");
+    let warned = delegate();
+    assert_eq!(
+        warned["usageWarning"],
+        format!(
+            "{agent} has used up its Weekly limit until 2100-01-01T00:00:00Z. This task can \
+             stop before it finishes."
+        )
+    );
+    assert_eq!(warned["status"], "queued", "it still starts");
+
+    // One of several pools is used up: the task may draw from another.
+    let mut several = catalog.clone();
+    several.agents[0].usage.as_mut().unwrap().warns = false;
+    let args = json!({"task": "t", "target": {"providerInstanceId": agent}});
+    let quiet = engine.agent_tool(&setup.parent.id, "delegate_task", &args, &several);
+    assert!(quiet.unwrap().reply.get("usageWarning").is_none());
 }

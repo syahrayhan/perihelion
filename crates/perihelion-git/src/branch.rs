@@ -46,6 +46,15 @@ pub fn is_protected_branch(name: &str) -> bool {
     matches!(name, "main" | "master" | "trunk")
 }
 
+/// What to name the branch of a commit: the name written for it, else its subject, whose
+/// slashes are words and not folders, so that "Fix apps/web crash" stays under `feature/`.
+pub fn commit_branch_name(written: Option<String>, message: &str) -> String {
+    written.unwrap_or_else(|| {
+        let subject = message.lines().next().unwrap_or_default();
+        subject.replace('/', "-")
+    })
+}
+
 /// A name for a feature branch made of `wanted`, as T3 Code writes it: lower
 /// case, at most 64 characters, under `feature/` unless it names a folder itself.
 fn feature_name(wanted: &str) -> String {
@@ -366,6 +375,12 @@ mod tests {
         );
         assert_eq!(feature_name("fix/Login"), "fix/login");
         assert_eq!(feature_name("  ..  "), "feature/update");
+        let named = |written: Option<&str>| {
+            let written = written.map(str::to_owned);
+            feature_name(&commit_branch_name(written, "Fix apps/web crash\n\nbody"))
+        };
+        assert_eq!(named(None), "feature/fix-apps-web-crash");
+        assert_eq!(named(Some("fix/web-crash")), "fix/web-crash");
 
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path();

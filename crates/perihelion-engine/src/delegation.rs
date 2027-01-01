@@ -5,14 +5,19 @@
 //! A task is one `kv` row. A second row, the wake, lives until the caller has
 //! the result: whoever deletes it delivers it.
 
+use std::collections::HashSet;
+use std::path::Path;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use perihelion_acp::ConfigOption;
-use perihelion_core::{ItemId, ProjectId, RunId, RunStatus, Thread, ThreadId, ThreadStatus};
+use perihelion_core::{
+    ItemId, Project, ProjectId, RunId, RunStatus, Thread, ThreadId, ThreadStatus,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::agent_requests::{ChatProgress, RequestExtras};
+use crate::agent_usage::AgentUsage;
 use crate::engine::Engine;
 use crate::questions::{QuestionRecord, QuestionState};
 use crate::settings::RuntimeMode;
@@ -48,6 +53,10 @@ pub struct DelegatedTask {
     pub options: Vec<(String, String)>,
     #[serde(default)]
     pub cancelled: bool,
+    /// Delegated into a project chosen for it: it stays there when its parent moves, and goes
+    /// when its parent does.
+    #[serde(default)]
+    pub own_project: bool,
 }
 
 /// One agent the app can run, as it lists them in the composer.
@@ -61,6 +70,8 @@ pub struct AgentEntry {
     /// Ids and labels; empty while they are not known.
     pub models: Vec<(String, String)>,
     pub options: Vec<ConfigOption>,
+    /// Told to agents only while "Agents see usage limits" is on.
+    pub usage: Option<AgentUsage>,
 }
 
 /// What only the app knows about agents.
@@ -102,6 +113,16 @@ impl AgentCatalog {
     }
 }
 
+/// The project a `delegate_task` call names in its target.
+pub fn delegation_project(args: &Value) -> Option<ProjectId> {
+    let target = &args["target"];
+    // Some providers send the whole object as JSON text.
+    let parsed = (target.as_str()).and_then(|text| serde_json::from_str::<Value>(text).ok());
+    (parsed.as_ref().unwrap_or(target)["projectId"].as_str())
+        .filter(|id| !id.is_empty())
+        .map(|id| ProjectId::from(id.to_owned()))
+}
+
 /// The agent options the composer offers, by id or category.
 const TUNING_OPTIONS: [&str; 10] = [
     "thought_level",
@@ -136,6 +157,19 @@ pub(crate) fn may_be_tuning(id: &str) -> bool {
         || id.contains("effort")
         || id.contains("reasoning")
         || id.starts_with("fast")
+}
+
+const FULL: RuntimeMode = RuntimeMode::FullAccess;
+
+/// Whether option `id` of `agent` may set the agent's own mode. One that is not listed
+/// could be anything.
+fn sets_mode(agent: &AgentEntry, id: &str) -> bool {
+    (agent.options.iter().find(|option| option.id == id)).is_none_or(|option| {
+        let kind = option.category.as_deref().unwrap_or(&option.id);
+        !matches!(kind, "model" | "thought_level")
+            && !kind.contains("effort")
+            && !kind.contains("reasoning")
+    })
 }
 
 /// Where a task stands.
@@ -412,6 +446,106 @@ impl Engine {
         Ok(())
     }
 
+    /// The chats that go when `chat` is deleted: the tasks it delegated into another project,
+    /// with everything those delegated. Nearest first.
+    pub fn tasks_deleted_with(&self, chat: &ThreadId) -> Result<Vec<ThreadId>, String> {
+        let tasks = self.delegated_tasks()?;
+        let mut found: Vec<ThreadId> = (tasks.iter())
+            .filter(|task| task.own_project && task.parent == *chat)
+            .map(|task| task.child.clone())
+            .collect();
+        let mut at = 0;
+        while let Some(above) = found.get(at).cloned() {
+            for task in tasks.iter().filter(|task| task.parent == above) {
+                if !found.contains(&task.child) {
+                    found.push(task.child.clone());
+                }
+            }
+            at += 1;
+        }
+        found.retain(|id| matches!(self.store().get_thread(id), Ok(Some(_))));
+        Ok(found)
+    }
+
+    /// What to say about the chats in other projects that are deleted when `chats` are;
+    /// `who` started them, as in "its chats".
+    pub fn tasks_elsewhere_note(&self, chats: &[ThreadId], who: &str) -> Option<String> {
+        let mut all = chats.to_vec();
+        for chat in chats {
+            let sides = self.store().side_chats_of(chat).ok()?;
+            all.extend(sides.into_iter().map(|side| side.id));
+        }
+        let tasks = self.delegated_tasks().ok()?;
+        let gone: HashSet<ThreadId> = (all.iter())
+            // Spares a look through every task for each chat of a large project.
+            .filter(|chat| (tasks.iter()).any(|t| t.own_project && t.parent == **chat))
+            .flat_map(|chat| self.tasks_deleted_with(chat).unwrap_or_default())
+            .filter(|task| !all.contains(task))
+            .collect();
+        match gone.len() {
+            0 => None,
+            1 => Some(format!(
+                "1 task {who} started in another project is deleted too."
+            )),
+            count => Some(format!(
+                "{count} tasks {who} started in other projects are deleted too."
+            )),
+        }
+    }
+
+    /// The chats above `chat` that delegated across projects on the way to it.
+    pub(crate) fn delegators_elsewhere(&self, chat: &ThreadId) -> Result<Vec<ThreadId>, String> {
+        let tasks = self.delegated_tasks()?;
+        let (mut at, mut across) = (chat.clone(), Vec::new());
+        for _ in 0..tasks.len() {
+            let Some(task) = tasks.iter().find(|task| task.child == at) else {
+                break;
+            };
+            at = task.parent.clone();
+            if task.own_project {
+                across.push(at.clone());
+            }
+        }
+        Ok(across)
+    }
+
+    /// Where a chat of `caller` may delegate besides its own project: only while chats are
+    /// shared with agents, as for everything else in another project. Stricter than T3 Code.
+    fn task_project(&self, caller: &ThreadId, id: &ProjectId) -> Result<Project, String> {
+        if !self.reaches(caller, Some(id))? {
+            return Err(
+                "Delegating into another project is turned off in Perihelion's settings. Ask \
+                 the user to turn on \"Share chat history with agents\", or omit \
+                 target.projectId."
+                    .into(),
+            );
+        }
+        let project = self
+            .project_of(id)
+            .map_err(|_| format!("Project {id} was not found."))?;
+        if self.project_meta(id).map_err(|e| e.to_string())?.archived {
+            return Err("That project is archived, so no task can be delegated to it.".into());
+        }
+        if !self.is_scratch_project(&project) && !Path::new(&project.root_path).is_dir() {
+            return Err("That project's folder is gone, so no task can be delegated to it.".into());
+        }
+        Ok(project)
+    }
+
+    /// Refuses an agent that chats of `project` may not use.
+    fn check_agent_there(&self, project: &ProjectId, agent: &AgentEntry) -> Result<(), String> {
+        let off = self.providers_off(project).map_err(|e| e.to_string())?;
+        let on = (self.agents_in(project).iter())
+            .any(|choice| choice.provider_scope() == agent.id && choice.enabled);
+        if off.contains(&agent.provider) || !self.policy_allows_provider(&agent.provider) || !on {
+            return Err(format!(
+                "Provider {} is not available in that project.",
+                agent.id
+            ));
+        }
+        Ok(())
+    }
+
     /// `delegate_task`: makes the child chat and queues its task.
     pub(crate) fn delegate_task(
         &self,
@@ -439,8 +573,25 @@ impl Engine {
         self.delegation_limit(caller)?;
         crate::mcp_server::check_queue(self)?;
         let parent = self.thread_view(caller).map_err(|e| e.to_string())?;
-        let choice = self.child_agent(caller, &args["target"], catalog, parent.active_session)?;
-        let mode = self.child_mode(caller, text("runtimeMode"), &choice.agent)?;
+        let elsewhere = delegation_project(args)
+            .filter(|id| *id != parent.project.id)
+            .map(|id| self.task_project(caller, &id))
+            .transpose()?;
+        // That project's own permission mode holds too, when it has one.
+        let cap = match &elsewhere {
+            Some(project) => {
+                self.project_defaults(&project.id)
+                    .map_err(|e| e.to_string())?
+                    .runtime_mode
+            }
+            None => None,
+        };
+        let session = parent.active_session;
+        let choice = self.child_agent(caller, &args["target"], catalog, session, cap)?;
+        if let Some(project) = &elsewhere {
+            self.check_agent_there(&project.id, &choice.agent)?;
+        }
+        let mode = self.child_mode(caller, text("runtimeMode"), &choice.agent, cap)?;
         let planning = self.chat_planning(caller)?;
         let plan = match text("interactionMode") {
             "" | "inherit" => planning,
@@ -457,7 +608,8 @@ impl Engine {
             "" => crate::compare::short_title(prompt),
             title => title.chars().take(512).collect(),
         };
-        let child = self.delegated_chat(&parent.thread, &title, text("isolation"))?;
+        let isolation = text("isolation");
+        let child = self.delegated_chat(&parent.thread, elsewhere.as_ref(), &title, isolation)?;
         let task = DelegatedTask {
             id: format!("task-{}", ItemId::generate()),
             parent: caller.clone(),
@@ -467,6 +619,7 @@ impl Engine {
             model: choice.model.clone(),
             options: choice.options.clone(),
             cancelled: false,
+            own_project: elsewhere.is_some(),
         };
         let role = text("role");
         let prompt = match role {
@@ -525,6 +678,7 @@ impl Engine {
     fn delegated_chat(
         &self,
         parent: &Thread,
+        elsewhere: Option<&Project>,
         title: &str,
         isolation: &str,
     ) -> Result<Thread, String> {
@@ -542,16 +696,18 @@ impl Engine {
         } else {
             Isolation::ProjectRoot
         };
-        let child = self
-            .create_child_thread(parent, title, how)
-            .map_err(|e| format!("Couldn't start the task: {e}"))?;
+        let made = match elsewhere {
+            Some(project) => self.create_child_thread_in(&project.id, parent, title, how),
+            None => self.create_child_thread(parent, title, how),
+        };
+        let child = made.map_err(|e| format!("Couldn't start the task: {e}"))?;
         if worktree && child.worktree_path.is_none() {
             let _ = self.delete_thread(&child.id, false);
             return Err(
                 "isolation \"worktree\" needs a git repository with at least one commit.".into(),
             );
         }
-        if !worktree && parent.worktree_path.is_some() {
+        if !worktree && elsewhere.is_none() && parent.worktree_path.is_some() {
             // "Shared" is the parent's checkout, not the project's.
             self.store()
                 .modify_thread(&child.id, |thread| {
@@ -569,8 +725,10 @@ impl Engine {
         caller: &ThreadId,
         requested: &str,
         agent: &AgentEntry,
+        cap: Option<RuntimeMode>,
     ) -> Result<RuntimeMode, String> {
-        let limit = self.chat_runtime_mode(caller);
+        let parent = self.chat_runtime_mode(caller);
+        let limit = cap.map_or(parent, |cap| cap.min(parent));
         let inherited = matches!(requested, "" | "inherit");
         let mode = if inherited {
             limit
@@ -582,8 +740,12 @@ impl Engine {
                 .ok_or_else(|| format!("Unknown runtime mode: {requested}"))?
         };
         if mode > limit {
+            let whose = match limit == parent {
+                true => "parent",
+                false => "that project's",
+            };
             return Err(format!(
-                "Child runtime mode {} is broader than parent mode {}.",
+                "Child runtime mode {} is broader than {whose} mode {}.",
                 mode.id(),
                 limit.id()
             ));
@@ -604,13 +766,15 @@ impl Engine {
         Ok(mode)
     }
 
-    /// The agent, model and options a `target` names, else the caller's.
+    /// The agent, model and options a `target` names, else the caller's. `cap` is the
+    /// own permission mode of another project the task is for.
     pub(crate) fn child_agent(
         &self,
         caller: &ThreadId,
         target: &Value,
         catalog: &AgentCatalog,
         session: Option<perihelion_core::ProviderSession>,
+        cap: Option<RuntimeMode>,
     ) -> Result<ChildAgent, String> {
         // Some providers send the whole object as JSON text.
         let parsed;
@@ -622,7 +786,7 @@ impl Engine {
             }
             None => target,
         };
-        if target["environmentId"].is_string() || target["projectId"].is_string() {
+        if target["environmentId"].is_string() {
             return Err("Perihelion has no linked environments.".into());
         }
         let text = |key: &str| target[key].as_str().filter(|value| !value.is_empty());
@@ -656,10 +820,19 @@ impl Engine {
         };
         let options = match options_of(&target["options"])? {
             Some(options) => {
-                self.check_options(Some(caller), agent, &options, &catalog.caller_options)?;
+                let held = &catalog.caller_options;
+                self.check_options(Some(caller), agent, &options, held, cap)?;
                 options
             }
-            None if same => catalog.caller_options.clone(),
+            None if same => {
+                // Under another project's mode, the caller's own mode is not taken along.
+                let drop_modes =
+                    cap.is_some_and(|cap| cap.min(self.chat_runtime_mode(caller)) != FULL);
+                (catalog.caller_options.iter())
+                    .filter(|(id, _)| !(drop_modes && sets_mode(agent, id)))
+                    .cloned()
+                    .collect()
+            }
             None => Vec::new(),
         };
         Ok(ChildAgent {
@@ -677,12 +850,14 @@ impl Engine {
         agent: &AgentEntry,
         picked: &[(String, String)],
         held: &[(String, String)],
+        cap: Option<RuntimeMode>,
     ) -> Result<(), String> {
         // No calling chat: the user, whom only the policy limits.
-        let limit = caller.map_or_else(
-            || self.cap_runtime_mode(RuntimeMode::FullAccess),
+        let own = caller.map_or_else(
+            || self.cap_runtime_mode(FULL),
             |caller| self.chat_runtime_mode(caller),
         );
+        let limit = cap.map_or(own, |cap| cap.min(own));
         let there: Vec<&str> = agent
             .options
             .iter()
@@ -701,15 +876,11 @@ impl Engine {
                     agent.id, pick.0
                 ));
             }
-            // One that is not listed could be anything.
-            let is_mode = option.is_none_or(|option| {
-                let kind = option.category.as_deref().unwrap_or(&option.id);
-                !matches!(kind, "model" | "thought_level")
-                    && !kind.contains("effort")
-                    && !kind.contains("reasoning")
-            });
-            if limit != RuntimeMode::FullAccess && is_mode && !held.contains(pick) {
+            // Under another project's mode, what the caller has already excuses nothing.
+            let excused = cap.is_none() && held.contains(pick);
+            if limit != FULL && sets_mode(agent, &pick.0) && !excused {
                 let who = match caller {
+                    Some(_) if limit != own => "That project's mode allows no more",
                     Some(_) => "Only a full-access caller may set it",
                     None => "The managed policy allows no more",
                 };

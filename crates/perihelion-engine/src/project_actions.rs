@@ -341,7 +341,9 @@ impl Engine {
         asker: Option<&ThreadId>,
     ) -> Result<()> {
         match &thread.worktree_path {
-            Some(path) if self.caller_runtime_mode(asker) != RuntimeMode::FullAccess => {
+            Some(path)
+                if self.caller_mode_in(&thread.project_id, asker) != RuntimeMode::FullAccess =>
+            {
                 self.note_new_worktree(path, true)
             }
             _ => Ok(()),
