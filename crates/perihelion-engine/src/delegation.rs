@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::agent_requests::{ChatProgress, RequestExtras};
+use crate::agent_usage::AgentUsage;
 use crate::engine::Engine;
 use crate::questions::{QuestionRecord, QuestionState};
 use crate::settings::RuntimeMode;
@@ -67,6 +68,8 @@ pub struct AgentEntry {
     /// Ids and labels; empty while they are not known.
     pub models: Vec<(String, String)>,
     pub options: Vec<ConfigOption>,
+    /// Told to agents only while "Agents see usage limits" is on.
+    pub usage: Option<AgentUsage>,
 }
 
 /// What only the app knows about agents.

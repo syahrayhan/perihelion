@@ -85,7 +85,11 @@ fn reply_of(content: &[Value]) -> Value {
 /// nothing meanwhile, and the app refuses once the caller's turn has ended.
 fn wait_for_task(ask: &Ask, mut answer: Vec<Value>, wait: Duration) -> Result<Vec<Value>, String> {
     let start = Instant::now();
-    let task = json!({"taskId": reply_of(&answer)["taskId"]});
+    let first = reply_of(&answer);
+    let (task, warning) = (
+        json!({"taskId": first["taskId"]}),
+        first["usageWarning"].clone(),
+    );
     loop {
         let reply = reply_of(&answer);
         let ended = reply["workState"] == "result_available"
@@ -97,6 +101,10 @@ fn wait_for_task(ask: &Ask, mut answer: Vec<Value>, wait: Duration) -> Result<Ve
         if start.elapsed() >= wait {
             let mut reply = reply;
             reply["waitTimedOut"] = json!(true);
+            // `task_status` does not say it again.
+            if !warning.is_null() {
+                reply["usageWarning"] = warning;
+            }
             return Ok(vec![json!({"type": "text", "text": reply.to_string()})]);
         }
         std::thread::sleep(Duration::from_secs(1).min(wait.saturating_sub(start.elapsed())));
@@ -482,4 +490,19 @@ fn all() -> Vec<Value> {
             &["json"],
         ),
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_wait_that_times_out_keeps_the_usage_warning() {
+        let text = |reply: Value| vec![json!({"type": "text", "text": reply.to_string()})];
+        let ask = move |_: &str, _: &Value| Ok(text(json!({"workState": "working"})));
+        let first = text(json!({"taskId": "t", "usageWarning": "used up"}));
+        let reply = wait_for_task(&ask, first, Duration::from_millis(1)).unwrap();
+        assert_eq!(reply_of(&reply)["usageWarning"], "used up");
+        assert_eq!(reply_of(&reply)["waitTimedOut"], true);
+    }
 }

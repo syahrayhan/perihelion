@@ -5,7 +5,8 @@ mod common;
 use common::Fixture;
 use perihelion_core::{Thread, ThreadId};
 use perihelion_engine::{
-    AgentCatalog, AgentEffect, AgentEntry, ChatProgress, Isolation, MAX_ACTIVE_TASKS, RuntimeMode,
+    AgentCatalog, AgentEffect, AgentEntry, AgentUsage, ChatProgress, Isolation, MAX_ACTIVE_TASKS,
+    ProviderUsage, RuntimeMode, UsageAmount, UsageWindow,
 };
 use serde_json::{Value, json};
 
@@ -52,6 +53,7 @@ impl Setup {
             available: true,
             models: Vec::new(),
             options: Vec::new(),
+            usage: None,
         };
         AgentCatalog {
             agents: vec![entry(&self.fx.a), entry(&self.fx.b)],
@@ -714,6 +716,7 @@ fn every_turn_an_agent_causes_asks_the_same_check() {
         available: true,
         models: Vec::new(),
         options: Vec::new(),
+        usage: None,
     });
     for chat in [parent, &other.id] {
         let why = engine
@@ -1537,6 +1540,7 @@ fn a_bare_driver_is_the_account_in_use_and_an_instance_id_is_exact() {
         available: true,
         models: Vec::new(),
         options: Vec::new(),
+        usage: None,
     };
     // As the app lists them: the account in use before the own sign-in.
     let mut catalog = setup.catalog();
@@ -1790,4 +1794,70 @@ fn a_task_elsewhere_is_allowed_no_tool_its_parent_would_ask_for() {
         .approve_tool(&setup.parent.id, "codex", "delegate_task")
         .unwrap();
     assert!(engine.tool_is_approved(&away, "codex", "delegate_task"));
+}
+
+#[test]
+fn agents_see_usage_limits_only_while_the_user_lets_them() {
+    let setup = Setup::new();
+    let engine = &setup.fx.engine;
+    let window = |label: &str, used: f64, resets_at: Option<i64>| UsageWindow {
+        label: label.into(),
+        amount: UsageAmount::UsedPercent(used),
+        window_minutes: Some(300),
+        resets_at,
+    };
+    let mut catalog = setup.catalog();
+    catalog.agents[0].usage = Some(AgentUsage {
+        checked_at: Some(1_700_000_000),
+        reading: ProviderUsage::Reported {
+            source: "Claude account usage",
+            windows: vec![
+                window("Session", 99.75, Some(4_102_444_800)),
+                window("Weekly", 100., Some(4_102_444_800)),
+                // From before its reset.
+                window("Opus", 100., Some(1)),
+                window("someone@example.com", 10., None),
+            ],
+            credits: None,
+        },
+    });
+    let ask = |tool: &str, args: Value| {
+        let answer = engine.agent_tool(&setup.parent.id, tool, &args, &catalog);
+        answer.unwrap().reply
+    };
+    let agent = catalog.agents[0].id.clone();
+    let delegate = || {
+        ask(
+            "delegate_task",
+            json!({"task": "t", "target": {"providerInstanceId": agent}}),
+        )
+    };
+
+    let off = ask("orchestrator_capabilities", json!({}));
+    assert!(off["providers"][0].get("usage").is_none(), "{off}");
+    assert!(delegate().get("usageWarning").is_none());
+
+    let mut settings = engine.settings().unwrap();
+    assert!(!settings.agent_usage_limits_visible, "off from the start");
+    settings.agent_usage_limits_visible = true;
+    engine.save_settings(&settings).unwrap();
+    let on = ask("orchestrator_capabilities", json!({}));
+    assert_eq!(
+        on["providers"][0]["usage"],
+        json!({"checkedAt": "2023-11-14T22:13:20Z", "windows": [
+            {"label": "Session", "leftPercent": 1, "resetsAt": "2100-01-01T00:00:00Z"},
+            {"label": "Weekly", "leftPercent": 0, "resetsAt": "2100-01-01T00:00:00Z"},
+            {"label": "Limit", "leftPercent": 90},
+        ]})
+    );
+    assert!(on["providers"][1].get("usage").is_none(), "none was read");
+    let warned = delegate();
+    assert_eq!(
+        warned["usageWarning"],
+        format!(
+            "{agent} has used up its Weekly limit until 2100-01-01T00:00:00Z. This task can \
+             stop before it finishes."
+        )
+    );
+    assert_eq!(warned["status"], "queued", "it still starts");
 }

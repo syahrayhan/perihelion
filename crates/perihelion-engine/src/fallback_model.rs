@@ -11,6 +11,16 @@ pub fn used_up_window(
     model: Option<&str>,
     now: i64,
 ) -> Option<Option<i64>> {
+    used_up(provider, reading, model, now).map(|window| window.resets_at)
+}
+
+/// [`used_up_window`], as the window itself.
+pub(crate) fn used_up<'a>(
+    provider: &str,
+    reading: &'a ProviderUsage,
+    model: Option<&str>,
+    now: i64,
+) -> Option<&'a UsageWindow> {
     let ProviderUsage::Reported { windows, .. } = reading else {
         return None;
     };
@@ -37,7 +47,6 @@ pub fn used_up_window(
             };
             spent && window.resets_at.is_none_or(|at| at > now)
         })
-        .map(|window| window.resets_at)
 }
 
 fn stops(provider: &str, label: &str, model: Option<&str>, plan_windows: bool) -> bool {

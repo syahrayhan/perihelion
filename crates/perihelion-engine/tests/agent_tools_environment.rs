@@ -153,6 +153,7 @@ fn a_project_default_model_needs_a_verified_account_and_one_of_its_models() {
             available,
             models: vec![("model-a".into(), "A".into())],
             options: Vec::new(),
+            usage: None,
         };
         let args = json!({"projectId": s.fx.project.id.as_str(), "title": "Renamed",
             "defaultModelSelection": model});
@@ -257,6 +258,7 @@ fn an_outside_client_force_stops_only_the_latest_run_it_names() {
         available: true,
         models: Vec::new(),
         options: Vec::new(),
+        usage: None,
     };
     let task = s
         .call_with(vec![agent], "delegate_task", json!({"task": "add tests"}))

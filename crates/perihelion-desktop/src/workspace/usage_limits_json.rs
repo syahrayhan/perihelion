@@ -2,6 +2,7 @@
 //! of `t3 usage limits`. It reads nothing and spends no reset.
 
 use super::*;
+use perihelion_engine::{AgentUsage, UsageWindow};
 use serde_json::{Value, json};
 use time::format_description::well_known::Rfc3339;
 
@@ -86,6 +87,69 @@ fn reported(at: Option<OffsetDateTime>, snapshot: &AccountQuotaSnapshot) -> Opti
 }
 
 impl Workspace {
+    /// What a running agent of `choice` reported itself, with when.
+    fn running_quota(
+        &self,
+        choice: &AgentChoice,
+    ) -> Option<(Option<OffsetDateTime>, AccountQuotaSnapshot)> {
+        match self.bound_quota(choice) {
+            Some((_, live)) => {
+                let at = live.quota.as_ref().and_then(|b| b.checked_at);
+                Some((at, live.connection.cached_account_quota()?))
+            }
+            // Muse says its limits only while one of its chats runs.
+            None if choice.provider == "muse" => (self.live.values())
+                .filter(|live| live.provider == choice.provider)
+                .find_map(|live| live.connection.cached_account_quota())
+                .map(|quota| (None, quota)),
+            None => None,
+        }
+    }
+
+    /// The limits last read for `choice`, for agents to see while Settings lets them. Reads
+    /// nothing.
+    pub(in crate::workspace) fn agent_usage(&self, choice: &AgentChoice) -> Option<AgentUsage> {
+        if !self.settings.agent_usage_limits_visible
+            || !self.quota_allowed(&choice.provider_scope())
+        {
+            return None;
+        }
+        if let Some((at, reading)) = self.limits_reading_at(choice) {
+            return Some(AgentUsage {
+                checked_at: Some(at.unix_timestamp()),
+                reading: reading.clone(),
+            });
+        }
+        let (at, quota) = self.running_quota(choice)?;
+        // Not the pool's name, which an agent may make of the account's.
+        let windows = (quota.pools.iter().flat_map(|pool| &pool.meters))
+            .take(MAX_METERS)
+            .filter_map(|meter| {
+                let label: Vec<&str> = [&meter.label, &meter.window]
+                    .into_iter()
+                    .flatten()
+                    .map(String::as_str)
+                    .collect();
+                let resets = (meter.resets_at.as_deref())
+                    .and_then(|at| OffsetDateTime::parse(at, &Rfc3339).ok());
+                Some(UsageWindow {
+                    label: label.join(" · "),
+                    amount: UsageAmount::UsedPercent(meter.used_percent?),
+                    window_minutes: None,
+                    resets_at: resets.map(OffsetDateTime::unix_timestamp),
+                })
+            })
+            .collect();
+        Some(AgentUsage {
+            checked_at: at.map(OffsetDateTime::unix_timestamp),
+            reading: ProviderUsage::Reported {
+                source: "running agent",
+                windows,
+                credits: None,
+            },
+        })
+    }
+
     pub(in crate::workspace) fn limits_report(&self) -> Value {
         let mut accounts = Vec::new();
         let mut notices = Vec::new();
@@ -98,22 +162,9 @@ impl Workspace {
             let name = choice.label.clone();
             let found = match self.limits_reading_at(choice) {
                 Some((at, reading)) => limits(at, reading).map(Some),
-                None => {
-                    let live = match self.bound_quota(choice) {
-                        Some((_, live)) => live.connection.cached_account_quota().and_then(|q| {
-                            reported(live.quota.as_ref().and_then(|b| b.checked_at), &q)
-                        }),
-                        // Muse says its limits only while one of its chats runs.
-                        None if choice.provider == "muse" => self
-                            .live
-                            .values()
-                            .filter(|live| live.provider == choice.provider)
-                            .find_map(|live| live.connection.cached_account_quota())
-                            .and_then(|quota| reported(None, &quota)),
-                        None => None,
-                    };
-                    Ok(live)
-                }
+                None => Ok(self
+                    .running_quota(choice)
+                    .and_then(|(at, quota)| reported(at, &quota))),
             };
             match found {
                 Ok(Some(limits)) => accounts.push(json!({

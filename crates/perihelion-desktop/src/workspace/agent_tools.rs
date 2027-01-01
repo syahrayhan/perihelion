@@ -197,6 +197,7 @@ impl Workspace {
             options: self
                 .kept_options(&catalog_scope(choice))
                 .unwrap_or_default(),
+            usage: self.agent_usage(choice),
         }
     }
 
@@ -345,6 +346,7 @@ mod tests {
     use super::{AgentCatalog, AgentEntry};
     use gpui_kit::{AppContext, TestAppContext};
     use perihelion_engine::Isolation;
+    use perihelion_engine::ProviderUsage;
 
     #[gpui_kit::test]
     fn the_catalog_lists_every_agent_the_composer_has(cx: &mut TestAppContext) {
@@ -391,6 +393,7 @@ mod tests {
                         available: true,
                         models: Vec::new(),
                         options: Vec::new(),
+                        usage: None,
                     }],
                     caller_options: Vec::new(),
                     target_pick: None,
@@ -478,6 +481,42 @@ mod tests {
                 this.remove_project(parent.project_id, window, cx);
                 assert!(this.engine.store().get_thread(&tasks[1]).unwrap().is_none());
                 assert_ne!(open(this), Some(tasks[1].clone()));
+            });
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn agents_are_handed_readings_only_while_both_switches_allow(cx: &mut TestAppContext) {
+        let (owner, window, ids, _dirs) = memory_window(cx, &["One"]);
+        cx.update_window(window, |_, _, app| {
+            owner.update(app, |this, _| {
+                // One whose limits Perihelion reads itself, so that usage access counts.
+                let at = (this.agents.iter())
+                    .position(|agent| agent.provider == "claude-code")
+                    .unwrap();
+                let choice = this.agents[at].clone();
+                let reading = ProviderUsage::Reported {
+                    source: "test",
+                    windows: Vec::new(),
+                    credits: None,
+                };
+                let now = time::OffsetDateTime::now_utc();
+                let account = choice.account_id().map(str::to_owned);
+                let key = (choice.provider.clone(), account);
+                this.usage_overview.readings.insert(key, (now, reading));
+                let read = |this: &mut super::Workspace| {
+                    let catalog = this.agent_catalog(&ids[0], &ids[0]);
+                    catalog.agents[at].usage.is_some()
+                };
+                let access = &mut this.settings.usage.access;
+                access.insert(choice.provider.clone(), true);
+                assert!(!read(this), "off from the start");
+                this.settings.agent_usage_limits_visible = true;
+                assert!(read(this));
+                let access = &mut this.settings.usage.access;
+                access.insert(choice.provider.clone(), false);
+                assert!(!read(this), "not without usage access");
             });
         })
         .unwrap();

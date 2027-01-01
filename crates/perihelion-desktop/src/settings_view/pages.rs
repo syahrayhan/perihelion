@@ -934,6 +934,16 @@ impl SettingsView {
                 |s, v| s.snooze_until_limit_reset = v,
                 cx,
             ),
+            self.switch_row(
+                &look,
+                "agent-usage-limits",
+                "Agents see usage limits",
+                "Let agents check how much usage each provider has left. They also get a warning \
+                 when they delegate to a used-up account.",
+                s.agent_usage_limits_visible,
+                |s, v| s.agent_usage_limits_visible = v,
+                cx,
+            ),
         ];
         let (parsed_rules, _) = parse_permission_rules(&s.permission_rules);
         let rules_badge = (!parsed_rules.is_empty())
