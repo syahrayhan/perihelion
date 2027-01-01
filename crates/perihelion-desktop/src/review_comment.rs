@@ -31,6 +31,8 @@ pub(crate) struct CommentBox {
     /// The lines the box was opened on, as they read then; `None` while it is closed.
     pub anchor: Option<ReviewComment>,
     pub input: Entity<InputState>,
+    /// What the box was on when it was last closed with `cancel`.
+    pub cancelled: Option<ReviewComment>,
     comments: PendingComments,
     _subscription: Subscription,
 }
@@ -44,6 +46,7 @@ impl CommentBox {
         let input = cx.new(|cx| InputState::new(window, cx).placeholder(PLACEHOLDER));
         cx.new(|cx| Self {
             anchor: None,
+            cancelled: None,
             _subscription: cx.subscribe(&input, |this: &mut Self, _, event: &InputEvent, cx| {
                 match event {
                     InputEvent::PressEnter { .. } => this.submit(cx),
@@ -100,6 +103,7 @@ impl CommentBox {
 
     /// Closes the box with what is typed and said in it.
     pub(crate) fn cancel(&mut self, cx: &mut Context<Self>) {
+        self.cancelled = self.anchor.clone();
         crate::dictate_box::close(self.input.entity_id(), cx);
         self.leave(cx);
     }
@@ -302,6 +306,15 @@ impl ReviewComment {
             quote: excerpt(selected),
             text: String::new(),
         })
+    }
+
+    /// Whether both are on the same lines of the same file and side.
+    pub(crate) fn same_lines(&self, other: &Self) -> bool {
+        self.section_id == other.section_id
+            && self.repository == other.repository
+            && self.path == other.path
+            && self.side == other.side
+            && (self.start_index, self.end_index) == (other.start_index, other.end_index)
     }
 
     /// The composer chip: the file name and the lines.

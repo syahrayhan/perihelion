@@ -48,7 +48,8 @@ struct Session {
     /// The box's send, pressed before the words were in, and the chat that
     /// was open then.
     then: Option<(Option<ThreadId>, dictate_box::Then)>,
-    /// Where the diff or file comment box was when its chat was left.
+    /// The chat and lines of a diff or file comment box whose chat was left.
+    /// Set once: the words are for there, whatever is opened later.
     parked_box: Option<(ThreadId, Box<ReviewComment>)>,
     phase: Phase,
     /// When the shortcut that started it went down, while it is still down.
@@ -195,12 +196,24 @@ impl Workspace {
         self.dictation.sessions.iter().find(|s| s.into.is_some())
     }
 
+    /// Whether the box on screen is still the one the session is for: always,
+    /// until its chat was left, and then only on that chat's same lines.
+    fn at_its_box(&self, session: &Session, cx: &App) -> bool {
+        session.parked_box.as_ref().is_none_or(|(thread, anchor)| {
+            let comment_box = self.comment_box_of(anchor);
+            let open = comment_box.read(cx).anchor.as_ref();
+            self.shows(thread) && open.is_some_and(|open| open.same_lines(anchor))
+        })
+    }
+
     /// Whether the session still has somewhere to show its controls.
-    fn shown(&self, id: u64) -> bool {
+    fn shown(&self, id: u64, cx: &App) -> bool {
         match self.dictation.sessions.iter().find(|s| s.id == id) {
-            Some(Session {
-                into: Some(into), ..
-            }) => into.live(),
+            Some(
+                session @ Session {
+                    into: Some(into), ..
+                },
+            ) => into.live() && self.at_its_box(session, cx),
             _ => self.panel == Panel::Chat && self.dictating().is_some_and(|s| s.id == id),
         }
     }
@@ -249,10 +262,16 @@ impl Workspace {
         });
         cx.observe_self(|this, cx| this.publish_box_dictation(cx))
             .detach();
+        // Which lines a box is on decides whether it shows a parked session.
+        for comment_box in [&self.diff_box, &self.file_box] {
+            cx.observe(comment_box, |this, _, cx| this.publish_box_dictation(cx))
+                .detach();
+        }
     }
 
     fn publish_box_dictation(&mut self, cx: &mut Context<Self>) {
-        let now = self.boxed().and_then(|session| {
+        let here = self.boxed().filter(|s| self.at_its_box(s, cx));
+        let now = here.and_then(|session| {
             let state = match &session.phase {
                 Phase::Starting => dictate_box::State::Starting,
                 Phase::Recording { samples, .. } => {
@@ -301,12 +320,20 @@ impl Workspace {
         }
     }
 
-    /// Drops what is being said into a box that was closed. Words of a chat that
-    /// was left are not the box's any more.
+    /// Drops what is being said into a box that was closed. Once its chat was
+    /// left, only closing it on the same lines of that chat does.
     fn box_closed(&mut self, of: EntityId, cx: &mut Context<Self>) {
-        let here =
-            |s: &&Session| s.parked_box.is_none() && s.into.as_ref().is_some_and(|b| b.id() == of);
-        if let Some(id) = self.boxed().filter(here).map(|s| s.id) {
+        let mine = |s: &&Session| s.into.as_ref().is_some_and(|b| b.id() == of);
+        let Some(session) = self.boxed().filter(mine) else {
+            return;
+        };
+        let ends = session.parked_box.as_ref().is_none_or(|(thread, anchor)| {
+            let comment_box = self.comment_box_of(anchor);
+            let closed = comment_box.read(cx).cancelled.as_ref();
+            self.shows(thread) && closed.is_some_and(|closed| closed.same_lines(anchor))
+        });
+        if ends {
+            let id = session.id;
             self.take_session(id);
             cx.notify();
         }
@@ -337,6 +364,7 @@ impl Workspace {
     ) {
         if let Some(session) = self.boxed()
             && session.into.as_ref().is_some_and(|b| b.id() == into.id())
+            && self.at_its_box(session, cx)
         {
             if by_key && session.pressed.is_some() {
                 return;
@@ -466,7 +494,7 @@ impl Workspace {
         let escape = cx.intercept_keystrokes(move |event, window, app| {
             if window.window_handle() == own && event.keystroke.key == "escape" {
                 let _ = workspace.update(app, |this, cx| {
-                    if this.shown(id) {
+                    if this.shown(id, cx) {
                         cx.stop_propagation();
                         this.take_session(id);
                         cx.notify();
@@ -525,7 +553,7 @@ impl Workspace {
     /// releases the microphone.
     fn dictation_opened(&mut self, id: u64, opened: Opened, cx: &mut Context<Self>) -> bool {
         let since = cx.background_executor().now();
-        let shown = self.shown(id);
+        let shown = self.shown(id, cx);
         let Some(session) = self.session(id) else {
             return false;
         };
@@ -551,7 +579,7 @@ impl Workspace {
     /// Takes what was heard; `false` once there is nothing left to poll.
     fn poll_dictation(&mut self, id: u64, cx: &mut Context<Self>) -> bool {
         let now = cx.background_executor().now();
-        let shown = self.shown(id);
+        let shown = self.shown(id, cx);
         let Some(session) = self.session(id) else {
             return false;
         };
@@ -582,9 +610,16 @@ impl Workspace {
     pub(super) fn leave_dictation(&mut self, cx: &mut Context<Self>) {
         self.dictation.denied = None;
         // A box's microphone closes too: its controls may be out of sight.
-        if let Some(id) = self.boxed().map(|s| s.id) {
-            self.park_comment_box(id, cx);
-            self.finish_dictation(id, cx);
+        if let Some((id, starting)) = self
+            .boxed()
+            .map(|s| (s.id, matches!(s.phase, Phase::Starting)))
+        {
+            if starting {
+                self.take_session(id);
+            } else {
+                self.park_comment_box(id, cx);
+                self.finish_dictation(id, cx);
+            }
         }
         let Some((id, starting)) = self
             .dictating()
@@ -611,7 +646,7 @@ impl Workspace {
             return;
         };
         let boxes = [self.diff_box.clone(), self.file_box.clone()];
-        let Some(session) = self.session(id) else {
+        let Some(session) = self.session(id).filter(|s| s.parked_box.is_none()) else {
             return;
         };
         let into = session.into.as_ref().map(TextBox::id);
@@ -620,9 +655,23 @@ impl Workspace {
             let mine = Some(comment_box.input.entity_id()) == into;
             comment_box.anchor.clone().filter(|_| mine)
         });
-        if let Some(anchor) = anchor {
+        if let Some(mut anchor) = anchor {
+            // What is typed stays with the chat's draft.
+            anchor.text.clear();
             session.parked_box = Some((open, Box::new(anchor)));
         }
+    }
+
+    /// The lines that words are still coming for, in the chats of `chats`.
+    pub(super) fn parked_boxes_mut(
+        &mut self,
+        chats: &HashSet<ThreadId>,
+    ) -> impl Iterator<Item = &mut ReviewComment> {
+        let parked = self.dictation.sessions.iter_mut();
+        parked
+            .filter_map(|session| session.parked_box.as_mut())
+            .filter(|(thread, _)| chats.contains(thread))
+            .map(|(_, anchor)| &mut **anchor)
     }
 
     fn comment_box_of(&self, anchor: &ReviewComment) -> Entity<CommentBox> {
@@ -633,7 +682,9 @@ impl Workspace {
     }
 
     /// Writes the words of a comment box whose chat was left into that chat's
-    /// draft, or back into the box when the chat is open again without it.
+    /// draft, on their lines. A box that is on other lines by now is left
+    /// alone, and the words become a comment on the message, as the older of two
+    /// boxes does when drafts meet.
     fn place_in_comment_box(
         &mut self,
         thread: &ThreadId,
@@ -642,25 +693,32 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        words.clone_into(&mut anchor.text);
         if self.composer_holds(thread) {
-            let text = spaced(&anchor.text, words, "");
-            anchor.text.push_str(&text);
             let comment_box = self.comment_box_of(&anchor);
-            comment_box.update(cx, |b, cx| b.set_draft(Some(anchor), window, cx));
+            if comment_box.read(cx).anchor.is_none() {
+                comment_box.update(cx, |b, cx| b.set_draft(Some(anchor), window, cx));
+            } else {
+                self.review_comments.update(cx, |list, cx| {
+                    list.push(anchor);
+                    cx.notify();
+                });
+            }
             return;
         }
         let draft = self.parked_draft(thread);
-        let at = draft
+        if let Some(held) = draft.boxes.iter_mut().find(|b| b.same_lines(&anchor)) {
+            let words = spaced(&held.text, words, "");
+            held.text.push_str(&words);
+        } else if draft
             .boxes
             .iter()
-            .position(|b| b.side.is_some() == anchor.side.is_some());
-        let at = at.unwrap_or_else(|| {
+            .any(|b| b.side.is_some() == anchor.side.is_some())
+        {
+            draft.comments.push(anchor);
+        } else {
             draft.boxes.push(anchor);
-            draft.boxes.len() - 1
-        });
-        let text = &mut draft.boxes[at].text;
-        let words = spaced(text, words, "");
-        text.push_str(&words);
+        }
         let draft = draft.clone();
         self.persist_composer_draft(thread, &draft);
     }
@@ -791,12 +849,14 @@ impl Workspace {
                     self.notice = Some(dictate_box::NOT_SENT.into());
                 }
                 let then = pressed.filter(|(of, _)| *of == chat).map(|(_, then)| then);
-                // A box still open in the chat takes its words as usual.
-                let left = session.parked_box.take().filter(|(thread, anchor)| {
-                    let comment_box = self.comment_box_of(anchor);
-                    !self.composer_holds(thread) || comment_box.read(cx).anchor.is_none()
-                });
-                let placed = match left {
+                // A box still open on its lines takes its words as usual.
+                let here = self.at_its_box(&session, cx);
+                let placed = match session.parked_box.take().filter(|_| !here) {
+                    Some((thread, _))
+                        if !matches!(self.engine.store().get_thread(&thread), Ok(Some(_))) =>
+                    {
+                        return self.say_chat_gone(&heard);
+                    }
                     Some((thread, anchor)) => {
                         self.place_in_comment_box(&thread, *anchor, text, window, cx);
                         true
@@ -814,12 +874,7 @@ impl Workspace {
         }
         let thread = &session.thread;
         let Ok(Some(chat)) = self.engine.store().get_thread(thread) else {
-            let what = match &heard {
-                Heard::Words(text) => format!("“{}…”", text.chars().take(80).collect::<String>()),
-                Heard::Recording(_) => "A recording".to_owned(),
-            };
-            self.notice = Some(format!("{what} was for a chat that is gone.").into());
-            return;
+            return self.say_chat_gone(&heard);
         };
         let on_screen = self.composer_holds(thread);
         let changed = on_screen
@@ -890,6 +945,14 @@ impl Workspace {
         }
     }
 
+    fn say_chat_gone(&mut self, heard: &Heard) {
+        let what = match heard {
+            Heard::Words(text) => format!("“{}…”", text.chars().take(80).collect::<String>()),
+            Heard::Recording(_) => "A recording".to_owned(),
+        };
+        self.notice = Some(format!("{what} was for a chat that is gone.").into());
+    }
+
     /// The draft of `from` moved to `to`: what is still being heard goes too.
     pub(super) fn move_dictation(&mut self, from: &ThreadId, to: &ThreadId) {
         let Ok(Some(chat)) = self.engine.store().get_thread(to) else {
@@ -899,6 +962,11 @@ impl Workspace {
             if session.thread == *from {
                 session.thread = to.clone();
                 session.project = Some(chat.project_id.clone());
+            }
+            if let Some((thread, _)) = &mut session.parked_box
+                && thread == from
+            {
+                *thread = to.clone();
             }
         }
     }
@@ -970,6 +1038,21 @@ impl Workspace {
         }
     }
 
+    /// What clean-up reads around the words of a box: nothing once the box on
+    /// screen holds something else, which may be another chat's.
+    fn box_around(&self, id: u64, cx: &App) -> DraftAround {
+        let session = self.dictation.sessions.iter().find(|s| s.id == id);
+        let (before, selected, after) = session
+            .filter(|s| self.at_its_box(s, cx))
+            .and_then(|s| s.into.as_ref()?.around(cx))
+            .unwrap_or_default();
+        DraftAround {
+            before,
+            selected,
+            after,
+        }
+    }
+
     fn clean_up_dictation(&mut self, id: u64, text: String, cx: &mut Context<Self>) {
         if !self.settings.voice.cleanup {
             return self.deliver_dictation(id, Heard::Words(text), cx);
@@ -980,14 +1063,7 @@ impl Workspace {
         };
         let boxed = into.is_some();
         let draft = match into {
-            Some(into) => {
-                let (before, selected, after) = into.around(cx).unwrap_or_default();
-                DraftAround {
-                    before,
-                    selected,
-                    after,
-                }
-            }
+            Some(_) => self.box_around(id, cx),
             None => self.draft_around(&thread, cx),
         };
         let thread = (!boxed).then_some(thread);
@@ -1056,8 +1132,13 @@ impl Workspace {
     }
 
     /// The draft of `thread` was discarded: what is still being said goes too.
+    /// A comment box on screen stays, and so does what is said into it.
     pub(super) fn discard_dictation(&mut self, thread: &ThreadId) {
-        self.dictation.sessions.retain(|s| s.thread != *thread);
+        let on_screen = self.composer_holds(thread);
+        self.dictation.sessions.retain(|s| {
+            let parked = s.parked_box.as_ref();
+            s.thread != *thread && (on_screen || parked.is_none_or(|(of, _)| of != thread))
+        });
     }
 
     /// Discards the recording or the pending text of the chat on screen, and
