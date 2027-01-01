@@ -708,7 +708,7 @@ impl Engine {
     }
 
     /// The chat pushed: its watches hold it until they have read the checks again.
-    pub(crate) fn reopen_watched_checks(&self, thread_id: &ThreadId) {
+    pub fn reopen_watched_checks(&self, thread_id: &ThreadId) {
         let mine = |w: &Watch| !w.ended && w.thread == *thread_id;
         if !self.watches().list.iter().any(mine) {
             return;

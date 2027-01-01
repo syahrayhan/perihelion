@@ -93,8 +93,7 @@ pub(crate) fn marks(text: &str, cards: bool) -> Cow<'_, str> {
             if fence.is_some() || value.trim().is_empty() || (indented && pending == start) {
                 apart = Some(Cow::Borrowed(line));
             } else if let Some(template) = template(value) {
-                // A name that opens a block of code would take the card's button into it.
-                card = cards && opens_fence(template.name).is_none();
+                card = cards;
                 let shown = match card {
                     true => template.card(),
                     false => template.words() + &line[value.len()..],
@@ -213,7 +212,9 @@ fn template(line: &str) -> Option<Template<'_>> {
         return None;
     }
     let (found, rest) = attributes(bare.strip_prefix(TEMPLATE)?).ok()?;
-    let name = value_of(&found, "display_name")?;
+    // A name that opens a block of code or HTML would take what follows it into that.
+    let name = value_of(&found, "display_name")
+        .filter(|name| opens_fence(name).is_none() && !name.trim_start().starts_with('<'))?;
     let kind = value_of(&found, "artifact_kind")?;
     let (_, label) = TEMPLATE_KINDS.iter().find(|(known, _)| *known == kind)?;
     let gallery = found.iter().find(|(key, _)| *key == "gallery_kind");
@@ -403,9 +404,9 @@ mod tests {
             let shown = marks(&format!("{code}{mark}"), cards).into_owned();
             assert!(shown.starts_with(code), "{shown}");
         }
-        let fence = mark.replace("Poster", "```");
-        assert_eq!(marks(&fence, true), "``` (Image template)");
         for wrong in [
+            mark.replace("Poster", "```"),
+            mark.replace("Poster", "<pre>"),
             mark.replace("C:/s", "s"),
             mark.replace("artifact-template-poster", "artifact-template-a b"),
             mark.replace("image\" ", "image\" gallery_kind=\"x\" "),
