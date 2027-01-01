@@ -12,7 +12,7 @@ use crate::delegation::{AgentCatalog, options_of};
 use crate::engine::Engine;
 use crate::project_defaults::{ProjectChatDefault, valid_model_id};
 use crate::project_meta::ProjectIcon;
-use crate::projects::expand_home;
+use crate::projects::{expand_home, expand_home_exact};
 use crate::settings::RuntimeMode;
 use crate::worktree_setup::ProjectConfig;
 
@@ -140,7 +140,7 @@ impl Engine {
                 (made.project, made.warnings.join(" "))
             }
             Some(root) => {
-                let root = expand_home(root);
+                let root = expand_home_exact(root);
                 if !root.is_absolute() {
                     return Err("workspaceRoot must be an absolute path.".into());
                 }
@@ -223,7 +223,7 @@ impl Engine {
             if self.is_scratch_project(&project) {
                 return Err("The folder of \"No project\" can't be changed.".into());
             }
-            let root = expand_home(root);
+            let root = expand_home_exact(root);
             if !root.is_absolute() {
                 return Err("workspaceRoot must be an absolute path.".into());
             }
