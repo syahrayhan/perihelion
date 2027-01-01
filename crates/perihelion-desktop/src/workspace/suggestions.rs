@@ -245,13 +245,11 @@ impl Workspace {
         self.trigger_of(None, cx)
     }
 
-    fn trigger_of(&self, of: Option<&ThreadId>, cx: &App) -> Option<Trigger> {
+    pub(super) fn trigger_of(&self, of: Option<&ThreadId>, cx: &App) -> Option<Trigger> {
         let composer = self.input_of(of)?;
         let composer = composer.read(cx);
         let trigger = trigger_at(composer.value().as_ref(), composer.cursor())?;
-        let hidden = trigger.kind == TriggerKind::Slash && !self.settings.show_slash_menu
-            // shortcut: pull requests are read for the main window's open chat only.
-            || trigger.kind == TriggerKind::Pull && of.is_some();
+        let hidden = trigger.kind == TriggerKind::Slash && !self.settings.show_slash_menu;
         (!hidden && self.menu_of(of).dismissed != Some(trigger.range.start)).then_some(trigger)
     }
 
@@ -277,7 +275,7 @@ impl Workspace {
                 .collect();
         }
         if trigger.kind == TriggerKind::Pull {
-            return self.pull_rows(&trigger.query);
+            return self.pull_rows(of, &trigger.query);
         }
         let (agent, mut skills) = self.offered_by_agent(of);
         // Writing out a skill's text works for any agent, anywhere in the message,
@@ -320,7 +318,7 @@ impl Workspace {
                 pick: Pick::Command(command),
             })
             // T3's other name for the side chat; the list keeps one of the two.
-            .chain(std::iter::once(Suggestion {
+            .chain(of.is_none().then(|| Suggestion {
                 label: "/side".to_owned(),
                 description: SlashCommand::Btw.description().to_owned(),
                 pick: Pick::Command(SlashCommand::Btw),
@@ -415,7 +413,7 @@ impl Workspace {
                 loading.as_ref() != Some(&workdir)
                     && files.as_ref().is_none_or(|(dir, _)| *dir != workdir)
             }
-            (Some(_), TriggerKind::Pull) => !self.pulls_are_for_open(),
+            (Some(_), TriggerKind::Pull) => !self.pulls_are_for(of),
             (Some(_), _) => !self.skills_are_current(of),
         };
         if !missing {
@@ -425,7 +423,7 @@ impl Workspace {
         cx.defer(move |cx| {
             let _ = view.update(cx, |this, cx| match trigger.kind {
                 TriggerKind::Path => this.load_mention_files(of.as_ref(), false, cx),
-                TriggerKind::Pull => this.load_pulls(cx),
+                TriggerKind::Pull => this.load_pulls(of.as_ref(), cx),
                 _ => this.load_skills(of.as_ref(), cx),
             });
         });
@@ -451,10 +449,8 @@ impl Workspace {
                 self.load_mention_files(of, trigger.query.is_empty(), cx);
             }
             Some(trigger) if trigger.kind == TriggerKind::Pull => {
-                if of.is_none() {
-                    self.load_pulls(cx);
-                    self.look_up_pulls(cx);
-                }
+                self.load_pulls(of, cx);
+                self.look_up_pulls(of, cx);
             }
             Some(_) => self.load_skills(of, cx),
             None => self.forget_skills(of),
@@ -572,7 +568,7 @@ impl Workspace {
                     trigger.range,
                     window,
                     cx,
-                    |this, window, cx| this.reference_pull(pull, window, cx),
+                    |this, window, cx| this.reference_pull(of, pull, window, cx),
                 );
             }
             Pick::Chat(id) => {
@@ -797,7 +793,7 @@ impl Workspace {
                 ("Files and folders", "Searching workspace files...".into())
             }
             TriggerKind::Path => ("Files and folders", "No matching files or folders.".into()),
-            TriggerKind::Pull => ("Pull requests", self.no_pulls(&trigger.query)),
+            TriggerKind::Pull => ("Pull requests", self.no_pulls(of, &trigger.query)),
         };
         let active = self.active_suggestion(of, &trigger, &rows, cx);
         let body = if rows.is_empty() {

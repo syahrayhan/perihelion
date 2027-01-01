@@ -3,6 +3,7 @@
 //! else the chat whose window has the box.
 
 use super::agent_commands::SkillList;
+use super::pull_mentions::PullMentions;
 use super::references::{ChatReference, MAX_POINTERS};
 use super::suggestions::SuggestionMenu;
 use super::*;
@@ -16,6 +17,7 @@ pub(super) struct PopBox {
     pub(super) input: Option<Entity<TextareaState>>,
     menu: SuggestionMenu,
     skills: SkillList,
+    pulls: PullMentions,
     files: Option<(PathBuf, Rc<Vec<String>>)>,
     loading: Option<PathBuf>,
 }
@@ -88,6 +90,17 @@ impl Workspace {
         match of.filter(|id| self.popouts.contains_key(*id)) {
             Some(id) => &mut self.pop_box_mut(Some(id)).expect("just found").skills,
             None => &mut self.skills,
+        }
+    }
+
+    pub(super) fn pulls_of(&self, of: Option<&ThreadId>) -> &PullMentions {
+        (self.pop_box(of)).map_or(&self.pulls, |boxed| &boxed.pulls)
+    }
+
+    pub(super) fn pulls_mut(&mut self, of: Option<&ThreadId>) -> &mut PullMentions {
+        match of.filter(|id| self.popouts.contains_key(*id)) {
+            Some(id) => &mut self.pop_box_mut(Some(id)).expect("just found").pulls,
+            None => &mut self.pulls,
         }
     }
 

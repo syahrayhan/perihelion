@@ -78,20 +78,18 @@ impl Workspace {
             Ok(BaseUpdate::Merged { base }) => {
                 self.notice = Some(format!("Merged {base} into this chat's branch.").into());
                 self.refresh_side_data(cx);
+                self.refresh_popped_panel(thread_id, cx);
             }
             Ok(BaseUpdate::Conflicts {
                 base,
                 files,
                 prompt,
             }) => {
-                let still_open = self
-                    .open
-                    .as_ref()
-                    .is_some_and(|open| open.thread.id == *thread_id);
                 let count = files.len();
                 let plural = if count == 1 { "" } else { "s" };
-                if still_open && self.start_turn(prompt, Vec::new(), window, cx) {
-                    self.panel = Panel::Chat;
+                if self.still_on_screen(thread_id)
+                    && self.send_made_prompt(thread_id, prompt, window, cx)
+                {
                     self.notice = Some(
                         format!(
                             "Merging {base} conflicted in {count} file{plural}. The agent is \
@@ -110,6 +108,7 @@ impl Workspace {
                     );
                 }
                 self.refresh_side_data(cx);
+                self.refresh_popped_panel(thread_id, cx);
             }
             Err(error) => self.fail_and_keep("Couldn't update from base", error),
         }

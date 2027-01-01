@@ -415,6 +415,7 @@ impl Workspace {
             .size_full()
             .min_w_0()
             .min_h_0()
+            .pt(self.find_room(thread_id))
             .on_drop(
                 cx.listener(move |this, paths: &gpui_kit::ExternalPaths, _, cx| {
                     this.drop_on_popped(&drop_on, paths, cx)

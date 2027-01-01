@@ -126,7 +126,9 @@ impl Workspace {
             // The main window opens this chat for them, and does them there.
             _ => {
                 window.activate_window();
-                self.open_thread(id, window, cx);
+                // Not `open_thread`, which raises the chat's window over this one.
+                self.open_thread_inner(id, true, window, cx);
+                self.settle_model_fallback(cx);
                 if !self.shows(id) {
                     return Slash::Refused(MAIN_ONLY.into());
                 }

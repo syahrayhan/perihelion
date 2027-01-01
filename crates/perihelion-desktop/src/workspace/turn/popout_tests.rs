@@ -1256,3 +1256,95 @@ fn a_workflow_template_calls_no_skill(cx: &mut TestAppContext) {
     let prompt = sent(cx, 5);
     assert!(prompt.contains("\"/zz-tidy it\""), "{prompt}");
 }
+
+#[gpui_kit::test]
+fn the_windows_hash_list_is_of_its_own_chat_and_picks_into_its_message(cx: &mut TestAppContext) {
+    let (fake, window, _) = popped(cx, AGENT);
+    fake.act(cx, |ws, _, cx| {
+        let chat = fake.thread.clone();
+        let dir = ws.box_chat(Some(&chat)).unwrap().2;
+        // Read just now, so no host is asked.
+        let pulls = ws.pulls_mut(Some(&chat));
+        pulls.dir = dir;
+        pulls.repo =
+            perihelion_git::ItemRef::parse("https://github.com/up/r/pull/1").map(|item| item.repo);
+        pulls.list = vec![crate::workspace::pull_mentions::PullPick {
+            number: 3,
+            url: "https://github.com/up/r/pull/3".into(),
+            title: "Login fix".into(),
+            state: "OPEN".into(),
+            draft: false,
+            head: "topic".into(),
+            base: "main".into(),
+        }];
+        pulls.read_at = Some(std::time::Instant::now());
+        cx.notify();
+    });
+    write(cx, window, "see #login", "");
+    assert!(found(cx, window, "pull-3"));
+    write(cx, window, "", "enter");
+    let text = draft(&fake, cx);
+    assert!(text.starts_with("see [Pull request: #3 "), "{text}");
+    fake.workspace.read_with(cx, |ws, cx| {
+        let references = &ws.drafts[&fake.thread].references;
+        assert_eq!(references.len(), 1);
+        assert!(ws.attached_references.is_empty());
+        assert_eq!(ws.composer.read(cx).value().as_ref(), "");
+    });
+    assert!(fake.prompts().is_empty());
+}
+
+#[gpui_kit::test]
+fn conflicts_met_for_a_popped_chat_go_to_its_agent(cx: &mut TestAppContext) {
+    let (fake, _, other) = popped(cx, AGENT);
+    fake.act(cx, |ws, w, cx| {
+        let update = perihelion_engine::BaseUpdate::Conflicts {
+            base: "main".into(),
+            files: vec!["a.txt".into()],
+            prompt: "Resolve the conflict in a.txt".into(),
+        };
+        ws.apply_base_update(&fake.thread, Ok(update), w, cx);
+    });
+    fake.wait(cx, |ws| fake.idle(ws) && !fake.prompts().is_empty());
+    assert!(fake.prompts()[0].contains("Resolve the conflict"));
+    fake.workspace.read_with(cx, |ws, _| {
+        assert!(ws.engine.thread_view(&other).unwrap().items.is_empty());
+    });
+}
+
+#[gpui_kit::test]
+fn the_window_does_not_offer_side(cx: &mut TestAppContext) {
+    let (_fake, window, _) = popped(cx, AGENT);
+    write(cx, window, "/sid", "");
+    // `/side` is the other name of `/btw`, and has its id.
+    assert!(!found(cx, window, "slash-/btw"));
+}
+
+/// Runs `command` in the window's box and says whether the main window is in
+/// front once `done`.
+fn leaves_main_in_front(
+    cx: &mut TestAppContext,
+    command: &str,
+    done: impl Fn(&Workspace, &ThreadId) -> bool,
+) {
+    let (fake, window, _) = popped(cx, AGENT);
+    cx.update_window(window, |_, w, _| w.activate_window())
+        .unwrap();
+    cx.run_until_parked();
+    write(cx, window, command, "enter");
+    fake.wait(cx, |ws| done(ws, &fake.thread));
+    cx.run_until_parked();
+    assert_eq!(cx.update(|app| app.active_window()), Some(fake.frame));
+}
+
+#[gpui_kit::test]
+fn memory_run_in_the_window_leaves_the_main_window_in_front(cx: &mut TestAppContext) {
+    leaves_main_in_front(cx, "/memory", |ws, _| ws.panel == Panel::Memory);
+}
+
+#[gpui_kit::test]
+fn new_run_in_the_window_leaves_the_main_window_in_front(cx: &mut TestAppContext) {
+    leaves_main_in_front(cx, "/new", |ws, chat| {
+        ws.shows(chat) && ws.drafts.get(chat).is_none_or(|d| d.text.is_empty())
+    });
+}

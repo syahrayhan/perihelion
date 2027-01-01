@@ -1051,7 +1051,8 @@ mod tests {
             app.set_reduce_motion(true);
         });
         let mut view = None;
-        let handle = cx.open_window(gpui_kit::size(px(800.), px(680.)), |w, app| {
+        // Tall enough that the late match is in view below the Find bar.
+        let handle = cx.open_window(gpui_kit::size(px(800.), px(728.)), |w, app| {
             let ws = app.new(|ctx| Workspace::new(engine.clone(), data.path().into(), w, ctx));
             view = Some(ws.clone());
             Root::new(ws, w, app)
@@ -1350,6 +1351,14 @@ mod tests {
         })
         .unwrap();
         frame(cx);
+        // Nothing the transcript shows, its first message too, is under the bar.
+        cx.update_window(window, |_, w, app| {
+            w.render_frame(app);
+            let bar = w.find("find-bar").bounds();
+            let transcript = owner.read(app).transcript_scroll.viewport_bounds();
+            assert!(transcript.top() >= bar.bottom(), "{transcript:?} {bar:?}");
+        })
+        .unwrap();
         let offset = |cx: &mut gpui_kit::TestAppContext| {
             cx.read(|app| owner.read(app).transcript_scroll.logical_scroll_top())
         };

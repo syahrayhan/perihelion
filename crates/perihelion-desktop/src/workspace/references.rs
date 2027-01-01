@@ -462,25 +462,27 @@ impl Workspace {
     }
 
     /// Attaches a pull request as a chip. False when the message holds too many.
+    /// Names `pull` in the message of the box of `of`.
     pub(super) fn reference_pull(
         &mut self,
+        of: Option<&ThreadId>,
         pull: PullPick,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        self.attach_at_cursor(
-            ChatReference {
-                source: ThreadId::from(pull.url.clone()),
-                title: pull.title.clone(),
-                messages: Vec::new(),
-                pull: Some(pull),
-                quote: None,
-                terminal: None,
-                mark: None,
-            },
-            window,
-            cx,
-        )
+        let reference = ChatReference {
+            source: ThreadId::from(pull.url.clone()),
+            title: pull.title.clone(),
+            messages: Vec::new(),
+            pull: Some(pull),
+            quote: None,
+            terminal: None,
+            mark: None,
+        };
+        match of {
+            Some(chat) => self.popped_attach(chat, reference, window, cx),
+            None => self.attach_at_cursor(reference, window, cx),
+        }
     }
 
     pub(super) fn attach_pointer(
@@ -1146,7 +1148,12 @@ mod tests {
                     .unwrap();
                 view.open_thread(&ids[0], w, cx);
                 assert!(view.reference_chat(&ids[1], w, cx));
-                assert!(view.reference_pull(pull(7, "https://github.com/up/r/pull/7"), w, cx));
+                assert!(view.reference_pull(
+                    None,
+                    pull(7, "https://github.com/up/r/pull/7"),
+                    w,
+                    cx
+                ));
                 // Picked quotes stay in memory only.
                 let mut quoted = view.attached_references[0].clone();
                 quoted.source = ThreadId::generate();
@@ -1192,13 +1199,18 @@ mod tests {
                 view.open_thread(&ids[0], w, cx);
                 let url = |n: u64| format!("https://github.com/up/r/pull/{n}");
                 for n in 1..=MAX_POINTERS as u64 {
-                    assert!(view.reference_pull(pull(n, &url(n)), w, cx));
+                    assert!(view.reference_pull(None, pull(n, &url(n)), w, cx));
                 }
                 // The same one written another way is not a second chip.
-                assert!(view.reference_pull(pull(1, "https://github.com/Up/R/pull/1/"), w, cx));
+                assert!(view.reference_pull(
+                    None,
+                    pull(1, "https://github.com/Up/R/pull/1/"),
+                    w,
+                    cx
+                ));
                 assert_eq!(view.attached_references.len(), MAX_POINTERS);
                 assert!(view.notice.is_none());
-                assert!(!view.reference_pull(pull(99, &url(99)), w, cx));
+                assert!(!view.reference_pull(None, pull(99, &url(99)), w, cx));
                 assert_eq!(
                     view.notice.as_deref(),
                     Some("A message holds at most 20 attached references.")

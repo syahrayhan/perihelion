@@ -33,6 +33,16 @@ impl Workspace {
         }
     }
 
+    /// The room the Find bar takes above the transcript of `thread`, which
+    /// starts below it: nothing jumped to, the first message too, is under it.
+    pub(in crate::workspace) fn find_room(&self, thread: &ThreadId) -> Pixels {
+        use crate::find_bar::{GAP, HEIGHT};
+        match self.finder_of(thread) {
+            Some(_) => HEIGHT + GAP,
+            None => px(0.),
+        }
+    }
+
     fn pop_find_mut(&mut self, id: &ThreadId) -> Option<&mut PopFind> {
         self.popouts.get_mut(id)?.find.as_mut()
     }
@@ -409,7 +419,10 @@ mod tests {
         draw(cx);
         cx.update_window(window, |_, window, app| {
             window.render_frame(app);
-            assert!(window.try_find("find-bar").is_some());
+            // Nothing the transcript shows is under the bar.
+            let bar = window.find("find-bar").bounds();
+            let transcript = ws.read(app).popouts[&one].pane.scroll.bounds();
+            assert!(transcript.top() >= bar.bottom(), "{transcript:?} {bar:?}");
         })
         .unwrap();
         ws.read_with(cx, |ws, _| {
