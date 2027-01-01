@@ -5,7 +5,7 @@
 use gpui_kit::component::{WindowExt as _, button::ButtonVariant};
 use perihelion_git::{ItemRef, RepoId};
 
-use super::right_panel::Surface;
+use super::right_panel::{Surface, Tabs};
 use super::*;
 use crate::menus::Entry;
 use crate::pr_view::{IssueKey, ItemState, PrView};
@@ -33,7 +33,7 @@ impl Item {
     }
 
     /// `#12`, or the key of a Linear or Jira issue.
-    fn reference(&self) -> String {
+    pub(super) fn reference(&self) -> String {
         match self {
             Self::Pull(_, number) | Self::Issue(IssueKey::Repository(_, number)) => {
                 format!("#{number}")
@@ -74,6 +74,56 @@ pub(super) struct KeptItem {
     of: ItemView,
 }
 
+impl ItemTab {
+    /// `#12 Title`, once the title is read.
+    pub(super) fn title(&self, cx: &App) -> String {
+        let reference = self.item.reference();
+        let head = (self.view.as_ref()).and_then(|of| of.view.read(cx).item_head());
+        match head {
+            Some(head) => format!("{reference} {}", head.title),
+            None => reference,
+        }
+    }
+
+    pub(super) fn shown_view(&self) -> Option<AnyElement> {
+        let of = self.view.as_ref()?;
+        Some(of.view.clone().into_any_element())
+    }
+
+    /// Whether text typed there was not sent.
+    pub(super) fn unsent(&self, cx: &App) -> bool {
+        (self.view.as_ref()).is_some_and(|of| of.view.read(cx).has_unsaved_text(cx))
+    }
+
+    /// Lets go of a view that holds nothing, to be made again.
+    pub(super) fn drop_idle_view(&mut self, cx: &App) {
+        if (self.view.as_ref()).is_some_and(|of| !of.view.read(cx).holds_state(cx)) {
+            self.view = None;
+        }
+    }
+}
+
+impl Tabs {
+    /// The tab that holds `item`, made if there is none. `Err` says why there
+    /// is no room for one.
+    pub(super) fn item_tab_for(&mut self, item: Item) -> std::result::Result<u32, String> {
+        if let Some((slot, _)) = self.items.iter().find(|(_, tab)| tab.item.is(&item)) {
+            return Ok(*slot);
+        }
+        if self.items.len() >= MAX_ITEM_TABS {
+            return Err(format!(
+                "Can't open {}. A thread holds {MAX_ITEM_TABS} pull request and issue tabs; \
+                 close one first.",
+                item.reference()
+            ));
+        }
+        self.next_item += 1;
+        self.items
+            .insert(self.next_item, ItemTab { item, view: None });
+        Ok(self.next_item)
+    }
+}
+
 impl Workspace {
     fn item_tab(&self, slot: u32) -> Option<&ItemTab> {
         let chat = &self.open.as_ref()?.thread.id;
@@ -90,26 +140,17 @@ impl Workspace {
 
     /// Shows `item` beside the open chat, in the tab it has or in a new one.
     pub(super) fn open_item(&mut self, item: Item, window: &mut Window, cx: &mut Context<Self>) {
-        let held = self.item_slot(&item);
+        if let Some(chat) = self.popped_open_chat() {
+            return self.popped_open_item(&chat, item, cx);
+        }
         let Some(tabs) = self.tabs_mut() else { return };
-        let slot = match held {
-            Some(slot) => slot,
-            None if tabs.items.len() >= MAX_ITEM_TABS => {
-                self.error_line(format!(
-                    "Can't open {}. A thread holds {MAX_ITEM_TABS} pull request and issue tabs; \
-                     close one first.",
-                    item.reference()
-                ));
-                return cx.notify();
+        match tabs.item_tab_for(item) {
+            Ok(slot) => self.open_surface(Surface::Item(slot), window, cx),
+            Err(why) => {
+                self.error_line(why);
+                cx.notify();
             }
-            None => {
-                tabs.next_item += 1;
-                let tab = ItemTab { item, view: None };
-                tabs.items.insert(tabs.next_item, tab);
-                tabs.next_item
-            }
-        };
-        self.open_surface(Surface::Item(slot), window, cx);
+        }
     }
 
     /// Before each frame, so that every change of what is on screen counts: only the item tab
@@ -124,7 +165,8 @@ impl Workspace {
             let open = self.open.as_ref().filter(|open| open.thread.id == *chat);
             for (slot, tab) in &tabs.items {
                 let Some(of) = &tab.view else { continue };
-                let shown = on_show == Some((chat, *slot));
+                let shown = on_show == Some((chat, *slot))
+                    || self.popped(chat) && self.popped_tab(chat) == Some(Surface::Item(*slot));
                 of.view.update(cx, |view, cx| {
                     let moved =
                         open.is_some_and(|open| view.follow(&open.workdir, &open.project, cx));
@@ -147,12 +189,24 @@ impl Workspace {
         let Some(open) = &self.open else { return };
         let (chat, folder) = (open.thread.id.clone(), open.workdir.clone());
         let project = open.project.clone();
-        let Some(tab) = self.item_tab(slot) else {
+        self.ensure_item_in(chat, slot, (&folder, &project), window, cx);
+    }
+
+    /// [`Self::ensure_item`] for a tab of `chat`, which works in `folder`.
+    pub(super) fn ensure_item_in(
+        &mut self,
+        chat: ThreadId,
+        slot: u32,
+        (folder, project): (&std::path::Path, &Project),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(tab) = (self.right.tabs.get(&chat)).and_then(|tabs| tabs.items.get(&slot)) else {
             return;
         };
         if let Some(of) = &tab.view {
             return of.view.update(cx, |view, cx| {
-                view.follow(&folder, &project, cx);
+                view.follow(folder, project, cx);
                 view.reread(cx);
             });
         }
@@ -166,14 +220,14 @@ impl Workspace {
         let fresh = kept.is_none();
         let view = kept.unwrap_or_else(|| {
             let engine = self.engine.clone();
-            let folder = folder.clone();
+            let folder = folder.to_path_buf();
             cx.new(|cx| PrView::new(engine, folder, PrLayout::Page, window, cx))
         });
         let writer = Writer::new(&self.engine, &chat);
         view.update(cx, |view, cx| {
             view.set_paused(false);
             view.set_writer(writer, cx);
-            view.follow(&folder, &project, cx);
+            view.follow(folder, project, cx);
             if !fresh {
                 return view.reread(cx);
             }
@@ -187,11 +241,16 @@ impl Workspace {
                 }
             }
         });
+        let of_chat = chat.clone();
         let events = cx.subscribe_in(&view, window, move |this, _, event, window, cx| {
+            let chat = &of_chat;
+            if this.popped(chat) {
+                return this.popped_pr_event(chat, Surface::Item(slot), event, window, cx);
+            }
             let here = this
                 .open
                 .as_ref()
-                .is_some_and(|open| open.thread.id == chat);
+                .is_some_and(|open| open.thread.id == *chat);
             match event {
                 // The chat a checkout made is listed wherever the reader is by now, and
                 // shown only to one who is still where they asked for it.
@@ -204,7 +263,8 @@ impl Workspace {
                 _ => {}
             }
         });
-        if let Some(tab) = self.tabs_mut().and_then(|tabs| tabs.items.get_mut(&slot)) {
+        let tab = (self.right.tabs.get_mut(&chat)).and_then(|tabs| tabs.items.get_mut(&slot));
+        if let Some(tab) = tab {
             tab.view = Some(ItemView {
                 view,
                 _events: events,

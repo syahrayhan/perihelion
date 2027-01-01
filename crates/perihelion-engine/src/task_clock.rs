@@ -13,7 +13,8 @@ use crate::engine::{AgentChoice, Engine};
 use crate::error::{Error, Result};
 use crate::schedule::Schedule;
 use crate::scheduled_tasks::{
-    CHOOSE_PROJECT, RunState, ScheduledTask, TaskDestination, TaskRun, TaskWorkspace, encode,
+    CHOOSE_PROJECT, RunState, ScheduledTask, TaskDelivery, TaskDestination, TaskRun, TaskWorkspace,
+    encode,
 };
 use crate::settings::{RuntimeMode, WorkflowConfig};
 use crate::threads::Isolation;
@@ -34,6 +35,9 @@ const CLAIM_LOST: &str = "This run is no longer waiting to be sent.";
 const ARCHIVED_CHAT: &str = "Its chat is archived.";
 const CHAT_CLOSED: &str = "Its chat was closed before this run was sent.";
 const WAITING_FOR_ROOM: &str = "Waiting: five scheduled runs are already open.";
+/// A run whose prompt was on its way into a turn, and nothing says it arrived.
+pub const JOIN_UNANSWERED: &str =
+    "The agent didn't confirm it got the prompt. It may already have it, so it is not sent again.";
 
 /// A run this window claimed and now has to send.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -81,6 +85,7 @@ fn new_run(
         sent_at: None,
         owner: None,
         turn: None,
+        joined: false,
         slot,
         date: slot
             .and_then(|slot| crate::schedule::zoned(slot, now))
@@ -160,6 +165,17 @@ impl Engine {
                 ..
             }))
         )
+    }
+
+    /// Whether a run of `task` is not even claimed while `chat` works. "Steer
+    /// or start" claims it during a turn, though not one waiting on an approval.
+    fn waits_for_chat(&self, task: &ScheduledTask, chat: &ThreadId) -> bool {
+        let joins =
+            task.delivery == TaskDelivery::Steer && task.destination == TaskDestination::Continue;
+        match self.store().get_thread(chat) {
+            Ok(Some(thread)) if thread.status == ThreadStatus::Running => !joins,
+            _ => self.chat_is_busy(chat),
+        }
     }
 
     fn task_owners(&self) -> std::path::PathBuf {
@@ -245,12 +261,19 @@ impl Engine {
         };
         if seen.runs.iter().any(stale) {
             self.change_task(id, |task| {
-                let Some(run) = task.runs.iter_mut().find(|run| stale(run)) else {
-                    return false;
-                };
-                run.state = RunState::Queued;
-                run.owner = None;
-                true
+                // One that was on its way into a turn is never sent again.
+                let mut changed = false;
+                for run in task.runs.iter_mut().filter(|run| stale(run)) {
+                    changed = true;
+                    if run.joined {
+                        run.state = RunState::Failed;
+                        run.error = Some(JOIN_UNANSWERED.into());
+                    } else {
+                        run.state = RunState::Queued;
+                        run.owner = None;
+                    }
+                }
+                changed
             })?;
         }
         let Some(task) = self.scheduled_task(id)? else {
@@ -299,11 +322,13 @@ impl Engine {
             return Ok(None);
         }
         let full = self.open_runs()? >= MAX_OPEN_RUNS;
-        if !full
-            && task.has_run(RunState::Queued)
-            && let Some(dispatch) = self.claim_queued(id, at)?
-        {
-            return Ok(Some(dispatch));
+        if !full && task.has_run(RunState::Queued) {
+            // A slot that passes while one waits is taken note of first: a run
+            // that joins a turn may be claimed at every tick.
+            self.claim_due(id, now, full)?;
+            if let Some(dispatch) = self.claim_queued(id, at)? {
+                return Ok(Some(dispatch));
+            }
         }
         self.claim_due(id, now, full)
     }
@@ -324,7 +349,7 @@ impl Engine {
                     Ok(Some(thread)) if thread.status == ThreadStatus::Archived
                 )
             });
-            if !archived && chat.is_some_and(|chat| self.chat_is_busy(&chat)) {
+            if !archived && chat.is_some_and(|chat| self.waits_for_chat(task, &chat)) {
                 return false;
             }
             // The oldest one waiting.
@@ -397,7 +422,7 @@ impl Engine {
             task.next_run_at = next;
             let queued = task
                 .bound_thread()
-                .is_some_and(|thread| self.chat_is_busy(thread));
+                .is_some_and(|thread| self.waits_for_chat(task, thread));
             let state = if queued {
                 RunState::Queued
             } else {
@@ -446,7 +471,7 @@ impl Engine {
             }
             let queued = task
                 .bound_thread()
-                .is_some_and(|thread| self.chat_is_busy(thread));
+                .is_some_and(|thread| self.waits_for_chat(task, thread));
             let state = if queued {
                 RunState::Queued
             } else {
@@ -652,11 +677,53 @@ impl Engine {
         }
     }
 
+    /// Notes that a claimed run is about to go into turn `turn` of
+    /// `thread_id`, which is running, and gives `context` back as the run's
+    /// message. Noted before it goes, so that it never goes twice;
+    /// [`Self::task_joined`] or [`Self::requeue_task_run`] follows the answer.
+    pub fn join_task_turn(
+        &self,
+        dispatch: &TaskDispatch,
+        thread_id: &ThreadId,
+        provider: &str,
+        turn: u32,
+        context: UserMessageContext,
+    ) -> Result<UserMessageContext> {
+        self.check_task_claim(dispatch, thread_id)?;
+        let run = (dispatch.task.id.as_str(), dispatch.run_id.as_str());
+        let refusal = match self.task_turn_refusal(run, thread_id, provider)? {
+            Some(refusal) => Some(refusal),
+            None => self.task_target_problem(&dispatch.task)?,
+        };
+        if let Some(refusal) = refusal {
+            return Err(Error::Invalid(refusal));
+        }
+        let noted = self.change_claimed(dispatch, |run| {
+            run.thread_id = Some(thread_id.clone());
+            run.turn = Some(turn);
+            run.joined = true;
+            run.sent_at = Some(perihelion_core::now_ms());
+        })?;
+        if !noted {
+            return Err(Error::Invalid(CLAIM_LOST.into()));
+        }
+        Ok(context.sent_by_task(&dispatch.task.id, &dispatch.task.name))
+    }
+
+    /// The running turn has the run's prompt.
+    pub fn task_joined(&self, dispatch: &TaskDispatch) -> Result<()> {
+        self.change_claimed(dispatch, |run| run.state = RunState::Running)?;
+        Ok(())
+    }
+
     /// Puts a claimed run back to wait for its chat.
     pub fn requeue_task_run(&self, dispatch: &TaskDispatch) -> Result<()> {
         self.change_claimed(dispatch, |run| {
             run.state = RunState::Queued;
             run.owner = None;
+            run.turn = None;
+            run.joined = false;
+            run.sent_at = None;
         })?;
         Ok(())
     }

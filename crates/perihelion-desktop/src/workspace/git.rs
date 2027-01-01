@@ -5,7 +5,51 @@ use perihelion_engine::Background;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+/// The chat a git step of the details card acts on: the open one, or that of a
+/// window of its own.
+#[derive(Clone)]
+pub(super) struct GitChat {
+    pub(super) id: ThreadId,
+    pub(super) title: String,
+    pub(super) project: ProjectId,
+    pub(super) workdir: PathBuf,
+    pub(super) worktree: Option<String>,
+    /// It has changes to commit.
+    pub(super) dirty: bool,
+}
+
+impl GitChat {
+    pub(super) fn of(open: &OpenThread) -> Self {
+        Self {
+            id: open.thread.id.clone(),
+            title: open.thread.title.clone(),
+            project: open.project.id.clone(),
+            workdir: open.workdir.clone(),
+            worktree: open.worktree().map(str::to_owned),
+            dirty: !open.changes.is_empty(),
+        }
+    }
+}
+
 impl Workspace {
+    /// Whether the card that asked for a step of `id` still shows that chat.
+    pub(super) fn git_chat_stands(&self, id: &ThreadId, revision: usize) -> bool {
+        self.popped(id) || self.revision == revision
+    }
+
+    /// Says a failed git step of `id`, also in its window.
+    pub(super) fn git_failed(
+        &mut self,
+        id: &ThreadId,
+        context: &str,
+        error: impl std::fmt::Display,
+    ) {
+        self.fail_and_keep(context, error);
+        if let Some(popout) = self.popouts.get_mut(id) {
+            popout.error = self.notice.clone();
+        }
+    }
+
     /// The auto-fetch interval in effect.
     fn auto_fetch_secs(&self) -> u64 {
         Background::of(&self.settings).git_fetch_secs.into()
@@ -85,10 +129,15 @@ impl Workspace {
     }
 
     pub(super) fn checkout(&mut self, branch: String, cx: &mut Context<Self>) {
-        let Some(open) = &self.open else { return };
+        if let Some(chat) = self.open.as_ref().map(GitChat::of) {
+            self.checkout_of(chat, branch, cx);
+        }
+    }
+
+    pub(super) fn checkout_of(&mut self, chat: GitChat, branch: String, cx: &mut Context<Self>) {
         let engine = self.engine.clone();
-        let thread_id = open.thread.id.clone();
-        let workdir = open.workdir.clone();
+        let thread_id = chat.id;
+        let workdir = chat.workdir;
         let revision = self.revision;
         if !self.claim_folder(&workdir, cx) {
             return;
@@ -96,18 +145,19 @@ impl Workspace {
         let busy = self.git_busy.clone();
         self.progress(format!("Switching to {branch}…"));
         cx.notify();
+        let id = thread_id.clone();
         cx.spawn(async move |this, cx| {
             let result = cx
-                .background_spawn(async move {
-                    engine.checkout_branch(&thread_id, &branch).map(|_| branch)
-                })
+                .background_spawn(
+                    async move { engine.checkout_branch(&id, &branch).map(|_| branch) },
+                )
                 .await;
             release_git(&busy, &workdir, cx);
             let _ = this.update(cx, |this, cx| {
                 match result {
                     Ok(branch) => {
                         this.succeed(format!("Switched to {branch}."));
-                        if this.revision == revision {
+                        if this.revision == revision && this.shows(&thread_id) {
                             this.reload_open_thread();
                             // Listing the branches waits for the pull request.
                             if let Some(open) = &mut this.open {
@@ -117,9 +167,11 @@ impl Workspace {
                             }
                             this.refresh_side_data(cx);
                         }
+                        this.reload_popouts();
                         this.reload_projects();
+                        this.load_popped_details(&thread_id, cx);
                     }
-                    Err(error) => this.fail_and_keep("Couldn't switch branch", error),
+                    Err(error) => this.git_failed(&thread_id, "Couldn't switch branch", error),
                 }
                 cx.notify();
             });
@@ -208,16 +260,15 @@ impl Workspace {
         .detach();
     }
 
-    pub(super) fn fetch_origin(&mut self, cx: &mut Context<Self>) {
-        let Some(open) = &self.open else { return };
+    pub(super) fn fetch_origin_of(&mut self, thread_id: ThreadId, cx: &mut Context<Self>) {
         let engine = self.engine.clone();
-        let thread_id = open.thread.id.clone();
         let revision = self.revision;
         self.progress("Fetching origin…");
         cx.notify();
+        let id = thread_id.clone();
         cx.spawn(async move |this, cx| {
             let result = cx
-                .background_spawn(async move { engine.fetch_origin_asking(&thread_id) })
+                .background_spawn(async move { engine.fetch_origin_asking(&id) })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 match result {
@@ -227,8 +278,9 @@ impl Workspace {
                             this.refresh_side_data(cx);
                         }
                     }
-                    Err(error) => this.fail_and_keep("Couldn't fetch", error),
+                    Err(error) => this.git_failed(&thread_id, "Couldn't fetch", error),
                 }
+                this.load_popped_details(&thread_id, cx);
                 cx.notify();
             });
         })
@@ -238,13 +290,18 @@ impl Workspace {
     /// Whether the open chat can start a git step: nothing may be writing to
     /// its folder, and one step runs at a time.
     pub(super) fn git_step_blocked(&self, open: &OpenThread, cx: &App) -> bool {
-        self.preparing_open()
-            || self.publishing.contains_key(&open.thread.id)
-            || self.git_busy.read(cx).contains(&open.workdir)
+        self.git_chat_blocked(&GitChat::of(open), cx)
+    }
+
+    /// [`Self::git_step_blocked`] of `chat`.
+    pub(super) fn git_chat_blocked(&self, chat: &GitChat, cx: &App) -> bool {
+        self.preparing.contains(&chat.id)
+            || self.publishing.contains_key(&chat.id)
+            || self.git_busy.read(cx).contains(&chat.workdir)
             || self.projects.iter().any(|entry| {
-                entry.project.id == open.project.id
+                entry.project.id == chat.project
                     && entry.threads.iter().any(|thread| {
-                        thread.worktree_path.as_deref() == open.worktree()
+                        thread.worktree_path.as_deref() == chat.worktree.as_deref()
                             && matches!(
                                 thread.status,
                                 ThreadStatus::Running | ThreadStatus::NeedsApproval
@@ -254,36 +311,29 @@ impl Workspace {
     }
 
     /// Pushes `branch`, after a commit of what is there with `commit`, and
-    /// opens a pull request with `open_pr`. Both are named after the chat.
-    pub(super) fn publish(
-        &mut self,
-        branch: String,
-        commit: bool,
-        open_pr: bool,
-        cx: &mut Context<Self>,
-    ) {
-        self.publish_step(branch, commit, open_pr, false, cx);
-    }
-
-    /// [`Self::publish`], with `new_branch` on a feature branch made for the commit.
+    /// opens a pull request with `open_pr`. Both are named after the chat. With
+    /// `new_branch` on a feature branch made for the commit.
     pub(super) fn publish_step(
         &mut self,
+        chat: GitChat,
         branch: String,
         commit: bool,
         open_pr: bool,
         new_branch: bool,
         cx: &mut Context<Self>,
     ) {
-        let Some(open) = &self.open else { return };
-        if self.git_step_blocked(open, cx) {
+        if self.git_chat_blocked(&chat, cx) {
             return;
         }
         let engine = self.engine.clone();
-        let thread_id = open.thread.id.clone();
-        let title = open.thread.title.clone();
-        let open_workdir = open.workdir.clone();
+        let thread_id = chat.id;
+        let title = chat.title;
+        let open_workdir = chat.workdir;
         let revision = self.revision;
-        let repository = self.main_repository_prefix();
+        let repository = match self.shows(&thread_id) {
+            true => self.main_repository_prefix(),
+            false => String::new(),
+        };
         let cancel: Arc<AtomicBool> = Arc::default();
         self.publishing.insert(thread_id.clone(), cancel.clone());
         self.git_busy.update(cx, |busy, cx| {
@@ -333,13 +383,16 @@ impl Workspace {
                     Err(error) if cancel.load(Ordering::Relaxed) => {
                         this.warn_line(format!("{repository}{error}"))
                     }
-                    Err(error) => this
-                        .fail_and_keep(&format!("{repository}Couldn't finish the git step"), error),
+                    Err(error) => {
+                        let what = format!("{repository}Couldn't finish the git step");
+                        this.git_failed(&thread_id, &what, error)
+                    }
                 }
                 // An earlier step may have worked even if a later one failed.
                 if this.revision == revision {
                     this.refresh_side_data(cx);
                 }
+                this.load_popped_details(&thread_id, cx);
                 cx.notify();
             });
         })

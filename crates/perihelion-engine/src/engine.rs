@@ -610,6 +610,17 @@ impl Engine {
     pub fn remove_project(&self, project_id: &ProjectId) -> Result<()> {
         // While the project is still known: what its chats half made goes.
         let mut chats = Vec::new();
+        let threads = self.inner.store.list_threads(project_id)?;
+        // Their tasks in other projects go first. Stopped, so that none starts one meanwhile.
+        for thread in &threads {
+            self.stop_delegated_tasks(&thread.id)
+                .map_err(Error::Invalid)?;
+        }
+        for thread in &threads {
+            if self.inner.store.get_thread(&thread.id)?.is_some() {
+                self.delete_tasks_elsewhere(&thread.id)?;
+            }
+        }
         for thread in self.inner.store.list_threads(project_id)? {
             self.forget_workspace_choice(&thread)?;
             chats.push(thread.id);
@@ -1198,9 +1209,8 @@ impl Engine {
             if perihelion_git::head_branch(&dir)?.as_deref() != Some(asked) {
                 return Err(moved());
             }
-            let subject = message.lines().next().unwrap_or_default();
-            let branch =
-                perihelion_git::create_feature_branch(&dir, written.as_deref().unwrap_or(subject))?;
+            let wanted = perihelion_git::commit_branch_name(written, &message);
+            let branch = perihelion_git::create_feature_branch(&dir, &wanted)?;
             done = "The new branch is checked out. Nothing was committed or pushed.";
             self.keep_branch(thread_id, &branch)?;
             perihelion_git::commit_all(&dir, &message)?;

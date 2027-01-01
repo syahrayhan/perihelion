@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Agents can delegate a task to another project on the same machine.
+- Agents can see usage limits when you allow it (Settings, Threads).
+- A chat in its own window has a side panel, its terminals and its thread details; its message box has the `@`, `/` and `$` menus, dictation, quoting and compaction.
+- In such a window you can find in the transcript, remove one review comment at a time, and follow a quote to the window that shows it.
+- A scheduled task set to "Steer or start" joins the running turn where the agent can take it.
 - A delegated subagent's side tab has its own message box: send, queue and steer without leaving the main chat.
 - A chat dropped on another project's folder opens "Move to project…" with that project first.
 - `/logout` in an Antigravity chat asks, with the number of other chats at work, and then signs its account out.
@@ -31,6 +36,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - With proactive panels on, the Subagents tab opens when a subagent starts, without taking the place of a tab you opened.
 
 ### Changed
+- The Find bar no longer covers what it jumps to.
 - Permission modes an agent does not have are no longer offered. A chat that has one runs as Supervised and says so.
 - Antigravity gets audio in every format and size it accepts, not only WAV.
 - An agent that unsettles its chat before it merges a pull request keeps the chat open.
@@ -42,6 +48,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A rule in `keybindings.json` can take the keys of Find, close, hide and minimize.
 
 ### Fixed
+- Repositories in a folder whose name ends in a space are read and changed in that folder.
+- A message sent into the running turn closes the secret request the turn waits on.
+- No shortcut switches chats while an input method is composing a word.
+- A delegated task whose starting chat was settled or archived is not resumed after a usage limit.
+- An agent is told when background work was lost with the process before it.
+- Results of delegated tasks are not lost when the app closes before the chat reads them.
+- Restoring files keeps local files that a changed `.gitignore` no longer ignored.
+- Tab and Shift+Tab leave fenced code between chosen list lines as it is.
+- Saving a one-time scheduled task keeps its time after a time zone change.
+- Holding Enter no longer accepts the suggested clone folder too.
+- A pull request file that changed type, such as into a link, shows both sides.
+- Wrapped names your peak spend day by your own clock.
+- A variable in code no longer shows a skill card.
+- A slash in a commit message no longer drops `feature/` from the branch name.
+- Only one microphone opens at a time, and closing a chat's own window ends its dictation.
+- A message being recorded keeps a Stop when the side panel covers the chat.
 - A chat started in the background keeps the base branch, "from origin" and the worktree you chose.
 - "Unpin group" also unpins the group's snoozed chats.
 - Words dictated into a file or diff comment box stay with the chat and the line they were started on.

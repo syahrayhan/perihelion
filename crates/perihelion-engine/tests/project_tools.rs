@@ -113,6 +113,17 @@ fn a_project_with_chats_needs_force() {
     s.fx.engine
         .save_scheduled_task(task, &jiff::ZonedDateTime::now())
         .unwrap();
+    let mut elsewhere = s.fx.thread("Elsewhere", Isolation::ProjectRoot).id;
+    // As `delegate_task` records one the chat started in another project.
+    for n in 0..2 {
+        let task = json!({"id": format!("t{n}"), "parent": chat.id, "child": elsewhere,
+            "title": "Task", "agent": "codex", "model": null, "own_project": true});
+        s.fx.engine
+            .store()
+            .set_setting(&format!("delegated_task:t{n}"), &task.to_string())
+            .unwrap();
+        elsewhere = s.fx.thread("Elsewhere too", Isolation::ProjectRoot).id;
+    }
     // An archived chat's task goes too.
     s.fx.engine.archive_thread(&chat.id, false).unwrap();
     let refused = s.call("project_delete", json!({"projectId": id}));
@@ -124,8 +135,13 @@ fn a_project_with_chats_needs_force() {
         AgentEffect::Notice(said) => Some(said),
         _ => None,
     });
+    let said = said.unwrap();
     assert!(
-        said.unwrap().contains("with 1 chat and 1 scheduled task"),
+        said.contains("with 1 chat and 1 scheduled task"),
+        "{said:?}"
+    );
+    assert!(
+        said.contains("2 tasks its chats started in other projects are deleted too."),
         "{said:?}"
     );
 }

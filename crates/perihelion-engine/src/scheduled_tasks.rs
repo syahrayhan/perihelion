@@ -34,8 +34,8 @@ pub enum TaskDestination {
 pub enum TaskDelivery {
     #[default]
     Queue,
-    /// Join the running turn when the agent can take it without stopping.
-    /// None of Perihelion's can yet, so this waits like [`TaskDelivery::Queue`].
+    /// "Steer or start": join the running turn when the agent can take it
+    /// without stopping, else wait; an idle chat gets a turn.
     Steer,
 }
 
@@ -112,6 +112,9 @@ pub struct TaskRun {
     /// The ordinal of the turn that carries it in its chat.
     #[serde(default)]
     pub turn: Option<u32>,
+    /// It went into a turn that was running already, which is not its own.
+    #[serde(default)]
+    pub joined: bool,
     /// The scheduled time this run was for.
     #[serde(default)]
     pub slot: Option<TimestampMs>,
@@ -377,7 +380,9 @@ impl Engine {
             let moved = stored.schedule != edited.schedule;
             for run in &mut edited.runs {
                 let unsent = matches!(run.state, RunState::Starting | RunState::Queued);
-                if (changed && run.state == RunState::Starting) || (moved && unsent && !run.manual)
+                if !run.joined
+                    && ((changed && run.state == RunState::Starting)
+                        || (moved && unsent && !run.manual))
                 {
                     run.state = RunState::Failed;
                     run.error = Some(CHANGED_BEFORE_SENT.into());
@@ -499,7 +504,8 @@ impl Engine {
 /// hand keeps waiting for its chat, but one stuck on its way ends too.
 pub(crate) fn drop_unsent(task: &mut ScheduledTask) {
     for run in &mut task.runs {
-        if run.state == RunState::Starting || (run.state == RunState::Queued && !run.manual) {
+        let claimed = run.state == RunState::Starting && !run.joined;
+        if claimed || (run.state == RunState::Queued && !run.manual) {
             run.state = RunState::Failed;
             run.error = Some(PAUSED_BEFORE_SENT.into());
         }

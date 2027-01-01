@@ -72,6 +72,10 @@ impl Workspace {
             .filter(|open| open.workdir == cwd)
             .and_then(|open| open.scripts.as_ref())
             .map(|scripts| scripts.env.clone())
+            .or_else(|| {
+                let popout = self.popouts.get(self.terminals_held_by(cwd)?)?;
+                Some(popout.shells.as_ref()?.env.clone())
+            })
             .unwrap_or_default()
     }
 

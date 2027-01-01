@@ -8,7 +8,7 @@ use super::references::{ChatReference, MAX_POINTERS};
 use super::terminal_context::fits;
 use super::*;
 use gpui_kit::component::WindowExt as _;
-use gpui_kit::component::input::{InlineToken, InputContent, InputToken, Textarea};
+use gpui_kit::component::input::{InlineToken, InputContent, InputToken, Textarea, TextareaState};
 use gpui_kit::component::tooltip::Tooltip;
 
 /// Longest name a mark carries.
@@ -40,7 +40,7 @@ fn clean_name(name: &str) -> String {
 
 /// A mark for `reference` that stands for no other one: none of `taken` has it, and the
 /// words are not in `text` already.
-fn new_mark(reference: &ChatReference, taken: &[&ChatReference], text: &str) -> String {
+pub(super) fn new_mark(reference: &ChatReference, taken: &[&ChatReference], text: &str) -> String {
     let (kind, name) = reference.mark_words();
     let name = clean_name(&name);
     let mut n = 1;
@@ -58,6 +58,35 @@ fn new_mark(reference: &ChatReference, taken: &[&ChatReference], text: &str) -> 
         }
         n += 1;
     }
+}
+
+/// Writes `mark` at the cursor of `input`, apart from the words around it.
+pub(super) fn write_mark_into(
+    input: &Entity<TextareaState>,
+    mark: &str,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    input.update(cx, |state, cx| {
+        let text = state.value();
+        let range = state.selected_range();
+        let spaced = |c: Option<char>| c.is_none_or(char::is_whitespace);
+        let before = match spaced(text[..range.start].chars().next_back()) {
+            true => "",
+            false => " ",
+        };
+        // A space that is there already is stepped over.
+        let after = if text[range.end..].starts_with(' ') {
+            ""
+        } else {
+            " "
+        };
+        state.replace(format!("{before}{mark}{after}"), window, cx);
+        if after.is_empty() {
+            let at = state.selected_range().end + 1;
+            state.set_selected_range(at..at, cx);
+        }
+    });
 }
 
 /// What [`Workspace::attach_at_cursor`] does, for the draft of a chat that is not on
@@ -271,26 +300,7 @@ impl Workspace {
 
     /// Writes `mark` at the cursor, apart from the words around it.
     pub(super) fn write_mark(&mut self, mark: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.composer.update(cx, |state, cx| {
-            let text = state.value();
-            let range = state.selected_range();
-            let spaced = |c: Option<char>| c.is_none_or(char::is_whitespace);
-            let before = match spaced(text[..range.start].chars().next_back()) {
-                true => "",
-                false => " ",
-            };
-            // A space that is there already is stepped over.
-            let after = if text[range.end..].starts_with(' ') {
-                ""
-            } else {
-                " "
-            };
-            state.replace(format!("{before}{mark}{after}"), window, cx);
-            if after.is_empty() {
-                let at = state.selected_range().end + 1;
-                state.set_selected_range(at..at, cx);
-            }
-        });
+        write_mark_into(&self.composer, mark, window, cx);
         self.schedule_composer_draft_save(cx);
     }
 

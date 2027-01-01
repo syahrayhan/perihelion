@@ -65,12 +65,12 @@ impl Workspace {
         if (self.skill_card.as_ref()).is_some_and(|card| card.word == word && card.text == text) {
             return;
         }
-        if !self.skills_are_current() {
+        if !self.skills_are_current(None) {
             // Read off the UI thread; the next move finds them.
-            self.load_skills(cx);
+            self.load_skills(None, cx);
         }
         let name = name.to_owned();
-        let (_, skills) = self.offered_by_agent();
+        let (_, skills) = self.offered_by_agent(None);
         let Some(skill) = skills.into_iter().find(|skill| skill.name == name) else {
             return self.close_skill_card(cx);
         };
@@ -205,13 +205,13 @@ mod tests {
                 this.blocked_named_scope = None;
                 this.composer
                     .update(cx, |state, cx| state.set_value("run $ship now", w, cx));
-                this.load_skills(cx);
+                this.load_skills(None, cx);
             });
         })
         .unwrap();
         for _ in 0..600 {
             cx.run_until_parked();
-            if cx.update(|cx| !owner.read(cx).skills_loading()) {
+            if cx.update(|cx| !owner.read(cx).skills_loading(None)) {
                 break;
             }
             std::thread::sleep(std::time::Duration::from_millis(5));

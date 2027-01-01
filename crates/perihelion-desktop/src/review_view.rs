@@ -188,9 +188,8 @@ fn new_feature_branch(
         return Err(format!("{MOVED_BRANCH} Nothing was changed."));
     }
     still_on(worktree, asked, "Nothing was changed.")?;
-    let subject = message.lines().next().unwrap_or_default();
-    perihelion_git::create_feature_branch(worktree, written.as_deref().unwrap_or(subject))
-        .map_err(text)
+    let wanted = perihelion_git::commit_branch_name(written, message);
+    perihelion_git::create_feature_branch(worktree, &wanted).map_err(text)
 }
 
 /// Runs `action` and says whether it left a new commit behind; `None` when a commit is there

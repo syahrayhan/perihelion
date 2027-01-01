@@ -64,6 +64,9 @@ pub(super) struct FollowUpQueue {
     steering: Vec<Steering>,
     /// Follow-ups that came back from a turn, kept in the order they were sent.
     returned: HashSet<u64>,
+    /// Scheduled runs an agent refused to take into its turn; they wait for a
+    /// turn of their own.
+    pub refused_runs: HashSet<String>,
 }
 
 /// A longer queue shows its first two follow-ups and a button for the rest, as in T3 Code.
@@ -253,7 +256,9 @@ impl FollowUpQueue {
         &'a self,
         thread_id: &'a ThreadId,
     ) -> impl Iterator<Item = &'a QueuedPrompt> + 'a {
-        let steering = self.steering.iter().map(|s| &s.item);
+        // A scheduled run is kept by its task, not here.
+        let steering = self.steering.iter().filter(|s| s.task.is_none());
+        let steering = steering.map(|s| &s.item);
         let steering = steering.filter(move |item| item.thread_id == *thread_id);
         self.going.get(thread_id).into_iter().chain(steering)
     }

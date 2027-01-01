@@ -1133,7 +1133,7 @@ impl Render for TaskEditor {
                     "Delivery",
                     vec![
                         ("Queue".into(), TaskDelivery::Queue),
-                        ("Steer".into(), TaskDelivery::Steer),
+                        ("Steer or start".into(), TaskDelivery::Steer),
                     ],
                     self.draft.delivery,
                     |this, delivery| this.draft.delivery = delivery,
@@ -1143,7 +1143,7 @@ impl Render for TaskEditor {
                     div()
                         .text_xs()
                         .text_color(cx.theme().muted_foreground)
-                        .child("A run waits for a busy thread. Steer waits too: agents here can't take input in the middle of a turn."),
+                        .child("Queue waits for a busy thread. Steer or start sends the prompt into the running turn when the agent can take it without stopping; it waits during approvals, questions, compaction and a paused queue. An idle thread starts a turn."),
                 )
             })
             .child(pickers)
@@ -1369,6 +1369,7 @@ mod tests {
             sent_at: None,
             owner: None,
             turn: None,
+            joined: false,
             slot: None,
             date: None,
         };

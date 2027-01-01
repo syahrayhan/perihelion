@@ -138,7 +138,7 @@ impl Engine {
             .of_driver(provider)
             .or_else(|| catalog.of_driver(&provider.to_ascii_lowercase()))
             .ok_or_else(|| format!("Provider {provider} is not available."))?;
-        self.check_options(None, agent, options, &[])?;
+        self.check_options(None, agent, options, &[], None)?;
         self.start_command(command)
     }
 
@@ -523,6 +523,7 @@ mod tests {
                 available: true,
                 models: vec![("gpt".into(), "GPT".into())],
                 options: Vec::new(),
+                usage: None,
             }],
             ..AgentCatalog::default()
         };
@@ -583,6 +584,7 @@ mod tests {
             available: true,
             models: Vec::new(),
             options: Vec::new(),
+            usage: None,
         };
         let catalog = AgentCatalog {
             agents: vec![agent("codex"), agent("claude-code")],
@@ -633,6 +635,7 @@ mod tests {
                     option("effort", "thought_level"),
                     option("agent", "agent"),
                 ],
+                usage: None,
             }],
             ..AgentCatalog::default()
         };

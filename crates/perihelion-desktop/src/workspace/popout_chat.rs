@@ -1,9 +1,7 @@
 //! What a chat in its own window sends and answers. Its message is the chat's
 //! one draft in `Workspace::drafts`, and every turn starts from the main
 //! window, by the chat's id, so it does not matter which chat that one shows.
-// shortcut: the `@`, `/` and `$` menus, voice, quotes and find in the chat are
-// tied to the main window's box and transcript. Built-in `/` commands, the
-// terminal, the side panel and the diff stay in the main window.
+// What its box shares with the main one is in `popout_box`.
 
 use super::*;
 use perihelion_engine::{PastedKey, Steer, pasted_keys};
@@ -19,6 +17,13 @@ impl Workspace {
     /// Whether `id` is in a window of its own, which then has its message.
     pub(super) fn popped(&self, id: &ThreadId) -> bool {
         self.popouts.contains_key(id)
+    }
+
+    /// The chat the main window has open, when it is in its own window: what
+    /// would open beside it opens there.
+    pub(super) fn popped_open_chat(&self) -> Option<ThreadId> {
+        let id = &self.open.as_ref()?.thread.id;
+        self.popped(id).then(|| id.clone())
     }
 
     pub(super) fn shows(&self, id: &ThreadId) -> bool {
@@ -75,19 +80,21 @@ impl Workspace {
         let draft = self.drafts.entry(id.clone()).or_default();
         // Typed into, it is the user's own text and no template any more.
         draft.template &= draft.text == text;
-        draft.text = text;
+        draft.text = text.clone();
+        self.sync_popped_marks(id, &text);
+        self.word_changed(Some(id), cx);
         self.schedule_composer_draft_save(cx);
         cx.notify();
     }
 
-    fn keep_popped_draft(&mut self, id: &ThreadId, cx: &mut Context<Self>) {
+    pub(super) fn keep_popped_draft(&mut self, id: &ThreadId, cx: &mut Context<Self>) {
         if let Some(draft) = self.drafts.get(id) {
             self.persist_composer_draft(id, draft);
         }
         cx.notify();
     }
 
-    fn refuse_popped(
+    pub(super) fn refuse_popped(
         &mut self,
         id: &ThreadId,
         why: impl Into<SharedString>,
@@ -233,7 +240,7 @@ impl Workspace {
     }
 
     /// Runs `act` and says in the window of `id` what it had to say.
-    fn told_popout(
+    pub(super) fn told_popout(
         &mut self,
         id: &ThreadId,
         cx: &mut Context<Self>,
@@ -260,7 +267,7 @@ impl Workspace {
         }
     }
 
-    fn popped_thread(&self, id: &ThreadId) -> Option<Thread> {
+    pub(super) fn popped_thread(&self, id: &ThreadId) -> Option<Thread> {
         self.engine.store().get_thread(id).ok().flatten()
     }
 
@@ -298,6 +305,8 @@ impl Workspace {
         };
         let refusal = if self.paste.attaching.contains_key(id) {
             Some("Still adding the attachment. Send again in a moment.".to_owned())
+        } else if self.dictates_in(id) {
+            Some("Stop the dictation first, then send.".to_owned())
         } else if self.has_pending_keys(id) {
             Some(KEYS_WAIT.to_owned())
         } else if self.multi_models.contains_key(id) {
@@ -311,7 +320,24 @@ impl Workspace {
         if let Some(why) = refusal {
             return self.refuse_popped(id, why, cx);
         }
-        let typed = draft.text.trim().to_owned();
+        let mut typed = draft.text.trim().to_owned();
+        if let Some((command, args)) = slash_parse(&typed)
+            && perihelion_engine::match_workflow(&self.settings.workflows, &typed).is_none()
+        {
+            match self.popped_slash(id, command, &args, window, cx) {
+                popout_commands::Slash::Send(prompt) => {
+                    typed = prompt.clone();
+                    draft.text = prompt;
+                }
+                popout_commands::Slash::Done => {
+                    if let Some(draft) = self.drafts.get_mut(id) {
+                        draft.text.clear();
+                    }
+                    return self.keep_popped_draft(id, cx);
+                }
+                popout_commands::Slash::Refused(why) => return self.refuse_popped(id, why, cx),
+            }
+        }
         let workflow = perihelion_engine::match_workflow(&self.settings.workflows, &typed)
             .map(|(workflow, args)| (workflow.expand(&args), workflow.name.clone()));
         let mut ran = None;
@@ -323,14 +349,14 @@ impl Workspace {
             draft.text = prompt;
             draft.template = true;
             ran = Some(name);
-        } else if slash_parse(&typed).is_some() {
-            return self.refuse_popped(id, "Bring the chat back to use this command.", cx);
         }
         let sent = if self.thread_busy(id) {
             if self.preparing.contains(id) {
                 return self.refuse_popped(id, "This chat is busy. Try again in a moment.", cx);
             }
             self.queue_popped(id, draft, other, ran.is_none(), window, cx);
+            true
+        } else if self.compact_before_send_of(id, &draft, window, cx) {
             true
         } else {
             let Some((target, choice)) = self.popped_turn(id) else {
@@ -554,8 +580,38 @@ impl Workspace {
     pub(super) fn remove_popped_quotes(&mut self, id: &ThreadId, cx: &mut Context<Self>) {
         if let Some(draft) = self.drafts.get_mut(id) {
             draft.references.clear();
-            draft.comments.clear();
             draft.reply = None;
+        }
+        self.keep_popped_draft(id, cx);
+    }
+
+    /// Brings the window of `id` forward, on the quoted `message`.
+    pub(super) fn show_popped_quote(
+        &mut self,
+        id: &ThreadId,
+        message: &ItemId,
+        cx: &mut Context<Self>,
+    ) {
+        let there = (self.items_shown(id).iter()).any(|item| item.id == *message);
+        if let Some(popout) = self.popouts.get_mut(id) {
+            if there {
+                *popout.quoted.borrow_mut() = Some(message.clone());
+            } else {
+                popout.error = Some("The quoted message is no longer available.".into());
+            }
+        }
+        self.raise_popout(id, cx);
+        cx.notify();
+    }
+
+    pub(super) fn remove_popped_comment(
+        &mut self,
+        id: &ThreadId,
+        comment: u64,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(draft) = self.drafts.get_mut(id) {
+            draft.comments.retain(|held| held.id != comment);
         }
         self.keep_popped_draft(id, cx);
     }

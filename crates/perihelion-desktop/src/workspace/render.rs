@@ -974,6 +974,7 @@ impl Workspace {
                     .relative()
                     .flex_1()
                     .min_h_0()
+                    .pt(self.find_room(&open.thread.id))
                     .child(scroll)
                     .children(self.render_marker_overlay(open, cx))
                     .children(scroll_bottom)
