@@ -392,7 +392,7 @@ impl Workspace {
             // The question's card stands where the box does, as in the main window.
             Some(card) => {
                 let of_box = composer.focus_handle(cx);
-                card.update(cx, |card, _| card.stands_for(of_box));
+                card.update(cx, |card, _| card.stands_for(Some(of_box)));
                 let stop = thread_id.clone();
                 v_flex()
                     .gap_1()
@@ -991,6 +991,10 @@ impl PopoutView {
                         let (chat, secondary, shift) = (this.thread.clone(), *secondary, *shift);
                         let _ = this.owner.update(cx, |owner, cx| {
                             let setting = owner.settings.send_shortcut;
+                            let repeats = owner.card_focus.repeats;
+                            if owner.enter_of_card(&chat, repeats, cx) {
+                                return;
+                            }
                             if let Some(other) = send_keys::enter_press(setting, secondary, shift) {
                                 owner.in_main(cx, move |owner, window, cx| {
                                     owner.send_popped(&chat, other, window, cx)
@@ -1105,9 +1109,16 @@ impl Render for PopoutView {
         let box_shown = (self.owner)
             .read_with(cx, |owner, _| owner.popped_box_shown(&thread, window))
             .unwrap_or(false);
-        self.box_back = box_shown && !self.box_shown;
-        self.box_shown = box_shown;
-        if self.box_back && self.focus.is_focused(window) {
+        let was_shown = std::mem::replace(&mut self.box_shown, box_shown);
+        self.box_back = box_shown && !was_shown;
+        // And a question's card takes it from the box it replaces, which had it but for
+        // what closed a moment ago.
+        let asked = was_shown
+            && !box_shown
+            && (self.owner)
+                .read_with(cx, |owner, _| owner.question_card_of(&thread).is_some())
+                .unwrap_or(false);
+        if (self.box_back || asked) && self.focus.is_focused(window) {
             self.composer.focus_handle(cx).focus(window, cx);
         }
         let composer = self.composer.clone();
@@ -1140,6 +1151,8 @@ impl Render for PopoutView {
                     .update(cx, |owner, cx| owner.stop_popped(&chat, cx));
             }))
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                let _ =
+                    (this.owner).update(cx, |owner, _| owner.card_focus.repeats = event.is_held);
                 if quit::is_quit_key(&event.keystroke, cx) {
                     cx.stop_propagation();
                     this.quit(Some(event.is_held), cx);

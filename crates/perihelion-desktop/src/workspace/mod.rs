@@ -843,6 +843,7 @@ pub struct Workspace {
     running_kills: std::sync::Arc<()>,
     /// What running turns ask, the oldest first.
     cards: Vec<asking::Card>,
+    card_focus: asking::CardFocus,
     /// The message box of each side chat shown in a tab.
     side_boxes: HashMap<ThreadId, side_chat::SideBox>,
     /// A second chat shown beside the open one.
@@ -1642,6 +1643,7 @@ impl Workspace {
             side_chats: HashMap::new(),
             running_kills: Default::default(),
             cards: Vec::new(),
+            card_focus: Default::default(),
             side_boxes: HashMap::new(),
             split: None,
             popouts: HashMap::new(),

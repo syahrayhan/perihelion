@@ -924,6 +924,7 @@ fn a_sign_in_link_that_follows_its_turn_is_shown(cx: &mut TestAppContext) {
         };
         ws.on_agent_event(&fake.key, generation, gone, cx);
         assert!(ws.question_card_of(&fake.thread).is_none());
+        assert!(ws.enter_of_card(&fake.thread, false, cx));
         ws.live[&fake.key].connection.shutdown();
     });
 }
