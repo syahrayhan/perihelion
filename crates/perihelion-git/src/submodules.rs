@@ -2,8 +2,8 @@
 //! the repositories of its submodules in its own git folder, so removing it
 //! removes them too: they may go only when everything in them is elsewhere.
 
-use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::collections::{HashMap, HashSet};
+use std::path::{Component, Path, PathBuf};
 
 use crate::error::{Error, Result};
 use crate::git::Git;
@@ -12,6 +12,8 @@ use crate::safety::{
 };
 
 const ANOTHER: &str = "It holds another git repository.";
+/// Submodules of one listing at most, as in T3 Code.
+const DECLARED_MAX: usize = 32;
 
 /// Why what lies below the worktree at `dir` keeps it: another repository, or
 /// a submodule holding something that exists only there. `None` when its
@@ -89,6 +91,94 @@ pub fn modified_submodules(dir: &Path) -> Result<Vec<PathBuf>> {
         }
     }
     Ok(found)
+}
+
+/// The filled submodules that the checkouts at `roots` declare in `.gitmodules`, nested ones
+/// too and after their parent, each with the index of its root. Only a folder inside the
+/// repository that declares it counts, and each folder once: the file is text from the
+/// repository. Runs `git` only where there is a `.gitmodules` file, once per file.
+pub fn declared_submodules(roots: &[PathBuf]) -> Vec<(usize, PathBuf)> {
+    let mut seen: HashSet<PathBuf> = roots.iter().filter_map(|r| r.canonicalize().ok()).collect();
+    let mut found = Vec::new();
+    for (at, root) in roots.iter().enumerate() {
+        let mut folders = vec![root.clone()];
+        while let Some(folder) = folders.pop() {
+            for slot in declared_in(&folder) {
+                // One never initialized is an empty folder.
+                if found.len() >= DECLARED_MAX || slot.join(".git").symlink_metadata().is_err() {
+                    continue;
+                }
+                // A committed symlink on the way must not lead out of the repository.
+                let (Ok(real), Ok(within)) = (slot.canonicalize(), folder.canonicalize()) else {
+                    continue;
+                };
+                if real.starts_with(within) && seen.insert(real) {
+                    folders.push(slot.clone());
+                    found.push((at, slot));
+                }
+            }
+        }
+    }
+    found
+}
+
+/// The submodule folders `.gitmodules` in `folder` names that stay inside it by their name.
+fn declared_in(folder: &Path) -> Vec<PathBuf> {
+    let file = folder.join(".gitmodules");
+    // Never a link: it could have any file read.
+    if !file.symlink_metadata().is_ok_and(|meta| meta.is_file()) {
+        return Vec::new();
+    }
+    let listed = Git::new(folder, ["config", "-z", "--file", ".gitmodules"])
+        .args(&["--get-regexp", r"^submodule\..*\.path$"])
+        .allow_exit(1)
+        .run();
+    let listed = match listed {
+        Ok(listed) => listed.raw_text(),
+        Err(error) => {
+            log::warn!("couldn't read {}: {error}", file.display());
+            return Vec::new();
+        }
+    };
+    listed
+        .split('\0')
+        .filter_map(|entry| Some(Path::new(entry.split_once('\n')?.1)))
+        .filter(|path| {
+            let mut parts = path.components().peekable();
+            parts.peek().is_some() && parts.all(|part| matches!(part, Component::Normal(_)))
+        })
+        .map(|path| folder.join(path))
+        .collect()
+}
+
+/// Whether `dir` is the top folder of a repository of its own. Git walks past a `.git` that is
+/// empty, and would then act on the repository around the folder.
+pub fn is_checkout_root(dir: &Path) -> bool {
+    let Ok(repo) = crate::Repo::discover(dir) else {
+        return false;
+    };
+    matches!(
+        (repo.root().canonicalize(), dir.canonicalize()),
+        (Ok(root), Ok(dir)) if root == dir
+    )
+}
+
+/// Whether the submodule at `dir` has no changes of its own and is at the commit that `rev` of
+/// the repository at `within` pins: then it is as it was at `rev`.
+pub fn is_at_pin(dir: &Path, within: &Path, rev: &str) -> Result<bool> {
+    let Ok(path) = dir.strip_prefix(within) else {
+        return Ok(false);
+    };
+    let pinned = Git::new(within, ["rev-parse", "--verify", "--quiet"])
+        .arg(format!("{rev}:{}", path.to_string_lossy()))
+        .allow_exit(1)
+        .run()?
+        .text();
+    // Its own submodules are judged by themselves.
+    Ok(
+        crate::git::head_sha(dir)?.is_some_and(|head| head == pinned)
+            && status(dir, &["--untracked-files=all", "--ignore-submodules=all"])?.is_empty(),
+    )
 }
 
 /// The filled submodules of the checkout at `dir`, nested ones too.
@@ -228,6 +318,9 @@ fn only_here(repository: &Path, checkout: Option<&Path>) -> Result<Option<&'stat
     let ahead = git(&[
         "rev-list",
         "--count",
+        // The snapshots for rewinding are the app's own.
+        "--exclude=refs/perihelion/*",
+        "--exclude=refs/tempa/*",
         "--all",
         "--reflog",
         "HEAD",
@@ -310,6 +403,8 @@ mod tests {
         let root = project(tmp.path());
         let dir = worktree(&root, "clean");
         assert!(dir.join("libs/mid/leaf/file").exists());
+        // The app's own snapshots are no commits of the user's.
+        crate::create_checkpoint(&dir.join("libs/mid"), "run-1 t").unwrap();
         assert_eq!(held_below(&dir).unwrap(), None);
         assert!(is_removable(&dir).unwrap());
         Repo::discover(&root)
@@ -412,6 +507,98 @@ mod tests {
             assert!(repo.remove_worktree(&dir, false).is_err(), "{name}");
             assert!(dir.join("libs/mid/file").exists(), "{name}");
         }
+    }
+
+    #[test]
+    fn only_folders_inside_the_repository_are_submodules_of_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = project(tmp.path()).canonicalize().unwrap();
+        git(
+            &root,
+            &["submodule", "update", "-q", "--init", "--recursive"],
+        );
+        let (mid, leaf) = (root.join("libs/mid"), root.join("libs/mid/leaf"));
+        let roots = std::slice::from_ref(&root);
+        let found = vec![(0, mid.clone()), (0, leaf.clone())];
+        assert_eq!(declared_submodules(roots), found);
+
+        // A repository beside this one, named in every way that leads out of it.
+        let outside = tmp.path().join("outside");
+        repo(&outside);
+        std::os::unix::fs::symlink(&outside, root.join("link")).unwrap();
+        std::fs::create_dir(root.join("plain")).unwrap();
+        let mut listed = std::fs::read_to_string(root.join(".gitmodules")).unwrap();
+        let absolute = outside.to_str().unwrap();
+        for (n, path) in ["../outside", absolute, "link", "plain", "libs/mid/", "."]
+            .iter()
+            .enumerate()
+        {
+            listed.push_str(&format!("[submodule \"n{n}\"]\n\tpath = {path}\n"));
+        }
+        std::fs::write(root.join(".gitmodules"), listed).unwrap();
+        assert_eq!(declared_submodules(roots), found);
+        // A folder that is a root itself is not listed a second time.
+        assert_eq!(declared_submodules(&[root, mid]), [(1, leaf)]);
+        assert!(!is_checkout_root(&outside.join("missing")));
+    }
+
+    #[test]
+    fn a_submodule_with_a_broken_git_file_stops_no_snapshot() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = project(tmp.path());
+        let mid = root.join("libs/mid");
+        for broken in [Some("gitdir: /nonexistent\n"), None] {
+            std::fs::remove_file(mid.join(".git"))
+                .or_else(|_| std::fs::remove_dir(mid.join(".git")))
+                .unwrap();
+            match broken {
+                Some(text) => std::fs::write(mid.join(".git"), text).unwrap(),
+                None => std::fs::create_dir(mid.join(".git")).unwrap(),
+            }
+            std::fs::write(root.join("file"), "changed").unwrap();
+            let checkpoint = crate::create_checkpoint(&root, &format!("{broken:?}")).unwrap();
+            let pin = format!("{}:libs/mid", checkpoint.id);
+            let pinned = Git::new(&root, ["rev-parse", &pin]).run().unwrap().text();
+            let staged = Git::new(&root, ["rev-parse", ":libs/mid"]).run().unwrap();
+            assert_eq!(pinned, staged.text());
+            std::fs::write(root.join("file"), "later").unwrap();
+            assert_eq!(
+                crate::restore_checkpoint(&root, &checkpoint.id).unwrap(),
+                Vec::<PathBuf>::new()
+            );
+            assert_eq!(
+                std::fs::read_to_string(root.join("file")).unwrap(),
+                "changed"
+            );
+            assert!(!is_checkout_root(&mid));
+        }
+    }
+
+    #[test]
+    fn a_submodule_amid_a_rebase_or_without_a_commit_stops_no_snapshot() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = project(tmp.path());
+        let mid = root.join("libs/mid");
+        git(&mid, &["checkout", "-q", "-b", "other"]);
+        std::fs::write(mid.join("file"), "other").unwrap();
+        git(&mid, &["commit", "-q", "-am", "other"]);
+        git(&mid, &["checkout", "-q", "main"]);
+        std::fs::write(mid.join("file"), "main").unwrap();
+        git(&mid, &["commit", "-q", "-am", "main"]);
+        assert!(
+            Git::new(&mid, ["rebase", "-q", "other"])
+                .config("user.name=t")
+                .config("user.email=t@example.com")
+                .run()
+                .is_err()
+        );
+        crate::create_checkpoint(&mid, "rebase").unwrap();
+        crate::create_checkpoint(&root, "rebase").unwrap();
+
+        std::fs::remove_file(mid.join(".git")).unwrap();
+        git(&mid, &["init", "-q"]);
+        crate::create_checkpoint(&mid, "unborn").unwrap();
+        crate::create_checkpoint(&root, "unborn").unwrap();
     }
 
     #[test]

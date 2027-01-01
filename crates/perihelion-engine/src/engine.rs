@@ -1113,7 +1113,8 @@ impl Engine {
                 "Files can't be reverted: this folder is not a git repository.".into(),
             ));
         }
-        Ok(perihelion_git::restore_checkpoint(&dir, id)?)
+        perihelion_git::restore_checkpoint(&dir, id)?;
+        Ok(())
     }
 
     // ---- git branches, commit, push, PR ------------------------------------

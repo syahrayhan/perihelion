@@ -267,4 +267,87 @@ mod tests {
         .unwrap();
         assert!(cancel.load(std::sync::atomic::Ordering::Relaxed));
     }
+
+    #[gpui_kit::test]
+    fn a_submodule_the_turn_changed_can_be_reviewed(cx: &mut TestAppContext) {
+        let data = tempfile::tempdir().unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let [app_dir, lib] = ["app", "lib"].map(|name| {
+            let dir = tmp.path().join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            git(&dir, &["init", "-q", "-b", "main"]);
+            git(&dir, &["commit", "-q", "--allow-empty", "-m", "first"]);
+            dir.canonicalize().unwrap()
+        });
+        let add = ["-c", "protocol.file.allow=always", "submodule", "add", "-q"];
+        git(
+            &app_dir,
+            &[&add[..], &[lib.to_str().unwrap(), "lib"]].concat(),
+        );
+        git(&app_dir, &["commit", "-q", "-m", "submodule"]);
+        let engine = Engine::in_memory(data.path()).unwrap();
+        let project = engine.add_project(&app_dir).unwrap();
+        let chat = engine
+            .create_thread(&project.id, "t", Isolation::ProjectRoot)
+            .unwrap()
+            .id;
+        engine.checkpoint_agent_turn(&chat, 1);
+        let session = perihelion_core::ProviderSession {
+            id: perihelion_core::ProviderSessionId::generate(),
+            thread_id: chat.clone(),
+            provider: "claude-code".into(),
+            account_id: None,
+            model: "opus".into(),
+            native_session_id: None,
+            last_completed_run_ordinal: 1,
+            context_window: None,
+            used_tokens: None,
+            cost_micros: None,
+            native_cost_micros: None,
+            cost_currency: None,
+            created_at: 1,
+        };
+        engine.store().upsert_session(&session).unwrap();
+        let run = perihelion_core::Run {
+            id: perihelion_core::RunId::generate(),
+            thread_id: chat.clone(),
+            ordinal: 1,
+            session_id: session.id,
+            status: perihelion_core::RunStatus::Completed,
+            started_at: 1,
+            finished_at: Some(2),
+        };
+        engine.store().insert_run(&run).unwrap();
+        // Committed on both sides: nothing differs from `HEAD`, only from before the turn.
+        let module = app_dir.join("lib");
+        std::fs::write(module.join("new.txt"), "new").unwrap();
+        git(&module, &["add", "-A"]);
+        git(&module, &["commit", "-q", "-m", "turn"]);
+        git(&app_dir, &["commit", "-q", "-am", "turn"]);
+        cx.update(|app| {
+            gpui_kit::init(app);
+            super::super::init(app);
+        });
+        let mut owner = None;
+        let frame = cx.open_window(size(px(1200.), px(780.)), |window, app| {
+            let entity = app.new(|cx| Workspace::new(engine, data.path().into(), window, cx));
+            owner = Some(entity.clone());
+            Root::new(entity, window, app)
+        });
+        let view = owner.unwrap();
+        cx.update_window(frame.into(), |_, window, app| {
+            view.update(app, |ws, cx| ws.open_thread(&chat, window, cx));
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.read(|app| {
+            let repositories = view.read(app).review_repositories();
+            assert!(
+                repositories
+                    .iter()
+                    .any(|(name, at)| name == "lib" && *at == module),
+                "{repositories:?}"
+            );
+        });
+    }
 }

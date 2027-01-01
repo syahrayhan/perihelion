@@ -1,4 +1,5 @@
-//! What the latest turn changed, per repository, of a chat that works in several.
+//! What the latest turn changed, per repository, of a chat that works in several or whose
+//! submodules it changed.
 
 use std::path::PathBuf;
 
@@ -7,13 +8,16 @@ use perihelion_git::{DiffRange, FileChange, changes_from_patch, diff_range};
 
 use crate::engine::{Engine, is_git_repo};
 use crate::error::Result;
+use crate::repos::declared_submodules;
 use crate::rewind::{find_checkpoint, run_checkpoint_label};
 
 /// One repository the latest turn changed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RepoTurnChanges {
-    /// The project's name for its own repository, else the linked one's.
+    /// The project's name for its own repository, else the linked one's. A submodule is
+    /// named by its path, under the linked repository's name.
     pub name: String,
+    pub submodule: bool,
     /// Where the chat works in it.
     pub root: PathBuf,
     /// Paths are relative to the repository.
@@ -21,13 +25,21 @@ pub struct RepoTurnChanges {
 }
 
 impl Engine {
-    /// `None` for a chat with one repository, and when the latest turn has no snapshot
-    /// to compare with. The turn is the latest, so it ends at the work trees. Runs `git`
-    /// in each repository, so call it off the UI thread.
+    /// `None` for a chat with one repository whose submodules did not change, and when the
+    /// latest turn has no snapshot to compare with. The turn is the latest, so it ends at the
+    /// work trees. Runs `git` in each repository, so call it off the UI thread.
     pub fn repo_turn_changes(&self, thread_id: &ThreadId) -> Result<Option<Vec<RepoTurnChanges>>> {
         let thread = self.thread_of(thread_id)?;
         let linked = self.thread_repos(&thread)?;
-        if linked.is_empty() {
+        let own = self.workdir(&thread)?;
+        let own_repo = !self.is_folder_worktree(&own) && is_git_repo(&own);
+        let modules = {
+            let dirs: Vec<_> = (own_repo.then_some((None, own.as_path())).into_iter())
+                .chain((linked.iter()).map(|repo| (Some(repo.name.as_str()), repo.path.as_path())))
+                .collect();
+            declared_submodules(&dirs)
+        };
+        if linked.is_empty() && modules.is_empty() {
             return Ok(None);
         }
         let runs = self.store().list_runs(&thread.id)?;
@@ -38,17 +50,9 @@ impl Engine {
             return Ok(None);
         };
         let label = run_checkpoint_label(&thread.id, ordinal);
-        let mut dirs = Vec::new();
-        let own = self.workdir(&thread)?;
-        if !self.is_folder_worktree(&own) && is_git_repo(&own) {
-            let name = self.project_of(&thread.project_id)?.name;
-            dirs.push((name, own, self.keeps_its_folder(&thread)?));
-        }
-        dirs.extend(linked.into_iter().map(|repo| (repo.name, repo.path, false)));
         let mut compared = false;
-        let mut found = Vec::new();
         // shortcut: one repository after another; run them at once if a project with many is slow.
-        for (name, root, unmoved) in dirs {
+        let mut compare = |name: String, root: PathBuf, unmoved, submodule| {
             let patch = find_checkpoint(&root, &label, unmoved).and_then(|checkpoint| {
                 let Some(checkpoint) = checkpoint else {
                     return Ok(None);
@@ -60,18 +64,37 @@ impl Engine {
                 Ok(Some(patch)) => {
                     compared = true;
                     let changes = changes_from_patch(&patch);
-                    if !changes.is_empty() {
-                        found.push(RepoTurnChanges {
-                            name,
-                            root,
-                            changes,
-                        });
-                    }
+                    (!changes.is_empty()).then_some(RepoTurnChanges {
+                        name,
+                        submodule,
+                        root,
+                        changes,
+                    })
                 }
-                Ok(None) => {}
-                Err(error) => log::warn!("couldn't read what the turn changed in {name}: {error}"),
+                Ok(None) => None,
+                Err(error) => {
+                    log::warn!("couldn't read what the turn changed in {name}: {error}");
+                    None
+                }
             }
+        };
+        let modules: Vec<_> = modules
+            .into_iter()
+            .filter(|module| perihelion_git::is_checkout_root(&module.path))
+            .filter_map(|module| compare(module.name, module.path, false, true))
+            .collect();
+        if linked.is_empty() && modules.is_empty() {
+            return Ok(None);
         }
+        let mut found = Vec::new();
+        if own_repo {
+            let name = self.project_of(&thread.project_id)?.name;
+            found.extend(compare(name, own, self.keeps_its_folder(&thread)?, false));
+        }
+        for repo in linked {
+            found.extend(compare(repo.name, repo.path, false, false));
+        }
+        found.extend(modules);
         Ok(compared.then_some(found))
     }
 }
