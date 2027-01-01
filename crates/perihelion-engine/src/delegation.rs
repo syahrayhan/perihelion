@@ -5,6 +5,7 @@
 //! A task is one `kv` row. A second row, the wake, lives until the caller has
 //! the result: whoever deletes it delivers it.
 
+use std::collections::HashSet;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use perihelion_acp::ConfigOption;
@@ -463,6 +464,32 @@ impl Engine {
         }
         found.retain(|id| matches!(self.store().get_thread(id), Ok(Some(_))));
         Ok(found)
+    }
+
+    /// What to say about the chats in other projects that are deleted when `chats` are;
+    /// `who` started them, as in "its chats".
+    pub fn tasks_elsewhere_note(&self, chats: &[ThreadId], who: &str) -> Option<String> {
+        let mut all = chats.to_vec();
+        for chat in chats {
+            let sides = self.store().side_chats_of(chat).ok()?;
+            all.extend(sides.into_iter().map(|side| side.id));
+        }
+        let tasks = self.delegated_tasks().ok()?;
+        let gone: HashSet<ThreadId> = (all.iter())
+            // Spares a look through every task for each chat of a large project.
+            .filter(|chat| (tasks.iter()).any(|t| t.own_project && t.parent == **chat))
+            .flat_map(|chat| self.tasks_deleted_with(chat).unwrap_or_default())
+            .filter(|task| !all.contains(task))
+            .collect();
+        match gone.len() {
+            0 => None,
+            1 => Some(format!(
+                "1 task {who} started in another project is deleted too."
+            )),
+            count => Some(format!(
+                "{count} tasks {who} started in other projects are deleted too."
+            )),
+        }
     }
 
     /// The chats above `chat` that delegated across projects on the way to it.

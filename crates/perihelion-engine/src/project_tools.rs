@@ -342,8 +342,12 @@ impl Engine {
         let tasks = self
             .scheduled_tasks_of_project(&project.id)
             .map_err(failed)?;
+        let every = self.store().list_threads(&project.id);
+        let every = every.map_err(|e| e.to_string())?;
+        let every: Vec<ThreadId> = every.into_iter().map(|chat| chat.id).collect();
+        let elsewhere = self.tasks_elsewhere_note(&every, "its chats");
         let said = format!(
-            "An agent removed the project {} with {}{} from Perihelion. Its folder is still there.",
+            "An agent removed the project {} with {}{} from Perihelion. {}Its folder is still there.",
             crate::untrusted::label(&project.name, 80),
             match chats.len() {
                 1 => "1 chat".to_owned(),
@@ -353,7 +357,8 @@ impl Engine {
                 0 => String::new(),
                 1 => " and 1 scheduled task".to_owned(),
                 count => format!(" and {count} scheduled tasks"),
-            }
+            },
+            elsewhere.map_or_else(String::new, |note| format!("{note} "))
         );
         // Said only once it is gone.
         Ok(AgentAnswer::with(
