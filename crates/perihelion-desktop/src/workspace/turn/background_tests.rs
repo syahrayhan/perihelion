@@ -50,6 +50,10 @@ case "$line" in
       printf '{"jsonrpc":"2.0","id":99,"method":"session/request_permission","params":{"sessionId":"s1","toolCall":{"toolCallId":"p1","title":"Clean","kind":"execute","rawInput":{"command":"rm -rf target"}},"options":[{"optionId":"allow","name":"Allow","kind":"allow_once"},{"optionId":"reject","name":"Reject","kind":"reject_once"}]}}\n' ) & ;;
   *quits*) sub running; ended 1; reply "$id" '"result":{"stopReason":"end_turn"}'
     ( go go; ask a "rm target"; go end; sub idle ) & ;;
+  # Its end was that of a turn of its own: a command it had left running ends.
+  *returns*) case "$line" in *both*) two ;; *) sub running ;; esac
+    ended 1; reply "$id" '"result":{"stopReason":"end_turn"}'
+    ( go go; say a "First."; sub idle; sub running; say a "Back."; sub idle ) & ;;
   # Two subagents; `a` ends and is then taken up again, with no word of it.
   *resumes*) two; ended 1; reply "$id" '"result":{"stopReason":"end_turn"}'
     ( go go; sub idle; go again; ask a "rm target"; say b "B." ) & ;;
@@ -597,6 +601,51 @@ fn a_held_request_goes_with_its_subagent_past_a_later_turn(cx: &mut TestAppConte
     run.0.file("end");
     run.0.wait(cx, |_| !run.0.answers().is_empty());
     assert!(run.0.answers()[0].contains("cancelled"));
+}
+
+#[gpui_kit::test]
+fn a_subagent_that_goes_on_after_its_end_is_followed(cx: &mut TestAppContext) {
+    for message in ["returns", "both returns"] {
+        let run = Run::new(cx, message);
+        run.0.file("go");
+        let whole = (
+            vec!["First.".to_owned(), "Back.".to_owned()],
+            SubagentStatus::Completed,
+        );
+        run.0.wait(cx, |ws| {
+            let engine = &ws.engine;
+            let children = engine.subagents_of(&run.0.thread).unwrap();
+            let a = children.iter().find(|c| c.agent_session == "a").unwrap();
+            let items = engine.thread_view(&a.thread_id).unwrap().items;
+            a.status == SubagentStatus::Completed && items.len() == 2
+        });
+        assert_eq!(run.child_of(cx, "a"), whole);
+        // The turn it went on in ends by itself.
+        for _ in 0..4 {
+            cx.executor().advance_clock(Duration::from_secs(1));
+            cx.run_until_parked();
+        }
+        run.0.wait(cx, |ws| run.0.idle(ws));
+        assert_eq!(run.statuses(cx), [RunStatus::Completed; 2]);
+    }
+}
+
+/// The end of such a turn would end the subagent with it.
+#[gpui_kit::test]
+fn a_subagent_starts_no_turn_of_an_agent_that_tells_no_ends(cx: &mut TestAppContext) {
+    let run = Run::new(cx, "plain");
+    run.0.act(cx, |ws, _, cx| {
+        let generation = ws.live[&run.0.key].generation;
+        let running = AgentEvent::Subagent {
+            session_id: "s1".into(),
+            subagent_id: "a".into(),
+            title: None,
+            description: None,
+            state: Some(perihelion_acp::SubagentState::Running),
+        };
+        ws.on_agent_event(&run.0.key, generation, running, cx);
+        assert!(!run.running(ws));
+    });
 }
 
 #[gpui_kit::test]

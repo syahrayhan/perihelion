@@ -462,10 +462,9 @@ impl TurnRecorder {
             return changes;
         }
         self.close_answered(event);
-        if let Some(changes) = self.earlier_event(event) {
-            return changes;
-        }
-        if let Some(changes) = self.subagent_event(event) {
+        let theirs = (self.earlier_event(event)).or_else(|| self.subagent_event(event));
+        if let Some(mut changes) = theirs {
+            self.forget_asked(&mut changes);
             return changes;
         }
         match event {
@@ -610,6 +609,9 @@ impl TurnRecorder {
                     },
                     idx,
                 ));
+                if let Some(session) = session_id {
+                    self.subagent_waits(session, &mut changes);
+                }
                 self.set_thread_status(ThreadStatus::NeedsApproval);
             }
             AgentEvent::QuestionWithdrawn { request_id } => {

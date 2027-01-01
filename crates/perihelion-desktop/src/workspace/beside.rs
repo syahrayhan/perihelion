@@ -157,6 +157,13 @@ fn starts_a_turn(live: &Live, event: &AgentEvent) -> bool {
             session_id,
             entries,
         } => own(session_id) && !entries.is_empty(),
+        // One that had ended goes on, or a new one begins. Of an agent that
+        // does not say when its turns end, such a turn would end the subagent.
+        AgentEvent::Subagent {
+            session_id,
+            state: Some(perihelion_acp::SubagentState::Running),
+            ..
+        } => own(session_id) && live.beside.reports_ends,
         _ => false,
     }
 }
