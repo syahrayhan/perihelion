@@ -60,10 +60,16 @@ impl Workspace {
         (!prompt.starts_with('/')).then(|| format!("{LOST_WORK}\n\n{prompt}"))
     }
 
-    /// `prompt` has gone out: news it carried is told.
-    pub(super) fn lost_work_told(&self, thread: &ThreadId, prompt: &str) {
-        if prompt.starts_with(LOST_WORK) {
-            self.note_work(thread, None);
+    /// `prompt` has gone out to the agent behind `key`: news it carried is told, unless
+    /// the agent turns the prompt down.
+    pub(super) fn lost_work_told(&mut self, key: &str, prompt: &str) {
+        let Some(live) = self.live.get_mut(key) else {
+            return;
+        };
+        live.beside.told = prompt.starts_with(LOST_WORK);
+        if live.beside.told {
+            let thread = live.thread_id.clone();
+            self.note_work(&thread, None);
         }
     }
 

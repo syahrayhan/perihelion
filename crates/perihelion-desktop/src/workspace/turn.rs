@@ -228,7 +228,7 @@ impl Workspace {
         {
             return false;
         }
-        if self.several_models_unknown() {
+        if self.several_models_unknown(None) {
             self.notice = Some("Still reading the project. Send again in a moment.".into());
             cx.notify();
             return false;
@@ -257,8 +257,7 @@ impl Workspace {
             return true;
         }
         if self.several_models().is_some() {
-            self.send_to_models(draft, window, cx);
-            return true;
+            return self.send_to_models(None, draft, window, cx);
         }
         // Small images also travel as image blocks when the agent supports them;
         // keeping `@path` for all attachments ensures a clean fallback otherwise.
@@ -1349,7 +1348,7 @@ impl Workspace {
                     if let Some(recorder) = live.recorder.as_mut() {
                         recorder.prompt_dispatched(native);
                     }
-                    self.lost_work_told(&plan.thread_id, &plan.prompt_text);
+                    self.lost_work_told(&key, &plan.prompt_text);
                 }
                 result
             }
@@ -1518,6 +1517,12 @@ impl Workspace {
         let mut notice = None;
         let mut unsent = None;
         let mut lost = None;
+        if let AgentEvent::PromptFinished { stop_reason, .. } = &event
+            && std::mem::take(&mut live.beside.told)
+            && stop_reason == "error"
+        {
+            lost = Some(live.thread_id.clone());
+        }
         let mut remembered = None;
         match &event {
             AgentEvent::SessionStarted { .. } if live.connection.asks_first() => {
@@ -1838,8 +1843,7 @@ impl Workspace {
                             if let Some(recorder) = live.recorder.as_mut() {
                                 recorder.prompt_dispatched(&session_id);
                             }
-                            let thread = live.thread_id.clone();
-                            self.lost_work_told(&thread, &prompt);
+                            self.lost_work_told(key, &prompt);
                         }
                         Err(error) => {
                             unsent = live.submitted_draft.take();

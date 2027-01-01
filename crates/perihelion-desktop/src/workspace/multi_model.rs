@@ -39,64 +39,116 @@ pub(super) fn rebase_attachments(draft: &mut ComposerDraft, from: &Path, to: &Pa
     }
 }
 
+/// What a send to several models takes from the chat it goes from.
+struct Source {
+    chat: ThreadId,
+    project: ProjectId,
+    workdir: PathBuf,
+    /// The agent and model the effort and other options belong to.
+    current: (Option<String>, String),
+    model: Option<String>,
+    options: HashMap<String, String>,
+    mode: RuntimeMode,
+}
+
+// `of` is the chat of a window of its own, `None` the open chat of the main
+// window, as for the message boxes.
 impl Workspace {
-    /// Whether the open chat can send to several models: new, and in a Git project.
-    pub(super) fn offers_several_models(&self) -> bool {
-        !self.holding_send()
-            && self.open.as_ref().is_some_and(|open| {
-                open.items.is_empty() && open.running.is_none() && open.repository == Some(true)
-            })
+    fn picks_chat<'a>(&'a self, of: Option<&'a ThreadId>) -> Option<&'a ThreadId> {
+        of.or_else(|| self.open.as_ref().map(|open| &open.thread.id))
+    }
+
+    /// Whether the chat is new, and whether its project is a Git one once read.
+    fn new_chat_repository(&self, of: Option<&ThreadId>) -> Option<Option<bool>> {
+        let open = self.open.as_ref();
+        let Some(id) = of else {
+            let open = open?;
+            return (open.items.is_empty() && open.running.is_none()).then_some(open.repository);
+        };
+        if !self.items_shown(id).is_empty() || self.split_state(id).0 {
+            return None;
+        }
+        let read = (open.filter(|open| open.thread.id == *id)).and_then(|open| open.repository);
+        Some(read.or_else(|| self.popouts.get(id)?.repository))
+    }
+
+    /// Whether the chat can send to several models: new, and in a Git project.
+    pub(super) fn offers_several_models(&self, of: Option<&ThreadId>) -> bool {
+        let sent = of.is_none_or(|id| self.shows(id)) && self.holding_send();
+        !sent && self.new_chat_repository(of) == Some(Some(true))
     }
 
     /// The models the open chat sends to, when more than one.
     pub(super) fn several_models(&self) -> Option<&[ModelPick]> {
-        let open = self.open.as_ref()?;
-        let picks = self.multi_models.get(&open.thread.id)?;
-        self.offers_several_models().then_some(picks.as_slice())
+        self.several_models_of(None)
+    }
+
+    pub(super) fn several_models_of(&self, of: Option<&ThreadId>) -> Option<&[ModelPick]> {
+        let picks = self.multi_models.get(self.picks_chat(of)?)?;
+        self.offers_several_models(of).then_some(picks.as_slice())
     }
 
     /// Whether models are picked in a chat whose project is not read yet, so
     /// that a send cannot tell where they would go.
-    pub(super) fn several_models_unknown(&self) -> bool {
-        self.open.as_ref().is_some_and(|open| {
-            open.items.is_empty()
-                && open.running.is_none()
-                && open.repository.is_none()
-                && self.multi_models.contains_key(&open.thread.id)
-        })
+    pub(super) fn several_models_unknown(&self, of: Option<&ThreadId>) -> bool {
+        self.new_chat_repository(of) == Some(None)
+            && (self.picks_chat(of)).is_some_and(|chat| self.multi_models.contains_key(chat))
     }
 
-    /// A plain pick ends the open chat's set.
-    pub(super) fn clear_model_picks(&mut self) {
-        if let Some(open) = &self.open {
-            self.multi_models.remove(&open.thread.id);
+    /// A plain pick ends the chat's set.
+    pub(super) fn clear_model_picks(&mut self, of: Option<&ThreadId>) {
+        if let Some(chat) = self.picks_chat(of).cloned() {
+            self.multi_models.remove(&chat);
+        }
+    }
+
+    /// The agents as a chat of `project` may use them, and which it may pick.
+    pub(super) fn agents_of_project(&self, project: &ProjectId) -> Vec<(AgentChoice, bool)> {
+        let off = self.engine.providers_off(project).unwrap_or_default();
+        (self.agents_for(project).into_iter())
+            .map(|agent| {
+                let on = !off.contains(&agent.provider)
+                    && self.engine.policy_allows_provider(&agent.provider);
+                (agent, on)
+            })
+            .collect()
+    }
+
+    fn picks_project(&self, of: Option<&ThreadId>) -> Option<ProjectId> {
+        match of {
+            None => self.open.as_ref().map(|open| open.project.id.clone()),
+            Some(id) => Some(self.popouts.get(id)?.pane.thread.project_id.clone()),
         }
     }
 
     /// Shift-click on a model: adds it to the set, or takes it out.
-    pub(super) fn toggle_model_pick(&mut self, pick: ModelPick, cx: &mut Context<Self>) {
+    pub(super) fn toggle_model_pick(
+        &mut self,
+        of: Option<&ThreadId>,
+        pick: ModelPick,
+        cx: &mut Context<Self>,
+    ) {
         // The sent chat takes no picks, see `holding_send`.
-        if self.holding_send() {
+        if of.is_none_or(|id| self.shows(id)) && self.holding_send() {
             return;
         }
-        let Some(thread) = self.open.as_ref().map(|open| open.thread.id.clone()) else {
+        let (Some(chat), Some(project)) = (self.picks_chat(of).cloned(), self.picks_project(of))
+        else {
             return;
         };
-        let current = self.several_models().map_or_else(
+        let current = self.several_models_of(of).map_or_else(
             || {
-                let model = self.active_model().unwrap_or_default();
-                let label = self
-                    .model_choices()
-                    .into_iter()
-                    .find(|(id, _)| *id == model)
-                    .map_or_else(|| model_label(&model), |(_, label)| label);
-                self.picked_agent()
-                    .map(|agent| ModelPick {
-                        scope: agent.provider_scope(),
-                        model,
-                        label,
+                (self.picker_current(of).into_iter())
+                    .map(|(agent, model)| {
+                        let label = (self.agent_models_of(of, agent).into_iter())
+                            .find(|row| row.id == model)
+                            .map_or_else(|| model_label(&model), |row| row.label);
+                        ModelPick {
+                            scope: self.agents[agent].provider_scope(),
+                            model,
+                            label,
+                        }
                     })
-                    .into_iter()
                     .collect()
             },
             <[ModelPick]>::to_vec,
@@ -106,69 +158,114 @@ impl Workspace {
         // not fall back to another agent.
         let stays = picks.len() > 1
             || picks.first().is_some_and(|left| {
-                !self.agents.iter().any(|agent| {
-                    agent.provider_scope() == left.scope
+                !self.agents_of_project(&project).iter().any(|(agent, on)| {
+                    *on && agent.provider_scope() == left.scope
                         && composer_pick_allowed(&self.engine, agent)
-                        && !self.off_here(agent)
                 })
             });
         if stays {
-            self.multi_models.insert(thread, picks);
+            self.multi_models.insert(chat, picks);
         } else {
-            self.multi_models.remove(&thread);
+            self.multi_models.remove(&chat);
             if let Some(left) = picks.pop() {
-                self.pick_model(&left.scope, left.model, cx);
+                match of {
+                    None => self.pick_model(&left.scope, left.model, cx),
+                    Some(id) => self.popped_pick_model(id, &left.scope, left.model, cx),
+                }
             }
         }
         cx.notify();
     }
 
+    fn source_of(&self, of: Option<&ThreadId>) -> Option<Source> {
+        let Some(id) = of else {
+            let open = self.open.as_ref()?;
+            return Some(Source {
+                chat: open.thread.id.clone(),
+                project: open.project.id.clone(),
+                workdir: open.workdir.clone(),
+                current: (
+                    self.picked_agent().map(AgentChoice::provider_scope),
+                    self.active_model().unwrap_or_default(),
+                ),
+                model: self.selected_model.clone(),
+                options: self.selected_options.clone(),
+                mode: self.runtime_mode,
+            });
+        };
+        let thread = self.popped_thread(id)?;
+        let current = (self.picker_current(of)).map_or_else(Default::default, |(agent, model)| {
+            (Some(self.agents[agent].provider_scope()), model)
+        });
+        let (model, options) = (self.popped_pick(&thread))
+            .map_or_else(Default::default, |(_, pick)| (pick.model, pick.options));
+        Some(Source {
+            chat: id.clone(),
+            workdir: self.engine.workdir(&thread).ok()?,
+            project: thread.project_id,
+            current,
+            model,
+            options,
+            mode: if self.shows(id) {
+                self.runtime_mode
+            } else {
+                self.engine.stored_runtime_mode(id)
+            },
+        })
+    }
+
     /// Sends `draft` to every picked model, each in a new chat on a worktree
     /// of its own. This chat stays empty; a model that cannot start keeps its
-    /// place in the set and gets the message back into the composer.
+    /// place in the set and gets the message back into the composer. `false`
+    /// when nothing was taken.
     pub(super) fn send_to_models(
         &mut self,
+        of: Option<&ThreadId>,
         draft: ComposerDraft,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
-        let (Some(open), Some(picks)) = (&self.open, self.several_models()) else {
-            return;
+    ) -> bool {
+        let (Some(picks), Some(from_chat)) = (self.several_models_of(of), self.source_of(of))
+        else {
+            return false;
         };
-        let source = open.thread.id.clone();
-        let from = open.workdir.clone();
-        let project = open.project.id.clone();
         let picks = picks.to_vec();
-        // The pick the composer's effort and other options belong to.
-        let current = (
-            self.picked_agent().map(AgentChoice::provider_scope),
-            self.active_model().unwrap_or_default(),
-        );
-        let current_model = self.selected_model.clone();
-        let current_options = self.selected_options.clone();
+        let Source {
+            chat: source,
+            project,
+            workdir: from,
+            current,
+            model: current_model,
+            options: current_options,
+            mode,
+        } = from_chat;
+        let agents = self.agents_of_project(&project);
         let title = title_from(&draft.prompt());
         let mut failed: Vec<(ModelPick, String)> = Vec::new();
         let mut targets = Vec::new();
         for pick in picks {
-            let choice = self.agents.iter().find(|agent| {
+            let choice = agents.iter().find(|(agent, _)| {
                 agent.provider_scope() == pick.scope && composer_pick_allowed(&self.engine, agent)
             });
             match choice {
-                Some(choice) if self.off_here(choice) => {
+                Some((_, false)) => {
                     failed.push((pick, "its agent is turned off for this project".to_owned()));
                 }
-                Some(choice)
+                Some((choice, _))
                     if sign_out::signs_out(choice, &TurnMessage::Composer(draft.clone())) =>
                 {
                     failed.push((pick, sign_out::ONE_CHAT.trim_end_matches('.').to_owned()));
                 }
-                Some(choice) if can_compare(choice) => targets.push((pick, choice.clone())),
+                Some((choice, _)) if can_compare(choice) => targets.push((pick, choice.clone())),
                 _ => failed.push((pick, "its agent isn't set up".to_owned())),
             }
         }
         // The modes of the press, not those the composer shows next. A permission
         // mode picked in a new chat itself counts: it is that chat's own.
-        let (mode, interaction) = (self.runtime_mode, self.interaction_mode);
+        let interaction = self.interaction_for(&source);
+        if let Some(popout) = self.popouts.get_mut(&source) {
+            popout.error = None;
+        }
         // The saved draft stays until the chats start, so quitting keeps the
         // message. A restart only puts it in the composer; nothing sends it.
         self.flush_composer_draft(cx);
@@ -176,7 +273,9 @@ impl Workspace {
         // Holds the composer: nothing sends twice while the worktrees are made.
         self.preparing.insert(source.clone());
         self.watch_submodules(cx);
-        self.clear_composer(window, cx);
+        if self.composer_holds(&source) {
+            self.clear_composer(window, cx);
+        }
         let engine = self.engine.clone();
         cx.spawn_in(window, async move |this, cx| {
             let mut made = Vec::new();
@@ -312,6 +411,7 @@ impl Workspace {
         })
         .detach();
         cx.notify();
+        true
     }
 
     /// Takes a new chat and its worktree away that nothing went to, unless the
@@ -367,7 +467,11 @@ impl Workspace {
                 self.persist_composer_draft(source, &parked);
             }
         }
-        self.notice = Some(said.into());
+        // Where the message was sent from.
+        match self.popouts.get_mut(source) {
+            Some(popout) => popout.error = Some(said.into()),
+            None => self.notice = Some(said.into()),
+        }
         cx.notify();
     }
 }

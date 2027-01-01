@@ -404,8 +404,11 @@ impl Engine {
             {
                 let at = request.created_at;
                 // Still or already queued when the app closed between two writes.
-                let queued = (self.pending_agent_requests()?.iter())
-                    .any(|other| other.thread_id == chat && other.wake && other.created_at == at);
+                let queued = (self.pending_agent_requests()?.iter()).any(|other| {
+                    other.thread_id == chat
+                        && other.wake
+                        && (other.created_at, &other.text) == (at, &request.text)
+                });
                 if !queued {
                     request.key = format!("{REQUEST_PREFIX}{at:016}:{}", ItemId::generate());
                     self.save_agent_request(&request)?;
@@ -675,6 +678,14 @@ mod tests {
         let again = engine.pending_agent_requests().unwrap();
         assert_eq!(again.len(), 1);
         assert!(again[0].wake && again[0].text == "done");
+
+        // Other results of the same millisecond, still queued, do not stand for them.
+        assert!(engine.claim_agent_request(&again[0]).unwrap());
+        request.text = "more".into();
+        engine.save_agent_request(&request).unwrap();
+        engine.settle_lost_turns().unwrap();
+        let both = engine.pending_agent_requests().unwrap();
+        assert_eq!(both.len(), 2, "{both:?}");
     }
 
     /// A crash is stood in for by a write that fails: nothing after it is written.

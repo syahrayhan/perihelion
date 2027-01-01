@@ -57,24 +57,23 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // One that only breaks the line sends nothing that a card could hold back.
+        let Some(other) = enter_press(self.settings.send_shortcut, secondary, shift) else {
+            return;
+        };
         let open = self.open.as_ref().map(|open| open.thread.id.clone());
         let repeats = self.card_focus.repeats;
         if open.is_some_and(|open| self.enter_of_card(&open, repeats, cx)) {
             return;
         }
-        match enter_press(self.settings.send_shortcut, secondary, shift) {
-            Some(false) => self.submit(window, cx),
-            // The send keys have this chord; it comes here when none of them took it.
-            Some(true) => {
-                // Off macOS this is also Ctrl+Enter, which sends the first queued one.
-                let queued = cfg!(not(target_os = "macos"))
-                    && self.current_draft(cx).is_empty()
-                    && self.send_first_queued(window, cx);
-                if !queued {
-                    self.submit(window, cx);
-                }
-            }
-            None => {}
+        // The send keys have the other chord; it comes here when none of them took it.
+        // Off macOS it is also Ctrl+Enter, which sends the first queued one.
+        let queued = other
+            && cfg!(not(target_os = "macos"))
+            && self.current_draft(cx).is_empty()
+            && self.send_first_queued(window, cx);
+        if !queued {
+            self.submit(window, cx);
         }
     }
 

@@ -263,7 +263,7 @@ pub(super) fn commit(folder: &std::path::Path) {
 }
 
 /// A second fake agent and the log of what reaches it.
-fn add_other(fake: &Fake, cx: &mut TestAppContext) -> (String, PathBuf) {
+pub(super) fn add_other(fake: &Fake, cx: &mut TestAppContext) -> (String, PathBuf) {
     let log = fake._data.path().join("second");
     std::fs::write(log.with_extension("how"), "confirm").unwrap();
     let other = fake.workspace.read_with(cx, |ws, _| {
@@ -314,8 +314,9 @@ fn several_models_each_get_the_prompt_in_a_worktree_of_their_own(cx: &mut TestAp
             label: "Other model".into(),
         };
         // A model that is not set up fails alone.
-        ws.toggle_model_pick(pick, cx);
+        ws.toggle_model_pick(None, pick, cx);
         ws.toggle_model_pick(
+            None,
             ModelPick {
                 scope: "gone".into(),
                 model: "x".into(),
@@ -788,7 +789,7 @@ fn the_saved_message_stays_until_the_several_chats_start(cx: &mut TestAppContext
             model: "default".into(),
             label: "Other model".into(),
         };
-        ws.toggle_model_pick(pick, cx);
+        ws.toggle_model_pick(None, pick, cx);
     });
     let saved = |ws: &Workspace| {
         ws.engine
@@ -853,7 +854,7 @@ fn send_to_two_models_in_plan(leave: bool, cx: &mut TestAppContext) {
             model: "default".into(),
             label: "Other model".into(),
         };
-        ws.toggle_model_pick(pick, cx);
+        ws.toggle_model_pick(None, pick, cx);
     });
     fake.type_message(cx, "compare this");
     cx.update_window(fake.frame, |_, w, app| {
@@ -1321,7 +1322,7 @@ fn two_models(fake: &Fake, cx: &mut TestAppContext) {
             model: "default".into(),
             label: "Other model".into(),
         };
-        ws.toggle_model_pick(pick, cx);
+        ws.toggle_model_pick(None, pick, cx);
     });
 }
 

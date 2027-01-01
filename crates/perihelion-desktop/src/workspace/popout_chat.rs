@@ -309,8 +309,8 @@ impl Workspace {
             Some("Stop the dictation first, then send.".to_owned())
         } else if self.has_pending_keys(id) {
             Some(KEYS_WAIT.to_owned())
-        } else if self.multi_models.contains_key(id) {
-            Some("Bring the chat back to send to several models.".to_owned())
+        } else if self.several_models_unknown(Some(id)) {
+            Some("Still reading the project. Send again in a moment.".to_owned())
         } else if !reply::reply_stands(&draft, id, self.items_shown(id)) {
             Some(reply::REPLY_GONE.to_owned())
         } else {
@@ -356,6 +356,8 @@ impl Workspace {
             }
             self.queue_popped(id, draft, other, ran.is_none(), window, cx);
             true
+        } else if self.several_models_of(Some(id)).is_some() {
+            self.send_to_models(Some(id), draft, window, cx)
         } else if self.compact_before_send_of(id, &draft, window, cx) {
             true
         } else {

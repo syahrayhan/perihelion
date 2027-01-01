@@ -35,6 +35,8 @@ case "$line" in
     reply "$open" '"result":{"stopReason":"cancelled"}'; open=; again
   elif [ ! -e "$log.silent" ]; then say s1 "Too late."; fi ;;
 *'"method":"session/prompt"'*)
+  if [ -e "$log.deny" ]; then rm "$log.deny"
+    reply "$id" '"error":{"code":-32003,"message":"Quota exceeded"}'; continue; fi
   case "$line" in
   # First: a handed over history names the messages below.
   *hangs*) ( go done; say s1 "Other done."; reply "$id" '"result":{"stopReason":"end_turn"}' ) & ;;
@@ -60,6 +62,10 @@ case "$line" in
   *returns*) case "$line" in *both*) two ;; *) sub running ;; esac
     ended 1; reply "$id" '"result":{"stopReason":"end_turn"}'
     ( go go; say a "First."; sub idle; sub running; say a "Back."; sub idle ) & ;;
+  # A turn of its own it never says the end of, then one that `a` opens, then another.
+  *lulls*) ended 1; reply "$id" '"result":{"stopReason":"end_turn"}'
+    ( go go; say s1 "Thinking."; go again; sub running
+      go end; sub idle; say s1 "Woke up."; ask s1 "rm target" ) & ;;
   # `a` goes on, which alone opens a turn, and the agent sums up after its end.
   *rejoins*) sub running; ended 1; reply "$id" '"result":{"stopReason":"end_turn"}'
     ( go go; sub idle; sub running; go end; sub idle; say s1 "Summary."; ended 1 ) & ;;
@@ -466,6 +472,29 @@ fn a_request_of_a_turn_after_a_stopped_one_is_asked(cx: &mut TestAppContext) {
     assert!(run.0.answers()[0].contains("\"allow\""));
 }
 
+/// A turn that ended by its long silence does not stand for the next one.
+#[gpui_kit::test]
+fn a_turn_after_a_silent_and_a_stopped_one_may_ask(cx: &mut TestAppContext) {
+    let run = Run::new(cx, "lulls");
+    run.0.file("silent");
+    run.0.file("go");
+    run.0.wait(cx, |ws| run.shows(ws, "Thinking."));
+    for _ in 0..130 {
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+    }
+    run.0.wait(cx, |ws| !run.running(ws));
+    run.0.file("again");
+    run.0.wait(cx, |ws| run.running(ws));
+    run.0.act(cx, |ws, _, cx| ws.stop(cx));
+    run.0.wait(cx, |ws| run.0.idle(ws) && !run.running(ws));
+    run.0.file("end");
+    run.0.wait(cx, |ws| {
+        assert!(run.0.answers().is_empty(), "refused without a word");
+        ws.live[&run.0.key].permission().is_some()
+    });
+}
+
 /// A turn that opened with its request has not ended with a word that trails in.
 #[gpui_kit::test]
 fn a_stopped_turn_that_opened_with_a_request_asks_no_more(cx: &mut TestAppContext) {
@@ -615,6 +644,33 @@ fn a_start_that_fails_keeps_the_news_of_lost_work(cx: &mut TestAppContext) {
             .iter()
             .any(|t| t.contains("That work is lost"))
     );
+}
+
+#[gpui_kit::test]
+fn a_prompt_turned_down_keeps_the_news_of_lost_work(cx: &mut TestAppContext) {
+    let run = Run::new(cx, "serves");
+    run.exit(cx);
+    run.0.file("deny");
+    for (words, sent) in [("first", 2), ("retry", 3), ("after", 4)] {
+        run.0.send(cx, TurnMessage::Typed(words.into()));
+        run.0
+            .wait(cx, |ws| run.0.idle(ws) && run.0.prompts().len() == sent);
+    }
+    let told: Vec<bool> = (run.0.prompts().iter())
+        .map(|prompt| prompt.contains("That work is lost"))
+        .collect();
+    assert_eq!(told, [false, true, true, false]);
+}
+
+#[gpui_kit::test]
+fn an_agent_dropped_with_work_running_leaves_the_news(cx: &mut TestAppContext) {
+    let run = Run::new(cx, "serves");
+    run.0.act(cx, |ws, _, cx| {
+        assert!(ws.live[&run.0.key].beside.noted);
+        ws.abandon_unpicked(&run.0.key, None, cx);
+    });
+    // Not only as running, which the end of another agent's work would take back.
+    assert_eq!(run.noted(cx).as_deref(), Some("lost"));
 }
 
 /// Only Claude lists its background tasks, and a quit sends no `Exited`.
@@ -959,9 +1015,7 @@ fn a_subagent_taken_up_again_keeps_its_card(cx: &mut TestAppContext) {
         let children = engine.subagents_of(&run.0.thread).unwrap();
         let b = children.iter().find(|c| c.agent_session == "b").unwrap();
         !engine.thread_view(&b.thread_id).unwrap().items.is_empty()
-    });
-    run.0.workspace.read_with(cx, |ws, _| {
-        assert!(ws.live[&run.0.key].permission().is_some());
+            && ws.live[&run.0.key].permission().is_some()
     });
     run.0.act(cx, |ws, _, cx| {
         ws.answer_permission(Some("allow".into()), cx)
