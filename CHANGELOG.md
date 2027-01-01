@@ -11,7 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Annotate any page in your own browser tab: pick elements, draw regions and strokes, try other styles and write a comment. It all goes into the chat's draft with a picture.
 - On macOS an HTML file of the workspace is shown as a page in the file viewer; its source is one click away.
 - Agents over ACP, GitHub Copilot and Antigravity included, can write titles, branch names, commit messages and pull request text.
-- Dictate into the comment boxes of citations, diffs, files, pull requests and issues; a box's send waits for the words.
+- Dictate into the comment boxes of citations, diffs, files, pull requests, issues and annotations; a box's send waits for the words.
 - The secret card takes a 1Password reference (`op://…`), and Settings holds several 1Password accounts with a source picker on secret fields.
 - `request_secret` can hand a secret to the app's own tools as a one-use `secretRef`, so the agent never sees it. This is the new default; a file is asked for with `delivery`.
 - Update fx, OpenCode and Pi from the app; agents from the ACP Registry update by themselves.

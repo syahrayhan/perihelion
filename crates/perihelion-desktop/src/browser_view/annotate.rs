@@ -27,6 +27,7 @@ use perihelion_engine::{
 };
 
 use super::{BrowserEvent, BrowserView, PageMessage, Phase, element_context, native_js};
+use crate::dictate_box;
 use crate::motion::Button;
 
 const SCRIPT: &str = include_str!("annotate.js");
@@ -128,9 +129,12 @@ impl BrowserView {
             return;
         }
         self.annotation_script("end", [""; 4], cx, |_| {});
-        // Its picture was being taken with the page's secrets hidden.
-        if self.annotating.take().is_some_and(|a| a.collecting) {
-            self.redress(cx);
+        if let Some(ended) = self.annotating.take() {
+            dictate_box::close(ended.comment.entity_id(), cx);
+            // Its picture was being taken with the page's secrets hidden.
+            if ended.collecting {
+                self.redress(cx);
+            }
         }
         cx.notify();
     }
@@ -191,7 +195,7 @@ impl BrowserView {
             vec![
                 cx.subscribe_in(&comment, window, |this, _, event: &InputEvent, _, cx| {
                     if matches!(event, InputEvent::PressEnter { shift: false, .. }) {
-                        this.collect_annotation(cx);
+                        this.attach_annotation(cx);
                     }
                 }),
             ];
@@ -302,7 +306,23 @@ impl BrowserView {
         }
     }
 
-    /// "Attach": asks the page for what is marked.
+    /// "Attach": now, or once the words still being dictated are in.
+    fn attach_annotation(&mut self, cx: &mut Context<Self>) {
+        let Some(annotating) = &self.annotating else {
+            return;
+        };
+        if annotating.collecting || !annotating.session.status().marked() {
+            return;
+        }
+        let of = annotating.comment.entity_id();
+        let session = |this: &Self, _: &gpui_kit::App| {
+            let annotating = this.annotating.as_ref()?;
+            Some(annotating.session.token().to_owned())
+        };
+        dictate_box::send(of, self, cx, session, Self::collect_annotation);
+    }
+
+    /// Asks the page for what is marked.
     fn collect_annotation(&mut self, cx: &mut Context<Self>) {
         let Some(annotating) = &mut self.annotating else {
             return;
@@ -474,6 +494,7 @@ impl BrowserView {
                     .min_w_0()
                     .child(Textarea::new(&annotating.comment).aria_label("Comment")),
             )
+            .child(dictate_box::mic(&annotating.comment))
             .child(
                 Button::new("annotation-attach")
                     .primary()
@@ -485,7 +506,7 @@ impl BrowserView {
                     })
                     .tooltip("Attach annotation and screenshot (Enter)")
                     .disabled(annotating.collecting || !status.marked())
-                    .on_click(cx.listener(|this, _, _, cx| this.collect_annotation(cx))),
+                    .on_click(cx.listener(|this, _, _, cx| this.attach_annotation(cx))),
             );
         Some(
             v_flex()
@@ -611,6 +632,42 @@ mod tests {
         );
         assert_eq!(locked_side(&filled, AnnotationStyle::Radius, "4"), None);
         assert_eq!(locked_side(&BTreeMap::new(), Width, "100"), None);
+    }
+
+    #[gpui_kit::test]
+    fn attach_waits_for_the_words_still_being_dictated(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let mut owner = None;
+        let frame = cx.open_window(size(px(600.), px(600.)), |window, app| {
+            let view = app.new(|cx| BrowserView::new(window, cx));
+            owner = Some(view.clone());
+            Root::new(view, window, app)
+        });
+        let view = owner.unwrap();
+        cx.update_window(frame.into(), |_, window, app| {
+            let (token, comment) = view.update(app, |view, cx| {
+                view.start_annotation(url::Url::parse("about:blank").unwrap(), window, cx);
+                let annotating = view.annotating.as_ref().unwrap();
+                let token = annotating.session.token().to_owned();
+                (token, annotating.comment.entity_id())
+            });
+            let held = dictate_box::held_send(comment, app);
+            let collecting =
+                |app: &gpui_kit::App| view.read(app).annotating.as_ref().unwrap().collecting;
+            // With nothing marked there is nothing to attach, now or later.
+            view.update(app, |view, cx| view.attach_annotation(cx));
+            assert!(held.borrow().is_none());
+            let marked = format!(r#"{{"token":"{token}","revision":1,"elements":1}}"#);
+            view.update(app, |view, cx| {
+                view.annotation_changed(&token, Some(marked), cx);
+                view.attach_annotation(cx);
+            });
+            assert!(!collecting(app));
+            let then = held.borrow_mut().take().unwrap();
+            then(window, app);
+            assert!(collecting(app));
+        })
+        .unwrap();
     }
 
     #[gpui_kit::test]
