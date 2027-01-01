@@ -6,6 +6,8 @@
 //! than ten minutes is skipped, a late one-time task still runs, and a task
 //! has one run waiting at most.
 
+use std::sync::PoisonError;
+
 use jiff::ZonedDateTime;
 use perihelion_core::{Thread, ThreadId, ThreadStatus, TimestampMs};
 
@@ -144,6 +146,14 @@ impl ScheduledTask {
 impl Engine {
     /// Moves the clock to `now` and returns the runs this window must send.
     pub fn tick_scheduled_tasks(&self, now: &ZonedDateTime) -> Result<Vec<TaskDispatch>> {
+        let held = std::mem::take(
+            &mut *(self.inner.unreleased.lock()).unwrap_or_else(PoisonError::into_inner),
+        );
+        for (dispatch, error) in held {
+            if let Err(error) = self.release_task_run(&dispatch, error.as_deref()) {
+                log::warn!("scheduled task {}: {error}", dispatch.task.id);
+            }
+        }
         let mut due = Vec::new();
         for task in self.scheduled_tasks()? {
             match self.tick_task(&task, now) {
@@ -718,22 +728,38 @@ impl Engine {
 
     /// Puts a claimed run back to wait for its chat.
     pub fn requeue_task_run(&self, dispatch: &TaskDispatch) -> Result<()> {
-        self.change_claimed(dispatch, |run| {
-            run.state = RunState::Queued;
-            run.owner = None;
-            run.turn = None;
-            run.joined = false;
-            run.sent_at = None;
-        })?;
+        self.release_task_run(dispatch, None)?;
         Ok(())
     }
 
     /// False when the run is no longer this dispatch's to fail.
     pub fn fail_task_run(&self, dispatch: &TaskDispatch, error: &str) -> Result<bool> {
-        self.change_claimed(dispatch, |run| {
-            run.state = RunState::Failed;
-            run.error = Some(error.to_owned());
-        })
+        self.release_task_run(dispatch, Some(error))
+    }
+
+    /// Fails a claimed run with `error`, or without one puts it back. One that is not
+    /// written is kept for the clock's next tick: this window still owns the run, so
+    /// nothing else would ever end it.
+    fn release_task_run(&self, dispatch: &TaskDispatch, error: Option<&str>) -> Result<bool> {
+        let written = self.change_claimed(dispatch, |run| match error {
+            Some(error) => {
+                run.state = RunState::Failed;
+                run.error = Some(error.to_owned());
+            }
+            None => {
+                run.state = RunState::Queued;
+                run.owner = None;
+                run.turn = None;
+                run.joined = false;
+                run.sent_at = None;
+            }
+        });
+        if written.is_err() {
+            let held = (dispatch.clone(), error.map(str::to_owned));
+            let kept = self.inner.unreleased.lock();
+            kept.unwrap_or_else(PoisonError::into_inner).push(held);
+        }
+        written
     }
 
     fn change_claimed(
@@ -893,6 +919,37 @@ mod tests {
             },
         );
         (task, thread.id)
+    }
+
+    #[test]
+    fn a_release_that_could_not_be_written_is_made_at_the_next_tick() {
+        for (error, state) in [
+            (Some("no room"), RunState::Failed),
+            (None, RunState::Queued),
+        ] {
+            let f = fixture();
+            let id = saved(&f, task(&f.project)).id;
+            let due = f.engine.tick_scheduled_tasks(&at(9, 30)).unwrap();
+            let db = crate::database_path(&f.dir.path().join("data"));
+            let db = rusqlite::Connection::open(db).unwrap();
+            db.execute_batch(
+                "CREATE TRIGGER stuck BEFORE UPDATE ON scheduled_tasks \
+                 BEGIN SELECT RAISE(ABORT, 'stuck'); END",
+            )
+            .unwrap();
+            match error {
+                Some(error) => assert!(f.engine.fail_task_run(&due[0], error).is_err()),
+                None => assert!(f.engine.requeue_task_run(&due[0]).is_err()),
+            }
+            db.execute_batch("DROP TRIGGER stuck").unwrap();
+            let next = f.engine.tick_scheduled_tasks(&at(9, 31)).unwrap();
+            // A run put back is claimed again by the same tick.
+            let state = match next.is_empty() {
+                true => state,
+                false => RunState::Starting,
+            };
+            assert_eq!(states(&read(&f, &id)), [state]);
+        }
     }
 
     #[test]
