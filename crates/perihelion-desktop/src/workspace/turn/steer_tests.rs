@@ -743,8 +743,9 @@ fn a_scheduled_run_joins_a_turn_off_screen_in_a_chat_without_a_pick(cx: &mut Tes
         assert!(ws.saved_chat_pick(&fake.thread).is_none());
     });
     let task = run_task(&fake, cx);
-    fake.wait(cx, |ws| run_of(ws, &task).joined);
-    assert_eq!(fake.requests("_session/steering").len(), 1);
+    fake.wait(cx, |ws| {
+        run_of(ws, &task).joined && fake.requests("_session/steering").len() == 1
+    });
 }
 
 /// The button of a waiting follow-up goes by the follow-up's own agent.
