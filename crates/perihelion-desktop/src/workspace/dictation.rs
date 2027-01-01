@@ -1128,7 +1128,10 @@ impl Workspace {
 
     /// Whether words are still coming for the chat.
     pub(super) fn dictates_in(&self, thread: &ThreadId) -> bool {
-        self.dictation.sessions.iter().any(|s| s.thread == *thread)
+        self.dictation.sessions.iter().any(|s| {
+            let parked = s.parked_box.as_ref();
+            s.thread == *thread || parked.is_some_and(|(of, _)| of == thread)
+        })
     }
 
     /// The draft of `thread` was discarded: what is still being said goes too.

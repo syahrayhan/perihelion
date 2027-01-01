@@ -1142,6 +1142,9 @@ fn a_parked_box_goes_and_moves_with_its_chat(cx: &mut TestAppContext) {
     let t = setup(cx, Some(Destination::Mac));
     left_while_dictating(&t, cx, "");
     t.update(cx, |view, _, _| {
+        // What removes an unused chat by itself asks this first.
+        assert!(view.dictates_in(&t.ids[0]));
+        assert!(!view.dictates_in(&t.ids[1]));
         view.engine.store().delete_thread(&t.ids[0]).unwrap();
     });
     cx.run_until_parked();
