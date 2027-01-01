@@ -706,6 +706,8 @@ pub struct Workspace {
     /// A popover, menu, list or dialog is open, as of the frame being drawn;
     /// `None` before the first one. See [`Self::note_popups`].
     popup_open: Option<bool>,
+    /// Of those, one that lies over an open dialog too.
+    popup_over_dialog: bool,
     /// Bumped when the open thread changes, so late background results are dropped.
     revision: usize,
     /// The saved preferences, kept current by the settings view and toggles.
@@ -1550,6 +1552,7 @@ impl Workspace {
             cite_comment: None,
             citable: Default::default(),
             popup_open: None,
+            popup_over_dialog: false,
             revision: 0,
             window_handle: window.window_handle(),
             attached_files: Vec::new(),

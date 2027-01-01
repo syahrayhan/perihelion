@@ -173,6 +173,10 @@ impl FileExplorerView {
             {
                 let (root, file) = (self.root.clone(), path.clone());
                 let view = cx.new(|cx| PreviewView::new(root, Some(file), window, cx));
+                #[cfg(target_os = "macos")]
+                if self.chrome.dialog {
+                    view.update(cx, |view, _| view.set_in_dialog());
+                }
                 self.chrome.rendered = Some((path, view));
             }
         } else if auto && !self.opening_editor && !self.editors.contains_key(&self.key(&rel)) {

@@ -13,8 +13,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `/logout` in an Antigravity chat asks, with the number of other chats at work, and then signs its account out.
 - Side chats, Automations and Agent tasks can be switched on and off in thread details.
 - Kiro runs with its V3 engine where the version has it, and its agents can be picked in the composer.
+- Annotate any page in your own browser tab: pick elements, draw regions and strokes, try other styles and write a comment. It all goes into the chat's draft with a picture.
+- On macOS an HTML file of the workspace is shown as a page in the file viewer; its source is one click away.
 - Agents over ACP, GitHub Copilot and Antigravity included, can write titles, branch names, commit messages and pull request text.
-- Dictate into the comment boxes of citations, diffs, files, pull requests and issues; a box's send waits for the words.
+- Dictate into the comment boxes of citations, diffs, files, pull requests, issues and annotations; a box's send waits for the words.
 - The secret card takes a 1Password reference (`op://…`), and Settings holds several 1Password accounts with a source picker on secret fields.
 - `request_secret` can hand a secret to the app's own tools as a one-use `secretRef`, so the agent never sees it. This is the new default; a file is asked for with `delivery`.
 - Update fx, OpenCode and Pi from the app; agents from the ACP Registry update by themselves.
@@ -31,6 +33,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Antigravity gets audio in every format and size it accepts, not only WAV.
 - An agent that unsettles its chat before it merges a pull request keeps the chat open.
 - Kiro runs Autopilot only in Full access. Below it, Kiro gets a message only once it has confirmed that Autopilot is off, and a reply is stopped if Autopilot comes back on.
+- A browser recording runs for up to two hours, stops before the disk is full, and says why when it ended by itself.
 - A `$skill` inside a workflow's template does not call the skill.
 - Claude runs a skill named with `$` on any line of a message, not only at its start.
 - A rule in `keybindings.json` can take the keys of Find, close, hide and minimize.

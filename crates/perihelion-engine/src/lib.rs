@@ -37,6 +37,7 @@ mod agent_args;
 mod agent_browser;
 mod agent_requests;
 mod agent_tools;
+mod annotation;
 mod announce;
 mod antigravity_sign_in;
 mod app_commands;
@@ -226,6 +227,11 @@ pub use agent_browser::{
     BrowserCommand, BrowserRequest, EVALUATE_BYTES, HIDDEN, MAX_AGENT_TABS, Mask, SCREENSHOT_WIDTH,
     SNAPSHOT_TEXT, agent_url, cut, page_block, page_json, page_url_allowed, parse_browser_request,
 };
+pub use annotation::{
+    AnnotatedElement, AnnotationSession, AnnotationStatus, AnnotationStyle, AnnotationTool,
+    MAX_ANNOTATION_REPLY, PageAnnotation, PageRect, StyleChange, annotation_address,
+    counts as annotation_counts,
+};
 pub use app_log::{LogTail, log_tail};
 pub use app_socket::{
     AppAnswer, AppCall, AppCallError, AppClaim, AppCommand, AppInstance, ClientToken, call_app,
@@ -387,12 +393,14 @@ pub use history_swipe::{
 };
 pub use host_pressure::{
     HeavyAgent, HostPressure, MacMemory, PressureDismissal, PressureHide, PressureKind,
-    PressureLevel, PressureMonitor, PressureSample, PressureUsage, hide_pressure, shown_pressure,
+    PressureLevel, PressureMonitor, PressureSample, PressureUsage, free_disk_space, hide_pressure,
+    shown_pressure,
 };
 pub use html_render::{
     HTML_PREVIEW_TOOL, HTML_RENDER_MAX_HEIGHT, HTML_RENDER_MIN_HEIGHT, HTML_RENDER_TOOL,
-    HtmlPreview, HtmlRender, MAX_SELECTION, PageEvent, browser_document, content_rules,
-    html_render_of, page_event, preview_document, public_proxy_port, visual_document,
+    HtmlPreview, HtmlRender, MAX_SELECTION, PAGE_FILE_BYTES, PAGE_SCHEME, PageEvent, PageFile,
+    PageFolder, browser_document, content_rules, html_render_of, page_event, preview_document,
+    public_proxy_port, visual_document,
 };
 pub use idle_compaction::{
     COMPACT_COMMAND, IDLE_COMPACTION_DETAIL_KEY, IDLE_COMPACTION_MIN_TOKENS, IdleCheck,

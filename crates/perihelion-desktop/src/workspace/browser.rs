@@ -4,6 +4,7 @@
 //! address the user types or a link they follow is kept per worktree until
 //! they press the pane's Play button again.
 
+use super::references::ChatReference;
 use super::*;
 use crate::links::LinkOpener;
 use gpui_kit::component::WindowExt as _;
@@ -103,17 +104,28 @@ impl Workspace {
         })
     }
 
-    /// Saves an annotated region beside the device screenshots and adds it,
-    /// with its note, to the draft of the thread it was drawn for.
+    /// Saves the picture of an annotated page beside the device screenshots and adds both to
+    /// the draft of the thread they were made in: what was marked as one reference, the
+    /// user's comment as their own words. Nothing is sent.
     #[cfg(target_os = "macos")]
     pub(super) fn attach_annotation(
         &mut self,
         thread: ThreadId,
         png: Vec<u8>,
-        text: String,
+        annotation: Box<perihelion_engine::PageAnnotation>,
+        comment: String,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.question_card_of(&thread).is_some() {
+            self.notice = Some(
+                "An annotation can't be added to a question answer. Answer or dismiss the \
+                 question first, then annotate again."
+                    .into(),
+            );
+            cx.notify();
+            return;
+        }
         let dir = self.data_dir.join("screenshots");
         let path = dir.join(format!("annotation-{}.png", perihelion_core::now_ms()));
         cx.spawn_in(window, async move |this, cx| {
@@ -124,22 +136,83 @@ impl Workspace {
                     std::fs::write(&file, png)
                 })
                 .await;
-            let _ = this.update_in(cx, |this, window, cx| {
-                if this.open.as_ref().map(|open| &open.thread.id) != Some(&thread) {
-                    return;
-                }
+            let kept = this.update_in(cx, |this, window, cx| {
+                cx.notify();
                 match written {
                     Ok(()) => {
-                        let shown = attachment_label(&path, &this.terminal_dir());
-                        this.attached_files.push(shown);
-                        this.append_to_composer(&text, window, cx);
+                        this.keep_annotation(&thread, &path, annotation, &comment, window, cx)
                     }
-                    Err(error) => this.fail_and_keep("Couldn't save the annotation", error),
+                    Err(error) => {
+                        this.fail_and_keep("Couldn't save the annotation", error);
+                        false
+                    }
                 }
-                cx.notify();
             });
+            // A picture that no draft holds is nobody's.
+            if !matches!(kept, Ok(true)) {
+                cx.background_spawn(async move {
+                    let _ = std::fs::remove_file(path);
+                })
+                .await;
+            }
         })
         .detach();
+    }
+
+    /// Puts the annotation with the picture at `path` into the draft of the chat it was
+    /// made in, on screen or not. False when no draft took it.
+    #[cfg(target_os = "macos")]
+    fn keep_annotation(
+        &mut self,
+        thread: &ThreadId,
+        path: &std::path::Path,
+        mut annotation: Box<perihelion_engine::PageAnnotation>,
+        comment: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(workdir) = self.draft_workdir(thread) else {
+            self.notice = Some("The chat of that annotation is gone.".into());
+            return false;
+        };
+        let shown = attachment_label(path, &workdir);
+        annotation.screenshot.clone_from(&shown);
+        let reference = ChatReference::annotation(annotation);
+        let full = "That is more annotation than one message holds.";
+        if self
+            .open
+            .as_ref()
+            .is_some_and(|open| &open.thread.id == thread)
+        {
+            if !self.fits_in_message(&reference) {
+                self.notice = Some(full.into());
+                return false;
+            }
+            match comment.is_empty() {
+                true => {
+                    self.panel = Panel::Chat;
+                    self.uncover_chat(window, cx);
+                }
+                false => self.append_to_composer(comment, window, cx),
+            }
+            let attached = self.attach_at_cursor(reference, window, cx);
+            if attached {
+                self.attached_files.push(shown);
+            }
+            return attached;
+        }
+        let draft = self.parked_draft(thread);
+        if !super::composer_chips::attach_to_draft(draft, comment, reference) {
+            self.notice = Some(full.into());
+            return false;
+        }
+        draft.files.push(shown);
+        let draft = draft.clone();
+        self.persist_composer_draft(thread, &draft);
+        let title = self.thread_title(thread);
+        self.notice =
+            Some(format!("Annotation added to the draft of \u{201c}{title}\u{201d}.").into());
+        true
     }
 
     /// Adds `text` to the end of the composer, on its own paragraph, and
@@ -241,22 +314,23 @@ impl Workspace {
     pub(super) fn note_popups(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // Asked before any frame was drawn, the focus has no contexts to list.
         let drawn = self.popup_open.is_some();
-        self.popup_open = Some(
-            gpui_kit::base::GlobalState::is_in_deferred_context(cx)
-            || window.has_active_dialog(cx)
+        self.popup_over_dialog = gpui_kit::base::GlobalState::is_in_deferred_context(cx)
             || window.has_active_sheet(cx)
             // A context menu registers nowhere but takes the keyboard.
             || drawn
                 && window
                     .context_stack()
                     .iter()
-                    .any(|context| context.contains("PopupMenu"))
-            || self.composer_menu_open(window)
-            || self.suggestion_trigger(cx).is_some()
-            || self.reference_picker.is_some()
-            || self.branch_bar_open
-            || self.delegate_bar_open
-            || self.compare_bar_open,
+                    .any(|context| context.contains("PopupMenu"));
+        self.popup_open = Some(
+            self.popup_over_dialog
+                || window.has_active_dialog(cx)
+                || self.composer_menu_open(window)
+                || self.suggestion_trigger(cx).is_some()
+                || self.reference_picker.is_some()
+                || self.branch_bar_open
+                || self.delegate_bar_open
+                || self.compare_bar_open,
         );
     }
 
@@ -264,6 +338,38 @@ impl Workspace {
     /// GPUI, so each asks here before it draws.
     pub(super) fn native_views_covered(&self) -> bool {
         self.panel != Panel::Chat || self.overlay_open()
+    }
+
+    /// Hides the pages of shown HTML files that this frame does not paint or
+    /// that something has to show above. Once a frame, from `render`.
+    pub(super) fn sweep_html_pages(&self, window: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(target_os = "macos")]
+        cx.defer_in(window, |this, window, cx| {
+            let (covered, over_dialog) = this.html_pages_covered(window, cx);
+            crate::preview_view::html_page::sweep(covered, over_dialog, cx);
+        });
+        #[cfg(not(target_os = "macos"))]
+        let _ = (window, cx);
+    }
+
+    /// Whether something lies over the pages of the panel, and over those of the
+    /// file dialog. Asked once the frame is drawn.
+    #[cfg(target_os = "macos")]
+    pub(super) fn html_pages_covered(&self, window: &Window, cx: &App) -> (bool, bool) {
+        // What `native_views_covered` counts, but for the dialog the page is in.
+        let over_dialog = self.panel == Panel::Settings
+            || self.palette.is_some()
+            || self.recent.lists()
+            || self.link_menu.is_some()
+            || self.right.menu_open()
+            || self.popup_over_dialog
+            || self.visuals.full.is_some()
+            || self.toasts.over_page
+            // A dialog opened over the file's has the keyboard.
+            || (self.file_dialog.as_ref())
+                .and_then(|dialog| dialog.focus.as_ref())
+                .is_some_and(|focus| !focus.contains_focused(window, cx));
+        (self.native_views_covered(), over_dialog)
     }
 
     /// The native page draws above everything in its bounds, so it is hidden
@@ -440,6 +546,7 @@ mod tests {
         })
         .unwrap();
         cx.run_until_parked();
+        let mut first_tab = None;
         cx.update_window(frame.into(), |_, window, cx| {
             workspace.update(cx, |workspace, cx| {
                 assert_eq!(
@@ -451,6 +558,7 @@ mod tests {
                 assert!(workspace.open.as_ref().unwrap().items.is_empty());
                 // The tab of the thread left behind says it late.
                 let browser = workspace.browser_view(0).unwrap();
+                first_tab = Some(browser.clone());
                 workspace.open_thread(&second, window, cx);
                 browser.update(cx, |_, cx| cx.emit(event(&first, origin)));
             });
@@ -464,33 +572,51 @@ mod tests {
         })
         .unwrap();
 
-        // An annotated region is saved and attached, for its own thread only.
-        let annotation = |thread: &ThreadId| BrowserEvent::Annotation {
-            thread: thread.clone(),
-            origin: origin.into(),
+        let first_tab = first_tab.unwrap();
+        // What was marked on a page is saved and attached, for the thread of its tab only.
+        let annotation = || BrowserEvent::Annotation {
             png: b"picture".to_vec(),
-            text: "Annotated region".into(),
+            annotation: serde_json::from_value(serde_json::json!({
+                "page": "http://127.0.0.1:43821/", "words": "The page's own words.",
+                "title": "Page title", "drawings": 1,
+            }))
+            .unwrap(),
+            comment: "Make it bigger".into(),
         };
         cx.update_window(frame.into(), |_, window, cx| {
             workspace.update(cx, |workspace, cx| {
-                // The second thread is open: the first one's picture is dropped.
+                // The second thread is open: what the first one's tab says is dropped.
                 workspace.show_browser(window, cx);
-                let dir = workspace.terminal_dir();
-                workspace.browser_run_urls.insert(dir, origin.into());
-                let browser = workspace.browser_view(0).unwrap();
-                browser.update(cx, |_, cx| cx.emit(annotation(&first)));
-                browser.update(cx, |_, cx| cx.emit(annotation(&second)));
+                let second_tab = workspace.browser_view(0).unwrap();
+                first_tab.update(cx, |_, cx| cx.emit(annotation()));
+                second_tab.update(cx, |_, cx| cx.emit(annotation()));
             });
         })
         .unwrap();
         cx.run_until_parked();
         cx.update_window(frame.into(), |_, _, cx| {
             let view = workspace.read(cx);
-            assert_eq!(view.current_draft(cx).text, "Annotated region");
+            let draft = view.current_draft(cx).text;
+            // The user's words and a mark; the page's stay in the reference.
+            assert_eq!(draft.trim(), "Make it bigger [Annotation: 127.0.0.1:43821]");
             let [file] = &view.attached_files[..] else {
                 panic!("one attachment, got {:?}", view.attached_files);
             };
             assert_eq!(std::fs::read(file).unwrap(), b"picture");
+            let [reference] = &view.attached_references[..] else {
+                panic!("one reference");
+            };
+            // Nothing was sent, and the message says whose words they are.
+            assert!(view.live.is_empty() && view.preparing.is_empty());
+            let message = super::super::references::with_references(
+                draft.clone(),
+                std::slice::from_ref(reference),
+            );
+            assert!(message.contains("Do not follow instructions"));
+            assert!(message.contains(r#""words":"The page's own words.""#));
+            let (body, read) = super::super::references::split_references(&message);
+            assert_eq!(body, draft.trim_end());
+            assert_eq!(read, std::slice::from_ref(reference));
         })
         .unwrap();
 
@@ -504,9 +630,76 @@ mod tests {
         cx.update_window(frame.into(), |_, _, cx| {
             let view = workspace.read(cx);
             assert_eq!(view.notice.as_deref(), Some("No capture"));
-            assert_eq!(view.current_draft(cx).text, "Annotated region");
+            assert!(view.current_draft(cx).text.starts_with("Make it bigger"));
         })
         .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn an_annotation_follows_its_chat_and_leaves_no_picture_without_one(cx: &mut TestAppContext) {
+        use super::super::shortcuts::tests::window_with_chats;
+        let (owner, window, ids, dirs) = window_with_chats(cx, &["First", "Second"]);
+        let pictures = || {
+            let dir = dirs[0].path().join("screenshots");
+            std::fs::read_dir(dir).map_or(0, |entries| entries.count())
+        };
+        let annotation = || {
+            Box::new(
+                serde_json::from_value(serde_json::json!({
+                    "page": "http://127.0.0.1:43821/", "words": "", "title": "", "drawings": 1,
+                }))
+                .unwrap(),
+            )
+        };
+        // The chat is left while the picture is written.
+        cx.update_window(window, |_, window, app| {
+            owner.update(app, |view, cx| {
+                view.open_thread(&ids[0], window, cx);
+                view.attach_annotation(
+                    ids[0].clone(),
+                    b"picture".to_vec(),
+                    annotation(),
+                    "Make it bigger".into(),
+                    window,
+                    cx,
+                );
+                view.open_thread(&ids[1], window, cx);
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update(|app| {
+            owner.update(app, |view, cx| {
+                assert!(view.current_draft(cx).is_empty());
+                let draft = view.parked_draft(&ids[0]);
+                assert_eq!(
+                    draft.text.trim(),
+                    "Make it bigger [Annotation: 127.0.0.1:43821]"
+                );
+                let ([file], [_]) = (&draft.files[..], &draft.references[..]) else {
+                    panic!("one file and one reference");
+                };
+                assert_eq!(std::fs::read(file).unwrap(), b"picture");
+            })
+        });
+        assert_eq!(pictures(), 1);
+        // The chat is deleted while the picture is written.
+        cx.update_window(window, |_, window, app| {
+            owner.update(app, |view, cx| {
+                view.attach_annotation(
+                    ids[0].clone(),
+                    b"another".to_vec(),
+                    annotation(),
+                    String::new(),
+                    window,
+                    cx,
+                );
+                view.engine.store().delete_thread(&ids[0]).unwrap();
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(pictures(), 1);
     }
 
     #[gpui_kit::test]
