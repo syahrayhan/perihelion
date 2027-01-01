@@ -4,7 +4,7 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
-use perihelion_core::{ProjectId, Thread, ThreadId};
+use perihelion_core::{Project, ProjectId, Thread, ThreadId};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -271,34 +271,58 @@ impl Engine {
     }
 
     /// Whether a worktree that starts at `base` gets the work of one that
-    /// [`Self::note_outside_worktree`] was told of: its branch, or the commit it is on.
+    /// [`Self::note_outside_worktree`] was told of: its branch, here or on the remote, or a
+    /// commit of it that the project's checkout does not have.
     pub(crate) fn is_outside_work(&self, project: &Project, base: Option<&str>) -> Result<bool> {
         let outside = self.outside_worktrees()?;
         let Some(base) = base.filter(|_| !outside.is_empty()) else {
             return Ok(false);
         };
-        let branch = base.strip_prefix("refs/heads/");
-        if branch.is_none() && base.starts_with("refs/") {
-            return Ok(false);
+        let root = Path::new(&project.root_path);
+        let full = perihelion_git::full_ref(root, base)?;
+        let full = full.as_deref().unwrap_or(base);
+        let mut branches = Vec::new();
+        if let Some(branch) = full.strip_prefix("refs/heads/") {
+            branches.push(branch.to_owned());
+        } else if let Some(remote) = full.strip_prefix("refs/remotes/") {
+            branches.extend(remote.split_once('/').map(|(_, branch)| branch.to_owned()));
+            let local = perihelion_git::list_branches(root)?.into_iter();
+            branches.extend(
+                local
+                    .filter(|branch| branch.upstream.as_deref() == Some(remote))
+                    .map(|branch| branch.name),
+            );
         }
-        let commit = perihelion_git::commit_of(Path::new(&project.root_path), base)?;
+        let own = perihelion_git::is_in_history(root, base, "HEAD")?;
         for thread in self.store().list_threads(&project.id)? {
             let Some(path) = (thread.worktree_path.as_ref()).filter(|path| outside.contains(path))
             else {
                 continue;
             };
+            // The branch it was left on, also once its folder is gone, and a later one an
+            // agent made there.
             let dir = Path::new(path);
-            let there = dir.is_dir();
-            let same = match branch {
-                // The branch it was left on, or a later one an agent made there.
-                Some(branch) => {
-                    thread.branch.as_deref() == Some(branch)
-                        || there && perihelion_git::head_branch(dir)?.as_deref() == Some(branch)
+            let mut tips = Vec::new();
+            if dir.is_dir() {
+                tips.extend(perihelion_git::commit_of(dir, "HEAD")?);
+                let now = perihelion_git::head_branch(dir)?;
+                if now.is_some_and(|now| branches.contains(&now)) {
+                    return Ok(true);
                 }
-                None => there && perihelion_git::commit_of(dir, "HEAD")? == commit,
-            };
-            if same {
-                return Ok(true);
+            }
+            if let Some(branch) = &thread.branch {
+                if branches.contains(branch) {
+                    return Ok(true);
+                }
+                tips.push(format!("refs/heads/{branch}"));
+            }
+            if own || !branches.is_empty() {
+                continue;
+            }
+            for tip in tips {
+                if perihelion_git::is_in_history(root, base, &tip)? {
+                    return Ok(true);
+                }
             }
         }
         Ok(false)

@@ -89,6 +89,10 @@ impl Engine {
         let root = Path::new(&project.root_path);
         let commit = perihelion_git::commit_of(root, base)?
             .ok_or_else(|| Error::Invalid(format!("There is no branch, tag or commit {base}.")))?;
+        let start = match perihelion_git::branch_exists(root, base)? {
+            true => format!("refs/heads/{base}"),
+            false => perihelion_git::full_ref(root, base)?.unwrap_or(commit),
+        };
         let repo = perihelion_git::Repo::discover(root)?;
         let thread = self.create_thread(project_id, title, Isolation::ProjectRoot)?;
         let built = self
@@ -97,7 +101,7 @@ impl Engine {
                 let dir = self.laid_out_dir(&project, dir);
                 let place = (dir.as_path(), branch.as_str());
                 let (path, _) =
-                    self.build_worktree(&project, &thread.id, &repo, place, Some(&commit), false)?;
+                    self.build_worktree(&project, &thread.id, &repo, place, Some(&start), false)?;
                 Ok(self.inner.store.modify_thread(&thread.id, |thread| {
                     thread.worktree_path = Some(path.to_string_lossy().into_owned());
                     thread.branch = Some(branch.clone());

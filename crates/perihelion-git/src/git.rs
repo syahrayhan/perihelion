@@ -700,6 +700,31 @@ pub fn commit_of(dir: &Path, rev: &str) -> Result<Option<String>> {
     Ok((out.code == 0).then(|| out.text()))
 }
 
+/// The full name of the ref that `rev` names, such as `refs/heads/main`; `None` for a commit,
+/// a detached `HEAD` and a name that several refs have.
+pub fn full_ref(dir: &Path, rev: &str) -> Result<Option<String>> {
+    let out = Git::new(
+        dir,
+        ["rev-parse", "--verify", "--quiet", "--symbolic-full-name"],
+    )
+    .args(&["--end-of-options", rev])
+    .allow_exit(1)
+    .run()?;
+    let name = out.text();
+    Ok((out.code == 0 && name.starts_with("refs/")).then_some(name))
+}
+
+/// Whether the history of `of` holds the commit `rev`. False when one of them is not there.
+pub fn is_in_history(dir: &Path, rev: &str, of: &str) -> Result<bool> {
+    let (Some(rev), Some(of)) = (commit_of(dir, rev)?, commit_of(dir, of)?) else {
+        return Ok(false);
+    };
+    let out = Git::new(dir, ["merge-base", "--is-ancestor", &rev, &of])
+        .allow_exit(1)
+        .run()?;
+    Ok(out.code == 0)
+}
+
 /// The branch checked out in `dir`; `None` on a detached `HEAD`.
 ///
 /// Read as the full ref: a tag of the branch's name makes git's short form `heads/name`.

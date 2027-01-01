@@ -112,7 +112,7 @@ pub use git::{
     cancellable, cancelled, ignored_paths, is_git_available, is_ignored, keep_hooks_off,
     run_with_input, without_hooks,
 };
-pub use git::{commit_of, head_branch};
+pub use git::{commit_of, full_ref, head_branch, is_in_history};
 pub use hosts::{HostCaps, host_caps, repo_caps};
 pub use http::fetch_public;
 pub use issues::{

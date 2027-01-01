@@ -1028,8 +1028,42 @@ fn a_workflow_template_calls_no_skill(cx: &mut TestAppContext) {
     let prompt = sent(cx, 3);
     assert!(prompt.contains("It broke."), "{prompt}");
     assert!(!prompt.contains("\"/zz-tidy it"), "{prompt}");
+    // Nor a message of the app that was put back to change it.
+    fake.act(cx, |ws, w, cx| {
+        ws.put_back_in_composer("Address this:\n$zz-tidy it", true, w, cx);
+        ws.send(w, cx);
+    });
+    let prompt = sent(cx, 4);
+    assert!(prompt.contains("Address this:"), "{prompt}");
+    assert!(!prompt.contains("\"/zz-tidy it"), "{prompt}");
+    // Nor a plan that several agents are to build.
+    fake.act(cx, |ws, w, cx| {
+        let items = &mut ws.open.as_mut().unwrap().items;
+        let mut asked = (items.iter().rev())
+            .find(|item| item.kind == ItemKind::UserMessage)
+            .unwrap()
+            .clone();
+        asked.text = format!("{PLAN_PREFIX}plan it");
+        let mut plan = asked.clone();
+        (plan.kind, plan.text) = (ItemKind::ProposedPlan, "1. $zz-tidy it".into());
+        items.extend([asked, plan]);
+        ws.compare_plan(w, cx);
+        let task = ws.compare_input.read(cx).value().to_string();
+        assert!(task.contains("1. $zz-tidy it"), "{task}");
+        let task = TurnMessage::Said(task);
+        let words = agent_commands::typed_words(&task).unwrap();
+        let skill = perihelion_engine::Skill {
+            name: "zz-tidy".into(),
+            description: "Tidies.".into(),
+            project: true,
+            file: PathBuf::new(),
+        };
+        assert_eq!(agent_commands::claude_skill_call(&[skill], words), None);
+        ws.compare_bar_open = false;
+        ws.reload_open_thread();
+    });
     // The user's own words still call it.
     popped(cx, "please $zz-tidy it");
-    let prompt = sent(cx, 4);
+    let prompt = sent(cx, 5);
     assert!(prompt.contains("\"/zz-tidy it\""), "{prompt}");
 }

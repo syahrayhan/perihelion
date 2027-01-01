@@ -569,6 +569,8 @@ impl Workspace {
         if matches!(
             message,
             TurnMessage::App(_)
+                | TurnMessage::Text(_)
+                | TurnMessage::Task(_)
                 | TurnMessage::CarryOn(_)
                 | TurnMessage::Request { by_app: true, .. }
                 | TurnMessage::Queued(.., true)

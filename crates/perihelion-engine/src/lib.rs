@@ -542,7 +542,7 @@ pub use triage::{
     TRIAGE_AGENTS, TRIAGE_PLAYBOOK_NAME, TriageAgent, triage_prompt, write_terminal_playbook,
 };
 pub use turn::{
-    Automation, Steer, TurnPlan, Unsent, UserMessageContext, automation_of, delivery_of,
+    Automation, Steer, TurnPlan, Unsent, UserMessageContext, automation_of, by_app, delivery_of,
     joined_turn,
 };
 pub use turn_changes::RepoTurnChanges;

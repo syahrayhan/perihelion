@@ -390,6 +390,83 @@ mod tests {
         assert!(ran.exists());
     }
 
+    #[test]
+    fn work_from_outside_is_known_by_its_branches_and_its_own_commits() {
+        let tmp = tempfile::tempdir().unwrap();
+        let folder = repo_in(tmp.path(), "repo");
+        let origin = tmp.path().join("origin.git");
+        let origin = origin.to_str().unwrap();
+        git(&folder, &["clone", "-q", "--bare", ".", origin]);
+        git(&folder, &["remote", "add", "origin", origin]);
+        git(&folder, &["fetch", "-q"]);
+        let engine = Engine::in_memory(&tmp.path().join("data")).unwrap();
+        let project = engine.add_project(&folder).unwrap();
+        let linked = |title: &str| {
+            let thread = engine.create_thread(&project.id, title, Isolation::Worktree);
+            let thread = thread.unwrap();
+            let path = thread.worktree_path.clone().unwrap();
+            // It started from origin/main, which a pull request's branch does not follow.
+            git(Path::new(&path), &["branch", "--unset-upstream"]);
+            engine.note_outside_worktree(&path).unwrap();
+            (PathBuf::from(path), thread.branch.unwrap())
+        };
+        // This one has nothing yet that the project does not have.
+        linked("Same commit");
+        let (path, branch) = linked("Theirs");
+        for text in ["two", "three"] {
+            std::fs::write(path.join("a"), text).unwrap();
+            git(&path, &["commit", "-qam", text]);
+        }
+        git(&path, &["push", "-qu", "origin", "HEAD:refs/heads/theirs"]);
+        let commit = |rev: &str| {
+            let commit = perihelion_git::commit_of(&folder, rev).unwrap();
+            commit.unwrap()
+        };
+        let (tip, before, main) = (
+            commit(&branch),
+            commit(&format!("{branch}~1")),
+            commit("main"),
+        );
+        let full = format!("refs/heads/{branch}");
+        let outside = |base: &str| engine.is_outside_work(&project, Some(base)).unwrap();
+        let check = || {
+            for base in [&full, &branch, &tip, &before] {
+                assert!(outside(base), "{base}");
+            }
+            assert!(outside("refs/remotes/origin/theirs"));
+            assert!(outside("origin/theirs"));
+            for base in [
+                "main",
+                "HEAD",
+                "refs/heads/main",
+                "origin/main",
+                &main,
+                "no",
+            ] {
+                assert!(!outside(base), "{base}");
+            }
+        };
+        check();
+        let held = |base: &str| {
+            let thread = engine.create_thread_at(&project.id, "New", base).unwrap();
+            let path = thread.worktree_path.unwrap();
+            let held = engine.is_outside_worktree(&path).unwrap();
+            (
+                perihelion_git::commit_of(Path::new(&path), "HEAD").unwrap(),
+                held,
+            )
+        };
+        // A cleanup took the folder and left the branch.
+        git(
+            &folder,
+            &["worktree", "remove", "--force", path.to_str().unwrap()],
+        );
+        check();
+        assert_eq!(held("main"), (Some(main.clone()), false));
+        assert_eq!(held("origin/theirs"), (Some(tip), true));
+        assert_eq!(held(&before), (Some(before.clone()), true));
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_later_start_runs_no_hook_in_a_linked_worktree_either() {

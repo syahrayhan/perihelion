@@ -450,7 +450,7 @@ fn edit_from_here_keeps_one_mark_to_one_chat(cx: &mut TestAppContext) {
         assert!(view.reference_chat(x, w, cx));
     });
     act(cx, window, &view, |view, w, cx| {
-        view.put_back_in_composer(&sent, w, cx)
+        view.put_back_in_composer(&sent, false, w, cx)
     });
     let mark = "[Thread: Fix]".to_owned();
     assert_eq!(
@@ -491,7 +491,7 @@ fn a_text_that_comes_back_names_a_chat_that_is_gone(cx: &mut TestAppContext) {
         view.apply_composer_draft(draft, false, w, cx);
         assert_eq!(view.composer.read(cx).value(), "Fix ");
         assert!(view.attached_references.is_empty());
-        view.put_back_in_composer(&sent, w, cx);
+        view.put_back_in_composer(&sent, false, w, cx);
         assert_eq!(view.composer.read(cx).value(), "Fix");
         assert!(view.attached_references.is_empty());
     });
