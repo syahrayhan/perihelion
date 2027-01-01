@@ -20,7 +20,7 @@ sub() { upd s1 "{\"sessionUpdate\":\"subagent_update\",\"sessionId\":\"a\",\"tit
 ended() { printf '{"jsonrpc":"2.0","method":"_claude/sdkMessage","params":{"sessionId":"s1","message":{"type":"result","subtype":"success","is_error":false,"num_turns":%s}}}\n' "$1"; }
 ask() { printf '{"jsonrpc":"2.0","id":99,"method":"session/request_permission","params":{"sessionId":"%s","toolCall":{"toolCallId":"p1","title":"%s","kind":"execute"},"options":[{"optionId":"allow","name":"Allow","kind":"allow_once"},{"optionId":"reject","name":"Reject","kind":"reject_once"}]}}\n' "$1" "$2"; }
 tasks() { printf '{"jsonrpc":"2.0","method":"_claude/sdkMessage","params":{"sessionId":"s1","message":{"type":"system","subtype":"background_tasks_changed","tasks":%s}}}\n' "$1"; }
-go() { while [ ! -e "$log.$1" ]; do sleep 0.02; done; }
+go() { while [ ! -e "$log.$1" ]; do [ -e "$log" ] || exit; sleep 0.02; done; }
 case "$line" in
 *'"method":"initialize"'*) reply "$id" '"result":{"protocolVersion":1,"agentCapabilities":{}}' ;;
 *'"method":"session/new"'*) reply "$id" '"result":{"sessionId":"s1"}' ;;
