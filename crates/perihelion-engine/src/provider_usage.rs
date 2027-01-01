@@ -44,6 +44,8 @@ pub struct UsageWindow {
     pub window_minutes: Option<u64>,
     /// Unix timestamp in seconds, not milliseconds or a duration.
     pub resets_at: Option<i64>,
+    /// Use goes on when the window is used up.
+    pub overage_allowed: bool,
 }
 
 /// How the use of a window stands against its time, as T3 Code reckons it.
@@ -101,7 +103,7 @@ const MISSING_PROFILE: ProviderUsage = ProviderUsage::Unavailable {
     reason: "This Perihelion account is no longer available.",
 };
 const TIMEOUT: Duration = Duration::from_secs(12);
-const MAX_RESPONSE_BYTES: u64 = 512 * 1024;
+pub(crate) const MAX_RESPONSE_BYTES: u64 = 512 * 1024;
 /// `claude` starts slowly, and `agy` asks its server first.
 const SLOW_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long Codex may take to spend a credit, as in T3.
@@ -131,13 +133,13 @@ impl ProfileGuard {
 }
 
 /// The command [`Engine::provider_usage`] runs for a provider's limits, on the
-/// login shell's PATH. OpenCode and Cursor need none.
+/// login shell's PATH. OpenCode, Cursor and Copilot need none.
 pub fn limits_cli(provider: &str) -> Option<PathBuf> {
     match provider {
         "claude-code" => perihelion_acp::resolve_program("claude"),
         "codex" => perihelion_acp::resolve_program("codex"),
         "antigravity" => perihelion_acp::resolve_program("agy"),
-        "opencode" | "cursor" => Some(PathBuf::new()),
+        "opencode" | "cursor" | "registry-github-copilot-cli" => Some(PathBuf::new()),
         _ => None,
     }
 }
@@ -157,8 +159,8 @@ impl Engine {
 
     /// Blocking, read-only, explicitly requested quota of one sign-in. `None` selects
     /// only the terminal account. No cache, active-account lookup or cross-profile fallback.
-    /// `cli` is the agent's own command (`agy` for Antigravity, unused for OpenCode
-    /// and Cursor). Cursor is read only for a login that has `CURSOR_API_KEY`.
+    /// `cli` is the agent's own command (`agy` for Antigravity, unused for OpenCode,
+    /// Cursor and Copilot, which starts as its agent does). Cursor is read only for a login that has `CURSOR_API_KEY`.
     ///
     /// Unsupported until usage access is allowed for that agent; nothing is
     /// started before. Antigravity is read only for a Perihelion account.
@@ -221,10 +223,9 @@ impl Engine {
             (UsageProvider::Cursor, _) => {
                 limits::cursor(&env, Path::new(CURL), Duration::from_secs(10))
             }
+            (UsageProvider::Copilot, _) => self.copilot_limits(),
             // These report no account limits.
-            (UsageProvider::Pi | UsageProvider::Copilot | UsageProvider::Muse, _) => {
-                ProviderUsage::Unsupported
-            }
+            (UsageProvider::Pi | UsageProvider::Muse, _) => ProviderUsage::Unsupported,
         };
         #[cfg(unix)]
         if guard.is_some_and(|(handle, dir)| !handle.matches(dir)) {
@@ -385,16 +386,16 @@ fn claude_command(dir: Option<&Path>, cli: &Path, env: Vec<(String, String)>) ->
     cmd
 }
 
-type Input = BufReader<std::io::Take<ChildStdout>>;
+pub(crate) type Input = BufReader<std::io::Take<ChildStdout>>;
 
-enum NoAnswer {
+pub(crate) enum NoAnswer {
     NotStarted,
     TimedOut,
 }
 
 // Keep the child alive until both requests are answered. Closing stdin immediately
 // after writing would race app-server shutdown against the HTTP rate-limit read.
-fn converse<T: Send + 'static>(
+pub(crate) fn converse<T: Send + 'static>(
     mut cmd: Command,
     timeout: Duration,
     talk: impl FnOnce(&mut ChildStdin, &mut Input) -> T + Send + 'static,
@@ -622,6 +623,7 @@ fn parse_codex(result: &Value) -> ProviderUsage {
                 amount: UsageAmount::UsedPercent(pct),
                 window_minutes: w["windowDurationMins"].as_u64().filter(|n| *n > 0),
                 resets_at: w["resetsAt"].as_i64().filter(|n| *n > 0),
+                overage_allowed: false,
             });
         }
     };

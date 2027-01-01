@@ -1999,6 +1999,7 @@ fn agents_see_usage_limits_only_while_the_user_lets_them() {
         amount: UsageAmount::UsedPercent(used),
         window_minutes: Some(300),
         resets_at,
+        overage_allowed: false,
     };
     let mut catalog = setup.catalog();
     catalog.agents[0].usage = Some(AgentUsage {

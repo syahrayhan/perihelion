@@ -262,6 +262,10 @@ impl SettingsView {
         self.custom_providers = self.engine.custom_providers().unwrap_or_default();
         self.refresh_agents();
         self.rebuild_registry_entries();
+        // A Copilot added just now says who is signed in.
+        if !self.auth.contains_key(super::providers::COPILOT) {
+            self.probe_provider(super::providers::COPILOT, cx);
+        }
         cx.emit(super::SettingsEvent::ProvidersChanged);
     }
 
@@ -292,7 +296,7 @@ impl SettingsView {
 
     /// Runs sign-in method `method` of provider `provider_id`: in the auth
     /// terminal for a terminal method, through `authenticate` otherwise.
-    fn run_sign_in(
+    pub(super) fn run_sign_in(
         &mut self,
         provider_id: &str,
         method: AuthMethod,
@@ -358,6 +362,9 @@ impl SettingsView {
                     Some(code) => SignIn::Failed(format!("The sign-in ended with code {code}.")),
                     None => SignIn::Failed("The sign-in was stopped.".to_owned()),
                 };
+                if exit_id == super::providers::COPILOT && matches!(state, SignIn::Done(_)) {
+                    this.copilot_signed_in(cx);
+                }
                 this.registry.sign_in.insert(exit_id.clone(), state);
                 cx.notify();
             });
@@ -412,6 +419,9 @@ impl SettingsView {
                     Ok(()) => SignIn::Done(format!("Signed in with {}.", method.name)),
                     Err(error) => SignIn::Failed(error.to_string()),
                 };
+                if id == super::providers::COPILOT && matches!(state, SignIn::Done(_)) {
+                    this.copilot_signed_in(cx);
+                }
                 this.registry.sign_in.insert(id, state);
                 cx.notify();
             });
