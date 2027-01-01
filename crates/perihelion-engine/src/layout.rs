@@ -431,10 +431,23 @@ impl Engine {
         // Only a folder that was empty has nothing but the command's in it.
         let new = entries(root)?.is_empty();
         let there = beside(root, checkouts)?;
+        // The branches a folder's `create` may make, for a failure to take back
+        // (a repository's caller sees to its own). Listed only now: one made
+        // during the wait is not this attempt's.
+        let fresh: Vec<&Path> = checkouts
+            .iter()
+            .filter(|_| plan.folder)
+            .map(|(source, _)| source.as_path())
+            .filter(|repo| perihelion_git::branch_exists(repo, branch).is_ok_and(|there| !there))
+            .collect();
+        let read = match plan.folder {
+            true => left::whole,
+            false => left::state,
+        };
         let previous = self.layout_left(root)?;
         let was: BTreeMap<PathBuf, left::Made> = there
             .iter()
-            .filter_map(|path| Some((path.clone(), left::state(path)?)))
+            .filter_map(|path| Some((path.clone(), read(path)?)))
             .collect();
 
         let text = |path: &Path| path.to_string_lossy().into_owned();
@@ -455,7 +468,7 @@ impl Engine {
             .and_then(|()| self.adopt(plan, &repos, &before, &there, (dir, branch)))
             .and_then(|()| {
                 let now = beside(root, checkouts)?;
-                let left = left::record(root, &previous, &there, &was, &now);
+                let left = left::record(root, &previous, &there, &was, &now, read);
                 self.set_layout_left(root, &left)
             });
         if made.is_err() {
@@ -466,6 +479,7 @@ impl Engine {
             if plan.folder && new {
                 folder::take_back(root, checkouts);
             }
+            folder::delete_fresh(&fresh, branch);
         }
         made
     }

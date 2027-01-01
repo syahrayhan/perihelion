@@ -300,7 +300,7 @@ impl Engine {
                         return Err(error.into());
                     }
                     self.remember_worktree(&dir);
-                    self.note_layout_repo(main, &repo.root_path)?;
+                    self.note_layout_repo(main, &repo.root_path, true)?;
                     self.init_worktree_submodules(&thread.project_id, &dir);
                     warning = self.take_worktree_warning(&dir);
                 }
@@ -340,6 +340,9 @@ impl Engine {
                     .ok_or_else(|| Error::Invalid("That worktree is in use.".into()))?;
                 let git = perihelion_git::Repo::discover(&repo.root_path)?;
                 self.remove_worktree_at(&git, &dir, false)?;
+            }
+            if let Some(main) = main {
+                self.note_layout_repo(main, root_path, false)?;
             }
             left_out.insert(repo.root_path);
         }

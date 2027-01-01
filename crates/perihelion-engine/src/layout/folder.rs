@@ -50,6 +50,23 @@ pub(super) fn take_back(root: &Path, checkouts: &[(PathBuf, PathBuf)]) {
     let _ = std::fs::remove_dir(root);
 }
 
+/// Deletes `branch` where a failed `create` made it and no commit would go.
+pub(super) fn delete_fresh(repos: &[&Path], branch: &str) {
+    perihelion_git::cancellable(Arc::default(), || {
+        for repo in repos {
+            // Fails while a worktree that could not go holds it.
+            let default = perihelion_git::Repo::discover(repo)
+                .and_then(|git| git.default_branch())
+                .unwrap_or_default();
+            if perihelion_git::branch_is_safe(repo, branch, &default).unwrap_or(false)
+                && let Err(error) = perihelion_git::delete_branch(repo, branch)
+            {
+                log::warn!("the branch {branch} of {} stays: {error}", repo.display());
+            }
+        }
+    });
+}
+
 /// Takes out of a laid-out folder what holds nothing: what Finder puts there,
 /// empty folders, and the links the command made that are as it left them.
 fn sweep(root: &Path, checkouts: &[(PathBuf, PathBuf)], made: &left::Left) {
@@ -128,16 +145,17 @@ impl Engine {
         Ok(self.store().set_setting(&repos_key(main), &text)?)
     }
 
-    /// Notes a repository added to a laid-out folder, so that it comes back.
-    pub(crate) fn note_layout_repo(&self, main: &Path, repo: &str) -> Result<()> {
+    /// Notes a repository added to a laid-out folder, so that it comes back,
+    /// or one dropped from the chat.
+    pub(crate) fn note_layout_repo(&self, main: &Path, repo: &str, has: bool) -> Result<()> {
         let Some(mut repos) = self.layout_repos(main)? else {
             return Ok(());
         };
-        if !repos.iter().any(|known| known == repo) {
+        repos.retain(|known| known != repo);
+        if has {
             repos.push(repo.to_owned());
-            self.set_layout_repos(main, &repos)?;
         }
-        Ok(())
+        self.set_layout_repos(main, &repos)
     }
 
     /// Whether a checkout the chat `id` had in the laid-out folder `main` is
@@ -216,25 +234,7 @@ impl Engine {
             repositories: chosen,
             folder: true,
         };
-        // The branches this attempt makes: only those go should it fail.
-        let fresh: Vec<&Path> = (plan.checkouts.iter())
-            .map(|(source, _)| source.as_path())
-            .filter(|repo| perihelion_git::branch_exists(repo, branch).is_ok_and(|there| !there))
-            .collect();
         if let Err(error) = self.run_create(project, &plan, (&dir, branch), base) {
-            perihelion_git::cancellable(Arc::default(), || {
-                for repo in fresh {
-                    // Fails while a worktree that could not go holds it.
-                    let default = perihelion_git::Repo::discover(repo)
-                        .and_then(|git| git.default_branch())
-                        .unwrap_or_default();
-                    if perihelion_git::branch_is_safe(repo, branch, &default).unwrap_or(false)
-                        && let Err(error) = perihelion_git::delete_branch(repo, branch)
-                    {
-                        log::warn!("the branch {branch} of {} stays: {error}", repo.display());
-                    }
-                }
-            });
             let _ = std::fs::remove_dir(root);
             if !dir.exists() {
                 self.forget_folder_worktree(&dir);
@@ -254,7 +254,10 @@ impl Engine {
         if left_out.len() != before {
             self.save_left_out(id, &left_out)?;
         }
-        self.set_layout_repos(&dir, &has)?;
+        // A restore writes the record itself, once everything is back.
+        if only.is_none() {
+            self.set_layout_repos(&dir, &has)?;
+        }
         if let Err(error) = self.workdir_port(&dir) {
             log::warn!("reserving ports for {}: {error}", dir.display());
         }
@@ -271,14 +274,28 @@ impl Engine {
         (dir, branch): (&Path, &str),
     ) -> Result<()> {
         let left_out = self.repos_left_out(id)?;
-        let had = self.layout_repos(dir)?;
+        let mut had = self.layout_repos(dir)?;
         let mut repos = self.linked_repos(&project.id)?;
+        // A found repository whose place a clone took is no longer the chat's,
+        // as in T3 Code; one linked by hand blocks below.
+        let cloned: Vec<String> = repos
+            .iter()
+            .filter(|repo| {
+                let at = self.repo_dir(&project.id, dir, repo);
+                repo.discovered && at.join(".git").is_dir()
+            })
+            .map(|repo| repo.root_path.clone())
+            .collect();
+        if let Some(had) = &mut had {
+            had.retain(|repo| !cloned.contains(repo));
+        }
         repos.retain(|repo| {
             !left_out.contains(&repo.root_path)
+                && !cloned.contains(&repo.root_path)
                 && had.as_ref().is_none_or(|had| had.contains(&repo.root_path))
                 && born(Path::new(&repo.root_path))
         });
-        if !crate::folder_worktree::forget_missing(&repos, branch)? && !repos.is_empty() {
+        if !self.forget_missing(&project.id, dir, &repos, branch)? && !repos.is_empty() {
             return Err(Error::Invalid(format!(
                 "Perihelion can't make this chat's worktree again: the branch {branch} is gone."
             )));
@@ -314,7 +331,13 @@ impl Engine {
                 .iter()
                 .filter_map(|repo| Some(root.join(self.inside_project(project, repo)?)))
                 .collect();
-            link_folder(&root, dir, &inside).map_err(failed)?;
+            let linked = link_folder(&root, dir, &inside).map_err(failed);
+            // Also those a failure halfway left.
+            if let Some(chat_folder) = layout_root(dir) {
+                let places = self.folder_places(project, dir)?;
+                self.note_layout_links(chat_folder, dir, &places)?;
+            }
+            linked?;
         }
         let mut missing = Vec::new();
         for repo in &repos {
@@ -338,11 +361,17 @@ impl Engine {
         if !failed.is_empty() {
             return Err(Error::Invalid(failed.join(" ")));
         }
-        let has: Vec<String> = repos
-            .iter()
-            .filter(|repo| self.repo_checkout(&project.id, dir, repo).is_some())
-            .map(|repo| repo.root_path.clone())
-            .collect();
+        // Never fewer than before; the command may have taken more.
+        let mut has = had.unwrap_or_default();
+        let left_out = self.repos_left_out(id)?;
+        for repo in self.linked_repos(&project.id)? {
+            if !left_out.contains(&repo.root_path)
+                && !has.contains(&repo.root_path)
+                && self.repo_checkout(&project.id, dir, &repo).is_some()
+            {
+                has.push(repo.root_path);
+            }
+        }
         crate::threads::checkout_ends();
         self.set_layout_repos(dir, &has)
     }

@@ -577,3 +577,179 @@ done"#;
     assert!(kept.is_empty(), "{kept:?}");
     assert!(!layout_root(&dir).unwrap().exists());
 }
+
+/// A file of the command's in a folder of its own.
+const CREATE_DOCS: &str = r#"mkdir -p "$PERIHELION_WORKTREE_PROJECT_PATH/docs/more"
+printf one > "$PERIHELION_WORKTREE_PROJECT_PATH/docs/readme""#;
+
+#[test]
+fn what_is_new_or_changed_in_a_folder_of_the_commands_holds_it() {
+    let shop = shop();
+    shop.laid(&format!("{CREATE}\n{CREATE_DOCS}"), Some(REMOVE));
+
+    // As it was made, whatever Finder adds.
+    let (chat, dir) = shop.made();
+    std::fs::write(dir.join("docs/.DS_Store"), "finder").unwrap();
+    shop.engine.archive_thread(&chat.id, true).unwrap();
+    assert!(!layout_root(&dir).unwrap().exists());
+
+    // A new file, a changed one of the same size, and a link.
+    for (path, link) in [
+        ("docs/more/plan.md", false),
+        ("docs/readme", false),
+        ("docs/to", true),
+    ] {
+        let (chat, dir) = shop.made();
+        match link {
+            true => std::os::unix::fs::symlink(&shop.root, dir.join(path)).unwrap(),
+            false => std::fs::write(dir.join(path), "two").unwrap(),
+        }
+        let error = shop.engine.archive_thread(&chat.id, true).unwrap_err();
+        assert!(error.to_string().contains("/docs"), "{path}: {error}");
+        let report = shop.clean_up();
+        assert!(dir.join(path).symlink_metadata().is_ok(), "{report:?}");
+        assert!(
+            !shop
+                .engine
+                .delete_thread(&chat.id, true)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(dir.join(path).symlink_metadata().is_ok(), "{path}");
+        assert!(dir.join("api/.git").is_file(), "{path}");
+    }
+}
+
+#[test]
+fn a_restore_keeps_what_it_could_not_bring_back_on_record() {
+    let shop = shop();
+    let ran = shop.tmp.path().join("ran");
+    // The second time it makes only `web`, and says that all went well.
+    let create = format!(
+        "if [ -e {0} ]; then git -C \"$PERIHELION_PROJECT_ROOT/packages/web\" worktree add -q \
+         \"$PERIHELION_WORKTREE_PROJECT_PATH/packages/web\" \"$PERIHELION_WORKTREE_BRANCH\"\n\
+         exit 0\nfi\ntouch {0}\n{CREATE}",
+        ran.display()
+    );
+    shop.laid(&create, None);
+    let (chat, dir) = shop.made();
+    let branch = chat.branch.clone().unwrap();
+    std::fs::remove_dir_all(layout_root(&dir).unwrap()).unwrap();
+    // The plain checkout of `api` fails too: its branch is taken.
+    let api = shop.root.join("api");
+    git(&api, &["worktree", "prune"]);
+    git(&api, &["checkout", "-q", &branch]);
+    assert!(shop.engine.restore_worktree(&chat.id).is_err());
+    assert!(shop.engine.restorable_worktree(&chat.id));
+
+    git(&api, &["checkout", "-q", "main"]);
+    shop.engine.restore_worktree(&chat.id).unwrap();
+    assert!(dir.join("api/.git").is_file());
+}
+
+#[test]
+fn a_found_repository_with_a_clone_in_its_place_is_left_as_t3_does() {
+    let shop = shop();
+    shop.laid(CREATE, None);
+    let (chat, dir) = shop.made();
+    std::fs::remove_dir_all(dir.join("api")).unwrap();
+    let api = shop.root.join("api");
+    git(&dir, &["clone", "-q", api.to_str().unwrap(), "api"]);
+    assert!(shop.engine.restorable_worktree(&chat.id));
+    shop.engine.restore_worktree(&chat.id).unwrap();
+    assert!(dir.join("api/.git").is_dir());
+    assert!(!shop.engine.restorable_worktree(&chat.id));
+    let found = shop.engine.thread_repos(&chat).unwrap();
+    assert_eq!(found.len(), 1, "{:?}", found[0].path);
+}
+
+#[test]
+fn a_deleted_checkout_on_another_branch_comes_back_on_the_chats() {
+    let shop = shop();
+    shop.laid(CREATE, None);
+    let (chat, dir) = shop.made();
+    let branch = chat.branch.clone().unwrap();
+    let api = dir.join("api");
+    let commit = |message: &str| {
+        git(&api, &["commit", "-q", "--allow-empty", "-m", message]);
+        git(&api, &["rev-parse", "HEAD"])
+    };
+    // Switched to a branch, then to none.
+    for to in [
+        &["switch", "-qc", "fix"][..],
+        &["checkout", "-q", "--detach"],
+    ] {
+        git(&api, to);
+        let mine = commit(to[0]);
+        std::fs::remove_dir_all(&api).unwrap();
+        shop.engine.restore_worktree(&chat.id).unwrap();
+        assert_eq!(git(&api, &["branch", "--show-current"]), branch);
+        let holding = git(&shop.root.join("api"), &["branch", "--contains", &mine]);
+        assert!(!holding.is_empty(), "{to:?}: {mine} is on no branch");
+    }
+}
+
+#[test]
+fn the_links_of_a_plain_restore_do_not_keep_the_folder() {
+    for remove in [Some(REMOVE), None] {
+        let shop = shop();
+        shop.laid(CREATE, remove);
+        let (chat, dir) = shop.made();
+        std::fs::remove_dir_all(layout_root(&dir).unwrap()).unwrap();
+        // Restored while nobody had allowed the command as it is now.
+        shop.declare(&format!("{CREATE}\ntrue"), remove);
+        shop.engine.restore_worktree(&chat.id).unwrap();
+        assert!(dir.join("todo.txt").is_symlink());
+        shop.allow();
+        let kept = shop.engine.delete_thread(&chat.id, true).unwrap();
+        assert!(kept.is_empty(), "{remove:?}: {kept:?}");
+        assert!(!layout_root(&dir).unwrap().exists(), "{remove:?}");
+        shop.assert_originals_and_no_worktrees();
+    }
+}
+
+#[test]
+fn a_dropped_repository_leaves_the_record() {
+    let shop = shop();
+    shop.laid(CREATE, None);
+    let (chat, dir) = shop.made();
+    let api = shop.root.join("api").display().to_string();
+    assert!(
+        shop.engine
+            .layout_repos(&dir)
+            .unwrap()
+            .unwrap()
+            .contains(&api)
+    );
+    shop.engine
+        .set_thread_repo(&chat.id, &api, false, &[])
+        .unwrap();
+    let recorded = shop.engine.layout_repos(&dir).unwrap().unwrap();
+    assert_eq!(
+        recorded,
+        [shop.root.join("packages/web").display().to_string()]
+    );
+}
+
+#[test]
+fn a_branch_made_while_waiting_for_the_project_is_not_deleted() {
+    let shop = shop();
+    shop.laid("false", None);
+    let root = shop.tmp.path().join("data/worktrees/shop/late");
+    let turn = super::super::turn(&shop.project.id);
+    let held = turn.lock().unwrap();
+    std::thread::scope(|scope| {
+        let waiting = scope.spawn(|| {
+            let id = ThreadId::from("late".to_owned());
+            let place = (&*root.join("late"), "mine");
+            shop.engine
+                .lay_out_folder(&shop.project, &id, place, None, None)
+        });
+        // Long enough for it to reach the wait.
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        git(&shop.root.join("api"), &["branch", "mine"]);
+        drop(held);
+        assert!(waiting.join().unwrap().is_err());
+    });
+    git(&shop.root.join("api"), &["rev-parse", "--verify", "mine"]);
+}

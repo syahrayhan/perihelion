@@ -214,25 +214,6 @@ pub(crate) fn checkouts_in(
     Ok(())
 }
 
-/// Drops git's note of each of `repos` that a worktree on `branch` is there when its folder
-/// is not. Returns whether any of them has the branch.
-pub(crate) fn forget_missing(repos: &[LinkedRepo], branch: &str) -> Result<bool> {
-    let mut there = false;
-    for repo in repos {
-        let Ok(git) = perihelion_git::Repo::discover(&repo.root_path) else {
-            continue;
-        };
-        there |= perihelion_git::branch_exists(git.root(), branch)?;
-        for worktree in git.list_worktrees()? {
-            // Still on git's list although the folder is gone.
-            if worktree.branch.as_deref() == Some(branch) && !worktree.path.exists() {
-                git.remove_worktree(&worktree.path, false)?;
-            }
-        }
-    }
-    Ok(there)
-}
-
 /// Whether no part of `relative` below `main` is a link.
 pub(crate) fn direct(main: &Path, relative: &Path) -> bool {
     let mut at = main.to_path_buf();
@@ -406,6 +387,40 @@ impl Engine {
         Ok(dir)
     }
 
+    /// Drops git's note of each of `repos` that a worktree is there when its
+    /// folder is not: one on `branch`, or one where the chat's folder `main` has
+    /// the repository, whatever it was switched to. Returns whether any of them
+    /// has the branch.
+    pub(crate) fn forget_missing(
+        &self,
+        project_id: &ProjectId,
+        main: &Path,
+        repos: &[LinkedRepo],
+        branch: &str,
+    ) -> Result<bool> {
+        let mut there = false;
+        for repo in repos {
+            let Ok(git) = perihelion_git::Repo::discover(&repo.root_path) else {
+                continue;
+            };
+            there |= perihelion_git::branch_exists(git.root(), branch)?;
+            let place = self.repo_dir(project_id, main, repo);
+            for worktree in git.list_worktrees()? {
+                let here = !worktree.locked && worktree.path == place;
+                let on_it = worktree.branch.as_deref() == Some(branch);
+                // Still on git's list although the folder is gone.
+                if (here || on_it) && !worktree.path.exists() {
+                    // Commits made on no branch would have nothing left to hold them.
+                    if worktree.branch.is_none() {
+                        perihelion_git::keep_branch(git.root(), branch, &worktree.head)?;
+                    }
+                    git.remove_worktree(&worktree.path, false)?;
+                }
+            }
+        }
+        Ok(there)
+    }
+
     /// Makes a chat's folder again after it went, on the branches its repositories still have.
     pub(crate) fn restore_folder_worktree(
         &self,
@@ -420,7 +435,7 @@ impl Engine {
             return self.restore_laid_folder(project, id, (dir, branch));
         }
         let mut repos = self.linked_repos(&project.id)?;
-        if !forget_missing(&repos, branch)? {
+        if !self.forget_missing(&project.id, dir, &repos, branch)? {
             return Err(Error::Invalid(format!(
                 "Perihelion can't make this chat's worktree again: the branch {branch} is gone."
             )));

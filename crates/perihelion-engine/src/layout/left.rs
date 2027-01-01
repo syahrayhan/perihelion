@@ -1,5 +1,8 @@
 //! What `create` left in a chat's folder beside the checkouts, which `remove`
-//! may take with it for as long as it stays as it was.
+//! may take with it for as long as it stays as it was. Beside a repository's
+//! checkout a folder it made is build output, whatever is in it. The laid-out
+//! folder of several repositories is where the agent works: there a folder is
+//! known by all that is below it.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -9,11 +12,20 @@ use serde::{Deserialize, Serialize};
 use super::beside;
 use crate::engine::Engine;
 use crate::error::Result;
+use crate::folder_worktree::is_boundary;
+
+/// Entries below a folder up to which it is still known.
+const MOST: usize = 100_000;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) enum Made {
-    File { bytes: usize, sha256: String },
+    File {
+        bytes: usize,
+        sha256: String,
+    },
     Folder,
+    /// A folder and a digest of all below it.
+    Tree(String),
     Link(PathBuf),
 }
 
@@ -40,6 +52,47 @@ pub(super) fn state(path: &Path) -> Option<Made> {
     }
 }
 
+/// [`state`] with a folder known by all that is below it. Nothing for one too
+/// large or unreadable, which so counts as changed.
+pub(super) fn whole(path: &Path) -> Option<Made> {
+    match state(path)? {
+        Made::Folder => digest(path, MOST).map(Made::Tree),
+        other => Some(other),
+    }
+}
+
+/// The paths, kinds, sizes, times and link targets below `dir`, links not
+/// followed and no file opened. What Finder and Perihelion put there is not
+/// counted. `None` past `most` entries or when something can't be read.
+fn digest(dir: &Path, most: usize) -> Option<String> {
+    let mut seen = BTreeMap::new();
+    let mut folders = vec![dir.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(folder).ok()? {
+            let path = entry.ok()?.path();
+            if is_finders(&path) || is_boundary(&path) {
+                continue;
+            }
+            if seen.len() == most {
+                return None;
+            }
+            let meta = std::fs::symlink_metadata(&path).ok()?;
+            let name = path.strip_prefix(dir).ok()?.as_os_str().to_owned();
+            let what = if meta.is_dir() {
+                folders.push(path);
+                "folder".to_owned()
+            } else if meta.is_symlink() {
+                format!("link {:?}", std::fs::read_link(&path).ok()?)
+            } else {
+                let (file, size) = (meta.is_file(), meta.len());
+                format!("{file} {size} {:?}", meta.modified().ok()?)
+            };
+            seen.insert(name, what);
+        }
+    }
+    Some(crate::sha256::hex(format!("{seen:?}").as_bytes()))
+}
+
 pub(super) fn name(root: &Path, path: &Path) -> String {
     let name = path.strip_prefix(root).unwrap_or(path);
     name.to_string_lossy().into_owned()
@@ -55,6 +108,7 @@ pub(super) fn record(
     there: &BTreeSet<PathBuf>,
     was: &BTreeMap<PathBuf, Made>,
     now: &BTreeSet<PathBuf>,
+    read: fn(&Path) -> Option<Made>,
 ) -> Left {
     now.iter()
         .filter_map(|path| {
@@ -62,7 +116,7 @@ pub(super) fn record(
             let before = previous.get(&name);
             let ours = !there.contains(path) || (before.is_some() && was.get(path) == before);
             let made = match ours {
-                true => state(path),
+                true => read(path),
                 false => before.cloned(),
             };
             Some((name, made?))
@@ -91,6 +145,11 @@ fn may_go(path: &Path, made: Option<&Made>) -> bool {
         // Build output, as inside a checkout, unless a repository is in it.
         Some(Made::Folder) => {
             folder && perihelion_git::holds_repository(path).is_ok_and(|holds| !holds)
+        }
+        Some(Made::Tree(was)) => {
+            folder
+                && perihelion_git::holds_repository(path).is_ok_and(|holds| !holds)
+                && digest(path, MOST).as_ref() == Some(was)
         }
         Some(made) => state(path).as_ref() == Some(made),
         None => false,
@@ -124,9 +183,41 @@ impl Engine {
             .unwrap_or_default())
     }
 
+    /// Notes the links Perihelion itself put below `dir`, so that they go like
+    /// those the command made.
+    pub(super) fn note_layout_links(
+        &self,
+        root: &Path,
+        dir: &Path,
+        checkouts: &[(PathBuf, PathBuf)],
+    ) -> Result<()> {
+        let mut left = self.layout_left(root)?;
+        for path in beside(root, checkouts)? {
+            if path.starts_with(dir)
+                && let Some(link @ Made::Link(_)) = state(&path)
+            {
+                left.insert(name(root, &path), link);
+            }
+        }
+        self.set_layout_left(root, &left)
+    }
+
     pub(super) fn set_layout_left(&self, root: &Path, left: &Left) -> Result<()> {
         let text = serde_json::to_string(left).unwrap_or_default();
         self.inner.store.set_setting(&Self::left_key(root), &text)?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_folder_with_more_than_the_bound_is_not_known() {
+        let tmp = tempfile::tempdir().unwrap();
+        for name in ["a", "b", "c"] {
+            std::fs::write(tmp.path().join(name), name).unwrap();
+        }
+        assert!(super::digest(tmp.path(), 3).is_some());
+        assert!(super::digest(tmp.path(), 2).is_none());
     }
 }
