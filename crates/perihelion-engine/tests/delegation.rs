@@ -846,10 +846,25 @@ fn a_cancelled_child_being_prepared_never_begins() {
 /// Runs `call`, and presses Stop on the parent while the worktree it makes is
 /// being checked out.
 fn stopped_mid_way<T: Send>(setup: &Setup, call: impl FnOnce() -> T + Send) -> T {
+    let stop = || {
+        let engine = &setup.fx.engine;
+        engine.stop_delegated_tasks(&setup.parent.id).unwrap();
+    };
+    mid_checkout(setup, &setup.fx.project_dir, stop, call)
+}
+
+/// Runs `call`, and `meanwhile` while a worktree of `repo` that it makes is being
+/// checked out.
+fn mid_checkout<T: Send>(
+    setup: &Setup,
+    repo: &std::path::Path,
+    meanwhile: impl FnOnce(),
+    call: impl FnOnce() -> T + Send,
+) -> T {
     use std::os::unix::fs::PermissionsExt as _;
     let fx = &setup.fx;
     let (at, go) = (fx._tmp.path().join("at"), fx._tmp.path().join("go"));
-    let hook = fx.project_dir.join(".git/hooks/post-checkout");
+    let hook = repo.join(".git/hooks/post-checkout");
     std::fs::write(
         &hook,
         format!(
@@ -869,7 +884,7 @@ fn stopped_mid_way<T: Send>(setup: &Setup, call: impl FnOnce() -> T + Send) -> T
             std::thread::sleep(std::time::Duration::from_millis(25));
         }
         assert!(at.exists(), "the hook did not run");
-        fx.engine.stop_delegated_tasks(&setup.parent.id).unwrap();
+        meanwhile();
         std::fs::write(&go, "").unwrap();
         call.join().unwrap()
     })
@@ -895,6 +910,34 @@ fn stop_while_delegating_leaves_no_child() {
     // The stopped turn may do nothing more while it winds down.
     let late = setup.tool("delegate_task", json!({"task": "t"}));
     assert!(late.unwrap_err().contains("has ended"));
+}
+
+#[test]
+fn a_parent_deleted_while_its_tasks_worktree_is_made_leaves_none() {
+    for elsewhere in [false, true] {
+        let setup = Setup::new();
+        setup.share_chats(true);
+        let engine = &setup.fx.engine;
+        let project = match elsewhere {
+            true => setup.other_project("there"),
+            false => setup.fx.project.clone(),
+        };
+        let root = std::path::Path::new(&project.root_path);
+        let listed = || {
+            (
+                common::git(root, &["worktree", "list"]).lines().count(),
+                common::git(root, &["branch", "--list"]),
+            )
+        };
+        let before = listed();
+        let delete = || {
+            engine.delete_thread(&setup.parent.id, false).unwrap();
+        };
+        let args = json!({"task": "t", "isolation": "worktree",
+            "target": {"projectId": project.id.to_string()}});
+        mid_checkout(&setup, root, delete, || setup.tool("delegate_task", args)).unwrap_err();
+        assert_eq!(listed(), before, "elsewhere: {elsewhere}");
+    }
 }
 
 #[test]

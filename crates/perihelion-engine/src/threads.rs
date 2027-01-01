@@ -199,6 +199,14 @@ impl Engine {
         if let Some(from) = from {
             self.leave_out_like(&id, from)?;
         }
+        // A helper chat works on its parent's files. Looked up before the worktree is made:
+        // the parent may be deleted meanwhile, and a failure here would leave it behind.
+        let beside = match &parent {
+            Some(parent) if self.thread_of(parent)?.project_id == project.id => {
+                Some(parent.clone())
+            }
+            _ => None,
+        };
         let (worktree_path, branch, carried) = match isolation {
             Isolation::ProjectRoot => (None, None, 0),
             Isolation::Worktree => {
@@ -221,13 +229,8 @@ impl Engine {
             created_at: now,
             updated_at: now,
         };
-        // A helper chat works on its parent's files; a chat without a project
-        // gets a folder of its own.
-        let beside = match &thread.parent_thread_id {
-            Some(parent) if self.thread_of(parent)?.project_id == project.id => Some(parent),
-            _ => None,
-        };
-        let folder = match beside {
+        // A chat without a project gets a folder of its own.
+        let folder = match &beside {
             Some(parent) => self.thread_folder(parent)?,
             None if self.is_scratch_project(&project) => {
                 Some(self.claim_scratch_folder(&thread.id, title)?)
@@ -240,7 +243,12 @@ impl Engine {
         if let Err(error) = self.inner.store.insert_thread(&thread) {
             if let Some(path) = &worktree_path {
                 self.remove_linked_worktrees(&project.id, path);
-                remove_worktree_quietly(&project, path);
+                // The branch was made with it, and nothing has worked in either.
+                if let Ok(repo) = perihelion_git::Repo::discover(&project.root_path)
+                    && let Err(error) = repo.discard_worktree(path, thread.branch.as_deref())
+                {
+                    log::warn!("could not clean up worktree {}: {error}", path.display());
+                }
             }
             return Err(error.into());
         }
