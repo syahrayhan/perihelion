@@ -197,6 +197,9 @@ impl Repo {
     /// repositories are checked and cleared first, and it stays when anything
     /// in them exists only there.
     pub fn remove_worktree(&self, dir: &Path, force: bool) -> Result<()> {
+        if !force && !dir.exists() {
+            self.keep_staged(dir)?;
+        }
         if !force && dir.join(".git").is_file() {
             crate::submodules::clear_submodules(dir)?;
         }
@@ -209,6 +212,43 @@ impl Repo {
             git = git.arg("--force");
         }
         git.arg("--").arg(dir).run()?;
+        Ok(())
+    }
+
+    /// Refuses while Git's entry for the missing worktree `dir` holds staged changes:
+    /// once the entry is gone, nothing holds them.
+    fn keep_staged(&self, dir: &Path) -> Result<()> {
+        let common = Git::new(&self.root, ["rev-parse", "--git-common-dir"])
+            .run()?
+            .path();
+        let Ok(entries) = std::fs::read_dir(self.root.join(common).join("worktrees")) else {
+            return Ok(());
+        };
+        let wanted = physical(dir);
+        for admin in entries {
+            let admin = admin?.path();
+            let Ok(gitdir) = std::fs::read_to_string(admin.join("gitdir")) else {
+                continue;
+            };
+            // The path of the worktree's `.git` file, also relative to the entry.
+            let gitdir = admin.join(gitdir.trim_end_matches(['\r', '\n']));
+            if gitdir.parent().map(physical) != Some(wanted.clone()) {
+                continue;
+            }
+            let staged = Git::new(&self.root, ["--git-dir"])
+                .arg(&admin)
+                .args(&["diff-index", "--cached", "--quiet"])
+                .args(&["--ignore-submodules=none", "HEAD", "--"])
+                .allow_exit(1)
+                .run()?;
+            if staged.code != 0 {
+                return Err(Error::Refused(format!(
+                    "The folder {} is gone, but Git still holds changes staged in it. Move the \
+                     folder back, or run `git worktree remove` on it to drop them, then try again.",
+                    dir.display()
+                )));
+            }
+        }
         Ok(())
     }
 
@@ -247,6 +287,16 @@ impl Repo {
             Ok(())
         })
     }
+}
+
+/// `path` with the links of its part that exists resolved, also when its end is gone.
+fn physical(path: &Path) -> PathBuf {
+    path.ancestors()
+        .find_map(|above| {
+            let rest = path.strip_prefix(above).ok()?;
+            Some(above.canonicalize().ok()?.join(rest))
+        })
+        .unwrap_or_else(|| path.to_path_buf())
 }
 
 /// The local branch in the way of a new branch `name`: one that is a folder of the name or
