@@ -596,7 +596,10 @@ impl SettingsView {
         for preset in perihelion_acp::presets() {
             self.probe_provider(&preset.id, cx);
         }
-        self.probe_provider(COPILOT, cx);
+        // `npx` may still be fetching it for the running one.
+        if !self.probing.contains(COPILOT) {
+            self.probe_provider(COPILOT, cx);
+        }
     }
 
     /// Marks the running probes of the keys `of` accepts as asked for by the

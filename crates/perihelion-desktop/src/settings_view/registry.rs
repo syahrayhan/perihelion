@@ -103,6 +103,8 @@ pub(super) struct TerminalSignIn {
     program: String,
     args: Vec<String>,
     env: Vec<(String, String)>,
+    /// Inherited variables the agent does not get either.
+    env_remove: Vec<String>,
     /// Environment entries left out because they could change which programs
     /// run or which servers are trusted.
     dropped: Vec<String>,
@@ -132,6 +134,7 @@ pub(super) fn terminal_sign_in(
         program: choice.launch.program.clone(),
         args,
         env,
+        env_remove: choice.launch.env_remove.clone(),
         dropped,
     })
 }
@@ -270,8 +273,9 @@ impl SettingsView {
         self.refresh_agents();
         self.rebuild_registry_entries();
         // A Copilot added just now says who is signed in.
-        if !self.auth.contains_key(super::providers::COPILOT) {
-            self.probe_provider(super::providers::COPILOT, cx);
+        let copilot = super::providers::COPILOT;
+        if !self.auth.contains_key(copilot) && !self.probing.contains(copilot) {
+            self.probe_provider(copilot, cx);
         }
         cx.emit(super::SettingsEvent::ProvidersChanged);
     }
@@ -318,6 +322,7 @@ impl SettingsView {
             program,
             args,
             env,
+            env_remove,
             dropped,
         }) = terminal_sign_in(&choice, &method)
         {
@@ -334,13 +339,7 @@ impl SettingsView {
             let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
             let view = cx.new(|cx| {
                 TerminalView::with_command_env(
-                    cwd,
-                    &program,
-                    &arg_refs,
-                    env,
-                    Vec::new(),
-                    window,
-                    cx,
+                    cwd, &program, &arg_refs, env, env_remove, window, cx,
                 )
             });
             let failed = view.read(cx).start_error().cloned();
@@ -845,7 +844,8 @@ mod tests {
 
     #[test]
     fn terminal_sign_in_reuses_the_launch_and_drops_unsafe_env() {
-        let choice = choice("/data/registry/x/1/x");
+        let mut choice = choice("/data/registry/x/1/x");
+        choice.launch.env_remove = vec!["GH_TOKEN".into()];
         let method = AuthMethod {
             id: "login".into(),
             name: "Log in".into(),
@@ -862,6 +862,7 @@ mod tests {
         assert_eq!(run.program, "/data/registry/x/1/x");
         assert_eq!(run.args, ["--acp", "--login"]);
         assert_eq!(run.env, [("MODE".to_owned(), "login".to_owned())]);
+        assert_eq!(run.env_remove, ["GH_TOKEN"]);
         assert_eq!(run.dropped, ["DYLD_INSERT_LIBRARIES"]);
         let agent_method = AuthMethod {
             terminal: None,

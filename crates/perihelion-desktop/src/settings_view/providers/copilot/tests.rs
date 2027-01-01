@@ -126,6 +126,11 @@ fn another_login_or_agent_is_not_taken_for_the_earlier_one(cx: &mut TestAppConte
     cx.update(gpui_kit::init);
     let window = cx.add_window(|window, cx| {
         let mut this = SettingsView::new_unprobed(engine.clone(), None, window, cx);
+        // Another agent is added while this one is still asked.
+        this.probing.insert(COPILOT.to_owned());
+        this.after_registry_change(cx);
+        assert!(this.auth_tasks.is_empty());
+        this.probing.clear();
         this.after_registry_change(cx);
         this
     });
