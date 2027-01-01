@@ -62,11 +62,21 @@ impl Engine {
         turn: u32,
         keep: &HashSet<ThreadId>,
     ) -> Result<bool> {
-        let Some(task) = self.task_with_turn(thread_id, turn)? else {
-            return Ok(false);
-        };
-        self.finish_runs_of(&task, keep)?;
-        Ok(task.settle_quiet
+        // Only a run that began the turn quiets it, never one that joined it.
+        let mut quiet = false;
+        for task in self.tasks_of_thread(thread_id)? {
+            let mut of_turn = task
+                .runs
+                .iter()
+                .filter(|run| run.turn == Some(turn) && run.thread_id.as_ref() == Some(thread_id))
+                .peekable();
+            if of_turn.peek().is_none() {
+                continue;
+            }
+            quiet |= task.settle_quiet && of_turn.any(|run| !run.joined);
+            self.finish_runs_of(&task, keep)?;
+        }
+        Ok(quiet
             && !keep.contains(thread_id)
             && self.turn_end(thread_id, turn)? == Some(Ok(()))
             && self.may_settle_quietly(thread_id, turn)?)
@@ -106,6 +116,7 @@ impl Engine {
             };
             if let Some((thread, turn)) = turn
                 && task.settle_quiet
+                && !run.joined
                 && !keep.contains(thread)
                 && self.may_settle_quietly(thread, turn)?
             {
@@ -173,8 +184,10 @@ mod tests {
     use perihelion_core::{Item, ItemId, ItemStatus, Run, RunId, now_ms};
 
     use super::*;
-    use crate::scheduled_tasks::TaskDestination;
     use crate::scheduled_tasks::tests::{Fixture, at, fixture, task};
+    use crate::scheduled_tasks::{TaskDelivery, TaskDestination};
+    use crate::task_clock::{JOIN_UNANSWERED, TaskDispatch};
+    use crate::threads::Isolation;
 
     fn none() -> HashSet<ThreadId> {
         HashSet::new()
@@ -303,6 +316,76 @@ mod tests {
         assert!(!f.engine.finish_scheduled_runs(&keep).unwrap());
         assert!(!f.engine.finish_task_turn(&thread, 1, &keep).unwrap());
         assert!(!settled(&f, &thread));
+    }
+
+    /// Claims one run and has it join turn 1 of a chat that is working.
+    fn joined(f: &Fixture) -> (ScheduledTask, TaskDispatch, ThreadId, RunId) {
+        let chat = f
+            .engine
+            .create_thread(&f.project, "Watch", Isolation::ProjectRoot)
+            .unwrap()
+            .id;
+        let agent = f.engine.agents().into_iter().find(|a| a.offline).unwrap();
+        let plan = f.engine.begin_turn(&chat, &agent, "go", false).unwrap();
+        let saved = save(
+            f,
+            ScheduledTask {
+                destination: TaskDestination::Continue,
+                thread_id: Some(chat.clone()),
+                delivery: TaskDelivery::Steer,
+                ..task(&f.project)
+            },
+        );
+        // Claimed though the chat works; "Queue" would wait.
+        let dispatch = f
+            .engine
+            .run_scheduled_task_now(&saved.id, &at(9, 0))
+            .unwrap()
+            .unwrap();
+        f.engine
+            .join_task_turn(&dispatch, &chat, &agent.provider, 1, Default::default())
+            .unwrap();
+        (saved, dispatch, chat, plan.run.id)
+    }
+
+    #[test]
+    fn a_run_that_joined_a_turn_ends_with_it_and_neither_settles_nor_quiets() {
+        let f = fixture();
+        let (saved, dispatch, chat, run) = joined(&f);
+        let stored =
+            |f: &Fixture| f.engine.scheduled_task(&saved.id).unwrap().unwrap().runs[0].clone();
+        assert!(stored(&f).joined && stored(&f).state == RunState::Starting);
+        f.engine.task_joined(&dispatch).unwrap();
+        finish(&f, &chat, &run, RunStatus::Completed);
+        assert!(!f.engine.finish_task_turn(&chat, 1, &none()).unwrap());
+        assert_eq!(stored(&f).state, RunState::Succeeded);
+        assert!(!settled(&f, &chat));
+    }
+
+    #[test]
+    fn a_join_the_turn_did_not_take_waits_again_and_a_lost_one_is_not_resent() {
+        let f = fixture();
+        let (saved, dispatch, ..) = joined(&f);
+        let stored =
+            |f: &Fixture| f.engine.scheduled_task(&saved.id).unwrap().unwrap().runs[0].clone();
+        f.engine.requeue_task_run(&dispatch).unwrap();
+        let waits = stored(&f);
+        assert!(waits.state == RunState::Queued && !waits.joined && waits.turn.is_none());
+
+        // The app ended with the prompt on its way.
+        let (saved, ..) = joined(&f);
+        f.engine
+            .change_task(&saved.id, |task| {
+                task.runs[0].owner = Some("gone".into());
+                true
+            })
+            .unwrap();
+        // Only the first, which was put back, is claimed again.
+        let due = f.engine.tick_scheduled_tasks(&at(9, 1)).unwrap();
+        assert!(due.iter().all(|claim| claim.task.id != saved.id), "{due:?}");
+        let lost = f.engine.scheduled_task(&saved.id).unwrap().unwrap().runs[0].clone();
+        assert_eq!(lost.state, RunState::Failed);
+        assert_eq!(lost.error.as_deref(), Some(JOIN_UNANSWERED));
     }
 
     #[test]

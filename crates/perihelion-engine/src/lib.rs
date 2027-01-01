@@ -524,7 +524,7 @@ pub use spec::{
 pub use spotlight::Spotlight;
 pub use stash::{STASH_LIMIT, StashedFile, StashedPrompt};
 pub use static_svg::svg_to_png;
-pub use task_clock::{PreparedRun, RUNS_KEPT, TaskDispatch};
+pub use task_clock::{JOIN_UNANSWERED, PreparedRun, RUNS_KEPT, TaskDispatch};
 pub use text_generation::{
     BranchNaming, FALLBACK_TIMEOUT, GeneratorKind, TextGenerationSettings, TextGenerator,
     TextModel, WRITE_TIMEOUT, WritingStyle, WrittenBranch, writes_text,

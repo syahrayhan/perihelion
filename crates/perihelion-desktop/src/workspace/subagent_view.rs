@@ -221,7 +221,7 @@ impl Workspace {
                         cx.listener(move |this, _, window, cx| this.open_thread(&main, window, cx)),
                     ),
             );
-        let body = self.pane_body(pane, &pane.items, running, false, cx);
+        let body = self.pane_body(pane, &pane.items, running, None, cx);
         // What a delegated one asks to do is answered beside its box.
         let permission = (native.is_none())
             .then(|| {

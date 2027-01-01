@@ -113,30 +113,39 @@ impl Workspace {
         let Some(open) = &self.open else {
             return Vec::new();
         };
-        let repos = self.engine.thread_repos(&open.thread).unwrap_or_default();
-        if repos.is_empty() && open.submodules.is_empty() {
+        self.review_repositories_of(&open.thread, &open.workdir, &open.submodules)
+    }
+
+    /// [`Self::review_repositories`] for `thread`, which works in `workdir`.
+    pub(super) fn review_repositories_of(
+        &self,
+        thread: &Thread,
+        workdir: &std::path::Path,
+        submodules: &[(SharedString, PathBuf)],
+    ) -> Vec<(SharedString, PathBuf)> {
+        let repos = self.engine.thread_repos(thread).unwrap_or_default();
+        if repos.is_empty() && submodules.is_empty() {
             return Vec::new();
         }
         let main = self
             .projects
             .iter()
-            .find(|entry| entry.project.id == open.thread.project_id)
+            .find(|entry| entry.project.id == thread.project_id)
             .map(|entry| entry.project.name.clone())
             .unwrap_or_else(|| "This project".to_owned());
         // A plain project folder is not a repository to review.
-        let own = open
-            .workdir
+        let own = workdir
             .ancestors()
             .find(|dir| dir.join(".git").exists())
             .is_some_and(|dir| !perihelion_engine::is_folder_worktree_root(dir));
-        own.then(|| (SharedString::from(main), open.workdir.clone()))
+        own.then(|| (SharedString::from(main), workdir.to_path_buf()))
             .into_iter()
             .chain(
                 repos
                     .into_iter()
                     .map(|repo| (SharedString::from(repo.name), repo.path)),
             )
-            .chain(open.submodules.clone())
+            .chain(submodules.to_vec())
             .collect()
     }
 }
@@ -146,6 +155,11 @@ mod tests {
     use super::*;
     use gpui_kit::{TestAppContext, base::Root, px, size, test::TestWindowExt as _};
     use std::process::Command;
+
+    fn publish(ws: &mut Workspace, cx: &mut Context<Workspace>) {
+        let chat = super::super::git::GitChat::of(ws.open.as_ref().unwrap());
+        ws.publish_step(chat, "work".into(), false, false, false, cx);
+    }
 
     fn git(dir: &std::path::Path, args: &[&str]) {
         let out = Command::new("git")
@@ -217,13 +231,13 @@ mod tests {
         // No remote yet.
         let failed = told(&|ws, cx| ws.push_branch(cx));
         assert!(failed.starts_with("app: Couldn't push"), "{failed}");
-        let failed = told(&|ws, cx| ws.publish("work".into(), false, false, cx));
+        let failed = told(&|ws, cx| publish(ws, cx));
         assert!(failed.starts_with("app: Couldn't finish"), "{failed}");
         git(
             &app_dir,
             &["remote", "add", "origin", remote.to_str().unwrap()],
         );
-        let pushed = told(&|ws, cx| ws.publish("work".into(), false, false, cx));
+        let pushed = told(&|ws, cx| publish(ws, cx));
         assert_eq!(pushed, "app: Pushed.");
         let pushed = told(&|ws, cx| ws.push_branch(cx));
         assert!(pushed.starts_with("app: Pushed."), "{pushed}");

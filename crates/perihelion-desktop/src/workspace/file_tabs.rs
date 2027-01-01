@@ -13,7 +13,7 @@ pub(super) struct FileTab {
 
 impl FileTab {
     /// The path as the file surface takes it.
-    fn rel(&self) -> String {
+    pub(super) fn rel(&self) -> String {
         let path = self.path.to_string_lossy().into_owned();
         if cfg!(windows) && self.path.is_relative() {
             path.replace('\\', "/")
@@ -47,7 +47,12 @@ pub(super) fn moved(path: &mut PathBuf, root: &std::path::Path, from: &str, to: 
 impl Tabs {
     /// The tab that shows `path` from now on: its own, the preview tab, or a new one.
     /// `unsaved` says a file has text that is not on disk; its tab is never replaced.
-    fn file_tab(&mut self, path: PathBuf, kept: bool, unsaved: impl Fn(&FileTab) -> bool) -> u32 {
+    pub(super) fn file_tab(
+        &mut self,
+        path: PathBuf,
+        kept: bool,
+        unsaved: impl Fn(&FileTab) -> bool,
+    ) -> u32 {
         let id = self.file_tab_of(path, kept, unsaved);
         // The list of files gives up its place to the file opened from it.
         let tab = Surface::File(id);
@@ -88,6 +93,15 @@ impl Tabs {
         self.next_file += 1;
         self.files.insert(id, FileTab { path, preview });
         id
+    }
+
+    /// Keeps the tab of the file `rel`: typing in it does.
+    pub(super) fn keep_file(&mut self, rel: &str) {
+        for tab in self.files.values_mut() {
+            if tab.rel() == rel {
+                tab.preview = false;
+            }
+        }
     }
 
     pub(super) fn keep(&mut self, id: u32) {
@@ -154,11 +168,8 @@ impl Workspace {
 
     /// Typing in a file keeps its tab.
     pub(super) fn keep_edited_tab(&mut self, rel: &str) {
-        let Some(tabs) = self.tabs_mut() else { return };
-        for tab in tabs.files.values_mut() {
-            if tab.rel() == rel {
-                tab.preview = false;
-            }
+        if let Some(tabs) = self.tabs_mut() {
+            tabs.keep_file(rel);
         }
     }
 

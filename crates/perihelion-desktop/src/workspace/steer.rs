@@ -4,7 +4,9 @@
 
 use perihelion_acp::SteerOutcome;
 use perihelion_core::{RunId, ThreadId};
-use perihelion_engine::{Steer, UserMessageContext};
+use perihelion_engine::{
+    JOIN_UNANSWERED, Steer, TaskDelivery, TaskDestination, TaskDispatch, UserMessageContext,
+};
 
 use super::composer_attachments::AttachmentSelection;
 use super::queue::QueuedPrompt;
@@ -15,6 +17,8 @@ use super::*;
 const ANSWER_WAIT: Duration = Duration::from_secs(5);
 const UNANSWERED: &str = "The agent didn't answer the steer. It may already have the message, \
     which waits in the queue, paused.";
+/// A running turn and the prompt that can go into it.
+pub(super) type TaskWay = (String, QueuedPrompt);
 const REFUSED: &str = "Couldn't steer the running turn. The message waits in the queue.";
 
 /// A follow-up on its way into a running turn. Its id is the request's token.
@@ -26,6 +30,8 @@ pub(super) struct Steering {
     run: RunId,
     /// What is recorded with the message once the turn has it.
     context: UserMessageContext,
+    /// The scheduled run whose prompt this is.
+    pub(super) task: Option<Box<TaskDispatch>>,
 }
 
 /// How a follow-up gets to an agent that is working.
@@ -215,6 +221,7 @@ impl Workspace {
             generation,
             run,
             context,
+            task: None,
         });
         // Noted as on its way before it goes, see `save_queue`.
         self.save_queue(cx);
@@ -248,6 +255,118 @@ impl Workspace {
             });
         })
         .detach();
+    }
+
+    /// The running turn of `chat` that the prompt of `dispatch` can go into
+    /// right now, without stopping anything. "Steer or start" only.
+    // shortcut: a compaction is looked for by the caller, off the UI thread.
+    pub(super) fn task_joins(
+        &mut self,
+        dispatch: &TaskDispatch,
+        chat: &ThreadId,
+    ) -> Option<TaskWay> {
+        let task = &dispatch.task;
+        if task.delivery != TaskDelivery::Steer
+            || task.destination != TaskDestination::Continue
+            || self.queue.refused_runs.contains(&dispatch.run_id)
+            || self.queue.has(chat)
+            || self.queue.is_paused(chat)
+            || self.queue.is_steering(chat)
+        {
+            return None;
+        }
+        let key = self.running_key(chat)?;
+        // Taken out again at once: it waits with its task, not in the queue.
+        let id = self.queue.push(chat.clone(), task.prompt.clone());
+        let item = self
+            .queue
+            .for_thread(chat)
+            .find(|item| item.id == id)?
+            .clone();
+        self.queue.remove(id);
+        let live = self.live.get(&key)?;
+        let asking = live.permission().is_some()
+            || (live.recorder.as_ref()).is_some_and(|r| r.questions().next().is_some());
+        let joins = !asking && matches!(self.steer_way(&key, &item), Way::Join);
+        joins.then_some((key, item))
+    }
+
+    /// Sends the prompt of a claimed run into the running turn of `chat`;
+    /// `false` when it has to wait.
+    pub(super) fn join_task_turn(
+        &mut self,
+        dispatch: &TaskDispatch,
+        chat: &ThreadId,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some((key, item)) = self.task_joins(dispatch, chat) else {
+            return false;
+        };
+        let Some(live) = self.live.get(&key) else {
+            return false;
+        };
+        let (generation, provider) = (live.generation, live.provider.clone());
+        let Some(run) = live.recorder.as_ref().map(|r| r.run_id().clone()) else {
+            return false;
+        };
+        let runs = self.engine.store().list_runs(chat).unwrap_or_default();
+        let Some(turn) = runs.iter().find(|r| r.id == run).map(|r| r.ordinal) else {
+            return false;
+        };
+        let context = UserMessageContext::default()
+            .steering(Steer::Queued)
+            .by_app();
+        let context = self
+            .engine
+            .join_task_turn(dispatch, chat, &provider, turn, context);
+        let context = match context {
+            Ok(context) => context,
+            Err(error) => {
+                self.task_run_failed(dispatch, &error.to_string(), cx);
+                return true;
+            }
+        };
+        let id = item.id;
+        self.queue.start_steering(Steering {
+            item,
+            key,
+            generation,
+            run,
+            context,
+            task: Some(Box::new(dispatch.clone())),
+        });
+        self.send_steer(id, Vec::new(), cx);
+        true
+    }
+
+    /// The agent's answer to the prompt of a scheduled run.
+    fn task_steered(
+        &mut self,
+        dispatch: &TaskDispatch,
+        steering: Steering,
+        outcome: SteerOutcome,
+        cx: &mut Context<Self>,
+    ) {
+        let thread_id = steering.item.thread_id.clone();
+        let result = match outcome {
+            SteerOutcome::Injected => {
+                let result = self.engine.task_joined(dispatch);
+                self.record_joined(steering);
+                self.task_turn_started(dispatch, &thread_id, true, cx);
+                result
+            }
+            SteerOutcome::PromptRequired => self.engine.requeue_task_run(dispatch),
+            SteerOutcome::Failed => {
+                self.queue.refused_runs.insert(dispatch.run_id.clone());
+                self.engine.requeue_task_run(dispatch)
+            }
+            SteerOutcome::Unanswered => {
+                return self.task_run_failed(dispatch, JOIN_UNANSWERED, cx);
+            }
+        };
+        if let Err(error) = result {
+            log::warn!("saving a scheduled run: {error}");
+        }
     }
 
     /// The words of a steered follow-up as they are recorded and sent.
@@ -292,18 +411,19 @@ impl Workspace {
 
     /// The agent's answer to a steered follow-up.
     pub(super) fn steered(&mut self, token: u64, outcome: SteerOutcome, cx: &mut Context<Self>) {
-        let Some(steering) = self.queue.end_steering(token) else {
+        let Some(mut steering) = self.queue.end_steering(token) else {
             return;
         };
         let thread_id = steering.item.thread_id.clone();
-        match outcome {
-            SteerOutcome::Injected => self.record_joined(steering),
-            SteerOutcome::PromptRequired => self.queue.put_returned(steering.item),
-            SteerOutcome::Failed => {
+        match (steering.task.take(), outcome) {
+            (Some(dispatch), outcome) => self.task_steered(&dispatch, steering, outcome, cx),
+            (None, SteerOutcome::Injected) => self.record_joined(steering),
+            (None, SteerOutcome::PromptRequired) => self.queue.put_returned(steering.item),
+            (None, SteerOutcome::Failed) => {
                 self.queue.put_returned(steering.item);
                 self.notice_about(&thread_id, REFUSED);
             }
-            SteerOutcome::Unanswered => self.hold_unanswered(steering.item),
+            (None, SteerOutcome::Unanswered) => self.hold_unanswered(steering.item),
         }
         // The turn may have ended while this was on its way.
         if !self.thread_busy(&thread_id) && !self.queue.is_steering(&thread_id) {
@@ -347,7 +467,10 @@ impl Workspace {
                 // Stop leaves out what follows a turn.
                 let stopped = this.queue.is_paused(&thread_id);
                 for steering in unanswered {
-                    this.hold_unanswered(steering.item);
+                    match steering.task {
+                        Some(dispatch) => this.task_run_failed(&dispatch, JOIN_UNANSWERED, cx),
+                        None => this.hold_unanswered(steering.item),
+                    }
                 }
                 // What the end of the turn left to the answer.
                 if !stopped && !this.thread_busy(&thread_id) && !this.queue.is_steering(&thread_id)

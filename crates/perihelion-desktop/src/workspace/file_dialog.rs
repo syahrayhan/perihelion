@@ -54,6 +54,14 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        // From a chat's own window, such as from a shell there.
+        if let Some(chat) = self.window_chat(window) {
+            let file = (self.draft_workdir(&chat))
+                .and_then(|workdir| super::file_links::file_in(&workdir, url));
+            let Some((path, _)) = file else { return false };
+            self.popped_open_file(&chat, &path, false, cx);
+            return true;
+        }
         if self.settings.open_file_links_in_panel {
             return self.open_file_link(url, window, cx);
         }

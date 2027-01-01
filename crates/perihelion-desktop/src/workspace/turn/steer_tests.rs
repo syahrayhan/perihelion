@@ -5,7 +5,10 @@ use super::queue_tests::end_turn;
 use super::*;
 use gpui_kit::TestAppContext;
 use perihelion_acp::SteerOutcome;
-use perihelion_engine::{Steer, delivery_of, joined_turn};
+use perihelion_engine::{
+    RunState, ScheduledTask, Steer, TaskDelivery, TaskDestination, TaskRun, delivery_of,
+    joined_turn, local_now,
+};
 
 /// The fake agent, taking steers. `<log>.steer` holds its answer; without one
 /// it gives none.
@@ -339,6 +342,93 @@ fn rewinding_a_steered_turn_gives_back_every_message(cx: &mut TestAppContext) {
         let text = ws.composer.read(cx).value();
         assert!(text.contains("first") && text.ends_with("more"), "{text:?}");
     });
+}
+
+/// A "Steer or start" task on the working chat, claimed and sent by hand.
+fn run_task(fake: &Fake, cx: &mut TestAppContext) -> String {
+    let mut id = String::new();
+    fake.act(cx, |ws, w, cx| {
+        let thread = ws.engine.store().get_thread(&fake.thread).unwrap().unwrap();
+        let task = ScheduledTask {
+            name: "Check".into(),
+            prompt: "check the build".into(),
+            project_id: Some(thread.project_id),
+            destination: TaskDestination::Continue,
+            thread_id: Some(fake.thread.clone()),
+            delivery: TaskDelivery::Steer,
+            runtime_mode: RuntimeMode::FullAccess,
+            ..ScheduledTask::default()
+        };
+        id = ws
+            .engine
+            .save_scheduled_task(task, &local_now())
+            .unwrap()
+            .id;
+        let due = ws.engine.run_scheduled_task_now(&id, &local_now());
+        ws.send_task_run(due.unwrap().expect("claimed during the turn"), w, cx);
+    });
+    id
+}
+
+fn run_of(ws: &Workspace, task: &str) -> TaskRun {
+    ws.engine.scheduled_task(task).unwrap().unwrap().runs[0].clone()
+}
+
+#[gpui_kit::test]
+fn a_scheduled_run_joins_the_running_turn(cx: &mut TestAppContext) {
+    let fake = steerable(cx);
+    working(&fake, cx);
+    answer(&fake, "injected");
+    let task = run_task(&fake, cx);
+    fake.wait(cx, |ws| said(ws, &fake).len() == 2);
+    assert!(fake.requests("_session/steering")[0].contains("check the build"));
+    assert!(fake.requests("session/cancel").is_empty());
+    fake.act(cx, |ws, _, cx| {
+        let run = run_of(ws, &task);
+        assert!(run.joined && run.state == RunState::Running, "{run:?}");
+        assert_eq!(run.turn, Some(1));
+        assert!(joined_turn(&said(ws, &fake)[1]));
+        assert!(!ws.queue.has(&fake.thread));
+        end_turn(ws, &fake.key, cx);
+    });
+    fake.wait(cx, |ws| run_of(ws, &task).state == RunState::Succeeded);
+    assert_eq!(fake.prompts().len(), 1);
+}
+
+#[gpui_kit::test]
+fn a_refused_scheduled_run_gets_a_turn_of_its_own(cx: &mut TestAppContext) {
+    let fake = steerable(cx);
+    working(&fake, cx);
+    answer(&fake, "failed");
+    let task = run_task(&fake, cx);
+    fake.wait(cx, |ws| run_of(ws, &task).state == RunState::Queued);
+    fake.act(cx, |ws, w, cx| {
+        assert!(!ws.queue.has(&fake.thread));
+        // The next tick claims it again: it is not steered a second time.
+        let due = ws.engine.tick_scheduled_tasks(&local_now()).unwrap();
+        for dispatch in due {
+            ws.send_task_run(dispatch, w, cx);
+        }
+        assert_eq!(run_of(ws, &task).state, RunState::Queued);
+    });
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    assert_eq!(fake.requests("_session/steering").len(), 1);
+    fake.act(cx, |ws, _, _| assert_eq!(said(ws, &fake).len(), 1));
+}
+
+#[gpui_kit::test]
+fn a_scheduled_run_waits_while_the_queue_is_paused(cx: &mut TestAppContext) {
+    let fake = steerable(cx);
+    working(&fake, cx);
+    fake.wait(cx, |ws| ws.live[&fake.key].native.is_some());
+    fake.act(cx, |ws, _, _| ws.queue.pause(fake.thread.clone()));
+    let task = run_task(&fake, cx);
+    cx.run_until_parked();
+    fake.act(cx, |ws, _, _| {
+        assert_eq!(run_of(ws, &task).state, RunState::Queued);
+    });
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    assert!(fake.requests("_session/steering").is_empty());
 }
 
 /// The chat left Full access while the files of the follow-up were read, and

@@ -58,7 +58,25 @@ fn popped(cx: &mut TestAppContext, script: &str) -> (Fake, AnyWindowHandle, Thre
         .into_iter()
         .find(|window| *window != fake.frame)
         .unwrap();
+    // Nothing sent from the window may reach an agent of this machine.
+    assert_fake_agent(&fake, cx);
     (fake, window, other)
+}
+
+fn assert_fake_agent(fake: &Fake, cx: &mut TestAppContext) {
+    fake.workspace.read_with(cx, |ws, _| {
+        let thread = ws.popped_thread(&fake.thread).unwrap();
+        let (choice, _) = ws.popped_pick(&thread).unwrap();
+        assert_eq!(choice.provider, fake.choice.provider);
+    });
+}
+
+fn found(cx: &mut TestAppContext, window: AnyWindowHandle, id: &'static str) -> bool {
+    cx.update_window(window, |_, window, app| {
+        window.render_frame(app);
+        window.try_find(id).is_some()
+    })
+    .unwrap()
 }
 
 /// Types `text` in the popped window's box and presses `keys`.
@@ -695,6 +713,138 @@ fn escape_leaves_the_turn_alone_while_the_box_has_text(cx: &mut TestAppContext) 
     fake.wait(cx, |_| fake.requests("session/cancel").len() == 1);
 }
 
+fn toggle_panel(fake: &Fake, cx: &mut TestAppContext, window: AnyWindowHandle) {
+    fake.act(cx, |ws, _, cx| {
+        ws.popped_toggle_panel(&fake.thread, cx);
+        // Over the chat, whatever the window's width.
+        if let Some(tabs) = ws.right.tabs.get_mut(&fake.thread) {
+            tabs.maximized = tabs.open;
+        }
+    });
+    found(cx, window, "popout-panel");
+    cx.run_until_parked();
+}
+
+#[gpui_kit::test]
+fn the_box_has_the_keyboard_again_once_the_panel_is_gone(cx: &mut TestAppContext) {
+    let (fake, window, _) = popped(cx, AGENT);
+    fake.how("hang");
+    write(cx, window, "first", "enter");
+    fake.wait(cx, |_| fake.prompts().len() == 1);
+    write(cx, window, "half a ", "");
+    toggle_panel(&fake, cx, window);
+    write(cx, window, "lost", "");
+    toggle_panel(&fake, cx, window);
+    write(cx, window, "sentence", "");
+    assert_eq!(draft(&fake, cx), "half a sentence");
+    assert_eq!(cancels_after_escape(&fake, window, cx), 0);
+}
+
+/// A second Enter, meant for a comment that has just been added.
+#[gpui_kit::test]
+fn an_enter_after_a_comment_sends_nothing(cx: &mut TestAppContext) {
+    let (fake, window, _) = popped(cx, AGENT);
+    write(cx, window, "half a thought", "");
+    fake.act(cx, |ws, _, cx| {
+        let file = ws.draft_workdir(&fake.thread).unwrap().join("a.rs");
+        std::fs::write(&file, "one\ntwo\n").unwrap();
+        ws.popped_open_file(&fake.thread, &file, true, cx);
+    });
+    cx.simulate_window_resize(window, gpui_kit::size(px(1200.), px(800.)));
+    assert!(found(cx, window, "popout-panel"));
+    cx.update_window(window, |_, w, app| {
+        let ws = fake.workspace.read(app);
+        assert!(ws.popped_box_shown(&fake.thread, w), "beside the chat");
+        let held = ws.popouts[&fake.thread].panel.as_ref().unwrap();
+        let held = held.file_box.clone();
+        let line = ReviewComment::file_anchor("a.rs", "one\ntwo\n", 1, 1);
+        held.update(app, |held, cx| held.open(line, w, cx));
+    })
+    .unwrap();
+    cx.run_until_parked();
+    write(cx, window, "note", "enter");
+    fake.workspace.read_with(cx, |ws, _| {
+        assert_eq!(ws.drafts[&fake.thread].comments.len(), 1);
+    });
+    write(cx, window, "", "enter");
+    assert!(fake.prompts().is_empty());
+    assert_eq!(draft(&fake, cx), "half a thought");
+}
+
+#[gpui_kit::test]
+fn a_question_takes_the_keyboard_from_the_box_and_gives_it_back(cx: &mut TestAppContext) {
+    let (fake, window, _) = popped(cx, question_tests::ASKS);
+    write(cx, window, "go", "enter");
+    fake.wait(cx, |ws| !ws.cards.is_empty());
+    found(cx, window, "question-stop");
+    cx.run_until_parked();
+    // Escape is the card's, as in the main window.
+    assert_eq!(cancels_after_escape(&fake, window, cx), 0);
+    click(cx, window, "question-stop");
+    fake.wait(cx, |ws| ws.cards.is_empty());
+    found(cx, window, "question-stop");
+    cx.run_until_parked();
+    write(cx, window, "after", "");
+    assert_eq!(draft(&fake, cx), "after");
+}
+
+#[gpui_kit::test]
+fn a_question_popped_out_with_its_chat_gives_the_keyboard_to_the_box_there(
+    cx: &mut TestAppContext,
+) {
+    let fake = question_tests::asked(cx);
+    fake.act(cx, |ws, _, cx| {
+        ws.settings.thread_popout_windows = true;
+        ws.pop_out(&fake.thread, cx);
+    });
+    let window = (cx.windows().into_iter())
+        .find(|window| *window != fake.frame)
+        .unwrap();
+    // Answered with the mouse.
+    found(cx, window, "question-submit");
+    cx.run_until_parked();
+    click(cx, window, "question-option-0");
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(250));
+    cx.run_until_parked();
+    click(cx, window, "question-submit");
+    fake.wait(cx, |ws| ws.cards.is_empty() && fake.idle(ws));
+    found(cx, window, "question-submit");
+    cx.run_until_parked();
+    write(cx, window, "after", "");
+    assert_eq!(draft(&fake, cx), "after");
+}
+
+#[gpui_kit::test]
+fn a_recording_keeps_a_stop_beside_a_question(cx: &mut TestAppContext) {
+    for in_window in [true, false] {
+        let (fake, window) = if in_window {
+            let (fake, window, _) = popped(cx, question_tests::ASKS);
+            write(cx, window, "go", "enter");
+            fake.wait(cx, |ws| !ws.cards.is_empty());
+            (fake, window)
+        } else {
+            let fake = question_tests::asked(cx);
+            let frame = fake.frame;
+            (fake, frame)
+        };
+        let microphone = crate::voice::fake::Fake::default();
+        cx.update(|app| crate::voice::install(std::sync::Arc::new(microphone.clone()), app));
+        cx.update_window(window, |_, w, app| {
+            fake.workspace.update(app, |ws, cx| {
+                ws.settings.voice.destination = Some(perihelion_engine::Destination::Mac);
+                let of = in_window.then_some(&fake.thread);
+                ws.toggle_dictation_in(of, false, w, cx);
+            })
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(microphone.0.lock().unwrap().open, 1, "{in_window}");
+        click(cx, window, "dictation-stop-away");
+        assert_eq!(microphone.0.lock().unwrap().open, 0, "{in_window}");
+    }
+}
+
 #[gpui_kit::test]
 fn a_message_does_not_steer_a_compaction(cx: &mut TestAppContext) {
     let (fake, window, _) = popped(cx, AGENT);
@@ -964,6 +1114,177 @@ fn a_plan_is_not_left_for_a_build_that_waiting_keys_would_hold(cx: &mut TestAppC
 }
 
 #[gpui_kit::test]
+fn a_command_picked_in_the_windows_list_acts_on_its_chat(cx: &mut TestAppContext) {
+    let (fake, window, other) = popped(cx, AGENT);
+    write(cx, window, "/pla", "");
+    assert!(found(cx, window, "slash-/plan"));
+    write(cx, window, "", "enter");
+    fake.wait(cx, |ws| {
+        ws.interaction_for(&fake.thread) == InteractionMode::Plan
+    });
+    assert_eq!(draft(&fake, cx), "");
+    assert!(fake.prompts().is_empty());
+    fake.workspace.read_with(cx, |ws, cx| {
+        assert_eq!(ws.interaction_for(&other), InteractionMode::Default);
+        assert_eq!(ws.composer.read(cx).value().as_ref(), "");
+    });
+    // With words after it, they are the chat's next message.
+    assert_fake_agent(&fake, cx);
+    write(cx, window, "/default fix it", "enter");
+    fake.wait(cx, |ws| fake.idle(ws) && !fake.prompts().is_empty());
+    assert_eq!(fake.prompts().len(), 1);
+    assert!(fake.prompts()[0].contains("fix it"));
+    fake.workspace.read_with(cx, |ws, _| {
+        assert!(ws.engine.thread_view(&other).unwrap().items.is_empty());
+    });
+}
+
+#[gpui_kit::test]
+fn a_command_of_the_main_window_is_neither_offered_nor_run(cx: &mut TestAppContext) {
+    let (fake, window, _) = popped(cx, AGENT);
+    write(cx, window, "/goa", "");
+    assert!(!found(cx, window, "slash-/goal"));
+    write(cx, window, "l ship it", "enter");
+    fake.wait(cx, |ws| ws.popouts[&fake.thread].error.is_some());
+    assert_eq!(draft(&fake, cx), "/goal ship it");
+    assert!(fake.prompts().is_empty());
+}
+
+#[gpui_kit::test]
+fn a_file_is_mentioned_from_the_folder_of_the_windows_chat(cx: &mut TestAppContext) {
+    let (fake, window, _) = popped(cx, AGENT);
+    std::fs::write(fake.folder.path().join("notes.txt"), "x").unwrap();
+    // Files are listed in a Git checkout.
+    let git = std::process::Command::new("git")
+        .args(["init", "--quiet"])
+        .current_dir(fake.folder.path())
+        .status();
+    assert!(git.unwrap().success());
+    write(cx, window, "see @not", "");
+    fake.wait(cx, |ws| ws.mention_files_of(Some(&fake.thread)).0.is_some());
+    assert!(found(cx, window, "mention-notes.txt"));
+    write(cx, window, "", "enter");
+    assert_eq!(draft(&fake, cx), "see @notes.txt ");
+    assert!(fake.prompts().is_empty());
+    fake.workspace.read_with(cx, |ws, cx| {
+        assert_eq!(ws.composer.read(cx).value().as_ref(), "");
+    });
+}
+
+#[gpui_kit::test]
+fn a_reply_is_quoted_into_the_windows_message(cx: &mut TestAppContext) {
+    let (fake, window, other) = popped(cx, AGENT);
+    write(cx, window, "about ", "");
+    let item = perihelion_core::Item {
+        id: ItemId::generate(),
+        thread_id: fake.thread.clone(),
+        run_id: None,
+        run_ordinal: 1,
+        session_id: None,
+        kind: ItemKind::AssistantMessage,
+        text: "The lock is held twice.".into(),
+        detail: None,
+        status: ItemStatus::Completed,
+        run_status: None,
+        created_at: 1,
+    };
+    let id = item.id.clone();
+    fake.act(cx, |ws, _, _| {
+        ws.popouts
+            .get_mut(&fake.thread)
+            .unwrap()
+            .pane
+            .items
+            .push(item);
+    });
+    cx.update_window(window, |_, window, app| {
+        fake.workspace
+            .update(app, |ws, cx| ws.cite(&id, "held twice", window, cx));
+    })
+    .unwrap();
+    cx.run_until_parked();
+    fake.workspace.read_with(cx, |ws, _| {
+        let draft = &ws.drafts[&fake.thread];
+        assert_eq!(draft.references.len(), 1);
+        assert!(
+            draft.text.starts_with("about [assistant-quote-"),
+            "{}",
+            draft.text
+        );
+        assert!(!ws.drafts.contains_key(&other));
+        assert!(ws.attached_references.is_empty());
+    });
+    // Deleting its marker takes the quote off.
+    let main = if cfg!(target_os = "macos") {
+        "cmd"
+    } else {
+        "ctrl"
+    };
+    write(cx, window, "", &format!("{main}-a"));
+    write(cx, window, "never mind", "");
+    fake.workspace.read_with(cx, |ws, _| {
+        assert!(ws.drafts[&fake.thread].references.is_empty());
+    });
+}
+
+#[gpui_kit::test]
+fn what_is_said_in_the_window_joins_its_chats_message(cx: &mut TestAppContext) {
+    let (fake, window, _) = popped(cx, AGENT);
+    let microphone = crate::voice::fake::Fake::default();
+    cx.update(|app| crate::voice::install(std::sync::Arc::new(microphone.clone()), app));
+    fake.act(cx, |ws, _, cx| {
+        let mac = Some(perihelion_engine::Destination::Mac);
+        ws.settings = (ws.engine)
+            .update_settings(|s| s.voice.destination = mac)
+            .unwrap();
+        ws.settings.thread_popout_windows = true;
+        cx.notify();
+    });
+    write(cx, window, "Please", "");
+    click(cx, window, "dictate");
+    assert_eq!(microphone.0.lock().unwrap().open, 1);
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(250));
+    cx.run_until_parked();
+    click(cx, window, "dictation-stop");
+    fake.wait(cx, |ws| {
+        (ws.drafts.get(&fake.thread)).is_some_and(|draft| draft.text == "Please ship the fix")
+    });
+    assert_eq!(microphone.0.lock().unwrap().open, 0);
+    assert!(fake.prompts().is_empty());
+}
+
+#[gpui_kit::test]
+fn a_compaction_offered_in_the_window_goes_before_its_message(cx: &mut TestAppContext) {
+    let (fake, window, other) = popped(cx, AGENT);
+    // Only a live session with a finished turn can compact.
+    write(cx, window, "hello", "enter");
+    fake.wait(cx, |ws| fake.idle(ws) && fake.prompts().len() == 1);
+    fake.act(cx, |ws, _, cx| {
+        let thread = ws.popped_thread(&fake.thread).unwrap();
+        let (choice, pick) = ws.popped_pick(&thread).unwrap();
+        let chat = perihelion_engine::IdleClaudeChat {
+            run: 1,
+            finished_at: 0,
+            used_tokens: 250_000,
+            model: pick.model.unwrap_or_else(|| choice.model.clone()),
+            scope: choice.provider_scope(),
+            native_session_id: "s1".into(),
+        };
+        ws.idle_compaction.offer_popped(fake.thread.clone(), chat);
+        cx.notify();
+    });
+    assert!(found(cx, window, "compact-before-send"));
+    write(cx, window, "carry on", "enter");
+    fake.wait(cx, |ws| fake.idle(ws) && fake.prompts().len() == 3);
+    assert!(fake.prompts()[1].contains("/compact"));
+    assert!(fake.prompts()[2].contains("carry on"));
+    fake.workspace.read_with(cx, |ws, _| {
+        assert!(ws.engine.thread_view(&other).unwrap().items.is_empty());
+    });
+}
+
+#[gpui_kit::test]
 fn a_workflow_template_calls_no_skill(cx: &mut TestAppContext) {
     let mut fake = Fake::new(cx);
     cx.update(crate::workspace::init);
@@ -1066,4 +1387,96 @@ fn a_workflow_template_calls_no_skill(cx: &mut TestAppContext) {
     popped(cx, "please $zz-tidy it");
     let prompt = sent(cx, 5);
     assert!(prompt.contains("\"/zz-tidy it\""), "{prompt}");
+}
+
+#[gpui_kit::test]
+fn the_windows_hash_list_is_of_its_own_chat_and_picks_into_its_message(cx: &mut TestAppContext) {
+    let (fake, window, _) = popped(cx, AGENT);
+    fake.act(cx, |ws, _, cx| {
+        let chat = fake.thread.clone();
+        let dir = ws.box_chat(Some(&chat)).unwrap().2;
+        // Read just now, so no host is asked.
+        let pulls = ws.pulls_mut(Some(&chat));
+        pulls.dir = dir;
+        pulls.repo =
+            perihelion_git::ItemRef::parse("https://github.com/up/r/pull/1").map(|item| item.repo);
+        pulls.list = vec![crate::workspace::pull_mentions::PullPick {
+            number: 3,
+            url: "https://github.com/up/r/pull/3".into(),
+            title: "Login fix".into(),
+            state: "OPEN".into(),
+            draft: false,
+            head: "topic".into(),
+            base: "main".into(),
+        }];
+        pulls.read_at = Some(std::time::Instant::now());
+        cx.notify();
+    });
+    write(cx, window, "see #login", "");
+    assert!(found(cx, window, "pull-3"));
+    write(cx, window, "", "enter");
+    let text = draft(&fake, cx);
+    assert!(text.starts_with("see [Pull request: #3 "), "{text}");
+    fake.workspace.read_with(cx, |ws, cx| {
+        let references = &ws.drafts[&fake.thread].references;
+        assert_eq!(references.len(), 1);
+        assert!(ws.attached_references.is_empty());
+        assert_eq!(ws.composer.read(cx).value().as_ref(), "");
+    });
+    assert!(fake.prompts().is_empty());
+}
+
+#[gpui_kit::test]
+fn conflicts_met_for_a_popped_chat_go_to_its_agent(cx: &mut TestAppContext) {
+    let (fake, _, other) = popped(cx, AGENT);
+    fake.act(cx, |ws, w, cx| {
+        let update = perihelion_engine::BaseUpdate::Conflicts {
+            base: "main".into(),
+            files: vec!["a.txt".into()],
+            prompt: "Resolve the conflict in a.txt".into(),
+        };
+        ws.apply_base_update(&fake.thread, Ok(update), w, cx);
+    });
+    fake.wait(cx, |ws| fake.idle(ws) && !fake.prompts().is_empty());
+    assert!(fake.prompts()[0].contains("Resolve the conflict"));
+    fake.workspace.read_with(cx, |ws, _| {
+        assert!(ws.engine.thread_view(&other).unwrap().items.is_empty());
+    });
+}
+
+#[gpui_kit::test]
+fn the_window_does_not_offer_side(cx: &mut TestAppContext) {
+    let (_fake, window, _) = popped(cx, AGENT);
+    write(cx, window, "/sid", "");
+    // `/side` is the other name of `/btw`, and has its id.
+    assert!(!found(cx, window, "slash-/btw"));
+}
+
+/// Runs `command` in the window's box and says whether the main window is in
+/// front once `done`.
+fn leaves_main_in_front(
+    cx: &mut TestAppContext,
+    command: &str,
+    done: impl Fn(&Workspace, &ThreadId) -> bool,
+) {
+    let (fake, window, _) = popped(cx, AGENT);
+    cx.update_window(window, |_, w, _| w.activate_window())
+        .unwrap();
+    cx.run_until_parked();
+    write(cx, window, command, "enter");
+    fake.wait(cx, |ws| done(ws, &fake.thread));
+    cx.run_until_parked();
+    assert_eq!(cx.update(|app| app.active_window()), Some(fake.frame));
+}
+
+#[gpui_kit::test]
+fn memory_run_in_the_window_leaves_the_main_window_in_front(cx: &mut TestAppContext) {
+    leaves_main_in_front(cx, "/memory", |ws, _| ws.panel == Panel::Memory);
+}
+
+#[gpui_kit::test]
+fn new_run_in_the_window_leaves_the_main_window_in_front(cx: &mut TestAppContext) {
+    leaves_main_in_front(cx, "/new", |ws, chat| {
+        ws.shows(chat) && ws.drafts.get(chat).is_none_or(|d| d.text.is_empty())
+    });
 }

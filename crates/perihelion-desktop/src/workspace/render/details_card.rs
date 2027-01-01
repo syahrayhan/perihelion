@@ -5,7 +5,9 @@ use super::*;
 use crate::find_bar;
 use crate::menus;
 use crate::workspace::details_rows::{ITEMS, listed_item_shown, toggle_item};
+use crate::workspace::git::GitChat;
 use crate::workspace::header::icon_button;
+use crate::workspace::right_panel::Surface;
 
 /// Card width and its distance to the chat's edges.
 const CARD_W: f32 = 280.;
@@ -14,6 +16,9 @@ const CARD_GAP: f32 = 12.;
 const CLEARANCE: f32 = 32.;
 /// The card sits beside the chat only when this much is left for messages.
 const MIN_CHAT_W: f32 = 640.;
+
+/// A step of the Git actions menu, for its chat and branch.
+type GitRun = fn(&mut Workspace, GitChat, String, bool, &mut Window, &mut Context<Workspace>);
 
 /// The git step a chat needs next, as the card names it. `None` when its work
 /// is all on the pull request.
@@ -205,8 +210,10 @@ impl Workspace {
         let mut git: Vec<AnyElement> = Vec::new();
         // The project's branch and changes are not those of a worktree still to be made.
         let waiting = matches!(open.workspace, WorkspaceChoice::NewWorktree { .. });
+        let chat = GitChat::of(open);
         if show("branch") && !waiting {
-            git.push(self.render_branch_row(open, cx));
+            let label = open.branch().unwrap_or("Project folder");
+            git.push(self.render_branch_row(&chat, label, &open.branches, false, cx));
             git.extend(open.current_pr.clone().map(|pr| {
                 row(
                     "current-pr",
@@ -224,7 +231,13 @@ impl Workspace {
         }
         if !open.branches.is_empty() && !waiting {
             if show("git") {
-                git.extend(self.render_git_row(open, cx));
+                // A chat that hasn't run yet has nothing to push.
+                let (has_pr, used) = (has_open_pr(open), !open.items.is_empty());
+                git.extend(
+                    (open.branches.iter().find(|branch| branch.is_current)).map(|current| {
+                        self.render_git_row(&chat, current, has_pr, used, false, cx)
+                    }),
+                );
             }
             if show("repositories") {
                 git.extend(self.repository_rows(open, cx));
@@ -469,11 +482,20 @@ impl Workspace {
         }
     }
 
-    /// Opens the chat's folder in an editor and keeps that editor as the pick.
+    /// Opens the chat's folder in an editor.
     fn open_in_editor(&mut self, label: &'static str, cx: &mut Context<Self>) {
-        let Some(folder) = self.open.as_ref().map(|open| open.workdir.clone()) else {
-            return;
-        };
+        if let Some(folder) = self.open.as_ref().map(|open| open.workdir.clone()) {
+            self.open_folder_in_editor(label, folder, cx);
+        }
+    }
+
+    /// Opens `folder` in an editor and keeps that editor as the pick.
+    pub(in crate::workspace) fn open_folder_in_editor(
+        &mut self,
+        label: &'static str,
+        folder: PathBuf,
+        cx: &mut Context<Self>,
+    ) {
         let Some((_, path)) = open_in::installed()
             .iter()
             .find(|(editor, _)| editor.label == label)
@@ -524,16 +546,21 @@ impl Workspace {
     }
 
     /// The branch, with a menu to switch, start, fetch or push one.
-    fn render_branch_row(&self, open: &OpenThread, cx: &mut Context<Self>) -> AnyElement {
-        let label = open.branch().unwrap_or("Project folder");
-        if open.branches.is_empty() {
+    pub(in crate::workspace) fn render_branch_row(
+        &self,
+        chat: &GitChat,
+        label: &str,
+        all: &[BranchInfo],
+        popped: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        if all.is_empty() {
             return row("branch-picker", IconName::GitBranch, label, cx)
                 .w_full()
                 .disabled(true)
                 .into_any_element();
         }
-        let branches: Vec<(String, SharedString, bool)> = open
-            .branches
+        let branches: Vec<(String, SharedString, bool)> = all
             .iter()
             .map(|branch| {
                 let mut label = branch.name.clone();
@@ -546,9 +573,10 @@ impl Workspace {
                 (branch.name.clone(), label.into(), branch.is_current)
             })
             .collect();
-        let busy = self.git_step_blocked(open, cx);
+        let busy = self.git_chat_blocked(chat, cx);
         let owner = cx.entity().downgrade();
-        let current = open.branches.iter().find(|branch| branch.is_current);
+        let chat = chat.clone();
+        let current = all.iter().find(|branch| branch.is_current);
         let current = current.map(|branch| branch.name.clone());
         let picker = row("branch-picker", IconName::GitBranch, label, cx)
             .w_full()
@@ -558,46 +586,59 @@ impl Workspace {
             .dropdown_menu(move |menu, _, _| {
                 let mut menu = menu.max_h(px(320.)).scrollable(true);
                 for (name, label, current) in &branches {
-                    let owner = owner.clone();
+                    let (owner, chat) = (owner.clone(), chat.clone());
                     let name = name.clone();
                     menu = menu.item(
                         PopupMenuItem::new(label.clone())
                             .checked(*current)
                             .disabled(*current)
                             .on_click(move |_, _, cx| {
-                                let _ =
-                                    owner.update(cx, |this, cx| this.checkout(name.clone(), cx));
+                                let _ = owner.update(cx, |this, cx| {
+                                    this.checkout_of(chat.clone(), name.clone(), cx)
+                                });
                             }),
                     );
                 }
                 let (new_owner, fetch_owner) = (owner.clone(), owner.clone());
+                let id = chat.id.clone();
                 menu.separator()
-                    .item(
-                        PopupMenuItem::new("New branch…").on_click(move |_, window, cx| {
-                            let _ =
-                                new_owner.update(cx, |this, cx| this.toggle_branch_bar(window, cx));
-                        }),
-                    )
+                    // The new branch's bar is the main window's; a window's diff
+                    // starts one too.
+                    .when(!popped, |menu| {
+                        menu.item(PopupMenuItem::new("New branch…").on_click(
+                            move |_, window, cx| {
+                                let _ = new_owner
+                                    .update(cx, |this, cx| this.toggle_branch_bar(window, cx));
+                            },
+                        ))
+                    })
                     .item(
                         PopupMenuItem::new("Fetch origin").on_click(move |_, _, cx| {
-                            let _ = fetch_owner.update(cx, |this, cx| this.fetch_origin(cx));
+                            let _ = fetch_owner
+                                .update(cx, |this, cx| this.fetch_origin_of(id.clone(), cx));
                         }),
                     )
             });
         menus::copies_on_right_click("branch-picker-line", "Copy branch name", current, picker)
     }
 
-    /// The next git step as one click, the single steps in its menu.
-    fn render_git_row(&self, open: &OpenThread, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let current = open.branches.iter().find(|branch| branch.is_current)?;
+    /// The next git step as one click, the single steps in its menu. `used`
+    /// says the chat has run; `popped` draws it for the chat's own window.
+    pub(in crate::workspace) fn render_git_row(
+        &self,
+        chat: &GitChat,
+        current: &BranchInfo,
+        has_pr: bool,
+        used: bool,
+        popped: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let protected = perihelion_git::is_protected_branch(&current.name);
-        let dirty = !open.changes.is_empty();
-        let has_pr = has_open_pr(open);
+        let dirty = chat.dirty;
         let unpushed = current.ahead > 0 || current.upstream.is_none();
         let behind = current.behind > 0;
-        // A chat that hasn't run yet has nothing to push.
-        let step = next_git_step(dirty, unpushed, behind, has_pr)
-            .filter(|_| dirty || behind || !open.items.is_empty());
+        let step =
+            next_git_step(dirty, unpushed, behind, has_pr).filter(|_| dirty || behind || used);
         // Diverged: neither a pull nor a push goes through.
         let diverged = step == Some("Sync ref");
         // A protected branch takes a pull, and a commit by way of a new branch.
@@ -608,84 +649,109 @@ impl Workspace {
             _ if refused => "This branch is protected. Switch to another one to commit or push.",
             _ => "Uses the chat's title for the commit and the pull request",
         };
-        let busy = self.git_step_blocked(open, cx);
+        let busy = self.git_chat_blocked(chat, cx);
         let owner = cx.entity().downgrade();
         let menu_branch = current.name.clone();
-        let act =
-            move |label: &'static str,
-                  enabled: bool,
-                  run: fn(&mut Self, String, &mut Window, &mut Context<Self>)| {
-                let (owner, branch) = (owner.clone(), menu_branch.clone());
-                PopupMenuItem::new(label)
-                    .disabled(!enabled)
-                    .on_click(move |_, window, cx| {
-                        let _ = owner.update(cx, |this, cx| run(this, branch.clone(), window, cx));
-                    })
-            };
-        let worktree = open.thread.worktree_path.is_some();
-        let branch = current.name.clone();
-        Some(
-            h_flex()
-                .w_full()
-                .child(
-                    row(
-                        "git-next-step",
-                        IconName::GitCommitHorizontal,
-                        step.unwrap_or("Up to date"),
-                        cx,
-                    )
-                    .flex_1()
-                    .disabled(busy || diverged || refused || step.is_none())
-                    .tooltip(hint)
-                    .on_click(cx.listener(
-                        move |this, _, window, cx| match step {
-                            Some("Pull") => this.pull_branch(cx),
-                            Some("Commit") => this.open_review(window, cx),
-                            _ => this.publish_asking(branch.clone(), true, !has_pr, window, cx),
-                        },
-                    )),
-                )
-                .child(match self.stop_publish_button(&open.thread.id) {
-                    Some(stop) => stop.into_any_element(),
-                    None => icon_button("git-actions", IconName::ChevronDown)
-                        .size(px(32.))
-                        .text_color(cx.theme().muted_foreground)
-                        .accessibility_label("Git actions")
-                        .tooltip("Git actions")
-                        .disabled(busy)
-                        .dropdown_menu(move |menu, _, _| {
-                            menu.item(act("Review and commit…", dirty, |this, _, window, cx| {
-                                this.open_review(window, cx)
-                            }))
-                            .item(act(
-                                "Push branch",
-                                !protected && !behind,
-                                |this, branch, window, cx| {
-                                    this.publish_asking(branch, false, false, window, cx)
-                                },
-                            ))
-                            .item(act(
-                                "Create pull request",
-                                !protected && !has_pr && !behind,
-                                |this, branch, window, cx| {
-                                    this.publish_asking(branch, false, true, window, cx)
-                                },
-                            ))
-                            .separator()
-                            .item(act("Ship it…", worktree, |this, _, window, cx| {
-                                this.confirm_ship(window, cx)
-                            }))
-                            .separator()
-                            .item(act(
-                                "Hide Git actions",
-                                true,
-                                |this, _, _, cx| this.show_git_actions(false, cx),
-                            ))
-                        })
-                        .into_any_element(),
+        let menu_chat = chat.clone();
+        let act = move |label: &'static str, enabled: bool, run: GitRun| {
+            let (owner, chat, branch) = (owner.clone(), menu_chat.clone(), menu_branch.clone());
+            PopupMenuItem::new(label)
+                .disabled(!enabled)
+                .on_click(move |_, window, cx| {
+                    let _ = owner.update(cx, |this, cx| {
+                        run(this, chat.clone(), branch.clone(), popped, window, cx)
+                    });
                 })
-                .into_any_element(),
-        )
+        };
+        let worktree = chat.worktree.is_some();
+        let branch = current.name.clone();
+        let stop = self.stop_publish_button(&chat.id);
+        let chat = chat.clone();
+        h_flex()
+            .w_full()
+            .child(
+                row(
+                    "git-next-step",
+                    IconName::GitCommitHorizontal,
+                    step.unwrap_or("Up to date"),
+                    cx,
+                )
+                .flex_1()
+                .disabled(busy || diverged || refused || step.is_none())
+                .tooltip(hint)
+                .on_click(cx.listener(move |this, _, window, cx| match step {
+                    Some("Pull") => this.pull_branch_of(chat.clone(), cx),
+                    Some("Commit") => this.review_of(&chat.id, popped, window, cx),
+                    _ => {
+                        let (chat, branch) = (chat.clone(), branch.clone());
+                        this.publish_asking(chat, branch, true, !has_pr, window, cx)
+                    }
+                })),
+            )
+            .child(match stop {
+                Some(stop) => stop.into_any_element(),
+                None => icon_button("git-actions", IconName::ChevronDown)
+                    .size(px(32.))
+                    .text_color(cx.theme().muted_foreground)
+                    .accessibility_label("Git actions")
+                    .tooltip("Git actions")
+                    .disabled(busy)
+                    .dropdown_menu(move |menu, _, _| {
+                        menu.item(act(
+                            "Review and commit…",
+                            dirty,
+                            |this, chat, _, popped, window, cx| {
+                                this.review_of(&chat.id, popped, window, cx)
+                            },
+                        ))
+                        .item(act(
+                            "Push branch",
+                            !protected && !behind,
+                            |this, chat, branch, _, window, cx| {
+                                this.publish_asking(chat, branch, false, false, window, cx)
+                            },
+                        ))
+                        .item(act(
+                            "Create pull request",
+                            !protected && !has_pr && !behind,
+                            |this, chat, branch, _, window, cx| {
+                                this.publish_asking(chat, branch, false, true, window, cx)
+                            },
+                        ))
+                        .separator()
+                        .item(act(
+                            "Ship it…",
+                            worktree,
+                            |this, chat, _, _, window, cx| {
+                                if let Some(thread) = this.popped_thread(&chat.id) {
+                                    this.confirm_ship_of(&thread, window, cx);
+                                }
+                            },
+                        ))
+                        .separator()
+                        .item(act(
+                            "Hide Git actions",
+                            true,
+                            |this, _, _, _, _, cx| this.show_git_actions(false, cx),
+                        ))
+                    })
+                    .into_any_element(),
+            })
+            .into_any_element()
+    }
+
+    /// The changes to commit: the window's diff for a window's chat.
+    fn review_of(
+        &mut self,
+        id: &ThreadId,
+        popped: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match popped {
+            true => self.popped_show(id, Surface::Diff, cx),
+            false => self.open_review(window, cx),
+        }
     }
 
     fn render_changes_row(&self, open: &OpenThread, cx: &mut Context<Self>) -> AnyElement {
@@ -705,10 +771,24 @@ impl Workspace {
 
     /// Context, cost and account limits of the picked agent, once it reports them.
     fn render_usage_rows(&self, open: &OpenThread, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let mut rows = self.usage_rows_of(self.picked_agent(), &open.sessions, cx);
+        if self.details_item("usage") {
+            rows.extend(self.render_live_quota(cx));
+            rows.extend(self.render_source_limits(cx));
+        }
+        rows
+    }
+
+    /// Context and cost of a chat with `sessions`, asked of `agent`.
+    pub(in crate::workspace) fn usage_rows_of(
+        &self,
+        agent: Option<&AgentChoice>,
+        sessions: &[ProviderSession],
+        cx: &App,
+    ) -> Vec<AnyElement> {
         let mut rows = Vec::new();
-        let agent = self.picked_agent();
         let context = agent.and_then(|agent| {
-            open.sessions
+            sessions
                 .iter()
                 .find(|session| {
                     session.provider == agent.provider
@@ -779,7 +859,7 @@ impl Workspace {
             ));
         }
         if self.details_item("cost")
-            && let Some((micros, currency)) = thread_cost(&open.sessions)
+            && let Some((micros, currency)) = thread_cost(sessions)
         {
             rows.push(fact(
                 "cost-meter",
@@ -789,10 +869,6 @@ impl Workspace {
                 false,
                 "What this thread's agents have reported spending so far".to_owned(),
             ));
-        }
-        if self.details_item("usage") {
-            rows.extend(self.render_live_quota(cx));
-            rows.extend(self.render_source_limits(cx));
         }
         rows
     }

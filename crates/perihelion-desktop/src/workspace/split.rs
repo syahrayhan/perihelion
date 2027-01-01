@@ -3,7 +3,8 @@
 //! reading; "Focus" swaps the two chats so the composer talks to the other one.
 
 use super::*;
-use gpui_kit::base::TestSupportExt as _;
+use gpui_kit::base::{ElementExt as _, TestSupportExt as _};
+use gpui_kit::component::text::TextViewState;
 use gpui_kit::relative;
 
 /// The chat shown in the right half of the split.
@@ -11,7 +12,7 @@ pub(super) struct SplitPane {
     pub(super) thread: Thread,
     project_name: String,
     pub(super) items: Vec<Item>,
-    scroll: ScrollHandle,
+    pub(super) scroll: ScrollHandle,
 }
 
 impl SplitPane {
@@ -119,7 +120,8 @@ impl Workspace {
         split: &SplitPane,
         items: &[Item],
         running: bool,
-        popped: bool,
+        // The chat's own window, which quotes its replies.
+        mut popped: Option<&mut Window>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         if items.is_empty() {
@@ -135,8 +137,21 @@ impl Workspace {
             let hidden = perihelion_engine::hidden_items(items, self.settings.tool_calls, running);
             let shown = items.iter().zip(hidden).filter(|(_, hidden)| !hidden);
             let streaming = self.streaming_mode(&split.thread.project_id);
-            let rows =
-                shown.filter_map(|(item, _)| split_row(item, running, streaming, popped, cx));
+            let rows: Vec<AnyElement> = shown
+                .filter_map(|(item, _)| {
+                    let chat = popped.is_some().then_some(&split.thread.id);
+                    let window = popped.as_deref_mut();
+                    let find = chat.map(|_| &split.scroll);
+                    let row = split_row(self, item, running, streaming, chat, window, cx)?;
+                    Some(match find {
+                        Some(scroll) => {
+                            let row = self.found_row(item, row, scroll);
+                            self.quoted_row(item, row, scroll)
+                        }
+                        None => row,
+                    })
+                })
+                .collect();
             div()
                 .id("split-scroll")
                 .flex_1()
@@ -222,7 +237,7 @@ impl Workspace {
                     .on_click(cx.listener(|this, _, window, cx| this.close_split(window, cx))),
             );
 
-        let body = self.pane_body(split, &split.items, running, false, cx);
+        let body = self.pane_body(split, &split.items, running, None, cx);
 
         Some(
             v_flex()
@@ -242,12 +257,11 @@ impl Workspace {
 
 /// The follow window has no panels of its own, so a web link leaves it and any
 /// other link does nothing there.
-fn linked(text: TextView, popped: bool, cx: &mut Context<Workspace>) -> TextView {
-    if popped {
-        text.on_link_click(|url, _, _, cx| {
-            if incoming::is_web_page(url) {
-                cx.open_url(url);
-            }
+fn linked(text: TextView, popped: Option<&ThreadId>, cx: &mut Context<Workspace>) -> TextView {
+    if let Some(chat) = popped {
+        let (owner, chat) = (cx.entity().downgrade(), chat.clone());
+        text.on_link_click(move |url, _, _, cx| {
+            let _ = owner.update(cx, |this, cx| this.popped_link(&chat, url, cx));
         })
     } else {
         text.on_link_click(Workspace::link_click(cx))
@@ -256,15 +270,18 @@ fn linked(text: TextView, popped: bool, cx: &mut Context<Workspace>) -> TextView
 
 /// One item of the split chat, drawn compactly; `None` for items the pane skips.
 fn split_row(
+    workspace: &Workspace,
     item: &Item,
     running: bool,
     streaming: StreamingMode,
-    popped: bool,
+    popped: Option<&ThreadId>,
+    window: Option<&mut Window>,
     cx: &mut Context<Workspace>,
 ) -> Option<AnyElement> {
     let palette = theme::palette(cx);
     let id = |prefix: &str| SharedString::from(format!("split-{prefix}-{}", item.id));
     let row = match item.kind {
+        ItemKind::UserMessage if let Some(marker) = beside::marker(item, cx) => marker,
         ItemKind::UserMessage => {
             let (prompt, comments) = crate::review_comment::split_comments(&item.text);
             let (prompt, references) = references::split_references(prompt);
@@ -287,7 +304,12 @@ fn split_row(
                                     .when(!prompt.is_empty(), |chips| chips.mb_1p5()),
                             )
                         })
-                        .when(!prompt.is_empty(), |this| this.child(prompt.to_owned()))
+                        .when(!prompt.is_empty(), |this| match popped {
+                            Some(_) => {
+                                this.child(workspace.found_text(item, prompt, 0, &mut 0, cx))
+                            }
+                            None => this.child(prompt.to_owned()),
+                        })
                         .children(review_comments::sent_comments(&item.id, comments, cx)),
                 )
                 .into_any_element()
@@ -299,7 +321,10 @@ fn split_row(
             .w_full()
             .min_w_0()
             .text_sm()
-            .child(item.text.clone())
+            .child(match popped {
+                Some(_) => workspace.found_text(item, &item.text, 0, &mut 0, cx),
+                None => item.text.clone().into_any_element(),
+            })
             .into_any_element(),
         ItemKind::AssistantMessage => {
             let text = if running && item.status == ItemStatus::InProgress {
@@ -310,22 +335,44 @@ fn split_row(
             if text.is_empty() {
                 return None;
             }
+            let shown = reply_text::markdown(text, cx);
+            let shown = crate::math::shown(&shown, cx).into_owned();
+            // A window keeps what is selected, to quote it.
+            let state = window.map(|window| {
+                let state = window.use_keyed_state(id("markdown"), cx, |_, cx| {
+                    TextViewState::markdown(&shown, cx)
+                });
+                state.update(cx, |state, cx| state.set_text(&shown, cx));
+                state
+            });
+            if let Some(state) = &state {
+                workspace.mark_found(item, state, cx);
+                workspace.note_found_reply(item, state);
+            }
+            let view = match &state {
+                Some(state) => TextView::new(state),
+                None => TextView::markdown(id("message"), shown),
+            };
+            let quote = state.and_then(|state| {
+                let selected = state.read(cx).selected_text();
+                (!selected.trim().is_empty()).then(|| workspace.cite_button(item, &selected, cx))
+            });
             div()
                 .w_full()
                 .min_w_0()
                 .text_sm()
                 .child(linked(
-                    inline_media::reply_style_of(
-                        TextView::markdown(
-                            id("message"),
-                            crate::math::shown(&reply_text::markdown(text, cx), cx).into_owned(),
-                        ),
-                        Some(&item.thread_id),
-                        cx,
-                    ),
+                    inline_media::reply_style_of(view, Some(&item.thread_id), cx),
                     popped,
                     cx,
                 ))
+                .children(quote.map(|quote| {
+                    // Pressing the button must not drop the selection it quotes.
+                    div()
+                        .flex()
+                        .child(quote)
+                        .keep_text_selection("keep-popout-selection")
+                }))
                 .into_any_element()
         }
         ItemKind::HandoffMarker if perihelion_engine::is_new_session(item) => {
@@ -369,7 +416,7 @@ mod tests {
 
     /// Its words are shown in their own plain element, never the Markdown one.
     #[gpui_kit::test]
-    fn a_published_page_is_plain_text_beside_the_chat(cx: &mut TestAppContext) {
+    fn a_published_page_is_plain_text_and_an_agents_own_turn_a_line(cx: &mut TestAppContext) {
         let (owner, window, ids, _dirs) = window_with_chats(cx, &["One", "Two"]);
         let id = ItemId::generate();
         let item = Item {
@@ -385,13 +432,23 @@ mod tests {
             run_status: None,
             created_at: 1,
         };
+        // Nobody wrote the line a turn of the agent's own begins with.
+        let own = Item {
+            id: ItemId::generate(),
+            kind: ItemKind::UserMessage,
+            text: "Background activity updated".into(),
+            detail: Some(serde_json::json!({"background": true})),
+            ..item.clone()
+        };
+        let line = gpui_kit::SharedString::from(format!("background-turn-{}", own.id));
         cx.update_window(window, |_, window, app| {
             owner.update(app, |view, cx| {
                 view.open_split(&ids[1], cx);
-                view.split.as_mut().unwrap().items.push(item);
+                view.split.as_mut().unwrap().items.extend([item, own]);
                 cx.notify();
             });
             window.render_frame(app);
+            assert!(window.try_find(line).is_some());
             assert!(
                 window
                     .try_find(gpui_kit::SharedString::from(format!("split-visual-{id}")))

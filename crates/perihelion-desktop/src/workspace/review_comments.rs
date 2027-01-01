@@ -25,37 +25,41 @@ impl Workspace {
                 .pt_2()
                 .children(comments.iter().map(|comment| {
                     let id = comment.id;
-                    h_flex()
-                        .gap_1()
-                        .px_2()
-                        .py_0p5()
-                        .rounded(cx.theme().radius)
-                        .border_1()
-                        .border_color(cx.theme().border)
-                        .bg(theme::palette(cx).inset)
-                        .text_xs()
-                        .child(comment.chip_label())
-                        .child(
-                            Button::new(("composer-comment-delete", id as usize))
-                                .ghost()
-                                .xsmall()
-                                .icon(IconName::X)
-                                .accessibility_label(format!(
-                                    "Delete comment on {}",
-                                    comment.chip_label()
-                                ))
-                                .tooltip(comment.text.clone())
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.review_comments.update(cx, |list, cx| {
-                                        list.retain(|comment| comment.id != id);
-                                        cx.notify();
-                                    });
-                                })),
-                        )
+                    comment_chip(comment, cx).child(delete_button(comment).on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            this.review_comments.update(cx, |list, cx| {
+                                list.retain(|comment| comment.id != id);
+                                cx.notify();
+                            });
+                        },
+                    )))
                 }))
                 .into_any_element(),
         )
     }
+}
+
+/// A comment that waits to be sent, without its delete button.
+pub(super) fn comment_chip(comment: &ReviewComment, cx: &App) -> gpui_kit::Div {
+    h_flex()
+        .gap_1()
+        .px_2()
+        .py_0p5()
+        .rounded(cx.theme().radius)
+        .border_1()
+        .border_color(cx.theme().border)
+        .bg(theme::palette(cx).inset)
+        .text_xs()
+        .child(comment.chip_label())
+}
+
+pub(super) fn delete_button(comment: &ReviewComment) -> Button {
+    Button::new(("composer-comment-delete", comment.id as usize))
+        .ghost()
+        .xsmall()
+        .icon(IconName::X)
+        .accessibility_label(format!("Delete comment on {}", comment.chip_label()))
+        .tooltip(comment.text.clone())
 }
 
 /// The comments that went out with message `item`.

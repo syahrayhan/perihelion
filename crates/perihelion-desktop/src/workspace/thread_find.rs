@@ -2,6 +2,7 @@
 //! queries another thread, or stores the user's query in project data.
 use super::*;
 use crate::find_bar::find_bar;
+use gpui_kit::component::input::InputState;
 use gpui_kit::component::text::{CaretAffinity, RangeHighlight, RenderedText, TextViewState};
 use gpui_kit::{
     Bounds, HighlightStyle, ListOffset, StyledText, Task, TextLayout, WeakEntity, canvas, size,
@@ -10,6 +11,9 @@ use perihelion_core::{ReplyContext, find_ranges};
 use perihelion_engine::ToolCallVisibility;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+
+mod popped;
+pub(super) use popped::PopFind;
 
 /// How many messages are searched on the UI thread; more go to the background.
 const SEARCHED_AT_ONCE: usize = 64;
@@ -244,8 +248,8 @@ impl Finder {
         true
     }
 
-    fn due(&self, open: &OpenThread, streaming: Option<StreamingMode>) -> Vec<Due> {
-        open.items
+    fn due(&self, items: &[Item], streaming: Option<StreamingMode>) -> Vec<Due> {
+        items
             .iter()
             .enumerate()
             .filter_map(|(ix, item)| Due::of(ix, item, &self.thread, streaming))
@@ -259,11 +263,16 @@ impl Finder {
             return;
         }
         let dirty = open.transcript.take_find_dirty_from();
+        self.refresh_from(&open.items, dirty, streaming);
+    }
+
+    /// [`Self::refresh`] of `items`, changed from `dirty` on.
+    fn refresh_from(&self, items: &[Item], dirty: Option<usize>, streaming: Option<StreamingMode>) {
         let mut cached = self.index.borrow_mut();
         let start = match (cached.indexed, dirty) {
             (false, _) => 0,
             (true, None) => return,
-            (true, Some(start)) => start.min(open.items.len()),
+            (true, Some(start)) => start.min(items.len()),
         };
         let keep = cached.hits.partition_point(|&(ix, _)| ix < start);
         cached.hits.truncate(keep);
@@ -271,7 +280,7 @@ impl Finder {
         if self.query.is_empty() {
             return;
         }
-        for (ix, item) in open.items.iter().enumerate().skip(start) {
+        for (ix, item) in items.iter().enumerate().skip(start) {
             // A plan's entries change without its text.
             let known = (cached.known.get(&item.id))
                 .filter(|_| item.kind != ItemKind::ProposedPlan)
@@ -287,11 +296,11 @@ impl Finder {
     }
 
     /// Where the selected occurrence stands among all of them.
-    fn position(&self, open: &OpenThread, index: &Index) -> Option<usize> {
+    fn position(&self, items: &[Item], index: &Index) -> Option<usize> {
         let (id, occurrence) = self.selected.as_ref()?;
         let mut before = 0;
         for &(ix, count) in &index.hits {
-            if open.items.get(ix).is_some_and(|item| item.id == *id) {
+            if items.get(ix).is_some_and(|item| item.id == *id) {
                 return Some(before + (*occurrence).min(count - 1));
             }
             before += count;
@@ -489,7 +498,7 @@ impl Workspace {
         }
         // What changes from here on is searched again after.
         open.transcript.take_find_dirty_from();
-        let due = find.due(open, streaming);
+        let due = find.due(&open.items, streaming);
         let query = find.query.clone();
         if due.len() <= SEARCHED_AT_ONCE {
             self.searched(counted(due, &query), window, cx);
@@ -619,7 +628,7 @@ impl Workspace {
             if n == 0 {
                 return;
             }
-            let ix = match (find.position(open, &cache), backwards) {
+            let ix = match (find.position(&open.items, &cache), backwards) {
                 (None, false) => 0,
                 (None, true) => n - 1,
                 (Some(i), true) => (i + n - 1) % n,
@@ -639,11 +648,7 @@ impl Workspace {
         state: &Entity<TextViewState>,
         cx: &mut Context<Self>,
     ) {
-        let Some(find) = self
-            .thread_find
-            .as_ref()
-            .filter(|find| find.thread == item.thread_id)
-        else {
+        let Some(find) = self.finder_of(&item.thread_id) else {
             return;
         };
         // Painted positions are asked for when the text to find changes.
@@ -711,11 +716,7 @@ impl Workspace {
         seen: &mut usize,
         cx: &App,
     ) -> AnyElement {
-        let Some(find) = self
-            .thread_find
-            .as_ref()
-            .filter(|find| find.thread == item.thread_id)
-        else {
+        let Some(find) = self.finder_of(&item.thread_id) else {
             return text.to_owned().into_any_element();
         };
         let palette = theme::palette(cx);
@@ -799,6 +800,19 @@ impl Workspace {
             .as_ref()
             .filter(|f| f.thread == open.thread.id)?;
         find.refresh(open, self.streaming_shown());
+        Some(self.find_strip(find, &open.items, &self.find_input, None, cx))
+    }
+
+    /// The bar of `find` over `items`: of the main window, or with `popped` of
+    /// that chat's own window.
+    fn find_strip(
+        &self,
+        find: &Finder,
+        items: &[Item],
+        input: &Entity<InputState>,
+        popped: Option<&ThreadId>,
+        cx: &Context<Self>,
+    ) -> AnyElement {
         let cache = find.index.borrow();
         let n = cache.total();
         let searching = find.searching.is_some();
@@ -808,10 +822,11 @@ impl Workspace {
         } else if searching {
             "Searching…".to_owned()
         } else {
-            let at = find.position(open, &cache).map_or(0, |ix| ix + 1);
+            let at = find.position(items, &cache).map_or(0, |ix| ix + 1);
             format!("{at}/{n}")
         };
         let step = |back, id: &'static str, icon, label: &'static str| {
+            let chat = popped.cloned();
             Button::new(id)
                 .ghost()
                 .xsmall()
@@ -819,10 +834,11 @@ impl Workspace {
                 .accessibility_label(label)
                 .tooltip(label)
                 .disabled(n == 0)
-                .on_click(
-                    cx.listener(move |this, _, window, cx| this.step_thread_find(back, window, cx)),
-                )
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.find_step(chat.as_ref(), back, window, cx)
+                }))
         };
+        let close = popped.cloned();
         let buttons = [
             step(
                 true,
@@ -842,46 +858,72 @@ impl Workspace {
                 .icon(IconName::X)
                 .accessibility_label("Close find")
                 .tooltip("Close find")
-                .on_click(cx.listener(|this, _, window, cx| this.close_thread_find(window, cx))),
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.find_close(close.as_ref(), window, cx)
+                })),
         ];
-        Some(
-            div()
-                .absolute()
-                .top_0()
-                .left_0()
-                .right_0()
-                .key_context("PerihelionThreadFind")
-                .capture_key_down(cx.listener(
-                    |this, event: &gpui_kit::KeyDownEvent, window, cx| {
-                        let mods = event.keystroke.modifiers;
-                        if this.find_input.read(cx).is_composing()
-                            || mods.control
-                            || mods.platform
-                            || mods.alt
-                            || mods.function
-                        {
-                            return;
-                        }
-                        let typing = this.find_input.focus_handle(cx).is_focused(window);
-                        match event.keystroke.key.as_str() {
-                            // On a button it presses that button.
-                            "enter" if typing => this.step_thread_find(mods.shift, window, cx),
-                            "escape" => this.close_thread_find(window, cx),
-                            _ => return,
-                        }
-                        cx.stop_propagation();
-                    },
-                ))
-                .child(find_bar(
-                    "Find in thread",
-                    &self.find_input,
-                    (count.into(), none),
-                    buttons,
-                    crate::find_bar::GAP,
-                    cx,
-                ))
-                .into_any_element(),
-        )
+        let (chat, typed_in) = (popped.cloned(), input.clone());
+        div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .right_0()
+            .key_context("PerihelionThreadFind")
+            .capture_key_down(cx.listener(
+                move |this, event: &gpui_kit::KeyDownEvent, window, cx| {
+                    let mods = event.keystroke.modifiers;
+                    if typed_in.read(cx).is_composing()
+                        || mods.control
+                        || mods.platform
+                        || mods.alt
+                        || mods.function
+                    {
+                        return;
+                    }
+                    let typing = typed_in.focus_handle(cx).is_focused(window);
+                    match event.keystroke.key.as_str() {
+                        // On a button it presses that button.
+                        "enter" if typing => this.find_step(chat.as_ref(), mods.shift, window, cx),
+                        "escape" => this.find_close(chat.as_ref(), window, cx),
+                        _ => return,
+                    }
+                    cx.stop_propagation();
+                },
+            ))
+            .child(find_bar(
+                "Find in thread",
+                input,
+                (count.into(), none),
+                buttons,
+                crate::find_bar::GAP,
+                cx,
+            ))
+            .into_any_element()
+    }
+
+    fn find_step(
+        &mut self,
+        popped: Option<&ThreadId>,
+        backwards: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match popped {
+            Some(id) => self.popped_find_step(id, backwards, cx),
+            None => self.step_thread_find(backwards, window, cx),
+        }
+    }
+
+    fn find_close(
+        &mut self,
+        popped: Option<&ThreadId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match popped {
+            Some(id) => self.popped_close_find(id, window, cx),
+            None => self.close_thread_find(window, cx),
+        }
     }
 }
 
@@ -1009,7 +1051,8 @@ mod tests {
             app.set_reduce_motion(true);
         });
         let mut view = None;
-        let handle = cx.open_window(gpui_kit::size(px(800.), px(680.)), |w, app| {
+        // Tall enough that the late match is in view below the Find bar.
+        let handle = cx.open_window(gpui_kit::size(px(800.), px(728.)), |w, app| {
             let ws = app.new(|ctx| Workspace::new(engine.clone(), data.path().into(), w, ctx));
             view = Some(ws.clone());
             Root::new(ws, w, app)
@@ -1308,6 +1351,14 @@ mod tests {
         })
         .unwrap();
         frame(cx);
+        // Nothing the transcript shows, its first message too, is under the bar.
+        cx.update_window(window, |_, w, app| {
+            w.render_frame(app);
+            let bar = w.find("find-bar").bounds();
+            let transcript = owner.read(app).transcript_scroll.viewport_bounds();
+            assert!(transcript.top() >= bar.bottom(), "{transcript:?} {bar:?}");
+        })
+        .unwrap();
         let offset = |cx: &mut gpui_kit::TestAppContext| {
             cx.read(|app| owner.read(app).transcript_scroll.logical_scroll_top())
         };

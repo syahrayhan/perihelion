@@ -271,26 +271,27 @@ impl Workspace {
 
     /// Reads the picked agent's skills in the background, once per agent and
     /// folder while a list that shows them is open.
-    pub(super) fn load_skills(&mut self, cx: &mut Context<Self>) {
-        let (Some(open), Some(choice)) = (&self.open, self.agents.get(self.agent_ix)) else {
+    pub(super) fn load_skills(&mut self, of: Option<&ThreadId>, cx: &mut Context<Self>) {
+        let (Some((.., workdir)), Some(choice)) = (self.box_chat(of), self.agent_of(of)) else {
             return;
         };
-        let key = self.skills_key();
-        if self.skills.key == key {
+        let key = self.skills_key(of);
+        if self.skills_of(of).key == key {
             return;
         }
-        self.skills = SkillList {
+        *self.skills_mut(of) = SkillList {
             key: key.clone(),
             skills: None,
         };
-        let (engine, choice, workdir) = (self.engine.clone(), choice.clone(), open.workdir.clone());
+        let (engine, of) = (self.engine.clone(), of.cloned());
         cx.spawn(async move |this, cx| {
             let skills = cx
                 .background_spawn(async move { engine.skills(&choice, &workdir) })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                if this.skills.key == key {
-                    this.skills.skills = Some(skills);
+                let list = this.skills_mut(of.as_ref());
+                if list.key == key {
+                    list.skills = Some(skills);
                     cx.notify();
                 }
             });
@@ -299,10 +300,10 @@ impl Workspace {
     }
 
     /// Names the picked agent and the open folder.
-    fn skills_key(&self) -> String {
-        match (&self.open, self.agents.get(self.agent_ix)) {
-            (Some(open), Some(choice)) => {
-                format!("{}:{}", choice.provider_scope(), open.workdir.display())
+    fn skills_key(&self, of: Option<&ThreadId>) -> String {
+        match (self.box_chat(of), self.agent_of(of)) {
+            (Some((.., workdir)), Some(choice)) => {
+                format!("{}:{}", choice.provider_scope(), workdir.display())
             }
             _ => String::new(),
         }
@@ -310,33 +311,37 @@ impl Workspace {
 
     /// Whether the skills read, or being read, are the picked agent's in the
     /// open folder.
-    pub(super) fn skills_are_current(&self) -> bool {
-        self.skills.key == self.skills_key()
+    pub(super) fn skills_are_current(&self, of: Option<&ThreadId>) -> bool {
+        self.skills_of(of).key == self.skills_key(of)
     }
 
     /// The next list reads the folders again.
-    pub(super) fn forget_skills(&mut self) {
-        self.skills.key.clear();
+    pub(super) fn forget_skills(&mut self, of: Option<&ThreadId>) {
+        self.skills_mut(of).key.clear();
     }
 
-    pub(super) fn skills_loading(&self) -> bool {
-        self.skills.skills.is_none() || !self.skills_are_current()
+    pub(super) fn skills_loading(&self, of: Option<&ThreadId>) -> bool {
+        self.skills_of(of).skills.is_none() || !self.skills_are_current(of)
     }
 
     /// The slash commands and skills of the picked agent. A skill the agent
     /// also lists as a command is a skill only.
-    pub(super) fn offered_by_agent(&self) -> (Vec<AgentCommand>, Vec<OfferedSkill>) {
-        let (Some(open), Some(choice)) = (&self.open, self.agents.get(self.agent_ix)) else {
+    pub(super) fn offered_by_agent(
+        &self,
+        of: Option<&ThreadId>,
+    ) -> (Vec<AgentCommand>, Vec<OfferedSkill>) {
+        let (Some((thread, project, _)), Some(choice)) = (self.box_chat(of), self.agent_of(of))
+        else {
             return Default::default();
         };
-        let mut commands = self.agent_commands(&open.thread.id, choice);
-        let files = match &self.skills.skills {
-            Some(files) if self.skills_are_current() => files.as_slice(),
+        let mut commands = self.agent_commands(&thread, &choice);
+        let files = match &self.skills_of(of).skills {
+            Some(files) if self.skills_are_current(of) => files.as_slice(),
             _ => &[],
         };
         // What is switched off for agents is not offered either.
         let mut hidden = self.settings.hidden_skills.clone();
-        hidden.extend(self.engine.disabled_skills(Some(&open.thread.project_id)));
+        hidden.extend(self.engine.disabled_skills(Some(&project)));
         let hidden = &hidden;
         let skills = offered_skills(files, &commands, hidden);
         commands.retain(|command| {

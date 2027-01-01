@@ -178,10 +178,22 @@ impl Workspace {
         &self,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
+        match self.agents.get(self.agent_ix) {
+            Some(choice) => self.render_source_limits_of(choice, cx),
+            None => {
+                self.read_stale_limit_sources(cx);
+                Vec::new()
+            }
+        }
+    }
+
+    /// [`Self::render_source_limits`] of the accounts of `choice`.
+    pub(in crate::workspace) fn render_source_limits_of(
+        &self,
+        choice: &AgentChoice,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
         self.read_stale_limit_sources(cx);
-        let Some(choice) = self.agents.get(self.agent_ix) else {
-            return Vec::new();
-        };
         let scope = choice.provider_scope();
         let now = OffsetDateTime::now_utc();
         let muted = cx.theme().muted_foreground;
