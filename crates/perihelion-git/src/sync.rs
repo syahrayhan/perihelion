@@ -102,20 +102,37 @@ pub fn pull(dir: &Path) -> Result<Pulled> {
     }
 }
 
+/// Git lists the files in the way, one per indented line.
+fn listed(stderr: &str) -> String {
+    let files: Vec<_> = stderr
+        .lines()
+        .filter_map(|line| line.strip_prefix('\t'))
+        .collect();
+    files.join(", ")
+}
+
+/// Git's refusal to replace files it does not track, in words. `git status` does not show the
+/// ignored ones, and discarding would delete what the refusal protects.
+fn untracked_in_the_way(stderr: &str) -> Option<String> {
+    stderr.contains("untracked working tree files").then(|| {
+        format!(
+            "Files Git does not track are in the way: {}. Move or rename them first.",
+            listed(stderr)
+        )
+    })
+}
+
 /// Why `git pull --ff-only` did not go through, in words.
 fn pull_refusal(stderr: &str) -> String {
     let has = |part: &str| stderr.contains(part);
     if has("Not possible to fast-forward") || has("diverg") {
         "Branch has diverged from upstream. Rebase/merge first.".into()
+    } else if let Some(words) = untracked_in_the_way(stderr) {
+        words
     } else if has("would be overwritten") {
-        // Git lists the files in the way, one per indented line.
-        let files: Vec<_> = stderr
-            .lines()
-            .filter_map(|line| line.strip_prefix('\t'))
-            .collect();
         format!(
             "Uncommitted changes are in the way: {}. Commit or discard them first.",
-            files.join(", ")
+            listed(stderr)
         )
     } else if has("Authentication failed")
         || has("Permission denied (publickey")
@@ -429,7 +446,10 @@ mod tests {
         std::fs::write(clone.join("local.env"), "mine").unwrap();
         // The branch's own merge options stay beside the one added.
         git(&clone, &["config", "branch.main.mergeOptions", "--no-stat"]);
-        assert!(refusal(&clone).contains("in the way: local.env"));
+        assert_eq!(
+            refusal(&clone),
+            "Files Git does not track are in the way: local.env. Move or rename them first."
+        );
         assert_eq!(
             std::fs::read_to_string(clone.join("local.env")).unwrap(),
             "mine"
