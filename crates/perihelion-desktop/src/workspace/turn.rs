@@ -1385,6 +1385,17 @@ impl Workspace {
         event: AgentEvent,
         cx: &mut Context<Self>,
     ) {
+        self.take_agent_event(key, generation, event, cx);
+        self.follow_lost_work(key);
+    }
+
+    fn take_agent_event(
+        &mut self,
+        key: &str,
+        generation: u64,
+        event: AgentEvent,
+        cx: &mut Context<Self>,
+    ) {
         // Answered by token: a turn or agent that is gone must not lose it.
         if let AgentEvent::Steered { token, outcome, .. } = event {
             return self.steered(token, outcome, cx);
@@ -1410,9 +1421,7 @@ impl Workspace {
             return;
         }
         live.follow_background(&event);
-        if let AgentEvent::BackgroundTasks { running, .. } = &event {
-            let thread = live.thread_id.clone();
-            self.note_background(&thread, *running);
+        if matches!(event, AgentEvent::BackgroundTasks { .. }) {
             cx.notify();
             return;
         }
@@ -1734,7 +1743,8 @@ impl Workspace {
                     recorder.finish_if_needed();
                     finished = true;
                 }
-                if live.works_on() {
+                // By now the recorder may have closed what it left running.
+                if live.works_on() || live.beside.noted {
                     lost = Some(live.thread_id.clone());
                 }
             }
@@ -1860,7 +1870,7 @@ impl Workspace {
             self.live.remove(key);
         }
         if let Some(thread) = lost {
-            self.note_background(&thread, true);
+            self.note_lost_work(&thread);
         }
         if let Some(draft) = unsent {
             self.recover_draft_later(thread_id.clone(), draft, cx);

@@ -124,6 +124,17 @@ impl Run {
         self.0.wait(cx, |ws| !ws.live.contains_key(&self.0.key));
     }
 
+    /// The app closes: the agent goes, and nothing says so.
+    fn quit(&self, cx: &mut TestAppContext) {
+        self.0
+            .act(cx, |ws, _, _| ws.end_thread_agents(&self.0.thread));
+    }
+
+    fn noted(&self, cx: &mut TestAppContext) -> Option<String> {
+        let key = format!("lost_work:{}", self.0.thread);
+        self.engine(cx).store().get_setting(&key).unwrap()
+    }
+
     fn texts(&self, cx: &mut TestAppContext) -> Vec<String> {
         self.items(cx).into_iter().map(|item| item.text).collect()
     }
@@ -541,6 +552,48 @@ fn a_start_that_fails_keeps_the_news_of_lost_work(cx: &mut TestAppContext) {
             .iter()
             .any(|t| t.contains("That work is lost"))
     );
+}
+
+/// Only Claude lists its background tasks, and a quit sends no `Exited`.
+#[gpui_kit::test]
+fn a_quit_keeps_the_news_of_a_subagent_left_at_work(cx: &mut TestAppContext) {
+    let run = Run::new(cx, "helpers");
+    run.quit(cx);
+    run.0.send(cx, TurnMessage::Typed("next".into()));
+    run.0
+        .wait(cx, |ws| run.0.idle(ws) && run.0.prompts().len() == 2);
+    assert!(run.0.prompts()[1].contains("That work is lost"));
+}
+
+#[gpui_kit::test]
+fn nobody_is_told_of_work_that_ended_by_itself(cx: &mut TestAppContext) {
+    let run = Run::new(cx, "helpers");
+    assert!(run.noted(cx).is_some());
+    run.0.file("go");
+    run.0.file("end");
+    run.0.wait(cx, |ws| !ws.works_in_background(&run.0.thread));
+    assert_eq!(run.noted(cx), None);
+    run.quit(cx);
+    run.0.send(cx, TurnMessage::Typed("next".into()));
+    run.0
+        .wait(cx, |ws| run.0.idle(ws) && run.0.prompts().len() == 2);
+    assert!(!run.0.prompts()[1].contains("That work is lost"));
+}
+
+#[gpui_kit::test]
+fn work_that_ends_later_does_not_take_older_news_with_it(cx: &mut TestAppContext) {
+    let run = Run::new(cx, "helpers");
+    let thread = run.0.thread.clone();
+    // Another agent of the chat ended with work of its own.
+    run.0.act(cx, |ws, _, _| ws.note_lost_work(&thread));
+    run.0.file("go");
+    run.0.file("end");
+    run.0.wait(cx, |ws| !ws.works_in_background(&run.0.thread));
+    assert_eq!(run.noted(cx).as_deref(), Some("lost"));
+    run.0.send(cx, TurnMessage::Typed("after".into()));
+    run.0
+        .wait(cx, |ws| run.0.idle(ws) && run.0.prompts().len() == 2);
+    assert!(run.0.prompts()[1].contains("That work is lost"));
 }
 
 #[gpui_kit::test]
