@@ -427,6 +427,7 @@ mod tests {
                         amount: perihelion_engine::UsageAmount::UsedPercent(10.),
                         window_minutes: None,
                         resets_at: None,
+                        overage_allowed: false,
                     };
                     let reading = perihelion_engine::ProviderUsage::Reported {
                         source: "test",

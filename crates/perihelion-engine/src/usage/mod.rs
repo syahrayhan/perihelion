@@ -107,7 +107,9 @@ impl UsageProvider {
                 "Reads token counts from Antigravity's conversations, and uses its sign-in to show limits."
             }
             Self::Pi => "Reads token counts from Pi's session files.",
-            Self::Copilot => "Reads token counts from GitHub Copilot's session files.",
+            Self::Copilot => {
+                "Reads token counts from GitHub Copilot's session files, and uses its sign-in to show limits."
+            }
             Self::Muse => "Reads token counts from Muse Code's session files.",
             Self::Cursor => "Uses the CURSOR_API_KEY set for Cursor in Settings to show limits.",
         }
@@ -120,7 +122,7 @@ impl UsageProvider {
 
     /// Whether its account limits can be read.
     pub fn has_limits(self) -> bool {
-        !matches!(self, Self::Pi | Self::Copilot | Self::Muse)
+        !matches!(self, Self::Pi | Self::Muse)
     }
 
     /// Whether to ask about it. The first four are always asked about; the

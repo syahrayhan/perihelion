@@ -336,6 +336,7 @@ fn http_accounts(answer: &Value) -> Option<Vec<SourceAccount>> {
                         amount: UsageAmount::UsedPercent(used),
                         window_minutes: None,
                         resets_at: seconds(&window["resetsAt"]),
+                        overage_allowed: false,
                     })
                 })
                 .collect::<Option<Vec<_>>>()?;
@@ -629,6 +630,7 @@ fn codex_windows(usage: &Value, plan: Option<&str>, now: i64) -> Vec<UsageWindow
                 .as_i64()
                 .or_else(|| after.map(|s| now.saturating_add(s)))
                 .filter(|at| *at > 0),
+            overage_allowed: false,
         })
     })
     .collect()

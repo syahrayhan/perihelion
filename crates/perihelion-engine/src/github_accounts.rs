@@ -226,7 +226,15 @@ impl Engine {
         workdir: &Path,
     ) -> Result<Option<BTreeMap<String, HostLogins>>> {
         let own = |(name, _): &(String, String)| name == "GH_TOKEN" || name == "GITHUB_TOKEN";
-        if provider == "cursor" || launch.env.iter().any(own) {
+        // Copilot signs in, and bills, with any `GH_TOKEN` it is given: only one that was
+        // given a token of its own keeps its account then.
+        let copilots = |(name, value): &(String, String)| {
+            name == "COPILOT_GITHUB_TOKEN" && !value.trim().is_empty()
+        };
+        if provider == "cursor"
+            || launch.env.iter().any(own)
+            || provider == crate::UsageProvider::Copilot.id() && !launch.env.iter().any(copilots)
+        {
             return Ok(None);
         }
         let chosen = perihelion_git::gh_agent_choices();
@@ -678,6 +686,15 @@ esac
                 engine.note_claude_github(1, perihelion_git::gh_agent_choices());
                 assert!(!engine.github_login_changed(1));
                 assert_eq!(handed("cursor", &project, &[]).unwrap(), none);
+                // Copilot would take it for its own sign-in.
+                let copilot = crate::UsageProvider::Copilot.id();
+                assert_eq!(handed(copilot, &project, &[]).unwrap(), none);
+                let token = "COPILOT_GITHUB_TOKEN";
+                assert_eq!(handed(copilot, &project, &[(token, "")]).unwrap(), none);
+                assert_eq!(
+                    handed(copilot, &project, &[(token, "own")]).unwrap(),
+                    ["work-token"]
+                );
                 assert_eq!(
                     handed("claude-code", &project, &[("GITHUB_TOKEN", "own")]).unwrap(),
                     none

@@ -103,6 +103,8 @@ pub(super) struct TerminalSignIn {
     program: String,
     args: Vec<String>,
     env: Vec<(String, String)>,
+    /// Inherited variables the agent does not get either.
+    env_remove: Vec<String>,
     /// Environment entries left out because they could change which programs
     /// run or which servers are trusted.
     dropped: Vec<String>,
@@ -132,6 +134,7 @@ pub(super) fn terminal_sign_in(
         program: choice.launch.program.clone(),
         args,
         env,
+        env_remove: choice.launch.env_remove.clone(),
         dropped,
     })
 }
@@ -244,7 +247,7 @@ impl SettingsView {
         cx.notify();
     }
 
-    fn remove_registry_agent(&mut self, provider_id: &str, cx: &mut Context<Self>) {
+    pub(super) fn remove_registry_agent(&mut self, provider_id: &str, cx: &mut Context<Self>) {
         self.remove_provider(
             provider_id,
             perihelion_engine::Engine::remove_registry_agent,
@@ -252,6 +255,13 @@ impl SettingsView {
             |this, id, cx| {
                 this.status = None;
                 this.registry.sign_in.remove(id);
+                // Added again it is asked again.
+                this.auth.remove(id);
+                this.auth_tasks.remove(id);
+                this.probing.remove(id);
+                if id == super::providers::COPILOT {
+                    this.copilot = None;
+                }
                 this.after_registry_change(cx);
             },
             cx,
@@ -262,6 +272,11 @@ impl SettingsView {
         self.custom_providers = self.engine.custom_providers().unwrap_or_default();
         self.refresh_agents();
         self.rebuild_registry_entries();
+        // A Copilot added just now says who is signed in.
+        let copilot = super::providers::COPILOT;
+        if !self.auth.contains_key(copilot) && !self.probing.contains(copilot) {
+            self.probe_provider(copilot, cx);
+        }
         cx.emit(super::SettingsEvent::ProvidersChanged);
     }
 
@@ -292,7 +307,7 @@ impl SettingsView {
 
     /// Runs sign-in method `method` of provider `provider_id`: in the auth
     /// terminal for a terminal method, through `authenticate` otherwise.
-    fn run_sign_in(
+    pub(super) fn run_sign_in(
         &mut self,
         provider_id: &str,
         method: AuthMethod,
@@ -307,6 +322,7 @@ impl SettingsView {
             program,
             args,
             env,
+            env_remove,
             dropped,
         }) = terminal_sign_in(&choice, &method)
         {
@@ -323,13 +339,7 @@ impl SettingsView {
             let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
             let view = cx.new(|cx| {
                 TerminalView::with_command_env(
-                    cwd,
-                    &program,
-                    &arg_refs,
-                    env,
-                    Vec::new(),
-                    window,
-                    cx,
+                    cwd, &program, &arg_refs, env, env_remove, window, cx,
                 )
             });
             let failed = view.read(cx).start_error().cloned();
@@ -358,6 +368,9 @@ impl SettingsView {
                     Some(code) => SignIn::Failed(format!("The sign-in ended with code {code}.")),
                     None => SignIn::Failed("The sign-in was stopped.".to_owned()),
                 };
+                if exit_id == super::providers::COPILOT && matches!(state, SignIn::Done(_)) {
+                    this.copilot_signed_in(cx);
+                }
                 this.registry.sign_in.insert(exit_id.clone(), state);
                 cx.notify();
             });
@@ -412,6 +425,9 @@ impl SettingsView {
                     Ok(()) => SignIn::Done(format!("Signed in with {}.", method.name)),
                     Err(error) => SignIn::Failed(error.to_string()),
                 };
+                if id == super::providers::COPILOT && matches!(state, SignIn::Done(_)) {
+                    this.copilot_signed_in(cx);
+                }
                 this.registry.sign_in.insert(id, state);
                 cx.notify();
             });
@@ -828,7 +844,8 @@ mod tests {
 
     #[test]
     fn terminal_sign_in_reuses_the_launch_and_drops_unsafe_env() {
-        let choice = choice("/data/registry/x/1/x");
+        let mut choice = choice("/data/registry/x/1/x");
+        choice.launch.env_remove = vec!["GH_TOKEN".into()];
         let method = AuthMethod {
             id: "login".into(),
             name: "Log in".into(),
@@ -845,6 +862,7 @@ mod tests {
         assert_eq!(run.program, "/data/registry/x/1/x");
         assert_eq!(run.args, ["--acp", "--login"]);
         assert_eq!(run.env, [("MODE".to_owned(), "login".to_owned())]);
+        assert_eq!(run.env_remove, ["GH_TOKEN"]);
         assert_eq!(run.dropped, ["DYLD_INSERT_LIBRARIES"]);
         let agent_method = AuthMethod {
             terminal: None,

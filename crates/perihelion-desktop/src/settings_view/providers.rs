@@ -5,6 +5,7 @@
 //! does not establish that a vendor isolates its credentials across profiles.
 
 mod add_provider;
+mod copilot;
 mod page;
 mod sign_in_methods;
 mod supported_accounts;
@@ -12,6 +13,8 @@ mod welcome;
 pub(super) use page::EnvWrite;
 
 pub(crate) use welcome::{WelcomeAgent, WelcomeState};
+
+pub(super) use copilot::COPILOT;
 
 pub(super) use add_provider::Wizard;
 
@@ -140,6 +143,8 @@ enum SignOut {
     /// Not done: the variables are not the ones whose status was on screen.
     OtherLogin,
     Failed(String),
+    /// Not done, in a sentence to show as it is.
+    Said(String),
 }
 
 /// Signs `target` out, if its variables are still `shown`. Blocks: run it off
@@ -165,6 +170,13 @@ fn sign_out_job(
         && let Err(error) = engine.forget_antigravity_key(account)
     {
         return SignOut::Failed(error.to_string());
+    }
+    // Asked of the CLI itself: it has no command to sign out with.
+    if target.provider == COPILOT {
+        return match engine.copilot_sign_out() {
+            Ok(()) => SignOut::Done,
+            Err(said) => SignOut::Said(said),
+        };
     }
     match logout(&target.provider, cli, &target.profile(), &vars) {
         Ok(()) => SignOut::Done,
@@ -584,6 +596,10 @@ impl SettingsView {
         for preset in perihelion_acp::presets() {
             self.probe_provider(&preset.id, cx);
         }
+        // `npx` may still be fetching it for the running one.
+        if !self.probing.contains(COPILOT) {
+            self.probe_provider(COPILOT, cx);
+        }
     }
 
     /// Marks the running probes of the keys `of` accepts as asked for by the
@@ -643,6 +659,10 @@ impl SettingsView {
     /// Re-reads one account's status off the UI thread. For the CLI target of
     /// a managed provider only the CLI is resolved.
     fn probe_target(&mut self, target: AuthTarget, cx: &mut Context<Self>) {
+        if target.provider == COPILOT {
+            self.probe_copilot(cx);
+            return;
+        }
         let Some(preset) = perihelion_acp::presets()
             .into_iter()
             .find(|p| p.id == target.provider)
@@ -1255,7 +1275,10 @@ impl SettingsView {
                 this.adopt_saved_env(cx);
                 match result {
                     SignOut::Done => {
-                        this.status = Some("Signed out.".into());
+                        this.status = Some(match target.provider.as_str() {
+                            COPILOT => "Signed out of GitHub Copilot.".into(),
+                            _ => "Signed out.".into(),
+                        });
                         this.notice = None;
                         emit_acted(Some(&target.provider), cx);
                         this.probe_target(target.clone(), cx);
@@ -1281,6 +1304,10 @@ impl SettingsView {
                     }
                     SignOut::Failed(e) => {
                         this.notice = Some(format!("Couldn't sign out: {e}").into())
+                    }
+                    SignOut::Said(said) => {
+                        this.notice = Some(said.into());
+                        this.probe_target(target.clone(), cx);
                     }
                 }
                 cx.notify();
@@ -1309,6 +1336,10 @@ impl SettingsView {
             && cli
                 .as_deref()
                 .is_some_and(|cli| logout_command(&agent.id, cli, &target.profile()).is_some());
+        // Only the login Copilot saved itself.
+        let copilot = agent.id == COPILOT
+            && (self.copilot.as_ref()).is_some_and(perihelion_engine::CopilotAccount::can_sign_out);
+        let can_logout = can_logout || copilot;
         AgentFacts {
             is_probing: self.probing.contains(&key),
             confirming: self.confirm_signout.as_deref() == Some(key.as_str()),
