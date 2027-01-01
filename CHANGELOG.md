@@ -47,6 +47,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - Only one microphone opens at a time, and closing a chat's own window ends its dictation.
+- A message being recorded keeps a Stop when the side panel covers the chat.
 - A chat started in the background keeps the base branch, "from origin" and the worktree you chose.
 - "Unpin group" also unpins the group's snoozed chats.
 - Words dictated into a file or diff comment box stay with the chat and the line they were started on.
