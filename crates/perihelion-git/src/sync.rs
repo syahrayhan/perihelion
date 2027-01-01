@@ -122,6 +122,26 @@ fn untracked_in_the_way(stderr: &str) -> Option<String> {
     })
 }
 
+/// Runs a switch, checkout or fast-forward told not to overwrite ignored files, and says which
+/// are in the way when Git refuses.
+pub(crate) fn run_keeping_ignored(git: Git<'_>) -> Result<()> {
+    match git.run() {
+        Err(Error::Git {
+            command,
+            status,
+            stderr,
+        }) => Err(match untracked_in_the_way(&stderr) {
+            Some(words) => Error::Refused(words),
+            None => Error::Git {
+                command,
+                status,
+                stderr,
+            },
+        }),
+        done => done.map(drop),
+    }
+}
+
 /// Why `git pull --ff-only` did not go through, in words.
 fn pull_refusal(stderr: &str) -> String {
     let has = |part: &str| stderr.contains(part);
