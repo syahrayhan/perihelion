@@ -990,11 +990,12 @@ impl PopoutView {
                         let (chat, secondary, shift) = (this.thread.clone(), *secondary, *shift);
                         let _ = this.owner.update(cx, |owner, cx| {
                             let setting = owner.settings.send_shortcut;
-                            let repeats = owner.card_focus.repeats;
-                            if owner.enter_of_card(&chat, repeats, cx) {
+                            let Some(other) = send_keys::enter_press(setting, secondary, shift)
+                            else {
                                 return;
-                            }
-                            if let Some(other) = send_keys::enter_press(setting, secondary, shift) {
+                            };
+                            let repeats = owner.card_focus.repeats;
+                            if !owner.enter_of_card(&chat, repeats, cx) {
                                 owner.in_main(cx, move |owner, window, cx| {
                                     owner.send_popped(&chat, other, window, cx)
                                 });

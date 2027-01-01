@@ -486,6 +486,7 @@ impl Workspace {
         if own.quiet < if done { SETTLED } else { QUIET } {
             return true;
         }
+        live.connection.own_turn_over();
         let finished = AgentEvent::PromptFinished {
             session_id: session.clone(),
             stop_reason: "end_turn".to_owned(),

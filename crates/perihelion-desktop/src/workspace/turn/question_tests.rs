@@ -560,6 +560,26 @@ fn a_bound_send_key_still_held_from_an_answer_sends_no_draft(cx: &mut TestAppCon
 }
 
 #[gpui_kit::test]
+fn a_line_break_after_an_answer_holds_no_later_send_back(cx: &mut TestAppContext) {
+    let fake = asked_over_a_draft(cx);
+    on_to_the_text(&fake, cx);
+    type_in_main(&fake, cx, "because", "enter");
+    until_answered(&fake, cx);
+    fake.act(cx, |ws, _, _| {
+        ws.settings.send_shortcut = SendShortcut::CmdEnter;
+    });
+    let later = |cx: &mut TestAppContext| {
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(300));
+    };
+    later(cx);
+    type_in_main(&fake, cx, "", "enter");
+    later(cx);
+    type_in_main(&fake, cx, "", "secondary-enter");
+    fake.wait(cx, |_| fake.prompts().len() == 2);
+}
+
+#[gpui_kit::test]
 fn a_letter_held_before_a_bound_send_key_holds_nothing_back(cx: &mut TestAppContext) {
     let fake = asked_over_a_draft(cx);
     on_to_the_text(&fake, cx);

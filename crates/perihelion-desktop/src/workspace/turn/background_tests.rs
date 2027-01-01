@@ -59,6 +59,10 @@ case "$line" in
   *returns*) case "$line" in *both*) two ;; *) sub running ;; esac
     ended 1; reply "$id" '"result":{"stopReason":"end_turn"}'
     ( go go; say a "First."; sub idle; sub running; say a "Back."; sub idle ) & ;;
+  # A turn of its own it never says the end of, then one that `a` opens, then another.
+  *lulls*) ended 1; reply "$id" '"result":{"stopReason":"end_turn"}'
+    ( go go; say s1 "Thinking."; go again; sub running
+      go end; sub idle; say s1 "Woke up."; ask s1 "rm target" ) & ;;
   # `a` goes on, which alone opens a turn, and the agent sums up after its end.
   *rejoins*) sub running; ended 1; reply "$id" '"result":{"stopReason":"end_turn"}'
     ( go go; sub idle; sub running; go end; sub idle; say s1 "Summary."; ended 1 ) & ;;
@@ -440,6 +444,29 @@ fn a_request_of_a_turn_after_a_stopped_one_is_asked(cx: &mut TestAppContext) {
         run.shows(ws, "Woke up.Answered.") && !run.running(ws)
     });
     assert!(run.0.answers()[0].contains("\"allow\""));
+}
+
+/// A turn that ended by its long silence does not stand for the next one.
+#[gpui_kit::test]
+fn a_turn_after_a_silent_and_a_stopped_one_may_ask(cx: &mut TestAppContext) {
+    let run = Run::new(cx, "lulls");
+    run.0.file("silent");
+    run.0.file("go");
+    run.0.wait(cx, |ws| run.shows(ws, "Thinking."));
+    for _ in 0..130 {
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+    }
+    run.0.wait(cx, |ws| !run.running(ws));
+    run.0.file("again");
+    run.0.wait(cx, |ws| run.running(ws));
+    run.0.act(cx, |ws, _, cx| ws.stop(cx));
+    run.0.wait(cx, |ws| run.0.idle(ws) && !run.running(ws));
+    run.0.file("end");
+    run.0.wait(cx, |ws| {
+        assert!(run.0.answers().is_empty(), "refused without a word");
+        ws.live[&run.0.key].permission().is_some()
+    });
 }
 
 /// A turn that opened with its request has not ended with a word that trails in.
