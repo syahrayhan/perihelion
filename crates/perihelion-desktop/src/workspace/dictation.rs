@@ -75,6 +75,12 @@ struct Session {
     _escape: Subscription,
 }
 
+impl Session {
+    fn records(&self) -> bool {
+        matches!(self.phase, Phase::Recording { .. })
+    }
+}
+
 impl Drop for Session {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
@@ -408,20 +414,6 @@ impl Workspace {
             None => self.open_voice_settings(window, cx),
             Some(Destination::Off) => {}
             destination => self.start_dictation(None, destination, by_key, Some(into), window, cx),
-        }
-    }
-
-    /// The shortcut in the own window of `chat`: for the comment box that has
-    /// the keyboard, else for the message.
-    pub(super) fn dictate_in_window(
-        &mut self,
-        chat: &ThreadId,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        match dictate_box::focused(window, cx) {
-            Some(into) => self.dictate_into(into, false, window, cx),
-            None => self.toggle_dictation_in(Some(chat), false, window, cx),
         }
     }
 
@@ -1320,11 +1312,11 @@ impl Workspace {
             .is_some_and(|session| session.send.is_some() && !session.held)
     }
 
-    /// The shortcut's keys came up.
-    pub(super) fn dictation_key_released(&mut self, cx: &mut Context<Self>) {
+    /// The shortcut's keys came up in the own window of `of`, else the main one.
+    pub(super) fn dictation_key_released(&mut self, of: Option<&ThreadId>, cx: &mut Context<Self>) {
         let mode = self.settings.voice.shortcut;
-        let held = |s: &&Session| s.pressed.is_some();
-        let composer = self.dictating().filter(held).map(|s| s.id);
+        let held = |s: &&Session| s.pressed.is_some() && s.window.as_ref() == of;
+        let composer = self.dictating_in(of).filter(held).map(|s| s.id);
         let Some(id) = composer.or_else(|| self.boxed().filter(held).map(|s| s.id)) else {
             return;
         };
@@ -1345,63 +1337,63 @@ impl Workspace {
         }
     }
 
-    fn box_records(&self) -> bool {
-        self.boxed()
-            .is_some_and(|s| matches!(s.phase, Phase::Recording { .. }))
-    }
-
-    /// What says that a box is recording, with its Stop, added to `row`.
-    fn stop_box_recording<E: gpui_kit::ParentElement>(
+    /// What says that `session` is recording, with its Stop, added to `row`.
+    fn stop_recording<E: gpui_kit::ParentElement>(
         &self,
         row: E,
-        id: &'static str,
+        button: &'static str,
+        session: &Session,
         cx: &mut Context<Self>,
     ) -> E {
+        let id = session.id;
         row.child(div().size(px(8.)).rounded_full().bg(cx.theme().danger))
             .child(
                 div()
                     .text_xs()
                     .text_color(theme::palette(cx).text_secondary)
-                    .child("Recording for a comment"),
+                    .child(match session.into {
+                        Some(_) => "Recording for a comment",
+                        None => "Recording for the message",
+                    }),
             )
             .child(
-                Button::new(id)
+                Button::new(button)
                     .danger()
                     .small()
                     .icon(IconName::Square)
                     .label("Stop")
                     .accessibility_label("Stop recording")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        if let Some(id) = this.boxed().map(|s| s.id) {
-                            this.finish_dictation(id, cx);
-                        }
-                    })),
+                    .on_click(cx.listener(move |this, _, _, cx| this.finish_dictation(id, cx))),
             )
     }
 
-    /// A box's recording while the composer, which has its Stop, is off screen
-    /// or covered: a pill at the top of the window, as T3 Code shows one.
+    /// A recording while the composer, which has its Stop, is off screen or
+    /// covered: a pill at the top of the window, as T3 Code shows one.
     pub(super) fn render_recording_away(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let chat = self.open.as_ref().map(|open| &open.thread.id);
         let composer = self.panel == Panel::Chat
             && !chat.is_some_and(|id| self.popped(id))
             && !self.right_panel_maximized();
-        (!composer && self.box_records()).then(|| self.recording_pill(cx))
+        let mut sessions = [self.boxed(), self.dictating()].into_iter().flatten();
+        let session = sessions.find(|s| s.records()).filter(|_| !composer)?;
+        Some(self.recording_pill(session, cx))
     }
 
-    /// The same in the own window of `chat`, for a box of that window.
+    /// The same in the own window of `chat`, for what is said into that window.
     pub(super) fn render_popped_recording_away(
         &self,
         chat: &ThreadId,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let here = (self.boxed()).is_some_and(|session| session.window.as_ref() == Some(chat));
-        (here && self.box_records() && self.popped_panel_covers(chat, window))
-            .then(|| self.recording_pill(cx))
+        let boxed = (self.boxed()).filter(|session| session.window.as_ref() == Some(chat));
+        let mut sessions = [boxed, self.dictating_in(Some(chat))].into_iter().flatten();
+        let covered = self.popped_panel_covers(chat, window);
+        let session = sessions.find(|s| s.records()).filter(|_| covered)?;
+        Some(self.recording_pill(session, cx))
     }
 
-    fn recording_pill(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn recording_pill(&self, session: &Session, cx: &mut Context<Self>) -> AnyElement {
         let pill = h_flex()
             .id("recording-away")
             .test_support()
@@ -1421,7 +1413,7 @@ impl Workspace {
             .left_0()
             .right_0()
             .justify_center()
-            .child(self.stop_box_recording(pill, "dictation-stop-away", cx))
+            .child(self.stop_recording(pill, "dictation-stop-away", session, cx))
             .into_any_element()
     }
 
@@ -1451,6 +1443,7 @@ impl Workspace {
                 .child(text)
         };
         let session = self.dictating_in(of);
+        let boxed = self.boxed().filter(|s| s.records());
         let id = session.map_or(0, |s| s.id);
         let discard = || {
             Button::new("dictation-discard")
@@ -1464,7 +1457,9 @@ impl Workspace {
         let chat = of.cloned();
         let row = match session.map(|s| &s.phase) {
             // Another box is recording: it can be stopped from here too.
-            None if self.box_records() => self.stop_box_recording(row, "dictation-stop-box", cx),
+            None if let Some(boxed) = boxed => {
+                self.stop_recording(row, "dictation-stop-box", boxed, cx)
+            }
             None => row
                 .when_some(self.dictation.denied, |row, (address, message)| {
                     row.child(note(message.to_owned())).child(

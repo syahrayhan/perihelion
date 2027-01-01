@@ -8,10 +8,11 @@ use super::popout_panel::PopoutPanel;
 use super::right_panel::Surface;
 use super::*;
 use gpui_kit::base::TestSupportExt as _;
+use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::input::{Textarea, TextareaState};
 use gpui_kit::{
-    AnyWindowHandle, FocusHandle, KeyDownEvent, TaskExt as _, TitlebarOptions, WindowBounds,
-    WindowOptions, size,
+    AnyWindowHandle, FocusHandle, KeyDownEvent, ModifiersChangedEvent, TaskExt as _,
+    TitlebarOptions, WindowBounds, WindowOptions, size,
 };
 
 /// A chat with a window of its own.
@@ -44,7 +45,7 @@ struct PopoutView {
     /// The draft's words as the box last had them.
     shown: String,
     focus: FocusHandle,
-    _subscriptions: [gpui_kit::Subscription; 4],
+    _subscriptions: [gpui_kit::Subscription; 6],
 }
 
 impl Workspace {
@@ -993,6 +994,20 @@ impl PopoutView {
                     _ => {}
                 },
             ),
+            // What had the focus went away, a comment box say. With none at all
+            // the window's shortcuts would be dead.
+            cx.on_focus_lost(window, |this, window, cx| {
+                // The kit looks after its own.
+                if !window.has_active_dialog(cx) && !window.has_active_sheet(cx) {
+                    this.focus.focus(window, cx);
+                }
+            }),
+            // Keys let go over another window never come up in this one.
+            cx.observe_window_activation(window, |this, window, cx| {
+                if !window.is_window_active() {
+                    this.dictation_key_released(cx);
+                }
+            }),
             // Closing it gives the chat up.
             cx.on_release(|this, cx| {
                 let _ = this.owner.update(cx, |owner, cx| {
@@ -1019,6 +1034,12 @@ impl PopoutView {
         let _ = self
             .owner
             .update(cx, |owner, cx| act(owner, &self.thread, cx));
+    }
+
+    fn dictation_key_released(&self, cx: &mut Context<Self>) {
+        self.on_chat(cx, |owner, chat, cx| {
+            owner.dictation_key_released(Some(chat), cx)
+        });
     }
 
     /// Quits as the main window does, which comes forward for its hint or question.
@@ -1131,12 +1152,17 @@ impl Render for PopoutView {
                     owner.popped_toggle(chat, Surface::Files, cx)
                 })
             }))
-            // A press starts and another stops; holding the keys is the main window's.
             .on_action(cx.listener(|this, _: &Dictate, window, cx| {
                 this.on_chat(cx, |owner, chat, cx| {
-                    owner.dictate_in_window(chat, window, cx)
+                    owner.toggle_dictation_in(Some(chat), true, window, cx)
                 })
             }))
+            .on_modifiers_changed(cx.listener(|this, event: &ModifiersChangedEvent, _, cx| {
+                if !(event.modifiers.platform || event.modifiers.control) {
+                    this.dictation_key_released(cx);
+                }
+            }))
+            .on_key_up(cx.listener(|this, _, _, cx| this.dictation_key_released(cx)))
             .on_action(cx.listener(|this, _: &CiteSelection, window, cx| {
                 this.on_chat(cx, |owner, _, cx| owner.cite_selection(window, cx))
             }))

@@ -168,7 +168,7 @@ fn the_shortcut_toggles_and_a_hold_ends_on_release(cx: &mut TestAppContext) {
     let release = |cx: &mut TestAppContext| {
         cx.update_window(t.window, |_, _, app| {
             t.owner
-                .update(app, |view, cx| view.dictation_key_released(cx));
+                .update(app, |view, cx| view.dictation_key_released(None, cx));
         })
         .unwrap();
         cx.run_until_parked();
@@ -1286,6 +1286,7 @@ fn the_shortcut_in_a_window_is_for_the_comment_box_with_the_keyboard(cx: &mut Te
     let (t, window) = popped_out(cx);
     let input = file_comment_box(&t, cx, window);
     let shortcut = |cx: &mut TestAppContext| {
+        // `press` also lets go.
         cx.update_window(window, |_, w, app| w.press("secondary-shift-d", app))
             .unwrap();
         cx.run_until_parked();
@@ -1302,21 +1303,159 @@ fn the_shortcut_in_a_window_is_for_the_comment_box_with_the_keyboard(cx: &mut Te
     assert_eq!(box_text(cx, &input), "ship the fix");
 }
 
+/// The shortcut goes down in `window`, again and again while it is held.
+fn hold_shortcut(cx: &mut TestAppContext, window: AnyWindowHandle, repeats: usize) {
+    cx.update_window(window, |_, w, app| {
+        w.render_frame(app);
+        let keys = if cfg!(target_os = "macos") {
+            "cmd-shift-d"
+        } else {
+            "ctrl-shift-d"
+        };
+        let keystroke = gpui_kit::Keystroke::parse(keys).unwrap();
+        for press in 0..=repeats {
+            let down = gpui_kit::KeyDownEvent {
+                keystroke: keystroke.clone(),
+                is_held: press > 0,
+                prefer_character_input: false,
+            };
+            w.dispatch_event(gpui_kit::PlatformInput::KeyDown(down), app);
+        }
+    })
+    .unwrap();
+    cx.run_until_parked();
+}
+
+/// Its modifiers come up: macOS tells of no other key while Cmd is down.
+fn let_go(cx: &mut TestAppContext, window: AnyWindowHandle) {
+    cx.update_window(window, |_, w, app| {
+        let up = gpui_kit::ModifiersChangedEvent {
+            modifiers: gpui_kit::Modifiers::default(),
+            capslock: gpui_kit::Capslock::default(),
+        };
+        w.dispatch_event(gpui_kit::PlatformInput::ModifiersChanged(up), app);
+    })
+    .unwrap();
+    cx.run_until_parked();
+}
+
 #[gpui_kit::test]
-fn a_windows_box_records_with_a_stop_where_its_panel_covers_the_message(cx: &mut TestAppContext) {
+fn holding_the_shortcut_in_a_window_talks_until_it_comes_up(cx: &mut TestAppContext) {
+    for boxed in [false, true] {
+        let (t, window) = popped_out(cx);
+        if boxed {
+            file_comment_box(&t, cx, window);
+        }
+        // One press, however often the key repeats.
+        t.update(cx, |view, _, _| {
+            view.settings.voice.shortcut = perihelion_engine::ShortcutMode::Toggle;
+        });
+        hold_shortcut(cx, window, 1);
+        assert_eq!(t.open_microphones(), 1, "{boxed}");
+        let_go(cx, window);
+        assert_eq!(t.open_microphones(), 1, "{boxed}");
+        hold_shortcut(cx, window, 0);
+        assert_eq!(t.open_microphones(), 0, "{boxed}");
+        let_go(cx, window);
+
+        t.update(cx, |view, _, _| {
+            view.settings.voice.shortcut = perihelion_engine::ShortcutMode::Hold;
+        });
+        hold_shortcut(cx, window, 2);
+        assert_eq!(t.open_microphones(), 1, "{boxed}");
+        // Keys of the main window are another press's.
+        let_go(cx, t.window);
+        assert_eq!(t.open_microphones(), 1, "{boxed}");
+        let_go(cx, window);
+        assert_eq!(t.open_microphones(), 0, "{boxed}");
+
+        // Let go over another window.
+        cx.update_window(window, |_, w, _| w.activate_window())
+            .unwrap();
+        cx.run_until_parked();
+        hold_shortcut(cx, window, 2);
+        assert_eq!(t.open_microphones(), 1, "{boxed}");
+        cx.update_window(t.window, |_, w, _| w.activate_window())
+            .unwrap();
+        cx.run_until_parked();
+        assert_eq!(t.open_microphones(), 0, "{boxed}");
+    }
+}
+
+#[gpui_kit::test]
+fn the_shortcuts_of_a_window_outlive_the_box_that_had_the_keyboard(cx: &mut TestAppContext) {
     let (t, window) = popped_out(cx);
     let input = file_comment_box(&t, cx, window);
-    record_in_box(&t, cx, window, &input);
+    cx.update_window(window, |_, w, app| {
+        input.update(app, |input, cx| input.set_value("note", w, cx));
+        w.press("enter", app);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    for _ in 0..2 {
+        cx.update_window(window, |_, w, app| w.render_frame(app))
+            .unwrap();
+        cx.run_until_parked();
+    }
+    let one = t.ids[0].clone();
+    t.update(cx, move |view, _, _| {
+        assert_eq!(view.drafts[&one].comments.len(), 1);
+    });
+    hold_shortcut(cx, window, 0);
+    assert_eq!(t.open_microphones(), 1);
+}
+
+/// The panel of chat One's window, over its whole window.
+fn cover_the_message(t: &Setup, cx: &mut TestAppContext) {
     let one = t.ids[0].clone();
     t.update(cx, move |view, _, cx| {
+        if !view.right.tabs.get(&one).is_some_and(|tabs| tabs.open) {
+            view.popped_toggle_panel(&one, cx);
+        }
         if !view.right.tabs[&one].maximized {
             view.popped_toggle_size(&one, cx);
         }
     });
     cx.run_until_parked();
+}
+
+#[gpui_kit::test]
+fn a_windows_box_records_with_a_stop_where_its_panel_covers_the_message(cx: &mut TestAppContext) {
+    let (t, window) = popped_out(cx);
+    let input = file_comment_box(&t, cx, window);
+    record_in_box(&t, cx, window, &input);
+    cover_the_message(&t, cx);
     press(cx, window, "dictation-stop-away");
     assert_eq!(t.open_microphones(), 0);
     assert_eq!(box_text(cx, &input), "ship the fix");
+}
+
+#[gpui_kit::test]
+fn a_message_being_recorded_keeps_a_stop_under_the_panel(cx: &mut TestAppContext) {
+    let (t, window) = popped_out(cx);
+    press(cx, window, "dictate");
+    assert_eq!(t.open_microphones(), 1);
+    cover_the_message(&t, cx);
+    press(cx, window, "dictation-stop-away");
+    assert_eq!(t.open_microphones(), 0);
+    let one = t.ids[0].clone();
+    t.update(cx, move |view, _, _| {
+        assert!(view.drafts[&one].text.contains("ship the fix"));
+    });
+
+    // The same in the main window.
+    let t = setup(cx, Some(Destination::Mac));
+    t.update(cx, |view, w, cx| view.toggle_dictation(false, w, cx));
+    cx.run_until_parked();
+    t.update(cx, |view, w, cx| {
+        view.open_surface(Surface::Files, w, cx);
+        view.toggle_panel_size(w, cx);
+        assert!(view.right_panel_maximized());
+    });
+    cx.run_until_parked();
+    press(cx, t.window, "dictation-stop-away");
+    assert_eq!(t.open_microphones(), 0);
+    assert_eq!(t.draft(cx), "Please ship the fix");
 }
 
 #[gpui_kit::test]

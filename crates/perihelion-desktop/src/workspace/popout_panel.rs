@@ -774,7 +774,6 @@ impl Workspace {
         }
     }
 
-    /// The panel of the window of `id` beside `chat`, or over it in a narrow window.
     /// Whether the panel stands over the chat in the window of `id`, which
     /// `window` is, and not beside it.
     pub(super) fn popped_panel_covers(&self, id: &ThreadId, window: &Window) -> bool {
@@ -783,6 +782,7 @@ impl Workspace {
         tabs.is_some_and(|tabs| tabs.maximized || narrow)
     }
 
+    /// The panel of the window of `id` beside `chat`, or over it in a narrow window.
     pub(super) fn render_popped_body(
         &mut self,
         id: &ThreadId,

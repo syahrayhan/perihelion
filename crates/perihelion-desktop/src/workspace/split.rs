@@ -281,6 +281,7 @@ fn split_row(
     let palette = theme::palette(cx);
     let id = |prefix: &str| SharedString::from(format!("split-{prefix}-{}", item.id));
     let row = match item.kind {
+        ItemKind::UserMessage if let Some(marker) = beside::marker(item, cx) => marker,
         ItemKind::UserMessage => {
             let (prompt, comments) = crate::review_comment::split_comments(&item.text);
             let (prompt, references) = references::split_references(prompt);
@@ -415,7 +416,7 @@ mod tests {
 
     /// Its words are shown in their own plain element, never the Markdown one.
     #[gpui_kit::test]
-    fn a_published_page_is_plain_text_beside_the_chat(cx: &mut TestAppContext) {
+    fn a_published_page_is_plain_text_and_an_agents_own_turn_a_line(cx: &mut TestAppContext) {
         let (owner, window, ids, _dirs) = window_with_chats(cx, &["One", "Two"]);
         let id = ItemId::generate();
         let item = Item {
@@ -431,13 +432,23 @@ mod tests {
             run_status: None,
             created_at: 1,
         };
+        // Nobody wrote the line a turn of the agent's own begins with.
+        let own = Item {
+            id: ItemId::generate(),
+            kind: ItemKind::UserMessage,
+            text: "Background activity updated".into(),
+            detail: Some(serde_json::json!({"background": true})),
+            ..item.clone()
+        };
+        let line = gpui_kit::SharedString::from(format!("background-turn-{}", own.id));
         cx.update_window(window, |_, window, app| {
             owner.update(app, |view, cx| {
                 view.open_split(&ids[1], cx);
-                view.split.as_mut().unwrap().items.push(item);
+                view.split.as_mut().unwrap().items.extend([item, own]);
                 cx.notify();
             });
             window.render_frame(app);
+            assert!(window.try_find(line).is_some());
             assert!(
                 window
                     .try_find(gpui_kit::SharedString::from(format!("split-visual-{id}")))
