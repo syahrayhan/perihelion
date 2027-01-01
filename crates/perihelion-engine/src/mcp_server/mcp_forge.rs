@@ -1300,6 +1300,19 @@ esac
                 assert_eq!(watched["wasWatching"], false);
                 assert!(forge.engine.watching(&forge.chat, url));
                 assert_eq!(forge.engine.linked_items(&forge.chat).unwrap()[0].url, url);
+                for wrong in [json!("later"), json!(1)] {
+                    let refused = forge
+                        .call("watch_pull_request", json!({"number": 3, "until": wrong}))
+                        .unwrap_err();
+                    assert!(refused.contains("\"checks\" or \"merged\""), "{refused}");
+                }
+                forge
+                    .call(
+                        "watch_pull_request",
+                        json!({"number": 3, "until": "merged"}),
+                    )
+                    .unwrap();
+                assert!(forge.engine.watch_holds(&forge.chat));
                 let other = forge
                     .call(
                         "watch_pull_request",

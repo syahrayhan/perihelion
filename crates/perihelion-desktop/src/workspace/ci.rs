@@ -225,7 +225,7 @@ impl Workspace {
             .map(|thread| thread.id.clone())
             .filter(|id| !self.on_screen(id))
             .filter(|id| !self.settings.settled_prs.contains_key(id.as_str()))
-            .filter(|id| !self.engine.watched_threads().contains(id))
+            .filter(|id| !self.engine.watch_holds(id))
             .filter(|id| {
                 self.projects
                     .iter()

@@ -112,7 +112,7 @@ impl Engine {
             || settings.keep_active.contains(&key)
             || settings.pinned_threads.contains(&key)
             || settings.settled_prs.get(&key) == Some(&number)
-            || self.watches_any(id)
+            || self.watch_holds(id)
         {
             return Ok(None);
         }
@@ -124,7 +124,12 @@ impl Engine {
         let open_beside = links
             .iter()
             .any(|(item, link)| !same_pull(&item.url, &pull.url) && !ended(&link.state));
-        if !owned || open_beside {
+        // A watched merge is settled once its wake is out, not before.
+        let untold = state == "MERGED"
+            && links
+                .iter()
+                .any(|(item, _)| same_pull(&item.url, &pull.url) && self.watching(id, &item.url));
+        if !owned || open_beside || untold {
             return Ok(None);
         }
         // A chat brought back after a snooze counts from that snooze, as T3.

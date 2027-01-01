@@ -1239,7 +1239,9 @@ impl Engine {
     pub fn push_branch(&self, thread_id: &perihelion_core::ThreadId) -> Result<String> {
         let _use = self.use_thread_folder(thread_id)?;
         let dir = self.workdir_of(thread_id)?;
-        Ok(perihelion_git::push_branch(&dir)?)
+        let summary = perihelion_git::push_branch(&dir)?;
+        self.reopen_watched_checks(thread_id);
+        Ok(summary)
     }
 
     /// Commits what is left when `commit` gives a message, pushes `branch`, and
