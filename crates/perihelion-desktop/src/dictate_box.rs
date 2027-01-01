@@ -115,6 +115,8 @@ pub(crate) type Then = Box<dyn FnOnce(&mut Window, &mut App)>;
 type Press = Rc<dyn Fn(TextBox, Act, &mut Window, &mut App)>;
 /// A box's send, run once its words are in.
 type Send = Rc<dyn Fn(EntityId, Then, &mut App)>;
+/// A box its user closed.
+type Close = Rc<dyn Fn(EntityId, &mut App)>;
 
 /// The workspace, as the boxes reach it.
 pub(crate) struct Host {
@@ -122,6 +124,7 @@ pub(crate) struct Host {
     pub(crate) state: Entity<Option<(EntityId, State)>>,
     pub(crate) act: Press,
     pub(crate) send: Send,
+    pub(crate) close: Close,
     /// Whether dictation is on at all.
     pub(crate) on: Rc<dyn Fn(&App) -> bool>,
     /// The boxes drawn so far, for the shortcut.
@@ -147,6 +150,21 @@ pub(crate) fn pending(of: EntityId, cx: &App) -> bool {
     cx.try_global::<Host>().is_some_and(|host| {
         matches!(host.state.read(cx), Some((id, state)) if *id == of && *state != State::Starting)
     })
+}
+
+/// Whether a session is on the box, its microphone still opening included. What
+/// holds the box then has to stay, or the words have nowhere to go.
+pub(crate) fn on(of: EntityId, cx: &App) -> bool {
+    cx.try_global::<Host>()
+        .is_some_and(|host| matches!(host.state.read(cx), Some((id, _)) if *id == of))
+}
+
+/// The user closed the box, whose input the next comment uses again: what is
+/// still being said into it goes too.
+pub(crate) fn close(of: EntityId, cx: &mut App) {
+    if let Some(close) = cx.try_global::<Host>().map(|host| host.close.clone()) {
+        close(of, cx);
+    }
 }
 
 /// Said when words arrive for something else than their Send was pressed on.
@@ -194,6 +212,7 @@ pub(crate) fn held_send(of: EntityId, cx: &mut App) -> Rc<std::cell::RefCell<Opt
         state,
         act: Rc::new(|_, _, _, _| {}),
         send: Rc::new(move |_, then, _| *kept.borrow_mut() = Some(then)),
+        close: Rc::new(|_, _| {}),
         on: Rc::new(|_| true),
         boxes: Vec::new(),
     });

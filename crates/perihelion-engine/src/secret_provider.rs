@@ -166,7 +166,7 @@ impl Engine {
             // saved anew under its name, is the same account put right.
             if let (Some(first), count) = before
                 && s.unnamed_secret_account.is_none()
-                && !providers.iter().any(|p| p.account == first.account)
+                && providers.first().is_none_or(|p| p.account != first.account)
                 && (count > 1 || providers.is_empty())
             {
                 s.unnamed_secret_account = Some(first.account);
@@ -458,6 +458,22 @@ mod tests {
             .unwrap();
         add("Home", "new.example");
         assert!(refused());
+        // So does removing it while the same account stays under another name.
+        engine
+            .update_settings(|s| {
+                s.unnamed_secret_account = None;
+                s.secret_provider = None;
+                s.extra_secret_providers.clear();
+            })
+            .unwrap();
+        add("Work", "work.example");
+        add("Home", "home.example");
+        add("Office", "work.example");
+        engine.remove_secret_provider("Work").unwrap();
+        read().unwrap();
+        let asked = std::fs::read_to_string(dir.path().join("asked")).unwrap();
+        let last = asked.lines().last().unwrap();
+        assert!(last.contains("--account work.example"), "{last}");
     }
 
     #[test]

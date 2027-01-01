@@ -225,6 +225,15 @@ impl Workspace {
                 });
             }
         };
+        let close = {
+            let workspace = workspace.clone();
+            move |of: EntityId, cx: &mut App| {
+                let workspace = workspace.clone();
+                cx.defer(move |cx| {
+                    let _ = workspace.update(cx, |this, cx| this.box_closed(of, cx));
+                });
+            }
+        };
         let on = move |cx: &App| {
             workspace.upgrade().is_some_and(|this| {
                 this.read(cx).settings.voice.destination != Some(Destination::Off)
@@ -234,6 +243,7 @@ impl Workspace {
             state,
             act: std::rc::Rc::new(act),
             send: std::rc::Rc::new(send),
+            close: std::rc::Rc::new(close),
             on: std::rc::Rc::new(on),
             boxes: Vec::new(),
         });
@@ -288,6 +298,17 @@ impl Workspace {
                     self.skip_session_cleanup(session.id, cx);
                 }
             }
+        }
+    }
+
+    /// Drops what is being said into a box that was closed. Words of a chat that
+    /// was left are not the box's any more.
+    fn box_closed(&mut self, of: EntityId, cx: &mut Context<Self>) {
+        let here =
+            |s: &&Session| s.parked_box.is_none() && s.into.as_ref().is_some_and(|b| b.id() == of);
+        if let Some(id) = self.boxed().filter(here).map(|s| s.id) {
+            self.take_session(id);
+            cx.notify();
         }
     }
 
@@ -1167,7 +1188,9 @@ impl Workspace {
     /// or covered: a pill at the top of the window, as T3 Code shows one.
     pub(super) fn render_recording_away(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let chat = self.open.as_ref().map(|open| &open.thread.id);
-        let composer = self.panel == Panel::Chat && !chat.is_some_and(|id| self.popped(id));
+        let composer = self.panel == Panel::Chat
+            && !chat.is_some_and(|id| self.popped(id))
+            && !self.right_panel_maximized();
         (!composer && self.box_records()).then(|| {
             let pill = h_flex()
                 .id("recording-away")

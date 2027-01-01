@@ -646,7 +646,10 @@ impl PrView {
             || self
                 .composers
                 .values()
-                .any(|input| !input.read(cx).value().is_empty())
+                .any(|input| {
+                    let dictated = crate::dictate_box::on(input.entity_id(), cx);
+                    dictated || !input.read(cx).value().is_empty()
+                })
             || !self.title_input.read(cx).value().is_empty()
             || !self.body_input.read(cx).value().is_empty()
             || self.issue_panes().any(|pane| pane.holds_state(cx))

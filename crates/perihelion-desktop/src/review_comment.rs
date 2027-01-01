@@ -90,7 +90,7 @@ impl CommentBox {
         else {
             return;
         };
-        self.anchor = None;
+        self.cancel(cx);
         self.comments.update(cx, |list, cx| {
             list.push(comment);
             cx.notify();
@@ -98,7 +98,14 @@ impl CommentBox {
         cx.notify();
     }
 
+    /// Closes the box with what is typed and said in it.
     pub(crate) fn cancel(&mut self, cx: &mut Context<Self>) {
+        crate::dictate_box::close(self.input.entity_id(), cx);
+        self.leave(cx);
+    }
+
+    /// Closes the box because its chat is left; words still to come follow the chat.
+    pub(crate) fn leave(&mut self, cx: &mut Context<Self>) {
         self.anchor = None;
         cx.notify();
     }

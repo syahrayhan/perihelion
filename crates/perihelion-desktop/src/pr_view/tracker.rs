@@ -99,7 +99,8 @@ impl Pane {
     pub(super) fn holds_state(&self, cx: &App) -> bool {
         let value = self.comment.read(cx).value();
         let typed = !value.is_empty() && !self.was_posted(&value);
-        typed || self.editing.is_some() || self.busy
+        let dictated = crate::dictate_box::on(self.comment.entity_id(), cx);
+        typed || dictated || self.editing.is_some() || self.busy
     }
 
     /// Whether the comment box only waits to be emptied.
@@ -756,6 +757,28 @@ mod tests {
                 assert_eq!(busy, posted);
                 assert_eq!(window.notifications(app).len(), 1);
             }
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn an_empty_box_waits_for_its_words_while_another_one_is_shown(cx: &mut TestAppContext) {
+        let (view, window, _data) = open(cx);
+        cx.update_window(window.into(), |_, window, app| {
+            let id = view.update(app, |view, cx| {
+                view.show_tracker_issue("a".into(), "OPS-1".into(), window, cx);
+                let pane = view.shown_tracker_pane().unwrap();
+                pane.busy = false;
+                pane.comment.entity_id()
+            });
+            let _held = crate::dictate_box::held_send(id, app);
+            view.update(app, |view, cx| {
+                view.show_tracker_issue("a".into(), "OPS-2".into(), window, cx);
+                assert!(view.holds_state(cx));
+                view.show_tracker_issue("a".into(), "OPS-1".into(), window, cx);
+                let pane = view.shown_tracker_pane().unwrap();
+                assert_eq!(pane.comment.entity_id(), id);
+            });
         })
         .unwrap();
     }

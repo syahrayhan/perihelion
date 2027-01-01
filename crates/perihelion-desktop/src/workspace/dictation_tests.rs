@@ -905,3 +905,72 @@ fn leaving_the_chat_closes_a_boxs_microphone_and_keeps_its_words(cx: &mut TestAp
     assert_eq!(t.open_microphones(), 0);
     assert_eq!(box_text(cx, &input), "Note: ship the fix");
 }
+
+#[gpui_kit::test]
+fn words_for_a_cancelled_line_comment_never_reach_the_next_one(cx: &mut TestAppContext) {
+    let t = setup(cx, Some(Destination::Mac));
+    let anchor = |line| ReviewComment::file_anchor("a.rs", "one\ntwo\n", line, line);
+    let input = t.update(cx, |view, w, cx| {
+        view.file_box.update(cx, |b, cx| b.open(anchor(1), w, cx));
+        view.file_box.read(cx).input.clone()
+    });
+    let into = crate::dictate_box::TextBox::from(&input);
+    t.update(cx, move |view, w, cx| view.dictate_into(into, false, w, cx));
+    cx.run_until_parked();
+    assert_eq!(t.open_microphones(), 1);
+    t.update(cx, |view, _, cx| {
+        view.file_box.update(cx, |b, cx| b.cancel(cx));
+    });
+    assert_eq!(t.open_microphones(), 0);
+    t.update(cx, |view, w, cx| {
+        view.file_box.update(cx, |b, cx| b.open(anchor(2), w, cx));
+    });
+    cx.run_until_parked();
+    assert_eq!(box_text(cx, &input), "");
+    cx.update(|app| assert!(t.owner.read(app).boxed().is_none()));
+}
+
+#[gpui_kit::test]
+fn a_cancelled_box_keeps_what_was_said_in_the_chat_that_was_left(cx: &mut TestAppContext) {
+    let t = setup(cx, Some(Destination::Mac));
+    let anchor = |line| ReviewComment::file_anchor("a.rs", "one\ntwo\n", line, line);
+    let input = t.update(cx, |view, w, cx| {
+        view.file_box.update(cx, |b, cx| b.open(anchor(1), w, cx));
+        view.file_box.read(cx).input.clone()
+    });
+    let into = crate::dictate_box::TextBox::from(&input);
+    t.update(cx, move |view, w, cx| view.dictate_into(into, false, w, cx));
+    cx.run_until_parked();
+    // Chat Two uses the same box for a comment of its own, and gives it up.
+    let two = t.ids[1].clone();
+    t.update(cx, move |view, w, cx| {
+        view.open_thread(&two, w, cx);
+        view.file_box.update(cx, |b, cx| {
+            b.open(anchor(2), w, cx);
+            b.cancel(cx);
+        });
+    });
+    cx.run_until_parked();
+    let one = t.ids[0].clone();
+    t.update(cx, move |view, w, cx| view.open_thread(&one, w, cx));
+    assert_eq!(box_text(cx, &input), "ship the fix");
+}
+
+#[gpui_kit::test]
+fn a_boxs_recording_can_be_stopped_with_the_panel_over_the_chat(cx: &mut TestAppContext) {
+    let t = setup(cx, Some(Destination::Mac));
+    let input = comment_box(&t, cx);
+    let into = crate::dictate_box::TextBox::from(&input);
+    t.update(cx, move |view, w, cx| view.dictate_into(into, false, w, cx));
+    cx.run_until_parked();
+    t.step(cx, |w, app| {
+        t.owner.update(app, |view, cx| {
+            view.open_surface(Surface::Files, w, cx);
+            view.toggle_panel_size(w, cx);
+            assert!(view.right_panel_maximized());
+        });
+    });
+    t.click(cx, "dictation-stop-away");
+    assert_eq!(t.open_microphones(), 0);
+    assert_eq!(box_text(cx, &input), "Note: ship the fix");
+}
