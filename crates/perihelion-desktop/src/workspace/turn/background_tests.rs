@@ -17,6 +17,7 @@ reply() { printf '{"jsonrpc":"2.0","id":%s,%s}\n' "$1" "$2"; }
 upd() { printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"%s","update":%s}}\n' "$1" "$2"; }
 say() { upd "$1" "{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"$2\"}}"; }
 sub() { upd s1 "{\"sessionUpdate\":\"subagent_update\",\"sessionId\":\"a\",\"title\":\"Agent a\",\"state\":{\"state\":\"$1\"}}"; }
+two() { sub running; upd s1 '{"sessionUpdate":"subagent_update","sessionId":"b","title":"Agent b","state":{"state":"running"}}'; }
 ended() { printf '{"jsonrpc":"2.0","method":"_claude/sdkMessage","params":{"sessionId":"s1","message":{"type":"result","subtype":"success","is_error":false,"num_turns":%s}}}\n' "$1"; }
 ask() { printf '{"jsonrpc":"2.0","id":99,"method":"session/request_permission","params":{"sessionId":"%s","toolCall":{"toolCallId":"p1","title":"%s","kind":"execute"},"options":[{"optionId":"allow","name":"Allow","kind":"allow_once"},{"optionId":"reject","name":"Reject","kind":"reject_once"}]}}\n' "$1" "$2"; }
 tasks() { printf '{"jsonrpc":"2.0","method":"_claude/sdkMessage","params":{"sessionId":"s1","message":{"type":"system","subtype":"background_tasks_changed","tasks":%s}}}\n' "$1"; }
@@ -49,6 +50,12 @@ case "$line" in
       printf '{"jsonrpc":"2.0","id":99,"method":"session/request_permission","params":{"sessionId":"s1","toolCall":{"toolCallId":"p1","title":"Clean","kind":"execute","rawInput":{"command":"rm -rf target"}},"options":[{"optionId":"allow","name":"Allow","kind":"allow_once"},{"optionId":"reject","name":"Reject","kind":"reject_once"}]}}\n' ) & ;;
   *quits*) sub running; ended 1; reply "$id" '"result":{"stopReason":"end_turn"}'
     ( go go; ask a "rm target"; go end; sub idle ) & ;;
+  # Two subagents; `a` ends and is then taken up again, with no word of it.
+  *resumes*) two; ended 1; reply "$id" '"result":{"stopReason":"end_turn"}'
+    ( go go; sub idle; go again; ask a "rm target"; say b "B." ) & ;;
+  *pair*) two; ended 1; reply "$id" '"result":{"stopReason":"end_turn"}'
+    ( go go; sub idle ) & ;;
+  *again*) ask a "rm target"; say b "B." ;;
   *permission*) sub running; ended 1; reply "$id" '"result":{"stopReason":"end_turn"}'
     ( go go; ask a "rm target" ) & ;;
   *serves*) tasks '[{"task_id":"b1","task_type":"local_bash","description":"npm run dev"}]'
@@ -106,6 +113,18 @@ impl Run {
         let child = engine.subagents_of(&self.0.thread).unwrap().pop().unwrap();
         let items = engine.thread_view(&child.thread_id).unwrap().items;
         (items.into_iter().map(|i| i.text).collect(), child.status)
+    }
+
+    /// What the chat of the subagent `session` says, and how it stands.
+    fn child_of(&self, cx: &mut TestAppContext, session: &str) -> (Vec<String>, SubagentStatus) {
+        let engine = self.engine(cx);
+        let children = engine.subagents_of(&self.0.thread).unwrap();
+        let child = (children.into_iter().find(|c| c.agent_session == session)).unwrap();
+        let view = engine.thread_view(&child.thread_id).unwrap();
+        (
+            view.items.into_iter().map(|i| i.text).collect(),
+            child.status,
+        )
     }
 
     /// Gives the chat a worktree, and the pull request of it that was merged.
@@ -545,6 +564,82 @@ fn a_held_request_goes_with_the_subagent_that_asked(cx: &mut TestAppContext) {
     run.0.wait(cx, |_| !run.0.answers().is_empty());
     assert!(run.0.answers()[0].contains("cancelled"));
     assert_eq!(run.statuses(cx).len(), 2);
+}
+
+#[gpui_kit::test]
+fn a_subagent_is_followed_past_a_later_turn(cx: &mut TestAppContext) {
+    let run = Run::new(cx, "helpers");
+    run.0.send(cx, TurnMessage::Typed("and then".into()));
+    run.0
+        .wait(cx, |ws| run.0.idle(ws) && run.shows(ws, "Plain answer."));
+    run.0.file("go");
+    run.0.file("end");
+    run.0.wait(cx, |ws| ws.native_subagents.is_empty());
+    let (said, status) = run.child(cx);
+    assert_eq!(said, ["Looking.Still looking."]);
+    assert_eq!(status, SubagentStatus::Completed);
+    run.0
+        .workspace
+        .read_with(cx, |ws, _| assert!(!ws.awaits_background(&run.0.thread)));
+}
+
+#[gpui_kit::test]
+fn a_held_request_goes_with_its_subagent_past_a_later_turn(cx: &mut TestAppContext) {
+    let run = Run::new(cx, "quits");
+    run.0.send(cx, TurnMessage::Typed("and then".into()));
+    run.0
+        .wait(cx, |ws| run.0.idle(ws) && run.shows(ws, "Plain answer."));
+    run.second_agent(cx);
+    run.0.file("go");
+    run.0
+        .wait(cx, |ws| !ws.live[&run.0.key].beside.held.is_empty());
+    assert!(run.0.answers().is_empty());
+    run.0.file("end");
+    run.0.wait(cx, |_| !run.0.answers().is_empty());
+    assert!(run.0.answers()[0].contains("cancelled"));
+}
+
+#[gpui_kit::test]
+fn a_subagent_taken_up_again_keeps_its_held_request(cx: &mut TestAppContext) {
+    let run = Run::new(cx, "resumes");
+    run.0.file("go");
+    run.0.wait(cx, |ws| ws.native_subagents.len() == 1);
+    run.second_agent(cx);
+    run.0.file("again");
+    run.0.wait(cx, |ws| {
+        let engine = &ws.engine;
+        let children = engine.subagents_of(&run.0.thread).unwrap();
+        let b = children.iter().find(|c| c.agent_session == "b").unwrap();
+        !engine.thread_view(&b.thread_id).unwrap().items.is_empty()
+    });
+    assert_eq!(run.child_of(cx, "a").1, SubagentStatus::Completed);
+    assert!(run.0.answers().is_empty(), "{:?}", run.0.answers());
+    run.0.workspace.read_with(cx, |ws, _| {
+        let held = &ws.live[&run.0.key].beside.held;
+        assert!(matches!(held[..], [AgentEvent::PermissionRequest { .. }]));
+    });
+}
+
+#[gpui_kit::test]
+fn a_subagent_taken_up_again_keeps_its_card(cx: &mut TestAppContext) {
+    let run = Run::new(cx, "pair");
+    run.0.file("go");
+    run.0.wait(cx, |ws| ws.native_subagents.len() == 1);
+    run.0.send(cx, TurnMessage::Typed("again".into()));
+    run.0.wait(cx, |ws| {
+        let engine = &ws.engine;
+        let children = engine.subagents_of(&run.0.thread).unwrap();
+        let b = children.iter().find(|c| c.agent_session == "b").unwrap();
+        !engine.thread_view(&b.thread_id).unwrap().items.is_empty()
+    });
+    run.0.workspace.read_with(cx, |ws, _| {
+        assert!(ws.live[&run.0.key].permission().is_some());
+    });
+    run.0.act(cx, |ws, _, cx| {
+        ws.answer_permission(Some("allow".into()), cx)
+    });
+    run.0.wait(cx, |_| !run.0.answers().is_empty());
+    assert!(run.0.answers()[0].contains("allow"));
 }
 
 /// What was said while the chat was held for a change that failed.

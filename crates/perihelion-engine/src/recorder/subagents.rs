@@ -174,9 +174,10 @@ impl TurnRecorder {
             return None;
         }
         let changes = earlier.apply_background(event);
-        let asked = self.pending.len();
-        self.pending
-            .retain(|asked| !earlier.has_ended(&asked.session_id));
+        let mut pending = std::mem::take(&mut self.pending);
+        let asked = pending.len();
+        pending.retain(|asked| !self.has_ended(&asked.session_id));
+        self.pending = pending;
         if self.pending.len() < asked {
             self.restore_status();
         }
@@ -224,13 +225,18 @@ impl TurnRecorder {
 
     /// Whether the subagent that runs `session` is over.
     pub fn has_ended(&self, session: &str) -> bool {
-        match self.subagents.children.get(session) {
-            Some(child) => child.recorder.finished,
-            None => self
-                .subagents
-                .children
-                .values()
-                .any(|child| child.recorder.has_ended(session)),
+        self.child_finished(session) == Some(true)
+    }
+
+    /// Whether the subagent's latest run is over: one that an earlier turn saw
+    /// end may have gone on in this one. `None` for a session not known here.
+    fn child_finished(&self, session: &str) -> Option<bool> {
+        let children = &self.subagents.children;
+        match children.get(session) {
+            Some(child) => Some(child.recorder.finished),
+            None => (children.values())
+                .find_map(|child| child.recorder.child_finished(session))
+                .or_else(|| self.earlier.as_ref()?.child_finished(session)),
         }
     }
 

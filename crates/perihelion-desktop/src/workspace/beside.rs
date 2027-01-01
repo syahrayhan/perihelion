@@ -273,15 +273,23 @@ impl Workspace {
         {
             let exited = matches!(event, AgentEvent::Exited { .. });
             if exited || earlier.claims(event) {
+                let over = |earlier: &TurnRecorder, held: &AgentEvent| {
+                    asked_by(held).is_some_and(|by| earlier.has_ended(by))
+                };
+                // One that had ended before it asked goes on, unrecorded so far.
+                let held = std::mem::take(&mut live.beside.held);
+                let goes_on: Vec<bool> = held.iter().map(|held| over(earlier, held)).collect();
                 let changes = earlier.apply_background(event);
                 let subagents = earlier.take_subagent_changes();
                 let done = !earlier.lingers();
-                // A subagent that ended waits for no answer.
-                let (left, held) = std::mem::take(&mut live.beside.held)
-                    .into_iter()
-                    .partition(|held| asked_by(held).is_some_and(|by| earlier.has_ended(by)));
-                live.beside.held = held;
-                let left: Vec<AgentEvent> = left;
+                // A subagent that ended now waits for no answer.
+                let mut left = Vec::new();
+                for (held, goes_on) in held.into_iter().zip(goes_on) {
+                    match !goes_on && over(earlier, &held) {
+                        true => left.push(held),
+                        false => live.beside.held.push(held),
+                    }
+                }
                 for event in &left {
                     refuse(live, event);
                 }

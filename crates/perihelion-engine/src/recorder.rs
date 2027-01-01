@@ -755,6 +755,10 @@ impl TurnRecorder {
             return self.command_update(event);
         }
         self.close_answered(event);
+        // Of a turn before this one, whose work outlived both.
+        if let Some(changes) = self.earlier_event(event) {
+            return changes;
+        }
         self.subagent_event(event).unwrap_or_default()
     }
 
