@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- `worktreeLayout` works for a project folder that holds several repositories: its command makes the chat's worktrees of all of them, and a checkout missing from such a folder is made again with the next message.
 - A new worktree's setup shows as a card in the chat: each step and its time, the setup script's last lines, and buttons for its terminal, working locally instead and cancelling.
 - On macOS a small window over System Settings helps with Screen Recording and Accessibility: drag Perihelion from it into the list, or click it to show the app in Finder.
 - Usage shows GitHub Copilot's monthly limits. Who already allowed usage access for Copilot also allows it to use the sign-in for them.
