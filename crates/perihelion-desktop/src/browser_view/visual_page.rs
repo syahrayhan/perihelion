@@ -16,10 +16,11 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{NSArray, NSError, NSObjectNSKeyValueCoding as _, NSString, ns_string};
 use objc2_web_kit::{WKContentRuleList, WKContentRuleListStore, WKWebView};
-use wry::{WebViewBuilderExtDarwin as _, WebViewExtMacOS as _};
+use wry::WebViewExtMacOS as _;
 
 use super::Picture;
 use super::agent_native::{self, PanelGuard};
+use super::file_page::{closed, is_own_address};
 use perihelion_engine::{PageEvent, content_rules, page_event, public_proxy_port};
 
 /// What a visual's web view reports.
@@ -30,44 +31,25 @@ pub(crate) enum VisualMessage {
     Crashed,
 }
 
-/// Runs before the page, in every frame: WebRTC reaches the network without
-/// the proxy or the content rules.
-const NO_RAW_SOCKETS: &str = "delete window.RTCPeerConnection; \
-    delete window.webkitRTCPeerConnection; delete window.RTCDataChannel; \
-    delete window.WebTransport;";
-
 /// The builder of a visual's web view; [`harden`] it before loading anything.
 pub(crate) fn builder(messages: Sender<VisualMessage>) -> wry::WebViewBuilder<'static> {
     let (posted, windows, crashed) = (messages.clone(), messages.clone(), messages);
-    wry::WebViewBuilder::new()
-        .with_incognito(true)
-        .with_focused(false)
-        .with_initialization_script_for_main_only(NO_RAW_SOCKETS, false)
-        .with_ipc_handler(move |request| {
-            if let Some(event) = page_event(request.body()) {
-                let _ = posted.try_send(VisualMessage::Page(event));
-            }
-        })
-        .with_navigation_handler(|url| is_own_address(&url))
-        .with_new_window_req_handler(move |url, _| {
-            let message = serde_json::json!({"kind": "link", "url": url}).to_string();
-            if let Some(event) = page_event(&message) {
-                let _ = windows.try_send(VisualMessage::Page(event));
-            }
-            wry::NewWindowResponse::Deny
-        })
-        .with_permission_handler(|_| wry::PermissionResponse::Deny)
-        .with_download_started_handler(|_, _| false)
-        .with_on_web_content_process_terminate_handler(move || {
-            let _ = crashed.try_send(VisualMessage::Crashed);
-        })
-}
-
-/// Only what the page itself holds: nothing else is ever loaded in it.
-fn is_own_address(url: &str) -> bool {
-    ["about:", "data:", "blob:"]
-        .iter()
-        .any(|own| url.starts_with(own))
+    closed(move || {
+        let _ = crashed.try_send(VisualMessage::Crashed);
+    })
+    .with_ipc_handler(move |request| {
+        if let Some(event) = page_event(request.body()) {
+            let _ = posted.try_send(VisualMessage::Page(event));
+        }
+    })
+    .with_navigation_handler(|url| is_own_address(&url))
+    .with_new_window_req_handler(move |url, _| {
+        let message = serde_json::json!({"kind": "link", "url": url}).to_string();
+        if let Some(event) = page_event(&message) {
+            let _ = windows.try_send(VisualMessage::Page(event));
+        }
+        wry::NewWindowResponse::Deny
+    })
 }
 
 /// The web view and whether its page was ended.
@@ -111,14 +93,14 @@ impl Drop for Hardened {
     }
 }
 
-/// Closes what the builder cannot: file panels, WebRTC and the network. Loads
-/// `document` into the web view `holder` keeps once the content rules are in
-/// place; `Err` means the page must not be loaded here at all.
+/// Closes what the builder cannot: file panels, WebRTC and the network. Has
+/// `load` fill the web view `holder` keeps once the content rules are in place;
+/// `Err` means the page must not be loaded here at all.
 pub(crate) fn harden<H: 'static>(
     holder: H,
     raw: fn(&H) -> &wry::WebView,
     dark: bool,
-    document: String,
+    load: impl FnOnce(&wry::WebView) -> wry::Result<()> + 'static,
 ) -> Result<Hardened, &'static str> {
     const UNSAFE: &str = "This macOS version can't show the visual safely.";
     let mtm = MainThreadMarker::new().ok_or(UNSAFE)?;
@@ -171,7 +153,7 @@ pub(crate) fn harden<H: 'static>(
         let page = raw(&holder);
         // SAFETY: on the main thread, as every content rule callback is.
         unsafe { page.manager().addContentRuleList(&list) };
-        if let Err(error) = page.load_html(&document) {
+        if let Err(error) = load(page) {
             log::warn!("loading a visual: {error}");
         }
     });
@@ -261,7 +243,32 @@ pub(crate) fn ping(page: &wry::WebView) -> Receiver<()> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::file_page::{file_response, is_file_address};
     use super::*;
+    use perihelion_engine::PageFolder;
+
+    #[test]
+    fn an_html_file_is_answered_with_its_policy_or_not_at_all() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.html"), "<p>x</p>").unwrap();
+        let folder = PageFolder::open(dir.path(), &dir.path().join("a.html")).unwrap();
+        let page = file_response(&folder, "/a.html");
+        assert_eq!(page.status(), 200);
+        assert_eq!(
+            page.headers()["Content-Security-Policy"],
+            "sandbox allow-scripts allow-forms"
+        );
+        assert_eq!(file_response(&folder, "/../secret.js").status(), 404);
+        assert!(is_file_address(&folder.url()));
+        for other in [
+            "perihelion-file://elsewhere/a.html",
+            "perihelion-file:///etc/hosts",
+            "file:///etc/hosts",
+            "https://folder.page/",
+        ] {
+            assert!(!is_file_address(other), "{other}");
+        }
+    }
 
     #[test]
     fn a_page_navigates_nowhere_but_within_itself() {

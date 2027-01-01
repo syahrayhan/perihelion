@@ -7,6 +7,8 @@ mod decrypt;
 mod locked;
 pub use database::run as run_database_reader;
 mod font;
+#[cfg(target_os = "macos")]
+pub(crate) mod html_page;
 pub(crate) mod offline_html;
 mod package;
 mod pdf_find;
@@ -226,6 +228,14 @@ pub struct PreviewView {
     modified: Option<SystemTime>,
     /// Markdown shows its source instead of the rendered text.
     markdown_source: bool,
+    /// What an HTML file of the workspace may load, and the page showing it.
+    #[cfg(target_os = "macos")]
+    folder: Option<perihelion_engine::PageFolder>,
+    #[cfg(target_os = "macos")]
+    page: Option<html_page::HtmlPage>,
+    /// Shown in a dialog, so its page is not covered by that dialog.
+    #[cfg(target_os = "macos")]
+    in_dialog: bool,
     mermaid_source: bool,
     /// The folder of an archive on show, ending in `/`; empty at the top.
     zip_folder: String,
@@ -270,6 +280,12 @@ impl PreviewView {
             modified: None,
             markdown_source: false,
             mermaid_source: false,
+            #[cfg(target_os = "macos")]
+            folder: None,
+            #[cfg(target_os = "macos")]
+            page: None,
+            #[cfg(target_os = "macos")]
+            in_dialog: false,
             zip_folder: String::new(),
             sheet: 0,
             selection: None,
@@ -305,6 +321,12 @@ impl PreviewView {
             modified: None,
             markdown_source: true,
             mermaid_source: false,
+            #[cfg(target_os = "macos")]
+            folder: None,
+            #[cfg(target_os = "macos")]
+            page: None,
+            #[cfg(target_os = "macos")]
+            in_dialog: false,
             zip_folder: String::new(),
             sheet: 0,
             selection: None,
@@ -322,6 +344,12 @@ impl PreviewView {
             #[cfg(target_os = "macos")]
             player_clock: None,
         }
+    }
+
+    /// Its page is over a dialog's content, not under the dialog.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn set_in_dialog(&mut self) {
+        self.in_dialog = true;
     }
 
     #[cfg(target_os = "macos")]
@@ -397,6 +425,10 @@ impl PreviewView {
         self.content = Content::Loading;
         self.file_size = None;
         self.zoom = None;
+        #[cfg(target_os = "macos")]
+        {
+            self.folder = None;
+        }
         self.mermaid_source = false;
         self.zip_folder.clear();
         self.member = None;
@@ -409,7 +441,23 @@ impl PreviewView {
         self.revision += 1;
         let revision = self.revision;
         let (text, added) = (cx.text_system().clone(), font::added(cx));
+        #[cfg(target_os = "macos")]
+        let root = self.root.clone();
         self._load_task = cx.spawn(async move |this, cx| {
+            #[cfg(target_os = "macos")]
+            if kind == PreviewKind::Html {
+                let (root, path) = (root.clone(), path.clone());
+                let folder = cx
+                    .background_spawn(async move {
+                        perihelion_engine::PageFolder::open(&root, &path).ok()
+                    })
+                    .await;
+                let _ = this.update(cx, |this, _| {
+                    if this.revision == revision {
+                        this.folder = folder;
+                    }
+                });
+            }
             let (modified, (size, content)) = cx
                 .background_spawn(async move {
                     let modified = modified(&path);
@@ -1120,6 +1168,12 @@ impl Render for PreviewView {
             self.find_pane(preview, cx)
         } else {
             preview
+        };
+        // An HTML file of the workspace is shown as the page it is.
+        #[cfg(target_os = "macos")]
+        let preview = match self.html_page(palette, window, cx) {
+            Some(page) => div().flex_1().min_h_0().child(page).into_any_element(),
+            None => preview,
         };
         v_flex()
             .size_full()

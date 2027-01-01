@@ -16,6 +16,8 @@ pub(super) struct FileDialog {
     /// Kept after the dialog closes, so a save still on its way is heard of.
     pub(super) view: Entity<FileExplorerView>,
     pub(super) id: DialogId,
+    /// The dialog's focus, which all of it lies within.
+    pub(super) focus: Option<gpui_kit::FocusHandle>,
     /// What it shows, as the view takes it, and the line of the link.
     rel: PathBuf,
     place: Option<(u32, u32)>,
@@ -153,6 +155,8 @@ impl Workspace {
                 })
         });
 
+        // The dialog's own, which has the keyboard as it opens.
+        let focus = window.focused(cx);
         let shown = rel.to_string_lossy().into_owned();
         view.update(cx, |view, cx| {
             view.show(&shown, window, cx);
@@ -164,6 +168,7 @@ impl Workspace {
         self.file_dialog = Some(FileDialog {
             view,
             id,
+            focus,
             rel,
             place,
             leaving: None,
@@ -699,5 +704,61 @@ mod tests {
             });
             assert!(!window.has_active_dialog(app));
         });
+    }
+
+    #[cfg(target_os = "macos")]
+    #[gpui_kit::test]
+    fn a_menu_a_toast_and_a_dialog_over_the_file_dialog_hide_its_page(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let (owner, window, _ids, _dirs) = two_folders(cx);
+        let dir = cx.read(|app| owner.read(app).open.as_ref().unwrap().workdir.clone());
+        std::fs::write(dir.join("a.txt"), "one\n").unwrap();
+        cx.executor().allow_parking();
+        let mut step = |act: &mut dyn FnMut(&mut Window, &mut App)| {
+            cx.update_window(window, |_, window, app| {
+                window.render_frame(app);
+                act(window, app);
+            })
+            .unwrap();
+            cx.run_until_parked();
+        };
+        // The pages of the panel, then those of the dialog.
+        let covered = |window: &mut Window, app: &mut App| {
+            window.render_frame(app);
+            owner.read(app).html_pages_covered(window, app)
+        };
+        step(&mut |window, app| {
+            window.activate_window();
+            owner.update(app, |this, cx| {
+                assert!(this.open_chat_file("a.txt", window, cx));
+            });
+        });
+        step(&mut |_, _| {});
+        step(&mut |window, app| assert_eq!(covered(window, app), (true, false)));
+        // A dropdown, as "Open in".
+        let mut menu = None;
+        step(&mut |_, app| {
+            menu = Some(gpui_kit::base::GlobalState::register_deferred_popover(app));
+        });
+        step(&mut |window, app| assert!(covered(window, app).1, "a menu"));
+        menu = None;
+        step(&mut |window, app| assert!(!covered(window, app).1, "the menu closed"));
+        step(&mut |window, app| {
+            crate::dialogs::alert(window, app, |alert, _, _| alert.title("Delete a.txt?"));
+        });
+        step(&mut |window, app| assert!(covered(window, app).1, "a dialog"));
+        step(&mut |window, app| window.press("escape", app));
+        step(&mut |_, _| {});
+        step(&mut |window, app| assert!(!covered(window, app).1, "the dialog closed"));
+        step(&mut |_, app| {
+            owner.update(app, |this, cx| {
+                this.notice = Some("Saved to project memory".into());
+                cx.notify();
+            });
+        });
+        step(&mut |_, _| {});
+        step(&mut |window, app| assert!(covered(window, app).1, "a toast"));
+        drop(menu);
     }
 }
