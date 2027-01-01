@@ -462,6 +462,10 @@ mod tests {
                     assert!(!offered(this, away), "off in the project it goes to");
 
                     this.open_thread(&tasks[0], window, cx);
+                    this.tabs_mut().unwrap();
+                    this.drafts.insert(tasks[0].clone(), Default::default());
+                    this.spare_drafts
+                        .insert(tasks[0].clone(), Default::default());
                     this.remove_thread(ids[0].clone(), true, window, cx);
                     tasks
                 })
@@ -474,6 +478,9 @@ mod tests {
                     |this: &super::Workspace| this.open.as_ref().map(|o| o.thread.id.clone());
                 assert!(this.engine.store().get_thread(&tasks[0]).unwrap().is_none());
                 assert_ne!(open(this), Some(tasks[0].clone()), "not left on screen");
+                assert!(!this.right.tabs.contains_key(&tasks[0]), "its panel goes");
+                assert!(!this.drafts.contains_key(&tasks[0]));
+                assert!(!this.spare_drafts.contains_key(&tasks[0]));
 
                 this.open_thread(&tasks[1], window, cx);
                 assert_eq!(open(this), Some(tasks[1].clone()));

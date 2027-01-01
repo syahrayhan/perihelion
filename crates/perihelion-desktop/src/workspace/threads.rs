@@ -955,6 +955,10 @@ impl Workspace {
                 }
                 let outcome = match result {
                     Ok(kept) => {
+                        // Read first: removing a task forgets its side chats.
+                        let tasks_gone: Vec<ThreadId> = (elsewhere.iter())
+                            .flat_map(|task| this.with_side_chats(task))
+                            .collect();
                         for task in &elsewhere {
                             this.thread_removed(task, window, cx);
                         }
@@ -963,9 +967,10 @@ impl Workspace {
                         let said = sidebar::after_delete(note, &kept);
                         let said: Vec<_> = said.into_iter().chain(warned).collect();
                         if delete {
-                            this.drop_right_panels(|gone| *gone == thread_id, cx);
-                            this.drafts.remove(&thread_id);
-                            this.spare_drafts.remove(&thread_id);
+                            let gone = |id: &ThreadId| *id == thread_id || tasks_gone.contains(id);
+                            this.drop_right_panels(gone, cx);
+                            this.drafts.retain(|id, _| !gone(id));
+                            this.spare_drafts.retain(|id, _| !gone(id));
                         } else if let Some(before) = before {
                             let revert = undo::Revert::Archive(
                                 thread_id.clone(),
