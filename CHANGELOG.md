@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- A new worktree's setup shows as a card in the chat: each step and its time, the setup script's last lines, and buttons for its terminal, working locally instead and cancelling.
 - A chat in its own window can send one prompt to several models, each in a worktree of its own.
 - "Send now" on a queued skill offers to stop the running turn and send it, as Claude and Codex run a skill only in a turn of its own; agents can do the same with their queue tool.
 - Labs: fold short background updates once a newer reply replaces them.
