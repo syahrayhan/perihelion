@@ -37,6 +37,7 @@ mod agent_args;
 mod agent_browser;
 mod agent_requests;
 mod agent_tools;
+mod agent_usage;
 mod annotation;
 mod announce;
 mod antigravity_sign_in;
@@ -315,6 +316,7 @@ pub use accounts::{
 pub use agent_args::{args_not_passed, join_cli_args, runs_packages, split_cli_args};
 pub use agent_requests::{AgentRequest, ChatProgress};
 pub use agent_tools::{AgentAnswer, AgentEffect, is_agent_tool};
+pub use agent_usage::{AgentUsage, is_plain_name};
 pub use announce::{Activity, Announcer, Heard, ScreenReaderAnnouncements, TurnStatus};
 pub use auto_pull::Checkout;
 pub use background::{Background, HostPower, host_power};
@@ -361,7 +363,7 @@ pub use composer_text::{
 pub use conflicts::{BaseUpdate, conflict_prompt};
 pub use delegation::{
     AgentCatalog, AgentEntry, ChatPick, DelegatedTask, MAX_ACTIVE_TASKS, MAX_TASK_DEPTH,
-    is_tuning_option,
+    delegation_project, is_tuning_option,
 };
 pub use devices::{
     AGENT_DEVICE_VERSION, AndroidSdk, ColorFilter as DeviceColorFilter, DEVICE_HUB_PACKAGE,

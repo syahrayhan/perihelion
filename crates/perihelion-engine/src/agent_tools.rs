@@ -5,7 +5,9 @@
 use perihelion_core::{ProjectId, ThreadId};
 use serde_json::{Value, json};
 
-use crate::delegation::{AgentCatalog, AgentEntry, ENDED, MAX_ACTIVE_TASKS, MAX_TASK_DEPTH};
+use crate::delegation::{
+    AgentCatalog, AgentEntry, DelegatedTask, ENDED, MAX_ACTIVE_TASKS, MAX_TASK_DEPTH,
+};
 use crate::engine::Engine;
 use crate::settings::RuntimeMode;
 use crate::task_clock::TaskDispatch;
@@ -145,7 +147,12 @@ impl Engine {
             "delegate_task" => {
                 let task = self.delegate_task(caller, args, catalog)?;
                 let state = self.task_state(&task)?;
-                let reply = self.task_reply(&task, &state)?;
+                let mut reply = self.task_reply(&task, &state)?;
+                if !state.is_terminal()
+                    && let Some(warning) = self.usage_warning(&task, catalog)?
+                {
+                    reply["usageWarning"] = json!(warning);
+                }
                 Ok(AgentAnswer::with(reply, vec![AgentEffect::Reload]))
             }
             "task_status" => self
@@ -196,6 +203,22 @@ impl Engine {
         }
     }
 
+    fn usage_warning(
+        &self,
+        task: &DelegatedTask,
+        catalog: &AgentCatalog,
+    ) -> Result<Option<String>, String> {
+        let settings = self.settings().map_err(|e| e.to_string())?;
+        if !settings.agent_usage_limits_visible {
+            return Ok(None);
+        }
+        let now = jiff::Timestamp::now().as_second();
+        Ok((catalog.find(&task.agent)).and_then(|agent| {
+            let usage = agent.usage.as_ref()?;
+            usage.warning(&agent.id, &agent.provider, task.model.as_deref(), now)
+        }))
+    }
+
     fn capabilities(
         &self,
         caller: &ThreadId,
@@ -207,6 +230,8 @@ impl Engine {
         let view = self.thread_view(caller).map_err(|e| e.to_string())?;
         let session = view.active_session;
         let search = search.to_lowercase();
+        let settings = self.settings().map_err(|e| e.to_string())?;
+        let now = jiff::Timestamp::now().as_second();
         let provider = |agent: &AgentEntry| {
             let models: Vec<Value> = agent
                 .models
@@ -229,7 +254,7 @@ impl Engine {
                     json!({"id": option.id, "label": option.name, "values": values})
                 })
                 .collect();
-            json!({
+            let mut said = json!({
                 "providerInstanceId": agent.id,
                 "driverKind": agent.provider,
                 "displayName": agent.label,
@@ -244,7 +269,14 @@ impl Engine {
                     })
                     .map(|mode| mode.id())
                     .collect::<Vec<_>>(),
-            })
+            });
+            let usage = (agent.usage.as_ref())
+                .filter(|_| settings.agent_usage_limits_visible)
+                .and_then(|usage| usage.listed(&agent.provider, now));
+            if let Some(usage) = usage {
+                said["usage"] = usage;
+            }
+            said
         };
         Ok(json!({
             "parentThreadId": caller.to_string(),

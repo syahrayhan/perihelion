@@ -631,7 +631,7 @@ impl Group {
                 "Fallback model",
             ],
             Self::Snooze => &["Snooze options"],
-            Self::UsageLimits => &["Resume after usage limits"],
+            Self::UsageLimits => &["Resume after usage limits", "Agents see usage limits"],
             Self::Settle => &[
                 "Auto-settle merged threads",
                 "Auto-settle inactive threads",
@@ -795,6 +795,7 @@ impl Group {
             "Permissions" => "runtime mode",
             "Health check interval" => "refresh availability background probes seconds off",
             "Resume after usage limits" => "continue after usage limit",
+            "Agents see usage limits" => "usage rate limit remaining delegate subagent",
             "Continue threads after restarts" => "continue interrupted turns",
             "Auto-settle inactive threads" => "settle quiet chats",
             "Auto-settle merged threads" => "settle chats when a pull request merges or closes",

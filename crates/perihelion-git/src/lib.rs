@@ -70,8 +70,9 @@ mod tanstack;
 mod writing;
 
 pub use branch::{
-    BranchInfo, checkout_branch, comparison_refs, create_branch, create_feature_branch,
-    delete_branch, is_default_branch, is_protected_branch, list_branches, sanitize_branch_name,
+    BranchInfo, checkout_branch, commit_branch_name, comparison_refs, create_branch,
+    create_feature_branch, delete_branch, is_default_branch, is_protected_branch, list_branches,
+    sanitize_branch_name,
 };
 pub use carry::{CarriedChanges, carry_changes};
 pub use changes::{

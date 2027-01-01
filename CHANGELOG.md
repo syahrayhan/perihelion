@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Agents can delegate a task to another project on the same machine.
+- Agents can see usage limits when you allow it (Settings, Threads).
 - A chat in its own window has a side panel, its terminals and its thread details; its message box has the `@`, `/` and `$` menus, dictation, quoting and compaction.
 - In such a window you can find in the transcript, remove one review comment at a time, and follow a quote to the window that shows it.
 - A scheduled task set to "Steer or start" joins the running turn where the agent can take it.
@@ -48,6 +50,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - After an agent's question is answered or gone, what you type goes to the message box again, in the main window and in a chat's own window.
 - Pressing Enter twice on an answer no longer sends the draft in the message box.
+- A slash in a commit message no longer drops `feature/` from the branch name.
 - Only one microphone opens at a time, and closing a chat's own window ends its dictation.
 - A message being recorded keeps a Stop when the side panel covers the chat.
 - A chat started in the background keeps the base branch, "from origin" and the worktree you chose.

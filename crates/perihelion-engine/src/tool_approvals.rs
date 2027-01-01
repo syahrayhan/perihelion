@@ -209,13 +209,16 @@ impl Engine {
         {
             return true;
         }
-        match (
-            self.approval_for(chat, provider, tool),
-            self.tool_approvals(),
-        ) {
-            (Ok(wanted), Ok(kept)) => kept.contains(&wanted),
-            _ => false,
-        }
+        let (Ok(mut chats), Ok(kept)) = (self.delegators_elsewhere(chat), self.tool_approvals())
+        else {
+            return false;
+        };
+        // A task delegated into another project is allowed no more than the chat it came from.
+        chats.push(chat.clone());
+        chats.iter().all(|chat| {
+            self.approval_for(chat, provider, tool)
+                .is_ok_and(|wanted| kept.contains(&wanted))
+        })
     }
 
     pub fn approve_tool(&self, chat: &ThreadId, provider: &str, tool: &str) -> Result<()> {
