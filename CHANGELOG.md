@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Agents can delegate a task to another project on the same machine.
+- Agents can see usage limits when you allow it (Settings, Threads).
 - A delegated subagent's side tab has its own message box: send, queue and steer without leaving the main chat.
 - A chat dropped on another project's folder opens "Move to project…" with that project first.
 - `/logout` in an Antigravity chat asks, with the number of other chats at work, and then signs its account out.
@@ -42,6 +44,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A rule in `keybindings.json` can take the keys of Find, close, hide and minimize.
 
 ### Fixed
+- A slash in a commit message no longer drops `feature/` from the branch name.
 - A chat started in the background keeps the base branch, "from origin" and the worktree you chose.
 - "Unpin group" also unpins the group's snoozed chats.
 - Words dictated into a file or diff comment box stay with the chat and the line they were started on.
