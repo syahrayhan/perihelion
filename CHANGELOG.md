@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- A Codex artifact template in a reply shows as a card with "Use template", which adds its prompt to the message box.
+- Agents can keep a pull request watch until the merge (`until`), and run a Bitbucket pipeline again with `ci_rerun`.
 - A new worktree's setup shows as a card in the chat: each step and its time, the setup script's last lines, and buttons for its terminal, working locally instead and cancelling.
 - On macOS a small window over System Settings helps with Screen Recording and Accessibility: drag Perihelion from it into the list, or click it to show the app in Finder.
 - Usage shows GitHub Copilot's monthly limits. Who already allowed usage access for Copilot also allows it to use the sign-in for them.
@@ -46,6 +48,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - With proactive panels on, the Subagents tab opens when a subagent starts, without taking the place of a tab you opened.
 
 ### Changed
+- A watched pull request keeps its chat under Working only while there is something to wait for, and the agent is told when no checks report for 15 minutes.
 - GitHub Copilot keeps its own account: it no longer signs in with a GitHub token from your shell or with the GitHub account chosen in Settings. Set `COPILOT_GITHUB_TOKEN` in its variables to use a token.
 - The model picker in a chat's own window is the main window's: every agent, search and starred models.
 - Settings: "Group threads by project" and "Two-line folder rows" are under General and "Fast worktree checkout" is under Worktrees, no longer in Labs.
@@ -61,6 +64,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A rule in `keybindings.json` can take the keys of Find, close, hide and minimize.
 
 ### Fixed
+- News of lost background work is no longer used up by an agent that stops while it gets it.
+- A turn that changed only files in a submodule opens the changes like any other, and a rewind says when a submodule is gone.
 - A submodule with a broken `.git` no longer stops the snapshot of its project.
 - Repositories in a folder whose name ends in a space are read and changed in that folder.
 - A message sent into the running turn closes the secret request the turn waits on.
