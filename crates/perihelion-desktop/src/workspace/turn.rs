@@ -226,7 +226,7 @@ impl Workspace {
         {
             return false;
         }
-        if self.several_models_unknown() {
+        if self.several_models_unknown(None) {
             self.notice = Some("Still reading the project. Send again in a moment.".into());
             cx.notify();
             return false;
@@ -255,8 +255,7 @@ impl Workspace {
             return true;
         }
         if self.several_models().is_some() {
-            self.send_to_models(draft, window, cx);
-            return true;
+            return self.send_to_models(None, draft, window, cx);
         }
         // Small images also travel as image blocks when the agent supports them;
         // keeping `@path` for all attachments ensures a clean fallback otherwise.
