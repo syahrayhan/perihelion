@@ -1209,9 +1209,8 @@ impl Engine {
             if perihelion_git::head_branch(&dir)?.as_deref() != Some(asked) {
                 return Err(moved());
             }
-            let subject = message.lines().next().unwrap_or_default();
-            let branch =
-                perihelion_git::create_feature_branch(&dir, written.as_deref().unwrap_or(subject))?;
+            let wanted = perihelion_git::commit_branch_name(written, &message);
+            let branch = perihelion_git::create_feature_branch(&dir, &wanted)?;
             done = "The new branch is checked out. Nothing was committed or pushed.";
             self.keep_branch(thread_id, &branch)?;
             perihelion_git::commit_all(&dir, &message)?;
