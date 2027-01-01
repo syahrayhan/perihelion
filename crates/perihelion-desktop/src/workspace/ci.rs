@@ -28,6 +28,13 @@ fn sweep(unsettled: Vec<ThreadId>, paused: bool) -> Vec<ThreadId> {
 pub(super) type PrOfThread =
     fn(&Engine, &ThreadId) -> perihelion_engine::Result<Option<perihelion_git::PullRequestInfo>>;
 
+pub(super) type ReadWatch = fn(&Engine, &ThreadId) -> Option<WatchWake>;
+
+/// Blocking: asks the host.
+pub(super) fn read_watch(engine: &Engine, thread_id: &ThreadId) -> Option<WatchWake> {
+    engine.poll_watches(thread_id, false)
+}
+
 /// The provider and model of a thread's active session.
 pub(super) type SessionHint = Option<(String, String)>;
 
@@ -181,6 +188,42 @@ impl Workspace {
                 if delivered.is_err() {
                     break;
                 }
+            }
+        })
+        .detach();
+    }
+
+    /// A watched pull request the header just read as merged or closed has its watch read at
+    /// once, as T3 Code does, not at the next round. The engine tells the chat once.
+    pub(super) fn read_ended_watch(
+        &mut self,
+        thread_id: &ThreadId,
+        pr: Option<&perihelion_git::PullRequestInfo>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(item) = pr
+            .filter(|pr| matches!(pr.state.as_str(), "MERGED" | "CLOSED"))
+            .and_then(|pr| perihelion_git::ItemRef::parse(&pr.url))
+        else {
+            return;
+        };
+        let url = perihelion_git::ItemRef::url(&item.repo, item.number, false);
+        if !self.engine.watching(thread_id, &url) || !self.watch_candidates().contains(thread_id) {
+            return;
+        }
+        let (engine, read) = (self.engine.clone(), self.read_watch);
+        let (window, thread_id) = (self.window_handle, thread_id.clone());
+        cx.spawn(async move |this, cx| {
+            let found = cx
+                .background_spawn(async move {
+                    let wake = read(&engine, &thread_id)?;
+                    Some((wake, session_hint(&engine, &thread_id)))
+                })
+                .await;
+            if let Some((wake, hint)) = found {
+                let _ = window.update(cx, |_, window, cx| {
+                    this.update(cx, |this, cx| this.deliver_wake(wake, hint, window, cx))
+                });
             }
         })
         .detach();
@@ -570,6 +613,8 @@ pub(super) fn session_hint(engine: &Engine, thread_id: &ThreadId) -> SessionHint
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
     use super::super::shortcuts::tests::window_with_chats;
     use gpui_kit::TestAppContext;
     use perihelion_engine::PullNow;
@@ -579,6 +624,65 @@ mod tests {
         let ids = vec![perihelion_core::ThreadId::generate()];
         assert!(super::sweep(ids.clone(), true).is_empty());
         assert_eq!(super::sweep(ids.clone(), false), ids);
+    }
+
+    #[gpui_kit::test]
+    fn a_merge_the_header_read_has_the_watch_read_at_once(cx: &mut TestAppContext) {
+        static READS: AtomicUsize = AtomicUsize::new(0);
+        cx.executor().allow_parking();
+        let (owner, _window, ids, _dirs) = window_with_chats(cx, &["Open", "Watching"]);
+        cx.run_until_parked();
+        let url = "https://github.com/me/repo/pull/7";
+        let pr = |state: &str| perihelion_git::PullRequestInfo {
+            host: perihelion_git::PrHost::GitHub,
+            number: 7,
+            url: url.into(),
+            title: "Done".into(),
+            state: state.into(),
+            is_draft: false,
+            head_branch: "work".into(),
+            base_branch: "main".into(),
+            head_sha: "0123".into(),
+            ended_at: String::new(),
+        };
+        let read = |cx: &mut TestAppContext, state: &str| {
+            cx.update(|app| {
+                owner.update(app, |view, cx| {
+                    view.read_ended_watch(&ids[1], Some(&pr(state)), cx)
+                });
+            });
+            cx.run_until_parked();
+            READS.load(Ordering::SeqCst)
+        };
+        // A repository of the watching chat's own: linking reads its origin, and nothing else.
+        let repo = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| {
+            let done = std::process::Command::new("git")
+                .args(args)
+                .current_dir(repo.path())
+                .output()
+                .unwrap();
+            assert!(done.status.success(), "{args:?}");
+        };
+        git(&["init", "-q"]);
+        git(&["remote", "add", "origin", "https://github.com/me/repo.git"]);
+        cx.update(|app| {
+            owner.update(app, |view, _| {
+                let mut thread = view.engine.store().get_thread(&ids[1]).unwrap().unwrap();
+                thread.worktree_path = Some(repo.path().display().to_string());
+                view.engine.store().update_thread(&thread).unwrap();
+                view.reload_projects();
+                view.read_watch = |_, _| {
+                    READS.fetch_add(1, Ordering::SeqCst);
+                    None
+                };
+                view.engine.link_item(&ids[1], url, "").unwrap();
+            });
+        });
+        assert_eq!(read(cx, "MERGED"), 0, "not watched");
+        owner.read_with(cx, |view, _| view.engine.watch_item(&ids[1], url).unwrap());
+        assert_eq!(read(cx, "OPEN"), 0);
+        assert_eq!(read(cx, "MERGED"), 1);
     }
 
     #[gpui_kit::test]

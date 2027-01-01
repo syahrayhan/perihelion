@@ -688,6 +688,8 @@ pub struct Workspace {
     host_power: fn() -> perihelion_engine::HostPower,
     /// How the sweep asks for a chat's pull request.
     current_pr: ci::PrOfThread,
+    /// Reads a chat's watches between rounds.
+    read_watch: ci::ReadWatch,
     /// The `git fetch` loop of the open chat.
     _auto_fetch: gpui_kit::Task<()>,
     /// Chats being archived because their pull request merged.
@@ -1555,6 +1557,7 @@ impl Workspace {
             ci_waiting: HashSet::new(),
             host_power: perihelion_engine::host_power,
             current_pr: Engine::current_pr,
+            read_watch: ci::read_watch,
             _auto_fetch: gpui_kit::Task::ready(()),
             archiving_merged: HashSet::new(),
             creating: false,
@@ -2247,6 +2250,10 @@ impl Workspace {
                     if !this.archiving_merged.contains(&thread_id) {
                         this.notice = notice;
                     }
+                }
+                if let Some(open) = &this.open {
+                    let (id, pr) = (open.thread.id.clone(), open.current_pr.clone());
+                    this.read_ended_watch(&id, pr.as_ref(), cx);
                 }
                 this.offer_pull_requests(cx);
                 cx.notify();
