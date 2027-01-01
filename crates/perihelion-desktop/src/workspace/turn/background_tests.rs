@@ -35,6 +35,8 @@ case "$line" in
     reply "$open" '"result":{"stopReason":"cancelled"}'; open=; again
   elif [ ! -e "$log.silent" ]; then say s1 "Too late."; fi ;;
 *'"method":"session/prompt"'*)
+  if [ -e "$log.deny" ]; then rm "$log.deny"
+    reply "$id" '"error":{"code":-32003,"message":"Quota exceeded"}'; continue; fi
   case "$line" in
   # First: a handed over history names the messages below.
   *hangs*) ( go done; say s1 "Other done."; reply "$id" '"result":{"stopReason":"end_turn"}' ) & ;;
@@ -648,7 +650,8 @@ fn a_start_that_fails_keeps_the_news_of_lost_work(cx: &mut TestAppContext) {
 fn a_prompt_turned_down_keeps_the_news_of_lost_work(cx: &mut TestAppContext) {
     let run = Run::new(cx, "serves");
     run.exit(cx);
-    for (words, sent) in [("limited", 2), ("retry", 3), ("after", 4)] {
+    run.0.file("deny");
+    for (words, sent) in [("first", 2), ("retry", 3), ("after", 4)] {
         run.0.send(cx, TurnMessage::Typed(words.into()));
         run.0
             .wait(cx, |ws| run.0.idle(ws) && run.0.prompts().len() == sent);
@@ -666,10 +669,8 @@ fn an_agent_dropped_with_work_running_leaves_the_news(cx: &mut TestAppContext) {
         assert!(ws.live[&run.0.key].beside.noted);
         ws.abandon_unpicked(&run.0.key, None, cx);
     });
-    run.0.send(cx, TurnMessage::Typed("next".into()));
-    run.0
-        .wait(cx, |ws| run.0.idle(ws) && run.0.prompts().len() == 2);
-    assert!(run.0.prompts()[1].contains("That work is lost"));
+    // Not only as running, which the end of another agent's work would take back.
+    assert_eq!(run.noted(cx).as_deref(), Some("lost"));
 }
 
 /// Only Claude lists its background tasks, and a quit sends no `Exited`.
@@ -1014,9 +1015,7 @@ fn a_subagent_taken_up_again_keeps_its_card(cx: &mut TestAppContext) {
         let children = engine.subagents_of(&run.0.thread).unwrap();
         let b = children.iter().find(|c| c.agent_session == "b").unwrap();
         !engine.thread_view(&b.thread_id).unwrap().items.is_empty()
-    });
-    run.0.workspace.read_with(cx, |ws, _| {
-        assert!(ws.live[&run.0.key].permission().is_some());
+            && ws.live[&run.0.key].permission().is_some()
     });
     run.0.act(cx, |ws, _, cx| {
         ws.answer_permission(Some("allow".into()), cx)
