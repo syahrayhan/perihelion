@@ -11,11 +11,17 @@
 //! `PERIHELION_WORKTREE_PROJECT_PATH`, another repository's beside it at
 //! `$PERIHELION_WORKTREE_PROJECT_PATH+<name>`.
 //!
+//! A project folder that is no repository and holds several is laid out the
+//! same way, as in T3 Code: its place inside the chat's folder is a plain
+//! folder, with each repository's worktree where the repository lies in the
+//! project (see [`folder`]). Nothing is linked into it.
+//!
 //! The commands are untrusted text from the repository. They run only after
 //! the user allowed exactly these strings on this computer
 //! ([`Engine::trust_project_scripts`]), and what `create` made is taken only
 //! when it checks out.
 
+mod folder;
 mod left;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -29,6 +35,7 @@ use serde::{Deserialize, Serialize};
 use crate::check::run_shell;
 use crate::engine::Engine;
 use crate::error::{Error, Result};
+use crate::folder_worktree::{direct, is_boundary};
 use crate::repos::linked_worktree_dir;
 use crate::settings::RuntimeMode;
 use crate::worktree_setup::ProjectConfig;
@@ -91,6 +98,13 @@ fn base_name<'a>(base: &'a str, checkouts: &[(PathBuf, PathBuf)]) -> &'a str {
     }
 }
 
+/// Whether `repo` has a commit: one without has nothing to branch from.
+fn born(repo: &Path) -> bool {
+    perihelion_git::Repo::discover(repo)
+        .and_then(|git| git.head_commit())
+        .is_ok_and(|head| head.is_some())
+}
+
 /// The paths git lists as worktrees of `repo`.
 fn listed(repo: &perihelion_git::Repo) -> Result<BTreeSet<PathBuf>> {
     Ok(repo.list_worktrees()?.into_iter().map(|w| w.path).collect())
@@ -149,20 +163,47 @@ fn entries(dir: &Path) -> Result<BTreeSet<PathBuf>> {
         .map_err(|e| Error::io(format!("reading {}", dir.display()), e))
 }
 
+/// The paths in `root` beside the checkouts. A real folder that only leads to
+/// one is looked into, not counted, unless it is a repository of its own.
+fn beside(root: &Path, checkouts: &[(PathBuf, PathBuf)]) -> Result<BTreeSet<PathBuf>> {
+    let mut found = BTreeSet::new();
+    let mut folders = vec![root.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        for path in entries(&folder)? {
+            if checkouts.iter().any(|(_, dir)| *dir == path) || is_boundary(&path) {
+                continue;
+            }
+            let leads = checkouts.iter().any(|(_, dir)| dir.starts_with(&path))
+                && std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_dir())
+                && (path.join(".git").symlink_metadata().is_err()
+                    || is_boundary(&path.join(".git")));
+            match leads {
+                true => folders.push(path),
+                false => drop(found.insert(path)),
+            }
+        }
+    }
+    Ok(found)
+}
+
 /// Whether every checkout in a chat's folder may go. `remove` gets the whole
-/// folder. `checkouts` are (repository, its place in the folder).
-fn all_may_go(root: &Path, checkouts: &[(PathBuf, PathBuf)]) -> Result<bool> {
-    Ok(entries(root)?.iter().all(|path| {
-        let mut here = checkouts.iter().filter(|(_, dir)| dir == path).peekable();
-        // What is not a checkout is up to `left::holding`.
-        here.peek().is_none()
-            || here.any(|(source, dir)| {
-                !dir.is_symlink()
-                    && dir.join(".git").is_file()
-                    && common_dir(dir).is_some_and(|own| Some(own) == common_dir(source))
-                    && perihelion_git::is_removable(dir).is_ok_and(|yes| yes)
-            })
-    }))
+/// folder. `checkouts` are (repository, its place in the folder); what is not
+/// at one of those places is up to `left::holding`.
+fn all_may_go(root: &Path, checkouts: &[(PathBuf, PathBuf)]) -> bool {
+    let there = checkouts
+        .iter()
+        .filter(|(_, dir)| dir.symlink_metadata().is_ok());
+    there.into_iter().all(|(_, place)| {
+        checkouts.iter().any(|(source, dir)| {
+            dir == place
+                && dir
+                    .strip_prefix(root)
+                    .is_ok_and(|below| direct(root, below))
+                && dir.join(".git").is_file()
+                && common_dir(dir).is_some_and(|own| Some(own) == common_dir(source))
+                && perihelion_git::is_removable(dir).is_ok_and(|yes| yes)
+        })
+    })
 }
 
 /// A branch and its tip: (repository, name, commit).
@@ -227,6 +268,18 @@ struct Removal {
     command: String,
     checkouts: Vec<(PathBuf, PathBuf)>,
     linked: Vec<String>,
+}
+
+/// What `create` of a layout has to leave.
+struct Plan {
+    /// Every place a checkout may be: (repository, place).
+    checkouts: Vec<(PathBuf, PathBuf)>,
+    /// Which of them have to be there.
+    required: Vec<bool>,
+    /// `PERIHELION_WORKTREE_REPOSITORIES`.
+    repositories: Vec<String>,
+    /// Whether the project's own place is a plain folder, not a checkout.
+    folder: bool,
 }
 
 /// Runs `command` of a layout in the project folder.
@@ -325,6 +378,31 @@ impl Engine {
         (dir, branch): (&Path, &str),
         base: Option<&str>,
     ) -> Result<()> {
+        let left_out = self.repos_left_out(id)?;
+        let mut checkouts = vec![(PathBuf::from(&project.root_path), dir.to_path_buf())];
+        for repo in self.linked_repos(&project.id)? {
+            let source = PathBuf::from(&repo.root_path);
+            if born(&source) && !left_out.contains(&repo.root_path) {
+                checkouts.push((source, linked_worktree_dir(dir, &repo.name)));
+            }
+        }
+        let text = |(source, _): &(PathBuf, PathBuf)| source.to_string_lossy().into_owned();
+        let plan = Plan {
+            repositories: checkouts[1..].iter().map(text).collect(),
+            required: (0..checkouts.len()).map(|at| at == 0).collect(),
+            checkouts,
+            folder: false,
+        };
+        self.run_create(project, &plan, (dir, branch), base)
+    }
+
+    fn run_create(
+        &self,
+        project: &Project,
+        plan: &Plan,
+        (dir, branch): (&Path, &str),
+        base: Option<&str>,
+    ) -> Result<()> {
         let root = layout_root(dir)
             .ok_or_else(|| Error::Invalid(format!("{} has no layout folder", dir.display())))?;
         // Refused before anything is made or waited for.
@@ -338,18 +416,7 @@ impl Engine {
             .and_then(|layout| layout.create)
             .ok_or_else(|| Error::Invalid("worktreeLayout changed. Send again.".into()))?;
 
-        let left_out = self.repos_left_out(id)?;
-        let mut checkouts = vec![(PathBuf::from(&project.root_path), dir.to_path_buf())];
-        for repo in self.linked_repos(&project.id)? {
-            let source = PathBuf::from(&repo.root_path);
-            // One without a commit has nothing to branch from.
-            let born = perihelion_git::Repo::discover(&source)
-                .and_then(|git| git.head_commit())
-                .is_ok_and(|head| head.is_some());
-            if born && !left_out.contains(&repo.root_path) {
-                checkouts.push((source, linked_worktree_dir(dir, &repo.name)));
-            }
-        }
+        let checkouts = &plan.checkouts;
         std::fs::create_dir_all(root)
             .map_err(|e| Error::io(format!("creating {}", root.display()), e))?;
         if root.is_symlink() {
@@ -361,57 +428,69 @@ impl Engine {
             .map(|(source, _)| perihelion_git::Repo::discover(source))
             .collect::<perihelion_git::Result<Vec<_>>>()?;
         let before = repos.iter().map(listed).collect::<Result<Vec<_>>>()?;
-        let there = entries(root)?;
+        // Only a folder that was empty has nothing but the command's in it.
+        let new = entries(root)?.is_empty();
+        let there = beside(root, checkouts)?;
         let previous = self.layout_left(root)?;
         let was: BTreeMap<PathBuf, left::Made> = there
             .iter()
-            .filter(|path| checkouts.iter().all(|(_, dir)| dir != *path))
             .filter_map(|path| Some((path.clone(), left::state(path)?)))
             .collect();
 
         let text = |path: &Path| path.to_string_lossy().into_owned();
-        let base = base.map_or("", |base| base_name(base, &checkouts));
-        let sources: Vec<String> = checkouts[1..].iter().map(|(s, _)| text(s)).collect();
+        let base = base.map_or("", |base| base_name(base, checkouts));
         let env: Vec<(String, String)> = [
             ("PROJECT_ROOT", project.root_path.clone()),
             ("WORKTREE_ROOT", text(root)),
             ("WORKTREE_PROJECT_PATH", text(dir)),
             ("WORKTREE_BRANCH", branch.to_owned()),
             ("WORKTREE_BASE", base.to_owned()),
-            ("WORKTREE_REPOSITORIES", sources.join("\n")),
+            ("WORKTREE_REPOSITORIES", plan.repositories.join("\n")),
         ]
         .into_iter()
         .map(|(name, value)| (format!("PERIHELION_{name}"), value))
         .collect();
 
         let made = run(&command, Path::new(&project.root_path), &env)
-            .and_then(|()| self.adopt(&checkouts, &repos, &before, &there, (root, branch)))
+            .and_then(|()| self.adopt(plan, &repos, &before, &there, (dir, branch)))
             .and_then(|()| {
-                let mut now = entries(root)?;
-                now.retain(|path| checkouts.iter().all(|(_, dir)| dir != path));
-                self.set_layout_left(root, &left::record(&previous, &there, &was, &now))
+                let now = beside(root, checkouts)?;
+                let left = left::record(root, &previous, &there, &was, &now);
+                self.set_layout_left(root, &left)
             });
         if made.is_err() {
             // Git must work also when the chat's work was stopped.
             perihelion_git::cancellable(Arc::default(), || {
                 self.roll_back(&repos, &before, root);
             });
+            if plan.folder && new {
+                folder::take_back(root, checkouts);
+            }
         }
         made
     }
 
-    /// Checks what `create` left. The project's checkout has to be there.
+    /// Checks what `create` left. The project's checkout or folder has to be
+    /// there.
     fn adopt(
         &self,
-        checkouts: &[(PathBuf, PathBuf)],
+        plan: &Plan,
         repos: &[perihelion_git::Repo],
         before: &[BTreeSet<PathBuf>],
         there: &BTreeSet<PathBuf>,
-        (root, branch): (&Path, &str),
+        (project_dir, branch): (&Path, &str),
     ) -> Result<()> {
+        let root = layout_root(project_dir).unwrap_or(project_dir);
         let real_root = root
             .canonicalize()
             .map_err(|e| Error::io(format!("opening {}", root.display()), e))?;
+        if plan.folder && !std::fs::symlink_metadata(project_dir).is_ok_and(|meta| meta.is_dir()) {
+            return Err(Error::Invalid(format!(
+                "The project's worktree layout command left no folder at {}.",
+                project_dir.display()
+            )));
+        }
+        let checkouts = &plan.checkouts;
         for (index, ((source, dir), repo)) in checkouts.iter().zip(repos).enumerate() {
             let real = dir
                 .parent()
@@ -430,13 +509,18 @@ impl Engine {
                     dir.display()
                 )));
             }
+            let required = plan.required[index];
             if std::fs::symlink_metadata(dir).is_err() {
-                if index == 0 {
+                if required {
                     return Err(Error::Invalid(format!(
                         "The project's worktree layout command left no worktree at {}.",
                         dir.display()
                     )));
                 }
+                continue;
+            }
+            // In a folder, a place nobody chose may hold other things of the command's.
+            if plan.folder && !required && dir.join(".git").symlink_metadata().is_err() {
                 continue;
             }
             if let Some(why) = refusal(dir, source, root, branch) {
@@ -447,9 +531,8 @@ impl Engine {
             }
         }
         // A new checkout of any other repository would be nobody's.
-        let other = entries(root)?
+        let other = beside(root, checkouts)?
             .difference(there)
-            .filter(|path| checkouts.iter().all(|(_, dir)| dir != *path))
             .filter(|path| std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir()))
             .find_map(|path| checkout_below(path));
         if let Some(found) = other {
@@ -465,7 +548,7 @@ impl Engine {
             )));
         }
         for (_, dir) in checkouts {
-            if dir.is_dir() {
+            if dir.join(".git").is_file() {
                 self.remember_worktree(dir);
             }
         }
@@ -531,7 +614,14 @@ impl Engine {
 
     /// The chat's folder and the project whose layout made `main` in it.
     fn layout_of<'a>(&self, main: &'a Path) -> Result<Option<(&'a Path, Project)>> {
-        let (Some(root), Some(shared)) = (layout_root(main), common_dir(main)) else {
+        let Some(root) = layout_root(main) else {
+            return Ok(None);
+        };
+        if let Some(id) = self.folder_worktree_of(main) {
+            let project = self.project_of(&id)?;
+            return Ok(self.project_layout(&project).map(|_| (root, project)));
+        }
+        let Some(shared) = common_dir(main) else {
             return Ok(None);
         };
         let project = self.projects()?.into_iter().find(|project| {
@@ -552,9 +642,14 @@ impl Engine {
             return Ok(None);
         }
         let repos = self.linked_repos(&project.id)?;
-        let mut checkouts = vec![(PathBuf::from(&project.root_path), main.to_path_buf())];
+        // A folder of several repositories has no checkout of its own.
+        let folder = self.folder_worktree_of(main).is_some();
+        let mut checkouts = Vec::new();
+        if !folder {
+            checkouts.push((PathBuf::from(&project.root_path), main.to_path_buf()));
+        }
         checkouts.extend(repos.iter().map(|repo| {
-            let at = linked_worktree_dir(main, &repo.name);
+            let at = self.repo_dir(&project.id, main, repo);
             (PathBuf::from(&repo.root_path), at)
         }));
         let names = left::holding(root, &checkouts, &self.layout_left(root)?)?;
@@ -562,10 +657,15 @@ impl Engine {
             let root = root.to_path_buf();
             return Err(Error::FolderHeld { root, names });
         }
+        let linked = repos
+            .into_iter()
+            .filter(|repo| !folder || self.repo_checkout(&project.id, main, repo).is_some())
+            .map(|repo| repo.root_path)
+            .collect();
         Ok(Some(Removal {
             command,
             checkouts,
-            linked: repos.into_iter().map(|repo| repo.root_path).collect(),
+            linked,
         }))
     }
 
@@ -578,13 +678,26 @@ impl Engine {
         let Some(removal) = self.removal(&project, root, main)? else {
             return Ok(false);
         };
-        if !all_may_go(root, &removal.checkouts)? {
+        if !all_may_go(root, &removal.checkouts) {
             return Ok(false);
         }
         let text = |path: &Path| path.to_string_lossy().into_owned();
-        let branch = perihelion_git::Repo::discover(main)
-            .and_then(|git| git.current_branch())?
-            .unwrap_or_default();
+        // A folder of several repositories has the chat's branch in them.
+        let folder = self.folder_worktree_of(main).is_some();
+        let on = match folder {
+            true => removal
+                .checkouts
+                .iter()
+                .map(|(_, dir)| dir.as_path())
+                .find(|dir| dir.join(".git").is_file()),
+            false => Some(main),
+        };
+        let branch = match on {
+            Some(dir) => perihelion_git::Repo::discover(dir)
+                .and_then(|git| git.current_branch())?
+                .unwrap_or_default(),
+            None => String::new(),
+        };
         // The command may delete branches; the app says their commits stay.
         // shortcut: the tips are in memory, so quitting while it runs leaves
         // them to `git fsck`.
@@ -600,7 +713,15 @@ impl Engine {
         .into_iter()
         .map(|(name, value)| (format!("PERIHELION_{name}"), value))
         .collect();
+        // The command gets the folder as it made it.
+        if folder && is_boundary(&main.join(".git")) {
+            let _ = std::fs::remove_file(main.join(".git"));
+        }
         let ran = run(&removal.command, Path::new(&project.root_path), &env);
+        if folder {
+            // Puts the boundary back into what stayed.
+            self.is_folder_worktree(main);
+        }
         let mut told = put_back(&tips);
         if let Err(error) = &ran {
             told.push(format!(

@@ -231,7 +231,11 @@ impl Engine {
         self.save_left_out(thread_id, &left_out)
     }
 
-    fn save_left_out(&self, thread_id: &ThreadId, left_out: &BTreeSet<String>) -> Result<()> {
+    pub(crate) fn save_left_out(
+        &self,
+        thread_id: &ThreadId,
+        left_out: &BTreeSet<String>,
+    ) -> Result<()> {
         let json = serde_json::to_string(left_out)
             .map_err(|e| Error::Invalid(format!("repositories of {thread_id}: {e}")))?;
         Ok(self
@@ -296,6 +300,7 @@ impl Engine {
                         return Err(error.into());
                     }
                     self.remember_worktree(&dir);
+                    self.note_layout_repo(main, &repo.root_path)?;
                     self.init_worktree_submodules(&thread.project_id, &dir);
                     warning = self.take_worktree_warning(&dir);
                 }

@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use super::entries;
+use super::beside;
 use crate::engine::Engine;
 use crate::error::Result;
 
@@ -17,7 +17,7 @@ pub(super) enum Made {
     Link(PathBuf),
 }
 
-/// By name in the chat's folder.
+/// By path below the chat's folder.
 pub(super) type Left = BTreeMap<String, Made>;
 
 /// What `path` is now. Links are not followed, and a pipe is never opened.
@@ -40,8 +40,8 @@ pub(super) fn state(path: &Path) -> Option<Made> {
     }
 }
 
-fn name(path: &Path) -> String {
-    let name = path.file_name().unwrap_or_default();
+pub(super) fn name(root: &Path, path: &Path) -> String {
+    let name = path.strip_prefix(root).unwrap_or(path);
     name.to_string_lossy().into_owned()
 }
 
@@ -50,6 +50,7 @@ fn name(path: &Path) -> String {
 /// this one started (`was`). What the user changed since keeps its old record,
 /// and what was never recorded stays unrecorded.
 pub(super) fn record(
+    root: &Path,
     previous: &Left,
     there: &BTreeSet<PathBuf>,
     was: &BTreeMap<PathBuf, Made>,
@@ -57,7 +58,7 @@ pub(super) fn record(
 ) -> Left {
     now.iter()
         .filter_map(|path| {
-            let name = name(path);
+            let name = name(root, path);
             let before = previous.get(&name);
             let ours = !there.contains(path) || (before.is_some() && was.get(path) == before);
             let made = match ours {
@@ -70,13 +71,13 @@ pub(super) fn record(
 }
 
 /// Whether `dir` has nothing in it but what Finder puts anywhere.
-fn is_empty(dir: &Path) -> bool {
+pub(super) fn is_empty(dir: &Path) -> bool {
     std::fs::read_dir(dir).is_ok_and(|mut entries| {
         entries.all(|entry| entry.is_ok_and(|entry| is_finders(&entry.path())))
     })
 }
 
-fn is_finders(path: &Path) -> bool {
+pub(super) fn is_finders(path: &Path) -> bool {
     path.file_name() == Some(".DS_Store".as_ref())
         && std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file())
 }
@@ -102,11 +103,10 @@ pub(super) fn holding(
     checkouts: &[(PathBuf, PathBuf)],
     left: &Left,
 ) -> Result<Vec<String>> {
-    Ok(entries(root)?
+    Ok(beside(root, checkouts)?
         .iter()
-        .filter(|path| checkouts.iter().all(|(_, dir)| dir != *path))
-        .filter(|path| !may_go(path, left.get(&name(path))))
-        .map(|path| name(path))
+        .filter(|path| !may_go(path, left.get(&name(root, path))))
+        .map(|path| name(root, path))
         .collect())
 }
 
