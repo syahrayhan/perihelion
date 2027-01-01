@@ -572,7 +572,7 @@ impl Workspace {
                     .p_2()
                     .child(self.render_permission(&permission, Some(id), cx))
             }))
-            .children(self.pane_question(id))
+            .children(self.pane_question(id, cx))
             .children(self.render_side_box(id, running, cx))
             .into_any_element()
     }
