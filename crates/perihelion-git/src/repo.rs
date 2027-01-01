@@ -44,9 +44,7 @@ impl Repo {
             )));
         }
         match Git::new(path, ["rev-parse", "--show-toplevel"]).run() {
-            Ok(out) => {
-                Ok(Repo { root: out.path() })
-            }
+            Ok(out) => Ok(Repo { root: out.path() }),
             Err(Error::Git { stderr, .. })
                 if stderr.contains("not a git repository")
                     || stderr.contains("must be run in a work tree") =>

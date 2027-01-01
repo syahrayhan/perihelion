@@ -392,7 +392,11 @@ impl Engine {
             let wake = store.get_setting(&claimed_wake_key(&chat))?;
             if let Some(mut request) = wake
                 .and_then(|value| serde_json::from_str::<AgentRequest>(&value).ok())
-                .filter(|_| store.get_setting(&cancelled_key(&chat)).is_ok_and(|c| c.is_none()))
+                .filter(|_| {
+                    store
+                        .get_setting(&cancelled_key(&chat))
+                        .is_ok_and(|c| c.is_none())
+                })
                 && store.get_thread(&chat)?.is_some()
             {
                 store.delete_setting(&claimed_wake_key(&chat))?;
@@ -645,7 +649,10 @@ mod tests {
         let engine = Engine::in_memory(data.path()).unwrap();
         let project = engine.add_project(folder.path()).unwrap();
         let isolation = crate::threads::Isolation::ProjectRoot;
-        let chat = engine.create_thread(&project.id, "P", isolation).unwrap().id;
+        let chat = engine
+            .create_thread(&project.id, "P", isolation)
+            .unwrap()
+            .id;
         let mut request: AgentRequest =
             serde_json::from_str(r#"{"thread_id":"c","text":"done","created_at":1}"#).unwrap();
         (request.thread_id, request.wake) = (chat, true);
