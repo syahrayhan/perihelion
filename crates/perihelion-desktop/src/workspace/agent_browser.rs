@@ -741,6 +741,10 @@ impl Workspace {
                     BrowserEvent::RecordingStarted(written) => {
                         this.recording_started(written.clone(), cx);
                     }
+                    #[cfg(target_os = "macos")]
+                    BrowserEvent::RecordingEnded(why) => {
+                        this.keep_line(super::toasts::Kind::Warning, *why);
+                    }
                     BrowserEvent::SendToChat(text) => this.append_to_composer(text, window, cx),
                     BrowserEvent::Refused(reason) => this.notice = Some(reason.clone().into()),
                     _ => {}

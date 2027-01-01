@@ -42,6 +42,17 @@ pub(super) fn can_be_quiet(webview: &WKWebView) -> bool {
     unsafe { msg_send![webview, respondsToSelector: quiet] }
 }
 
+/// [`call`] for a script whose answer may be longer than the others'.
+pub(super) fn call_long(
+    page: &wry::WebView,
+    max: usize,
+    script: &str,
+    args: &[(&str, &str)],
+    result: impl Fn(Option<String>) + 'static,
+) -> bool {
+    send(&page.webview(), (false, true), max, script, args, result)
+}
+
 /// A script of the agent's tools, in the agent's own tab: it counts as a gesture, as the
 /// click it may stand for would. With a longest result, and in the page's own world when
 /// `page_world`, where its scripts' variables are.

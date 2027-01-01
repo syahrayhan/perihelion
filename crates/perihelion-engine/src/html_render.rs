@@ -12,12 +12,14 @@ use crate::engine::Engine;
 use crate::settings::RuntimeMode;
 
 mod checks;
+mod folder;
 mod markup;
 mod proxy;
 mod sandbox;
 
 pub(crate) use sandbox::WHEEL;
 
+pub use folder::{PAGE_FILE_BYTES, PAGE_SCHEME, PageFile, PageFolder};
 pub use proxy::public_proxy_port;
 pub use sandbox::{
     MAX_SELECTION, PageEvent, browser_document, content_rules, page_event, preview_document,

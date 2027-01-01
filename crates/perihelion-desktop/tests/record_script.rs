@@ -18,6 +18,7 @@ fn main() {
     const SCRIPT: &str = include_str!("../src/browser_view/record.js");
     const PAGE: &str = r#"<body>
         <input id="text"><input id="pass" type="password">
+        <input id="holder" autocomplete="cc-name">
         <div id="box" tabindex="0"></div><div id="host"></div>
         <iframe id="frame" srcdoc="<p>first</p>"></iframe>
         <script>
@@ -110,6 +111,7 @@ fn main() {
 
     assert_eq!(key_drawn(&page, r#"document.getElementById("text")"#), "A");
     assert_eq!(key_drawn(&page, r#"document.getElementById("pass")"#), "");
+    assert_eq!(key_drawn(&page, r#"document.getElementById("holder")"#), "");
     assert_eq!(key_drawn(&page, "window.hidden_field"), "", "closed root");
     assert_eq!(key_drawn(&page, r#"document.getElementById("box")"#), "");
 
