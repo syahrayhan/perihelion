@@ -223,6 +223,56 @@ fn one_comment_of_the_window_is_removed_alone(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_quotes_link_goes_to_the_window_that_shows_the_text(cx: &mut TestAppContext) {
+    let popped = popped(cx);
+    let (one, two) = (popped.ids[0].clone(), popped.ids[1].clone());
+    let item = perihelion_core::Item {
+        id: ItemId::generate(),
+        thread_id: one.clone(),
+        run_id: None,
+        run_ordinal: 1,
+        session_id: None,
+        kind: ItemKind::AssistantMessage,
+        text: "the words".into(),
+        detail: None,
+        status: ItemStatus::Completed,
+        run_status: None,
+        created_at: 0,
+    };
+    popped.act(cx, |ws, window, cx| {
+        ws.open_thread(&two, window, cx);
+        ws.popouts
+            .get_mut(&one)
+            .unwrap()
+            .pane
+            .items
+            .push(item.clone());
+        ws.show_citation(&one, &item.id, window, cx);
+        // The main window stays on its chat.
+        assert_eq!(ws.open.as_ref().unwrap().thread.id, two);
+        assert_eq!(*ws.popouts[&one].quoted.borrow(), Some(item.id.clone()));
+    });
+    assert!(popped.draws(cx, "popout-panel-toggle"));
+    popped.act(cx, |ws, window, cx| {
+        assert!(ws.popouts[&one].quoted.borrow().is_none());
+        ws.show_citation(&one, &ItemId::generate(), window, cx);
+        assert!(ws.popouts[&one].error.is_some());
+    });
+    // A chat without a window, asked about from one, opens in the main window.
+    cx.update_window(popped.window, |_, window, app| {
+        popped.ws.update(app, |ws, cx| {
+            ws.show_citation(&two, &ItemId::generate(), window, cx);
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    popped.act(cx, |ws, _, _| {
+        assert_eq!(ws.open.as_ref().unwrap().thread.id, two);
+        assert!(ws.notice.is_some());
+    });
+}
+
+#[gpui_kit::test]
 fn closing_the_window_gives_back_what_was_typed_in_its_panel(cx: &mut TestAppContext) {
     let popped = popped(cx);
     let one = popped.ids[0].clone();

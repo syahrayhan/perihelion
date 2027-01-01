@@ -144,7 +144,10 @@ impl Workspace {
                     let find = chat.map(|_| &split.scroll);
                     let row = split_row(self, item, running, streaming, chat, window, cx)?;
                     Some(match find {
-                        Some(scroll) => self.found_row(item, row, scroll),
+                        Some(scroll) => {
+                            let row = self.found_row(item, row, scroll);
+                            self.quoted_row(item, row, scroll)
+                        }
                         None => row,
                     })
                 })

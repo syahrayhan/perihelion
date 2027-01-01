@@ -570,6 +570,25 @@ impl Workspace {
         self.keep_popped_draft(id, cx);
     }
 
+    /// Brings the window of `id` forward, on the quoted `message`.
+    pub(super) fn show_popped_quote(
+        &mut self,
+        id: &ThreadId,
+        message: &ItemId,
+        cx: &mut Context<Self>,
+    ) {
+        let there = (self.items_shown(id).iter()).any(|item| item.id == *message);
+        if let Some(popout) = self.popouts.get_mut(id) {
+            if there {
+                *popout.quoted.borrow_mut() = Some(message.clone());
+            } else {
+                popout.error = Some("The quoted message is no longer available.".into());
+            }
+        }
+        self.raise_popout(id, cx);
+        cx.notify();
+    }
+
     pub(super) fn remove_popped_comment(
         &mut self,
         id: &ThreadId,

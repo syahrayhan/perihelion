@@ -373,6 +373,17 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.popped(thread) {
+            return self.show_popped_quote(thread, message, cx);
+        }
+        // Asked in a chat's own window about a chat without one.
+        if window.window_handle() != self.window_handle {
+            let (thread, message) = (thread.clone(), message.clone());
+            return self.in_main(cx, move |this, window, cx| {
+                window.activate_window();
+                this.show_citation(&thread, &message, window, cx);
+            });
+        }
         if self.open.as_ref().is_none_or(|o| o.thread.id != *thread) {
             self.open_thread(thread, window, cx);
         }

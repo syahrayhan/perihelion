@@ -259,6 +259,42 @@ impl Workspace {
     }
 }
 
+impl Workspace {
+    /// `row` of a window's transcript, brought into view once it is the
+    /// message a quote's link asked for.
+    // shortcut: to the message, not to the quoted words in it.
+    pub(in crate::workspace) fn quoted_row(
+        &self,
+        item: &Item,
+        row: AnyElement,
+        scroll: &ScrollHandle,
+    ) -> AnyElement {
+        let Some(popout) = self.popouts.get(&item.thread_id) else {
+            return row;
+        };
+        if popout.quoted.borrow().as_ref() != Some(&item.id) {
+            return row;
+        }
+        let (quoted, scroll) = (popout.quoted.clone(), scroll.clone());
+        div()
+            .relative()
+            .w_full()
+            .child(row)
+            .child(
+                canvas(
+                    move |bounds, window, _| {
+                        scroll_to_line(&scroll, bounds, window);
+                        quoted.borrow_mut().take();
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_full(),
+            )
+            .into_any_element()
+    }
+}
+
 /// Where the match `occurrence` of `query` stands in a drawn reply.
 fn line_in_reply(
     state: Option<&WeakEntity<TextViewState>>,

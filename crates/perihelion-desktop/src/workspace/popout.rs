@@ -31,6 +31,8 @@ pub(super) struct Popout {
     pub(super) details: Option<popout_details::Details>,
     /// Find in its transcript, while its bar is open.
     pub(super) find: Option<thread_find::PopFind>,
+    /// The quoted message its transcript is yet to show.
+    pub(super) quoted: std::rc::Rc<std::cell::RefCell<Option<ItemId>>>,
 }
 
 struct PopoutView {
@@ -154,6 +156,7 @@ impl Workspace {
                 shells: None,
                 details: None,
                 find: None,
+                quoted: Default::default(),
             },
         );
         self.rehome_items(thread_id, cx);
