@@ -37,16 +37,27 @@ pub(super) struct CardFocus {
     pub(super) gone: bool,
     /// Where the focus waits for the composer, which the card gave it to.
     waits: Option<FocusHandle>,
-    /// The chat whose card went last, and when, or when Enter was last held back for it.
-    went: Option<(ThreadId, Instant)>,
+    /// The open card holds the focus, as of the last draw.
+    holds: bool,
+    /// It held it until the last draw, in which another question has its place.
+    pub(super) held_by_last: bool,
+    /// The chats whose card went, and when, or when Enter was last held back for them.
+    went: HashMap<ThreadId, Instant>,
+    /// The key being handled repeats because it is held down.
+    pub(super) repeats: bool,
 }
 
 impl Workspace {
     /// Called on every draw of the main window.
     pub(super) fn note_question(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let open = self.open.as_ref().map(|open| open.thread.id.clone());
-        let shown =
-            (open.clone()).filter(|id| !self.popped(id) && self.question_card_of(id).is_some());
+        let card = (open.as_ref())
+            .filter(|id| !self.popped(id))
+            .and_then(|id| self.question_card_of(id));
+        let shown = open.clone().filter(|_| card.is_some());
+        let holds = card.is_some_and(|card| card.read(cx).holds_focus(window, cx));
+        self.card_focus.held_by_last = self.card_focus.holds && !holds;
+        self.card_focus.holds = holds;
         self.card_focus.gone = shown.is_none() && open.is_some() && self.card_focus.shown == open;
         self.card_focus.shown = shown;
         if self.card_focus.shown.is_none()
@@ -59,23 +70,31 @@ impl Workspace {
     }
 
     /// The lost focus went to where the focus is now. The composer gets it back if it was
-    /// the composer's and a card still stands there.
+    /// the composer's or a card's before, and a card still stands there.
     pub(super) fn wait_for_composer(&mut self, window: &Window, cx: &App) {
         if self.card_focus.shown.is_some() {
             self.card_focus.waits = window.focused(cx);
         }
     }
 
-    /// Whether an Enter in `chat`'s message box belongs to the card that stood there a
-    /// moment ago: pressed twice, or still held.
+    /// A card of `chat` went away.
+    pub(super) fn card_went(&mut self, chat: ThreadId, cx: &App) {
+        let now = cx.background_executor().now();
+        let went = &mut self.card_focus.went;
+        went.retain(|_, at| now.duration_since(*at) < SAME_ENTER);
+        went.insert(chat, now);
+    }
+
+    /// Whether an Enter in `chat`'s message box belongs to the card that stood there
+    /// before: pressed twice, or still held, however late the first repeat comes.
     pub(super) fn enter_of_card(&mut self, chat: &ThreadId, cx: &App) -> bool {
         let now = cx.background_executor().now();
-        match &mut self.card_focus.went {
-            Some((of, at)) if of == chat && now.duration_since(*at) < SAME_ENTER => {
+        match self.card_focus.went.get_mut(chat) {
+            Some(at) if now.duration_since(*at) < SAME_ENTER => {
                 *at = now;
                 true
             }
-            _ => false,
+            _ => self.card_focus.repeats,
         }
     }
 
@@ -127,13 +146,13 @@ impl Workspace {
                         && (card.after_turn || open.iter().any(|q| q.request_id == card.request))
             });
         self.cards = kept;
-        if !gone.is_empty() {
-            self.card_focus.went = Some((thread.clone(), cx.background_executor().now()));
-        }
         // However a question went away, the agent gets a reply. One already
         // answered is unknown to the connection, so this sends nothing.
         for card in gone.iter().filter(|card| card.asker == asker) {
             let _ = live.connection.respond_question(&card.request, None);
+        }
+        if !gone.is_empty() {
+            self.card_went(thread.clone(), cx);
         }
         self.keep_drafts(&thread, &gone, cx);
         let mut asked = None;
@@ -168,12 +187,18 @@ impl Workspace {
         self.cards.push(card);
     }
 
-    pub(super) fn withdraw_after_turn(&mut self, key: &str, request: &str) {
+    pub(super) fn withdraw_after_turn(&mut self, key: &str, request: &str, cx: &App) {
+        let before = self.cards.len();
         self.cards.retain(|card| {
             !(card.after_turn
                 && card.request == request
                 && matches!(&card.asker, Asker::Turn(other, _) if other == key))
         });
+        if self.cards.len() < before
+            && let Some(live) = self.live.get(key)
+        {
+            self.card_went(live.thread_id.clone(), cx);
+        }
     }
 
     /// The agent says a link's flow is finished. That accepts it only when the
@@ -359,13 +384,15 @@ impl Workspace {
                 // Removed first, so its words do not move to the composer.
                 self.cards
                     .retain(|card| card.asker != *asker || card.request != request);
-                let Some(live) = self.live.get_mut(key) else {
+                let Some(thread) = self.live.get(key).map(|live| live.thread_id.clone()) else {
                     return;
                 };
-                let thread = live.thread_id.clone();
-                let now = cx.background_executor().now();
-                self.card_focus.went = Some((thread.clone(), now));
-                let Some(recorder) = live.recorder.as_mut() else {
+                self.card_went(thread.clone(), cx);
+                let recorder = self
+                    .live
+                    .get_mut(key)
+                    .and_then(|live| live.recorder.as_mut());
+                let Some(recorder) = recorder else {
                     cx.notify();
                     return;
                 };

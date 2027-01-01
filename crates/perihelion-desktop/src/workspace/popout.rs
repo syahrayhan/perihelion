@@ -1149,6 +1149,8 @@ impl Render for PopoutView {
                     .update(cx, |owner, cx| owner.stop_popped(&chat, cx));
             }))
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                let _ =
+                    (this.owner).update(cx, |owner, _| owner.card_focus.repeats = event.is_held);
                 if quit::is_quit_key(&event.keystroke, cx) {
                     cx.stop_propagation();
                     this.quit(Some(event.is_held), cx);

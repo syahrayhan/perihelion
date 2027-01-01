@@ -3,7 +3,7 @@
 use super::prompt_tests::Fake;
 use super::*;
 use gpui_kit::TestAppContext;
-use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::test::{TestEventExt as _, TestWindowExt as _};
 
 /// Asks on its first prompt and ends the turn once it is answered.
 pub(super) const ASKS: &str = r#"while IFS= read -r line; do
@@ -546,14 +546,53 @@ fn the_enter_of_an_answer_pressed_twice_sends_no_draft(cx: &mut TestAppContext) 
         ws.send_key(SendKey::NewThread, w, cx);
         assert_eq!(chats(ws), before);
     });
+    // Another chat's question goes in between.
+    fake.act(cx, |ws, _, cx| ws.card_went("other".to_owned().into(), cx));
+    type_in_main(&fake, cx, "", "enter");
+    // Held, the first repeat may come late.
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(600));
+    for key in ["enter", "secondary-enter"] {
+        cx.update_window(fake.frame, |_, window, app| window.key_down(key, true, app))
+            .unwrap();
+        cx.run_until_parked();
+    }
     assert_eq!(fake.prompts().len(), 1);
     assert_eq!(in_composer(&fake, cx), "half a thought");
     // An Enter of its own sends as ever.
-    cx.executor()
-        .advance_clock(std::time::Duration::from_millis(550));
     type_in_main(&fake, cx, "", "enter");
     fake.wait(cx, |_| fake.prompts().len() == 2);
     assert!(fake.prompts()[1].contains("half a thought"));
+}
+
+/// Asks two things at once, and takes each back when the test says so.
+const ASKS_TWICE: &str = r#"log=$0
+while IFS= read -r line; do
+printf '%s\n' "$line" >> "$log"
+id=${line#*\"id\":}; id=${id%%[!0-9]*}
+reply() { printf '{"jsonrpc":"2.0","id":%s,%s}\n' "$id" "$1"; }
+ask() { printf '{"jsonrpc":"2.0","id":%s,"method":"elicitation/create","params":{"sessionId":"s1","mode":"form","message":"Pick","requestedSchema":{"type":"object","properties":{"why":{"type":"string","title":"Why"}}}}}\n' "$1"; }
+back() { while [ ! -e "$log.$1" ]; do [ -e "$log" ] || exit; sleep 0.02; done
+  printf '{"jsonrpc":"2.0","method":"$/cancel_request","params":{"requestId":%s}}\n' "$2"; }
+case "$line" in
+*'"method":"initialize"'*) reply '"result":{"protocolVersion":1,"agentCapabilities":{}}' ;;
+*'"method":"session/new"'*) reply '"result":{"sessionId":"s1"}' ;;
+*'"method":"session/prompt"'*) ask 98; ask 99; ( back one 98; back two 99 ) & ;;
+esac
+done"#;
+
+#[gpui_kit::test]
+fn the_composer_has_the_keyboard_again_after_two_questions_taken_back(cx: &mut TestAppContext) {
+    let fake = asked_by(cx, ASKS_TWICE);
+    fake.wait(cx, |ws| ws.cards.len() == 2);
+    type_in_main(&fake, cx, "", "");
+    for (file, left) in [("one", 1), ("two", 0)] {
+        fake.file(file);
+        fake.wait(cx, |ws| ws.cards.len() == left);
+        type_in_main(&fake, cx, "", "");
+    }
+    type_in_main(&fake, cx, "after", "");
+    assert_eq!(in_composer(&fake, cx), "after");
 }
 
 /// The composer holds another chat's draft by then.

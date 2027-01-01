@@ -123,12 +123,13 @@ impl Workspace {
         if self.card_focus.gone {
             return self.focus_content(window, cx);
         }
-        let of_composer = self.composer.focus_handle(cx).is_focused(window);
+        let of_box =
+            self.card_focus.held_by_last || self.composer.focus_handle(cx).is_focused(window);
         match window.focus_lost_restore_target(cx) {
             Some(near) if near != self.focus_handle => near.focus(window, cx),
             _ => self.focus_content(window, cx),
         }
-        if of_composer {
+        if of_box {
             self.wait_for_composer(window, cx);
         }
     }

@@ -9,7 +9,7 @@ use crate::workspace::drafts::ComposerDraft;
 use crate::workspace::references::ChatReference;
 use crate::workspace::reply::ReplyDraft;
 use crate::workspace::terminal_context::TerminalExcerpt;
-use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::test::{TestEventExt as _, TestWindowExt as _};
 use gpui_kit::{AnyWindowHandle, TestAppContext};
 use perihelion_core::ReplyContext;
 use perihelion_engine::Steer;
@@ -854,9 +854,14 @@ fn the_enter_of_an_answer_pressed_twice_sends_no_draft(cx: &mut TestAppContext) 
     cx.run_until_parked();
     write(cx, window, "", "enter");
     assert_eq!(fake.prompts().len(), 1, "{:?}", fake.prompts());
-    assert_eq!(draft(&fake, cx), "half a thought");
+    // Held, the first repeat may come late.
     cx.executor()
-        .advance_clock(std::time::Duration::from_millis(550));
+        .advance_clock(std::time::Duration::from_millis(600));
+    cx.update_window(window, |_, window, app| window.key_down("enter", true, app))
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(fake.prompts().len(), 1, "{:?}", fake.prompts());
+    assert_eq!(draft(&fake, cx), "half a thought");
     write(cx, window, "", "enter");
     fake.wait(cx, |_| fake.prompts().len() == 2);
 }

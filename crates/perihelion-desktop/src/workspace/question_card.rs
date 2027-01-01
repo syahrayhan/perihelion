@@ -160,6 +160,10 @@ impl QuestionCard {
         self.composer = composer;
     }
 
+    pub(super) fn holds_focus(&self, window: &Window, cx: &gpui_kit::App) -> bool {
+        self.focus.contains_focused(window, cx)
+    }
+
     /// Whether the user has opened the link it asks about.
     pub(super) fn opened(&self) -> bool {
         self.opened
