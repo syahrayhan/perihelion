@@ -47,6 +47,8 @@ struct PopoutView {
     focus: FocusHandle,
     /// The message box was drawn last: no panel over it, no question in its place.
     box_shown: bool,
+    /// It came back in the last draw.
+    box_back: bool,
     _subscriptions: [gpui_kit::Subscription; 6],
 }
 
@@ -389,6 +391,8 @@ impl Workspace {
         let composer = match question {
             // The question's card stands where the box does, as in the main window.
             Some(card) => {
+                let of_box = composer.focus_handle(cx);
+                card.update(cx, |card, _| card.stands_for(of_box));
                 let stop = thread_id.clone();
                 v_flex()
                     .gap_1()
@@ -1003,7 +1007,9 @@ impl PopoutView {
                 if window.has_active_dialog(cx) || window.has_active_sheet(cx) {
                     return;
                 }
-                if this.box_shown {
+                // Only the box that just came back: an Enter meant for a field that
+                // closed must not send what the box holds.
+                if this.box_back {
                     this.composer.focus_handle(cx).focus(window, cx);
                 } else {
                     this.focus.focus(window, cx);
@@ -1029,6 +1035,7 @@ impl PopoutView {
             shown: String::new(),
             focus: cx.focus_handle(),
             box_shown: true,
+            box_back: false,
             _subscriptions: subscriptions,
         }
     }
@@ -1097,10 +1104,11 @@ impl Render for PopoutView {
         let box_shown = (self.owner)
             .read_with(cx, |owner, _| owner.popped_box_shown(&thread, window))
             .unwrap_or(false);
-        if box_shown && !self.box_shown && self.focus.is_focused(window) {
+        self.box_back = box_shown && !self.box_shown;
+        self.box_shown = box_shown;
+        if self.box_back && self.focus.is_focused(window) {
             self.composer.focus_handle(cx).focus(window, cx);
         }
-        self.box_shown = box_shown;
         let composer = self.composer.clone();
         let body = self.owner.update(cx, |owner, cx| {
             owner.render_popout(&thread, &composer, window, cx)

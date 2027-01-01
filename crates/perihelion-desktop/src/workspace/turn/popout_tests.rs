@@ -740,6 +740,37 @@ fn the_box_has_the_keyboard_again_once_the_panel_is_gone(cx: &mut TestAppContext
     assert_eq!(cancels_after_escape(&fake, window, cx), 0);
 }
 
+/// A second Enter, meant for a comment that has just been added.
+#[gpui_kit::test]
+fn an_enter_after_a_comment_sends_nothing(cx: &mut TestAppContext) {
+    let (fake, window, _) = popped(cx, AGENT);
+    write(cx, window, "half a thought", "");
+    fake.act(cx, |ws, _, cx| {
+        let file = ws.draft_workdir(&fake.thread).unwrap().join("a.rs");
+        std::fs::write(&file, "one\ntwo\n").unwrap();
+        ws.popped_open_file(&fake.thread, &file, true, cx);
+    });
+    cx.simulate_window_resize(window, gpui_kit::size(px(1200.), px(800.)));
+    assert!(found(cx, window, "popout-panel"));
+    cx.update_window(window, |_, w, app| {
+        let ws = fake.workspace.read(app);
+        assert!(ws.popped_box_shown(&fake.thread, w), "beside the chat");
+        let held = ws.popouts[&fake.thread].panel.as_ref().unwrap();
+        let held = held.file_box.clone();
+        let line = ReviewComment::file_anchor("a.rs", "one\ntwo\n", 1, 1);
+        held.update(app, |held, cx| held.open(line, w, cx));
+    })
+    .unwrap();
+    cx.run_until_parked();
+    write(cx, window, "note", "enter");
+    fake.workspace.read_with(cx, |ws, _| {
+        assert_eq!(ws.drafts[&fake.thread].comments.len(), 1);
+    });
+    write(cx, window, "", "enter");
+    assert!(fake.prompts().is_empty());
+    assert_eq!(draft(&fake, cx), "half a thought");
+}
+
 #[gpui_kit::test]
 fn a_question_takes_the_keyboard_from_the_box_and_gives_it_back(cx: &mut TestAppContext) {
     let (fake, window, _) = popped(cx, question_tests::ASKS);
@@ -752,6 +783,33 @@ fn a_question_takes_the_keyboard_from_the_box_and_gives_it_back(cx: &mut TestApp
     click(cx, window, "question-stop");
     fake.wait(cx, |ws| ws.cards.is_empty());
     found(cx, window, "question-stop");
+    cx.run_until_parked();
+    write(cx, window, "after", "");
+    assert_eq!(draft(&fake, cx), "after");
+}
+
+#[gpui_kit::test]
+fn a_question_popped_out_with_its_chat_gives_the_keyboard_to_the_box_there(
+    cx: &mut TestAppContext,
+) {
+    let fake = question_tests::asked(cx);
+    fake.act(cx, |ws, _, cx| {
+        ws.settings.thread_popout_windows = true;
+        ws.pop_out(&fake.thread, cx);
+    });
+    let window = (cx.windows().into_iter())
+        .find(|window| *window != fake.frame)
+        .unwrap();
+    // Answered with the mouse.
+    found(cx, window, "question-submit");
+    cx.run_until_parked();
+    click(cx, window, "question-option-0");
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(250));
+    cx.run_until_parked();
+    click(cx, window, "question-submit");
+    fake.wait(cx, |ws| ws.cards.is_empty() && fake.idle(ws));
+    found(cx, window, "question-submit");
     cx.run_until_parked();
     write(cx, window, "after", "");
     assert_eq!(draft(&fake, cx), "after");
