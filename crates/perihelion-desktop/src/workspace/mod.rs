@@ -952,6 +952,7 @@ mod popout_box;
 mod popout_chat;
 mod popout_commands;
 mod popout_details;
+mod popout_models;
 mod popout_panel;
 mod popout_terminal;
 #[cfg(target_os = "macos")]
@@ -1367,7 +1368,7 @@ impl Workspace {
                         this.model_query = state.read(cx).value().trim().to_lowercase();
                         cx.notify();
                     }
-                    InputEvent::PressEnter { shift, .. } => this.pick_first_match(*shift, cx),
+                    InputEvent::PressEnter { shift, .. } => this.pick_first_match(None, *shift, cx),
                     _ => {}
                 },
             ),

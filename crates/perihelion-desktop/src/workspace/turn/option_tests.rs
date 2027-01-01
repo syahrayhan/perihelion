@@ -689,7 +689,7 @@ fn a_model_picked_while_several_chats_are_made_is_the_one_sent(cx: &mut gpui_kit
                 text: "go".to_owned(),
                 ..ComposerDraft::default()
             };
-            ws.send_to_models(draft, w, cx);
+            ws.send_to_models(None, draft, w, cx);
         });
     })
     .unwrap();
@@ -869,7 +869,7 @@ fn a_message_to_several_models_is_kept_until_their_worktree_actions_end(
         ws.composer
             .update(cx, |input, cx| input.set_value("go", w, cx));
         let draft = ws.current_draft(cx);
-        ws.send_to_models(draft, w, cx);
+        ws.send_to_models(None, draft, w, cx);
     });
     let kept = |ws: &Workspace| ws.engine.store().saved_composer_draft(&source).unwrap();
     advance(&fake, cx, |ws| {
