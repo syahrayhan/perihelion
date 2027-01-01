@@ -154,8 +154,11 @@ fn a_shell_runs_a_program_until_its_prompt_is_back() {
     wait_until("the prompt", || !term.runs_program());
     term.write_str("sleep 30\n").unwrap();
     wait_until("sleep to start", || term.runs_program());
-    term.write(b"\x03").unwrap();
-    wait_until("the prompt again", || !term.runs_program());
+    // Pressed until it works: one that comes before the shell's child is `sleep` is lost.
+    wait_until("the prompt again", || {
+        term.write(b"\x03").unwrap();
+        !term.runs_program()
+    });
 }
 
 #[test]

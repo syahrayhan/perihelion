@@ -862,7 +862,13 @@ fn the_enter_of_an_answer_pressed_twice_sends_no_draft(cx: &mut TestAppContext) 
     cx.run_until_parked();
     assert_eq!(fake.prompts().len(), 1, "{:?}", fake.prompts());
     assert_eq!(draft(&fake, cx), "half a thought");
-    write(cx, window, "", "enter");
+    // A break of the line begins no new wait.
+    fake.act(cx, |ws, _, cx| ws.card_went(fake.thread.clone(), cx));
+    for (after, keys) in [(300, "shift-enter"), (300, "enter")] {
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(after));
+        write(cx, window, "", keys);
+    }
     fake.wait(cx, |_| fake.prompts().len() == 2);
 }
 

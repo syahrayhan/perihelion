@@ -183,6 +183,14 @@ fn main() {
         }
     };
 
+    let until = |page: &WKWebView, condition: &str| {
+        let end = Instant::now() + Duration::from_secs(30);
+        while text(page, &format!("String({condition})")) != "true" {
+            assert!(Instant::now() < end, "never came: {condition}");
+            run_loop_for(Duration::from_millis(10));
+        }
+    };
+
     // A page left while it was dressed comes back so; undressing it then, though nothing is
     // recorded any more, shows its fields again.
     let page = view();
@@ -197,7 +205,7 @@ fn main() {
     dress(&page, "stop");
     // SAFETY: on the main thread.
     unsafe { page.goBack() };
-    run_loop_for(Duration::from_secs(1));
+    until(&page, "document.querySelector('input') !== null");
     println!("before_leave: back, still dressed: {}", dressed(&page));
     dress(&page, "stop");
     assert!(!dressed(&page));
@@ -219,7 +227,7 @@ fn main() {
         "for (const w of [{ video: true, audio: true }, { audio: true }])
            navigator.mediaDevices.getUserMedia(w).catch((e) => { failed += e.name + ' '; }); ''",
     );
-    run_loop_for(Duration::from_millis(200));
+    until(&page, "failed.split(' ').length > 2");
     assert_eq!(
         text(&page, "said.join('|')"),
         r#"{"kind":"media-refused","text":"camera,microphone"}"#
