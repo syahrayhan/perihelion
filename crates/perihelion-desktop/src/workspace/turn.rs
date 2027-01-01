@@ -38,7 +38,7 @@ mod picks;
 pub(super) use picks::{LatePicks, Picking};
 mod plan_hold;
 pub(super) use picks::Pick;
-pub(super) use plan_hold::{ModeState, PromptGate};
+pub(super) use plan_hold::{ModeState, PromptGate, autopilot_unsaid};
 use plan_hold::{autopilot_switch, mode_switch, request_autopilot, request_mode};
 
 /// Why the queue of a chat off screen waits for the user.
@@ -1149,6 +1149,7 @@ impl Workspace {
             return false;
         };
         live.recorder = Some(recorder);
+        live.mode.autopilot_again = false;
         live.stop_requested = false;
         live.answered.clear();
         // What the composer shows by now.
@@ -1169,7 +1170,12 @@ impl Workspace {
             if let Some(mut config_options) = self.kept_options(&key)
                 && let Some(live) = self.live.get_mut(&key)
             {
-                for option in config_options.iter_mut().filter(|o| is_model_option(o)) {
+                // Nor on Autopilot, which a restarted Kiro has on again: it is
+                // set and confirmed anew.
+                let unknown = |o: &&mut perihelion_acp::ConfigOption| {
+                    is_model_option(o) || o.id == "autopilot"
+                };
+                for option in config_options.iter_mut().filter(unknown) {
                     option.current_value.clear();
                 }
                 live.session_config = Some(SessionConfig {
@@ -1209,6 +1215,9 @@ impl Workspace {
             (Some(_), false) => self.gate_of(&key),
             _ => PromptGate::Send,
         };
+        if gate == PromptGate::Wait {
+            self.watch_autopilot(&key, cx);
+        }
         let Some(live) = self.live.get_mut(&key) else {
             return false;
         };
@@ -1665,7 +1674,7 @@ impl Workspace {
                 return;
             };
             match gate {
-                PromptGate::Wait => {}
+                PromptGate::Wait => self.watch_autopilot(key, cx),
                 PromptGate::Refuse(reason) => blocked = Some(reason),
                 gate => {
                     if let PromptGate::Tell(said) = gate {
@@ -1909,6 +1918,13 @@ impl Workspace {
         }
         if let Some(why) = unpicked {
             self.abandon_unpicked(key, Some(why), cx);
+        }
+        // Only what the agent itself reports: a turn being ended is left alone.
+        if matches!(
+            event,
+            AgentEvent::ConfigOptionsUpdated { .. } | AgentEvent::ConfigOptionAnswered { .. }
+        ) {
+            self.hold_autopilot(key, cx);
         }
     }
 
@@ -2683,7 +2699,8 @@ impl Workspace {
         };
         live.mode.interaction = interaction;
         let runtime = self.engine.provider_runtime_mode(&live.provider, runtime);
-        if live.recorder.is_some() && plan_hold::acts_unasked(live, runtime) {
+        let keeps = plan_hold::acts_unasked(live, runtime) || plan_hold::no_switch(live, runtime);
+        if live.recorder.is_some() && keeps {
             self.notice = Some(
                 "This reply keeps Full access until it ends or you stop it. The new mode applies \
                  from the next message."

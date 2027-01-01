@@ -8,7 +8,7 @@ use perihelion_engine::{Steer, UserMessageContext};
 
 use super::composer_attachments::AttachmentSelection;
 use super::queue::QueuedPrompt;
-use super::turn::live_key;
+use super::turn::{autopilot_unsaid, live_key};
 use super::*;
 
 /// How long after its turn ended a steer may still be answered.
@@ -89,7 +89,12 @@ impl Workspace {
             && live.recorder.is_some()
             && live.pending_prompt.is_none()
             && live.picking.is_none()
-            && !live.stop_requested;
+            && !live.stop_requested
+            && !autopilot_unsaid(
+                live,
+                self.engine
+                    .agent_runtime_mode(&live.thread_id, &live.provider),
+            );
         if ready { Way::Join } else { Way::Wait }
     }
 

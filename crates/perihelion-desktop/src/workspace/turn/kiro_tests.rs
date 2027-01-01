@@ -3,27 +3,50 @@
 use super::prompt_tests::Fake;
 use super::*;
 
-/// Sessions start with Autopilot on, as Kiro's do. `$0.how` `deny` refuses to
-/// turn it off and `stuck` answers without turning it off.
-const AGENT: &str = r#"auto=on
-config() { printf '[{"id":"autopilot","name":"Autopilot","type":"select","currentValue":"%s","options":[{"value":"on","name":"Autopilot"},{"value":"off","name":"Supervised"}]},{"id":"mode","name":"Mode","category":"mode","type":"select","currentValue":"vibe","options":[{"value":"vibe","name":"Default"},{"value":"spec","name":"Spec"}]}]' "$auto"; }
+/// Sessions start with Autopilot on, as Kiro's do, except for `offnew`. By
+/// `$0.how`: `deny` refuses to turn it off and `stuck` answers without turning
+/// it off; `old` has no switch and `late` lists it once `$0.late` is there; the
+/// `back` ones turn it on again under a reply, which `back` accepts off again,
+/// `back-deny` refuses and `back-always` keeps undoing.
+const AGENT: &str = r#"auto=on; asked=
+[ "$(cat "$0.how")" = offnew ] && auto=off
+config() {
+  sw="{\"id\":\"autopilot\",\"name\":\"Autopilot\",\"type\":\"select\",\"currentValue\":\"$auto\",\"options\":[{\"value\":\"on\",\"name\":\"Autopilot\"},{\"value\":\"off\",\"name\":\"Supervised\"}]},"
+  [ "$how" = old ] && sw=
+  [ "$how" = late ] && [ ! -f "$0.late" ] && sw=
+  printf '[%s{"id":"mode","name":"Mode","category":"mode","type":"select","currentValue":"vibe","options":[{"value":"vibe","name":"Default"},{"value":"spec","name":"Spec"}]}]' "$sw"
+}
+notify() { printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"config_option_update","configOptions":%s}}}\n' "$(config)"; }
 while IFS= read -r line; do
 printf '%s\n' "$line" >> "$0"
 how=$(cat "$0.how")
 id=${line#*\"id\":}; id=${id%%[!0-9]*}
 reply() { printf '{"jsonrpc":"2.0","id":%s,%s}\n' "$id" "$1"; }
 case "$line" in
-*'"method":"initialize"'*) reply '"result":{"protocolVersion":1,"agentCapabilities":{}}' ;;
-*'"method":"session/new"'*) reply "\"result\":{\"sessionId\":\"s1\",\"configOptions\":$(config)}" ;;
+*'"method":"initialize"'*) reply '"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true}}' ;;
+*'"method":"session/new"'*) reply "\"result\":{\"sessionId\":\"s1\",\"configOptions\":$(config)}"
+  [ "$how" = late ] && { while [ ! -f "$0.late" ]; do sleep 0.05; done; notify; } & ;;
+*'"method":"session/load"'*) reply '"result":{}' ;;
 *'"method":"session/set_config_option"'*'"configId":"autopilot"'*)
   value=${line#*\"value\":\"}; value=${value%%\"*}
-  case $how in
+  answer=$how
+  [ "$how" = back-deny ] && [ -n "$asked" ] && answer=deny
+  case $answer in
     deny) reply '"error":{"code":-32603,"message":"not now"}' ;;
     stuck) reply "\"result\":{\"configOptions\":$(config)}" ;;
     *) auto=$value; reply "\"result\":{\"configOptions\":$(config)}" ;;
-  esac ;;
+  esac
+  if [ -n "$asked" ]; then
+    case $how in
+      back) id=$asked; asked=; reply '"result":{"stopReason":"end_turn"}' ;;
+      back-always) auto=on; notify ;;
+    esac
+  fi ;;
 *'"method":"session/set_config_option"'*) reply "\"result\":{\"configOptions\":$(config)}" ;;
-*'"method":"session/prompt"'*) reply '"result":{"stopReason":"end_turn"}' ;;
+*'"method":"session/prompt"'*) case $how in
+    back*) asked=$id; auto=on; notify ;;
+    *) reply '"result":{"stopReason":"end_turn"}' ;;
+  esac ;;
 esac
 done"#;
 
@@ -54,6 +77,8 @@ fn send(fake: &Fake, cx: &mut gpui_kit::TestAppContext) {
         ws.agent_ix = (ws.agents.iter())
             .position(|a| a.provider == choice.provider)
             .unwrap();
+        // The fake, never a real Kiro.
+        assert_eq!(ws.agents[ws.agent_ix].label, "Fake");
         assert!(ws.launch_turn(target, choice, message, Vec::new(), w, cx));
     });
 }
@@ -111,5 +136,103 @@ fn nothing_is_sent_while_autopilot_stays_on(cx: &mut gpui_kit::TestAppContext) {
             let notice = ws.notice.clone().unwrap_or_default();
             assert!(notice.contains("did not turn Autopilot off"), "{notice}");
         });
+    }
+}
+
+/// A chat whose session has already run in Full access, now taken for a Kiro
+/// one and put in Supervised. Only its name changes: the process stays the fake.
+fn running_kiro(cx: &mut gpui_kit::TestAppContext, how: &str) -> Fake {
+    let fake = chat(cx, how, RuntimeMode::FullAccess);
+    send(&fake, cx);
+    sent(&fake, cx, 1);
+    fake.act(cx, |ws, _, _| {
+        ws.live.get_mut(&fake.key).unwrap().provider = "kiro".into();
+    });
+    set_mode(&fake, cx, RuntimeMode::ApprovalRequired);
+    fake
+}
+
+fn waiting(fake: &Fake, cx: &mut gpui_kit::TestAppContext) {
+    fake.wait(cx, |ws| {
+        (ws.live.get(&fake.key)).is_some_and(|live| live.pending_prompt.is_some())
+    });
+}
+
+fn notice(fake: &Fake, cx: &mut gpui_kit::TestAppContext) -> String {
+    let mut said = String::new();
+    fake.act(cx, |ws, _, _| {
+        said = ws.notice.clone().unwrap_or_default().into()
+    });
+    said
+}
+
+#[gpui_kit::test]
+fn a_kiro_without_the_switch_takes_nothing_below_full_access(cx: &mut gpui_kit::TestAppContext) {
+    let fake = running_kiro(cx, "old");
+    send(&fake, cx);
+    waiting(&fake, cx);
+    assert_eq!(fake.prompts().len(), 1);
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(11));
+    fake.wait(cx, |ws| fake.idle(ws));
+    let said = notice(&fake, cx);
+    assert!(
+        said.contains("Update Kiro CLI, or use Full access"),
+        "{said}"
+    );
+    fake.act(cx, |ws, _, cx| {
+        assert_eq!(ws.composer.read(cx).value().as_ref(), "go");
+    });
+    assert_eq!(fake.prompts().len(), 1);
+}
+
+#[gpui_kit::test]
+fn a_switch_listed_after_the_session_started_is_waited_for(cx: &mut gpui_kit::TestAppContext) {
+    let fake = running_kiro(cx, "late");
+    send(&fake, cx);
+    waiting(&fake, cx);
+    assert_eq!(fake.prompts().len(), 1);
+    fake.file("late");
+    sent(&fake, cx, 2);
+    assert_eq!(asked(&fake), ["off"]);
+}
+
+#[gpui_kit::test]
+fn a_restarted_kiro_is_asked_for_autopilot_again(cx: &mut gpui_kit::TestAppContext) {
+    // The session says Autopilot is off; the one brought back says nothing.
+    let fake = chat(cx, "offnew", RuntimeMode::ApprovalRequired);
+    send(&fake, cx);
+    sent(&fake, cx, 1);
+    assert!(asked(&fake).is_empty());
+    fake.how("");
+    fake.act(cx, |ws, _, _| {
+        ws.live.remove(&fake.key).unwrap().connection.shutdown();
+    });
+    send(&fake, cx);
+    sent(&fake, cx, 2);
+    assert_eq!(fake.requests("session/load").len(), 1);
+    assert_eq!(asked(&fake), ["off"]);
+}
+
+#[gpui_kit::test]
+fn autopilot_turned_on_under_a_reply_is_turned_off_again(cx: &mut gpui_kit::TestAppContext) {
+    let fake = chat(cx, "back", RuntimeMode::ApprovalRequired);
+    send(&fake, cx);
+    sent(&fake, cx, 1);
+    assert_eq!(asked(&fake), ["off", "off"]);
+    assert!(!notice(&fake, cx).contains("Autopilot"));
+}
+
+#[gpui_kit::test]
+fn a_reply_stops_when_autopilot_does_not_stay_off(cx: &mut gpui_kit::TestAppContext) {
+    for how in ["back-deny", "back-always"] {
+        let fake = chat(cx, how, RuntimeMode::ApprovalRequired);
+        send(&fake, cx);
+        fake.wait(cx, |ws| {
+            fake.prompts().len() == 1 && fake.idle(ws) && !ws.live.contains_key(&fake.key)
+        });
+        let said = notice(&fake, cx);
+        assert!(said.contains("did not keep Autopilot off"), "{how}: {said}");
+        assert_eq!(asked(&fake), ["off", "off"], "{how}");
     }
 }

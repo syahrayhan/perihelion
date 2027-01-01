@@ -19,6 +19,9 @@ pub(super) const SUBAGENTS_REFUSED: &str = "Below Full access, Perihelion can't 
     OpenCode's subagents, so what they would ask about is refused, and agents of mode `all` can't \
     be started as subagents. If a command such as /review waits without an end, press Stop.";
 
+/// How long a started Kiro session has to list its `autopilot` option.
+const AUTOPILOT_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
 /// How the reason starts when a prompt is kept from an agent's looser mode.
 pub(super) const NOT_SENT: &str = "Not sent:";
 
@@ -103,9 +106,45 @@ pub(super) fn request_autopilot(
     Ok(())
 }
 
+fn lists_autopilot(live: &Live) -> bool {
+    let config = live.session_config.as_ref();
+    config.is_some_and(|config| config.config_options.iter().any(|o| o.id == "autopilot"))
+}
+
+/// A Kiro session with no way to turn Autopilot off, under a chat below Full
+/// access: a reply it runs was sent in Full access.
+pub(super) fn no_switch(live: &Live, runtime: RuntimeMode) -> bool {
+    live.provider == "kiro" && runtime != RuntimeMode::FullAccess && !lists_autopilot(live)
+}
+
+/// Below Full access a Kiro session takes a message only once it has said that
+/// Autopilot is off. Whether it has not.
+pub(in crate::workspace) fn autopilot_unsaid(live: &Live, runtime: RuntimeMode) -> bool {
+    let off = live.mode.autopilot.is_none()
+        && live.session_config.as_ref().is_some_and(|config| {
+            let mut options = config.config_options.iter();
+            options.any(|o| o.id == "autopilot" && o.current_value == "off")
+        });
+    live.provider == "kiro" && runtime != RuntimeMode::FullAccess && !off
+}
+
 /// What the prompt waits for, or why it is not sent, while Autopilot differs from
 /// the chat's mode. `None`: it does not.
 fn autopilot_gate(live: &mut Live, runtime: RuntimeMode, agent: &str) -> Option<PromptGate> {
+    // An old `kiro-cli` has no switch, and one that has it may list it late.
+    if !lists_autopilot(live) {
+        if live.provider != "kiro" || runtime == RuntimeMode::FullAccess {
+            return None;
+        }
+        return Some(match live.mode.autopilot_overdue {
+            false => PromptGate::Wait,
+            true => PromptGate::Refuse(format!(
+                "{NOT_SENT} {agent} has no switch to turn Autopilot off, so it could act without \
+                 asking in {}. Update Kiro CLI, or use Full access.",
+                runtime.label()
+            )),
+        });
+    }
     let wanted = autopilot_switch(runtime, live.session_config.as_ref()?)?;
     let refused = PromptGate::Refuse(format!(
         "{NOT_SENT} {agent} did not turn Autopilot off, so it would act without asking in {}.",
@@ -140,6 +179,12 @@ pub(in crate::workspace) struct ModeState {
     autopilot: Option<&'static str>,
     /// The agent did not switch Autopilot.
     autopilot_refused: bool,
+    /// A clock runs for the session to list its Autopilot option.
+    autopilot_watched: bool,
+    /// It ran out.
+    autopilot_overdue: bool,
+    /// Autopilot came back on during this reply and was turned off once.
+    pub(super) autopilot_again: bool,
     /// The user was told that this agent's own mode decides.
     told: bool,
     /// Whether the chat of this session builds or plans.
@@ -323,6 +368,97 @@ impl Workspace {
             .engine
             .agent_runtime_mode(&live.thread_id, &live.provider);
         prompt_gate(live, runtime, live.mode.interaction, agent)
+    }
+
+    /// Starts the clock on a Kiro session that has not listed its Autopilot
+    /// option: what waits for it is not sent once the time is up.
+    pub(super) fn watch_autopilot(&mut self, key: &str, cx: &mut Context<Self>) {
+        let Some(live) = self.live.get_mut(key) else {
+            return;
+        };
+        if live.provider != "kiro"
+            || lists_autopilot(live)
+            || std::mem::replace(&mut live.mode.autopilot_watched, true)
+        {
+            return;
+        }
+        let (key, generation) = (key.to_owned(), live.generation);
+        let wait = cx.background_executor().timer(AUTOPILOT_WAIT);
+        cx.spawn(async move |this, cx| {
+            wait.await;
+            let _ = this.update(cx, |this, cx| {
+                let Some(live) = (this.live.get_mut(&key)).filter(|l| l.generation == generation)
+                else {
+                    return;
+                };
+                live.mode.autopilot_overdue = true;
+                if live.pending_prompt.is_some()
+                    && let PromptGate::Refuse(reason) = this.gate_of(&key)
+                {
+                    this.withdraw_prompt(&key, Some(reason), cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Turns Autopilot off again when it comes on under a reply of a chat below
+    /// Full access, and stops the reply where that does not hold.
+    pub(super) fn hold_autopilot(&mut self, key: &str, cx: &mut Context<Self>) {
+        let Some(live) = self.live.get_mut(key) else {
+            return;
+        };
+        // Before the prompt goes the gate decides; an answer may be on its way.
+        if live.recorder.is_none() || live.pending_prompt.is_some() || live.mode.autopilot.is_some()
+        {
+            return;
+        }
+        let runtime = self
+            .engine
+            .agent_runtime_mode(&live.thread_id, &live.provider);
+        let config = live.session_config.as_ref();
+        if config.and_then(|config| autopilot_switch(runtime, config)) != Some("off") {
+            return;
+        }
+        // One refusal, or a second return, ends it: no going round.
+        let failed = std::mem::take(&mut live.mode.autopilot_refused)
+            || std::mem::replace(&mut live.mode.autopilot_again, true);
+        if !failed
+            && let Some(native) = live.native.clone()
+            && request_autopilot(live, &native, "off").is_ok()
+        {
+            return;
+        }
+        let chat = live.thread_id.clone();
+        let agent = self
+            .agents
+            .iter()
+            .find(|choice| live_key(&chat, choice) == key)
+            .map_or("The agent", |choice| choice.label.as_str());
+        let said = format!(
+            "Stopped: {agent} did not keep Autopilot off, so it would act without asking in {}.",
+            runtime.label()
+        );
+        self.end_at_once(key, cx);
+        self.notice_about(&chat, said);
+        cx.notify();
+    }
+
+    /// Ends the agent under `key` now, keeping what its reply had written, and
+    /// holds what is queued behind it.
+    pub(in crate::workspace) fn end_at_once(&mut self, key: &str, cx: &mut Context<Self>) {
+        if let Some(live) = self.live.get_mut(key) {
+            live.connection.shutdown();
+            let generation = live.generation;
+            if let Some(recorder) = live.recorder.as_mut() {
+                recorder.force_stop();
+                live.stop_requested = true;
+                let chat = live.thread_id.clone();
+                self.queue.pause(chat);
+                self.on_agent_event(key, generation, AgentEvent::Exited { code: None }, cx);
+            }
+        }
+        self.live.remove(key);
     }
 
     /// Takes back the prompt that still waits for the session of `key` and
