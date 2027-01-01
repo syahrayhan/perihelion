@@ -1126,6 +1126,8 @@ struct SessionCapabilities {
     resume: Option<Value>,
     #[serde(default)]
     list: Option<Value>,
+    #[serde(default)]
+    delete: Option<Value>,
 }
 
 /// Which remote MCP transports the agent can connect to.
@@ -1170,6 +1172,14 @@ impl InitializeResult {
     /// Whether the agent advertised `sessionCapabilities.list`.
     pub(crate) fn can_list_sessions(&self) -> bool {
         self.agent_capabilities.session_capabilities.list.is_some()
+    }
+
+    /// Whether the agent advertised `sessionCapabilities.delete`.
+    pub(crate) fn can_delete_sessions(&self) -> bool {
+        self.agent_capabilities
+            .session_capabilities
+            .delete
+            .is_some()
     }
 
     /// `(http, sse)` of `agentCapabilities.mcpCapabilities`.

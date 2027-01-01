@@ -59,6 +59,14 @@ impl Workspace {
                 .any(|check| matches!(check, checks::CheckView::Running))
     }
 
+    /// A process of `provider` is open for some chat, at work or idle.
+    pub(super) fn has_agent_process(&self, provider: &str) -> bool {
+        self.live.keys().any(|key| {
+            let scope = key.split_once(':').map_or("", |(_, scope)| scope);
+            scope.split('@').next() == Some(provider)
+        })
+    }
+
     fn has_active_work(&self) -> bool {
         self.chats_at_work()
             || self.live.values().any(Live::awaits)

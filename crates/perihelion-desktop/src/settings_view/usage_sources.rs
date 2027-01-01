@@ -206,13 +206,18 @@ impl SettingsView {
                     .gap_3()
                     .text_sm()
                     .child(field(if http { "Endpoint URL" } else { "Hub URL" }, &url))
-                    .child(field(
-                        if http {
-                            "Bearer token (optional)"
-                        } else {
-                            "Management key"
-                        },
+                    .child(crate::secret_source::with(
                         &token,
+                        field(
+                            if http {
+                                "Bearer token (optional)"
+                            } else {
+                                "Management key"
+                            },
+                            &token,
+                        ),
+                        true,
+                        cx,
                     ))
                     .child(field("Label (optional)", &label))
                     .children(

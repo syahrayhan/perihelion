@@ -597,6 +597,12 @@ impl SettingsView {
         );
     }
 
+    /// The themes changed outside this page, such as in the `themes` folder.
+    pub(crate) fn reload_themes(&mut self, cx: &mut Context<Self>) {
+        self.appearance.themes = self.engine.custom_themes().unwrap_or_default();
+        cx.notify();
+    }
+
     /// Takes the appearance the workspace changed, such as from a shortcut.
     pub(crate) fn sync_appearance(&mut self, settings: &AppSettings, cx: &mut Context<Self>) {
         for target in [&mut self.settings, &mut self.saved_settings] {
@@ -643,13 +649,18 @@ impl SettingsView {
             .strip_prefix(CUSTOM_PREFIX)
             .and_then(|id| custom.iter().find(|theme| theme.id == id));
         let (saved_id, draft) = match own {
-            Some(theme) if !duplicate => (Some(theme.id.clone()), theme.clone()),
+            // A theme of the `themes` folder is edited as a copy, like a preset.
+            Some(theme) if !duplicate && !theme.published => {
+                (Some(theme.id.clone()), theme.clone())
+            }
             Some(theme) => {
                 let mut copy = theme.clone();
                 copy.name = unique_theme_name(&format!("{} copy", theme.name), custom).0;
                 copy.id = theme_id_from_name(&copy.name);
                 // A copy is the user's own: an update leaves it alone.
                 copy.collection = None;
+                copy.published = false;
+                copy.image = None;
                 (None, copy)
             }
             None => {
@@ -1229,6 +1240,8 @@ impl SettingsView {
         };
         let mut actions = h_flex().gap_0p5().child(copy);
         if let Some(own) = own {
+            // A file of the `themes` folder is changed or removed there.
+            let from_file = custom.iter().any(|t| t.id == own && t.published);
             let edit = {
                 let id = id.clone();
                 action("edit", IconName::Pencil, format!("Edit {name}")).on_click(
@@ -1244,7 +1257,11 @@ impl SettingsView {
                 action("remove", IconName::Trash, format!("Remove {name}")).on_click(cx.listener(
                     move |this, _, window, cx| this.confirm_remove_theme(own.clone(), window, cx),
                 ));
-            actions = actions.child(edit).child(export).child(remove);
+            actions = if from_file {
+                actions.child(export)
+            } else {
+                actions.child(edit).child(export).child(remove)
+            };
         }
 
         let halves = h_flex().gap_1().children(

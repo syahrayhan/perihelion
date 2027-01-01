@@ -195,6 +195,7 @@ mod thread_groups;
 pub use open_vsx::{ThemeExtension, ThemeRegistry, ThemeSort};
 mod theme_color;
 mod theme_file;
+mod theme_folder;
 mod theme_palettes;
 mod theme_tools;
 mod theme_vscode;
@@ -275,7 +276,7 @@ pub use references::{ChatExcerpt, ChatReferencePreview, REFERENCE_DIVIDER};
 pub use secret_keys::{
     PastedKey, key_name_problem, pasted_key_reference, pasted_keys, saved_key_references,
 };
-pub use secret_provider::{SecretProvider, is_secret_reference};
+pub use secret_provider::{SecretProvider, is_secret_reference, split_secret_reference};
 pub use secret_requests::{REQUEST_SECRET_TOOL, SecretAsk, SecretField, Unsaved as SecretUnsaved};
 pub use secrets::EnvVar;
 pub use secrets::SavedSecret;
@@ -291,11 +292,12 @@ pub use trackers::{
 };
 pub use voice::{
     Access, Capture, CloudKind, CustomWord, Destination, DraftAround, MAX_RECORDING_SAMPLES,
-    MAX_WORDS, Microphone, READ_CLOUDS, SAMPLE_RATE, ShortcutMode, Speech, SpeechCatalog,
-    SpeechModel, SpeechReply, SpeechRequest, SpeechSender, SpeechService, SpeechVoice, SpokenWord,
-    VoiceHost, VoiceSettings, apply_words, base64_encode, estimated_words, merge_words,
-    pick_microphone, read_company, read_label, remove_fillers, sentence_start, spaced, speakable,
-    speech_only, speech_pieces, spoken_offset, spoken_word_start, wav, word_at,
+    MAX_WORDS, Microphone, OpenRouterSignIn, READ_CLOUDS, SAMPLE_RATE, ShortcutMode, Speech,
+    SpeechCatalog, SpeechModel, SpeechReply, SpeechRequest, SpeechSender, SpeechService,
+    SpeechVoice, SpokenWord, VoiceHost, VoiceSettings, apply_words, base64_encode, estimated_words,
+    merge_words, openrouter_sign_in, pick_microphone, read_company, read_label, remove_fillers,
+    sentence_start, spaced, speakable, speech_only, speech_pieces, spoken_offset,
+    spoken_word_start, wav, word_at,
 };
 
 pub use account_folders::AccountFolders;
@@ -516,7 +518,7 @@ pub use static_svg::svg_to_png;
 pub use task_clock::{PreparedRun, RUNS_KEPT, TaskDispatch};
 pub use text_generation::{
     BranchNaming, FALLBACK_TIMEOUT, GeneratorKind, TextGenerationSettings, TextGenerator,
-    TextModel, WRITE_TIMEOUT, WritingStyle, WrittenBranch,
+    TextModel, WRITE_TIMEOUT, WritingStyle, WrittenBranch, writes_text,
 };
 pub use theme_color::{
     ThemeColors, default_theme_colors, luminance_of, mix_oklab, normalize_color, readable_color,

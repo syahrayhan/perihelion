@@ -393,6 +393,8 @@ impl Engine {
             .map(|(name, value)| (name.replacen("PERIHELION", "TEMPA", 1), value.clone()))
             .collect();
         env.extend(old);
+        // `perihelion browser open` shows the page in this chat's browser.
+        env.push(("PERIHELION_THREAD_ID".to_owned(), thread.id.to_string()));
         Ok(env)
     }
 

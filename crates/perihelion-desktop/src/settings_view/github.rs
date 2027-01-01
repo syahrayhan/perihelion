@@ -590,7 +590,7 @@ impl TokenForm {
 }
 
 impl Render for TokenForm {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let field = |label: &'static str, input: &Entity<InputState>| {
             v_flex()
                 .gap_1()
@@ -600,6 +600,11 @@ impl Render for TokenForm {
         v_flex()
             .gap_3()
             .child(field("Host", &self.host))
-            .child(field("Token", &self.token))
+            .child(crate::secret_source::with(
+                &self.token,
+                field("Token", &self.token),
+                true,
+                cx,
+            ))
     }
 }

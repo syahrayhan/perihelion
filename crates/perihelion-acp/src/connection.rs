@@ -185,6 +185,7 @@ enum Pending {
     },
     AccountQuota(mpsc::Sender<std::result::Result<AccountQuotaSnapshot, AccountQuotaError>>),
     ListSessions(mpsc::Sender<std::result::Result<Value, String>>),
+    DeleteSession(mpsc::Sender<std::result::Result<Value, String>>),
 }
 
 impl Pending {
@@ -199,6 +200,7 @@ impl Pending {
             Pending::SetConfigOption { .. } => "session/set_config_option",
             Pending::Authenticate { .. } => "authenticate",
             Pending::ListSessions(_) => "session/list",
+            Pending::DeleteSession(_) => "session/delete",
             Pending::Steer { .. } => "_session/steering",
             Pending::AccountQuota(_) => "quota/status",
         }
@@ -264,7 +266,10 @@ struct Core {
     can_load_session: AtomicBool,
     can_resume_session: AtomicBool,
     can_list_sessions: AtomicBool,
+    can_delete_sessions: AtomicBool,
     advertises_quota: AtomicBool,
+    /// Its quota updates are kept without a read first.
+    quota_unprompted: AtomicBool,
     supports_steering: AtomicBool,
     quota_read_gate: Mutex<()>,
     supports_images: AtomicBool,
@@ -618,7 +623,8 @@ impl Core {
         }
         if method == "quota/status_update" {
             let mut state = lock(&self.state);
-            if state.quota_enabled && self.advertises_quota.load(Ordering::SeqCst) {
+            let wanted = state.quota_enabled || self.quota_unprompted.load(Ordering::SeqCst);
+            if wanted && self.advertises_quota.load(Ordering::SeqCst) {
                 state.quota_updates = state.quota_updates.wrapping_add(1);
                 state.quota = params.and_then(|p| AccountQuotaSnapshot::parse(p).ok());
             }
@@ -1058,7 +1064,7 @@ impl Core {
             Pending::AccountQuota(done) => {
                 let _ = done.send(AccountQuotaSnapshot::parse(&result));
             }
-            Pending::ListSessions(done) => {
+            Pending::ListSessions(done) | Pending::DeleteSession(done) => {
                 let _ = done.send(Ok(result));
             }
             Pending::NewSession { cwd } => match result.get("sessionId").and_then(Value::as_str) {
@@ -1275,7 +1281,7 @@ impl Core {
                 token,
                 outcome: SteerOutcome::Failed,
             }),
-            Pending::ListSessions(done) => {
+            Pending::ListSessions(done) | Pending::DeleteSession(done) => {
                 let _ = done.send(Err(message));
             }
             Pending::Prompt { session_id, .. } => {
@@ -1321,12 +1327,21 @@ impl Core {
                 .is_some_and(Value::is_object),
             Ordering::SeqCst,
         );
+        self.quota_unprompted.store(
+            result
+                .pointer("/agentCapabilities/quota/unprompted")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            Ordering::SeqCst,
+        );
         self.can_load_session
             .store(init.can_load_session(), Ordering::SeqCst);
         self.can_resume_session
             .store(init.can_resume_session(), Ordering::SeqCst);
         self.can_list_sessions
             .store(init.can_list_sessions(), Ordering::SeqCst);
+        self.can_delete_sessions
+            .store(init.can_delete_sessions(), Ordering::SeqCst);
         self.supports_images
             .store(init.supports_images(), Ordering::SeqCst);
         self.supports_steering.store(
@@ -1554,7 +1569,9 @@ impl AgentConnection {
             can_load_session: AtomicBool::new(false),
             can_resume_session: AtomicBool::new(false),
             can_list_sessions: AtomicBool::new(false),
+            can_delete_sessions: AtomicBool::new(false),
             advertises_quota: AtomicBool::new(false),
+            quota_unprompted: AtomicBool::new(false),
             supports_steering: AtomicBool::new(false),
             quota_read_gate: Mutex::new(()),
             supports_images: AtomicBool::new(false),
@@ -1777,6 +1794,21 @@ impl AgentConnection {
     /// Whether the agent advertised `sessionCapabilities.list`.
     pub fn can_list_sessions(&self) -> bool {
         self.core.can_list_sessions.load(Ordering::SeqCst)
+    }
+
+    /// Takes `session_id` out of the agent's history (`session/delete`), when
+    /// it offers that. Says whether it did. Blocks up to `timeout`.
+    pub fn delete_session(&self, session_id: &str, timeout: Duration) -> bool {
+        if !self.core.can_delete_sessions.load(Ordering::SeqCst) {
+            return false;
+        }
+        let (done_tx, done_rx) = mpsc::channel();
+        let sent = self.core.send_request(
+            "session/delete",
+            json!({"sessionId": session_id}),
+            Pending::DeleteSession(done_tx),
+        );
+        sent.is_ok() && matches!(done_rx.recv_timeout(timeout), Ok(Ok(_)))
     }
 
     /// The agent's own sessions (`session/list`), newest first as the agent

@@ -79,7 +79,7 @@ pub struct SpeechReply {
 }
 
 impl SpeechRequest {
-    fn new(kind: CloudKind, url: String, key: String, body: Option<Value>) -> Self {
+    pub(super) fn new(kind: CloudKind, url: String, key: String, body: Option<Value>) -> Self {
         let speech = body.is_some();
         let catalog = match kind {
             CloudKind::ElevenLabs => ELEVENLABS_CATALOG_BYTES,

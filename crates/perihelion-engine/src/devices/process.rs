@@ -70,7 +70,7 @@ pub(super) fn end_group(child: &mut Child, grace: Duration) {
 }
 
 /// Every process and its command line, `None` when `ps` can't say.
-pub(super) fn processes() -> Option<Vec<(u32, String)>> {
+pub(crate) fn processes() -> Option<Vec<(u32, String)>> {
     let mut command = Command::new("ps");
     command.args(["-ax", "-ww", "-o", "pid=,command="]);
     let out = output(command, Duration::from_secs(5)).ok()?;

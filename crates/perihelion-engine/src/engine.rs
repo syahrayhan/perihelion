@@ -58,6 +58,7 @@ pub(crate) struct Inner {
     preamble_owed: Mutex<HashSet<ProviderSessionId>>,
     /// Where sensitive environment values are kept.
     pub(crate) onepassword: Mutex<crate::secret_provider::OnePassword>,
+    pub(crate) secret_refs: Mutex<crate::secret_requests::SecretRefs>,
     pub(crate) secrets: crate::secrets::Secrets,
     pub(crate) file_icons: crate::project_meta::FileIcons,
     /// Whether `/clear` armed a fresh session, by chat, as the store has it: asked in every frame.
@@ -456,6 +457,7 @@ impl Engine {
                 injected_memories: Mutex::new(HashMap::new()),
                 scratch_available: OnceLock::new(),
                 preamble_owed: Mutex::default(),
+                secret_refs: Mutex::default(),
                 onepassword: Mutex::new(match &secrets {
                     Secrets::Keychain => crate::secret_provider::OnePassword::real(),
                     Secrets::Memory(_) => Default::default(),

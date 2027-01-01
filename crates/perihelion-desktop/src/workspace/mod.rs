@@ -872,6 +872,7 @@ mod background;
 mod background_activity;
 mod beside;
 mod chat_chip_card;
+mod theme_folder;
 pub(crate) use background_activity::background_work;
 mod board;
 mod branch_notice;
@@ -1676,10 +1677,12 @@ impl Workspace {
         crate::snapshot::sync(&this.settings.snap_shot, cx);
         this.start_provider_health(cx);
         this.watch_keybindings(cx);
+        this.watch_theme_folder(window, cx).detach();
         this.start_auto_pull(cx);
         this.start_cleanup(cx);
         this.ensure_model_list(cx);
         this.watch_updates(cx);
+        this.serve_box_dictation(cx);
         Self::watch_servers(cx);
         #[cfg(target_os = "macos")]
         this.remove_left_stores(cx);

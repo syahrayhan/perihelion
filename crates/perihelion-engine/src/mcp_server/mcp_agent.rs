@@ -422,7 +422,7 @@ fn all() -> Vec<Value> {
         tool(
             "mcp_server_update",
             false,
-            "Add, replace or remove (`server: null`) an MCP server. Live full-access caller only. `command` (+ `args`, `env`) or `url` (+ `headers`, `oauth` for a client the user registered). `eager`: start `command` with every session, not on first use. A secret is `${ENV_VAR}`, `{ secretFile, prefix? }` with a path from `request_secret`, or `{ stored: true }` to keep one. With `projectId`, that project's; `{ enabled }` alone switches the one of every project there.",
+            "Add, replace or remove (`server: null`) an MCP server. Live full-access caller only. `command` (+ `args`, `env`) or `url` (+ `headers`, `oauth` for a client the user registered). `eager`: start `command` with every session, not on first use. A secret is `${ENV_VAR}`, `{ secretRef, prefix? }` from `request_secret`, or `{ stored: true }` to keep one. With `projectId`, that project's; `{ enabled }` alone switches the one of every project there.",
             json!({
                 "projectId": id(),
                 "name": id(),

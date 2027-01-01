@@ -10,8 +10,10 @@
 //!
 //! Prebuilt archives are downloaded (with `curl`), checked against the
 //! registry's `sha256` when it gives one, and unpacked below
-//! `<data dir>/registry/<agent id>/<version>`. Package agents need nothing on
-//! disk: `npx` and `uvx` fetch them when they start.
+//! `<data dir>/registry/<agent id>/<version>`. An update leaves the old folder,
+//! which an agent may be running from, for the next start of the app to remove.
+//! Package agents need nothing on disk: `npx` and `uvx` fetch them when they
+//! start.
 
 use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
@@ -520,8 +522,8 @@ fn make_executable(_path: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Downloads and unpacks `target` into `root/<version>`, replacing any other
-/// version there. Returns the version directory and the program in it.
+/// Downloads and unpacks `target` into a new folder of `root`, named after
+/// `version`. Returns the folder and the program in it.
 fn install_binary(root: &Path, version: &str, target: &BinaryTarget) -> Result<(PathBuf, PathBuf)> {
     let cmd = relative_cmd(&target.cmd).ok_or_else(|| {
         Error::Invalid(format!(
@@ -579,19 +581,15 @@ fn install_binary(root: &Path, version: &str, target: &BinaryTarget) -> Result<(
             return Err(error);
         }
     };
-    let final_dir = root.join(&version_dir_name);
-    let _ = std::fs::remove_dir_all(&final_dir);
+    // Never over a folder that is there: an agent may be running from it.
+    let mut final_dir = root.join(&version_dir_name);
+    let mut copy = 1;
+    while final_dir.exists() {
+        copy += 1;
+        final_dir = root.join(format!("{version_dir_name}-{copy}"));
+    }
     std::fs::rename(&staging, &final_dir)
         .map_err(|e| Error::io(format!("moving into {}", final_dir.display()), e))?;
-    // Older versions are no longer used.
-    if let Ok(entries) = std::fs::read_dir(root) {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path != final_dir && path.is_dir() && !is_staging(&path) {
-                let _ = std::fs::remove_dir_all(&path);
-            }
-        }
-    }
     let program = final_dir.join(relative);
     Ok((final_dir, program))
 }
@@ -786,16 +784,93 @@ impl Engine {
                     Some(dir),
                 )
             }
-            InstallMethod::Npx | InstallMethod::Uvx => {
-                let provider = package_provider(agent, method)?;
-                // A package agent leaves nothing on disk; drop an archive an
-                // earlier version may have unpacked.
-                let _ = std::fs::remove_dir_all(self.registry_root(&agent.id));
-                provider
-            }
+            InstallMethod::Npx | InstallMethod::Uvx => package_provider(agent, method)?,
         };
+        // A new version keeps what the user chose for the old one.
+        let mut provider = provider;
+        if let Some(old) = self
+            .custom_providers()?
+            .into_iter()
+            .find(|old| old.id == provider.id && old.registry.is_some())
+        {
+            provider.label = old.label;
+            provider.enabled = old.enabled;
+            provider.default_model = old.default_model;
+        }
         self.upsert_custom_provider(provider.clone())?;
         Ok(provider)
+    }
+
+    /// Installs what the registry now has newer of the agents added from it,
+    /// stopping as soon as an agent works. Returns their names. Blocks: call it
+    /// off the UI thread.
+    pub fn update_registry_agents(&self) -> Result<Vec<String>> {
+        let added = self.custom_providers()?;
+        if !added.iter().any(|provider| provider.registry.is_some()) {
+            return Ok(Vec::new());
+        }
+        Ok(self.update_agents_from(&self.acp_registry()?.registry))
+    }
+
+    fn update_agents_from(&self, registry: &AcpRegistry) -> Vec<String> {
+        let mut updated = Vec::new();
+        let entries = self.registry_entries(registry).into_iter();
+        for entry in entries.filter(RegistryEntry::has_update) {
+            // The old version goes, so never under an agent that works.
+            if self.agents_busy() {
+                break;
+            }
+            match self.install_registry_agent(&entry.agent) {
+                Ok(provider) => updated.push(provider.label),
+                Err(error) => log::warn!("couldn't update {}: {error}", entry.agent.id),
+            }
+        }
+        updated
+    }
+
+    /// Removes the folders updates left behind: those the saved agent no
+    /// longer runs from, unless a process still does. Call at the app's start,
+    /// before any agent runs. Blocks.
+    pub fn sweep_registry_versions(&self) {
+        let Ok(providers) = self.custom_providers() else {
+            return;
+        };
+        let mut stale = Vec::new();
+        for install in providers.iter().filter_map(|p| p.registry.as_ref()) {
+            if !valid_agent_id(&install.agent_id) {
+                continue;
+            }
+            let root = self.registry_root(&install.agent_id);
+            // By name, so another spelling of the data folder's path loses nothing.
+            let keep = install.dir.as_ref().and_then(|dir| dir.file_name());
+            if keep.is_some_and(|keep| !root.join(keep).is_dir()) {
+                continue;
+            }
+            let Ok(entries) = std::fs::read_dir(&root) else {
+                continue;
+            };
+            stale.extend(
+                entries
+                    .flatten()
+                    .map(|entry| entry.path())
+                    .filter(|path| path.is_dir() && !is_staging(path) && path.file_name() != keep),
+            );
+        }
+        if stale.is_empty() {
+            return;
+        }
+        let Some(running) = crate::devices::processes() else {
+            return;
+        };
+        for dir in stale {
+            let inside = format!("{}/", dir.display());
+            if running.iter().any(|(_, command)| command.contains(&inside)) {
+                continue;
+            }
+            if let Err(error) = std::fs::remove_dir_all(&dir) {
+                log::warn!("could not remove {}: {error}", dir.display());
+            }
+        }
     }
 
     /// Removes registry agent provider `provider_id` and anything it
@@ -1085,13 +1160,53 @@ mod tests {
         let mode = std::fs::metadata(&program).unwrap().permissions().mode();
         assert_eq!(mode & 0o111, 0o111);
 
-        // A new version replaces the old one.
+        // A new version leaves the old one, which an agent may be running from,
+        // and never goes over a folder that is there.
         target.sha256 = None;
         let (next, _) = install_binary(&root, "1.1.0", &target).unwrap();
-        assert!(next.exists());
-        assert!(!root.join("1.0.0").exists());
-        let leftovers: Vec<_> = std::fs::read_dir(&root).unwrap().flatten().collect();
-        assert_eq!(leftovers.len(), 1);
+        let (again, _) = install_binary(&root, "1.0.0", &target).unwrap();
+        assert!(next.exists() && version_dir.join("my-agent-1.0/my-agent").exists());
+        assert_eq!(again, root.join("1.0.0-2"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn old_versions_go_at_the_next_start_unless_a_process_runs_from_one() {
+        let data = tempfile::tempdir().unwrap();
+        let engine = Engine::open(data.path()).unwrap();
+        let root = engine.registry_root("my-agent");
+        let [old, used, new] = ["1.0.0", "1.1.0", "2.0.0"].map(|v| root.join(v));
+        for dir in [&old, &used, &new] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let agent = serde_json::from_value(serde_json::json!({
+            "id": "my-agent", "name": "My Agent", "version": "2.0.0", "description": "t",
+            "distribution": {}
+        }))
+        .unwrap();
+        let program = new.join("my-agent").to_string_lossy().into_owned();
+        let provider = provider_for(
+            &agent,
+            InstallMethod::Binary,
+            program,
+            Vec::new(),
+            Vec::new(),
+            Some(new.clone()),
+        );
+        engine.upsert_custom_provider(provider).unwrap();
+        // Waits for its input to end.
+        std::fs::write(used.join("agent.sh"), "read line\n").unwrap();
+        let mut running = Command::new("/bin/sh")
+            .arg(used.join("agent.sh"))
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        engine.sweep_registry_versions();
+        assert!(!old.exists() && used.exists() && new.exists());
+        drop(running.stdin.take());
+        running.wait().unwrap();
+        engine.sweep_registry_versions();
+        assert!(!used.exists() && new.exists());
     }
 
     #[cfg(unix)]
@@ -1147,6 +1262,46 @@ mod tests {
             assert!(!dir.path().join("data/registry/my-agent").exists());
             assert!(engine.agents().iter().all(|a| a.id != "registry-my-agent"));
         }
+    }
+
+    #[test]
+    fn a_newer_release_installs_by_itself_but_not_under_an_agent_at_work() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::open(&dir.path().join("data")).unwrap();
+        let archive = make_tarball(dir.path(), None);
+        let Some(target) = current_target() else {
+            return;
+        };
+        let at = |version: &str| {
+            let json = serde_json::json!({"version": "1.0.0", "agents": [
+                {"id": "my-agent", "name": "My Agent", "version": version, "description": "t",
+                 "distribution": {"binary": {target: {
+                    "archive": archive.to_string_lossy(), "cmd": "./my-agent"}}}}]});
+            parse_registry(&json.to_string()).unwrap()
+        };
+        let mut added = engine
+            .install_registry_agent(&at("2.0.0").agents[0])
+            .unwrap();
+        added.label = "Mine".into();
+        added.enabled = false;
+        engine.upsert_custom_provider(added).unwrap();
+        assert!(engine.update_agents_from(&at("2.0.0")).is_empty());
+
+        engine
+            .inner
+            .writing
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        assert!(engine.update_agents_from(&at("3.0.0")).is_empty());
+        engine
+            .inner
+            .writing
+            .fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+
+        assert_eq!(engine.update_agents_from(&at("3.0.0")), ["Mine"]);
+        let now = engine.custom_providers().unwrap().remove(0);
+        assert_eq!(now.registry.unwrap().version, "3.0.0");
+        assert!(!now.enabled, "still switched off");
+        assert!(Path::new(&now.program).is_file());
     }
 
     #[test]
