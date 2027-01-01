@@ -428,8 +428,9 @@ impl Engine {
             .map(|(source, _)| perihelion_git::Repo::discover(source))
             .collect::<perihelion_git::Result<Vec<_>>>()?;
         let before = repos.iter().map(listed).collect::<Result<Vec<_>>>()?;
-        // Only a folder that was empty has nothing but the command's in it.
-        let new = entries(root)?.is_empty();
+        // What comes into an empty folder counts as the command's: no agent
+        // works there yet, and nothing tells another writer apart.
+        let new = left::is_empty(root);
         let there = beside(root, checkouts)?;
         // The branches a folder's `create` may make, for a failure to take back
         // (a repository's caller sees to its own). Listed only now: one made
@@ -730,6 +731,9 @@ impl Engine {
         .map(|(name, value)| (format!("PERIHELION_{name}"), value))
         .collect();
         // Git took its time over the checkouts since the first look.
+        if !all_may_go(root, &removal.checkouts) {
+            return Ok(false);
+        }
         let names = left::holding(root, &removal.checkouts, &self.layout_left(root)?)?;
         if !names.is_empty() {
             let root = root.to_path_buf();

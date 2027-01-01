@@ -793,48 +793,75 @@ fn what_appears_while_a_restore_runs_is_not_taken_for_the_commands() {
     }
 }
 
+impl Shop {
+    fn beside(&self, name: &str) -> PathBuf {
+        self.tmp.path().join(name)
+    }
+
+    /// Has Git run a program for each look at the checkout of `repo`, which
+    /// notes the look.
+    fn watched(&self, repo: &str) {
+        let at = |name: &str| self.beside(name).display().to_string();
+        let filter = format!(
+            "cat\necho x >> '{0}'\n\
+             [ \"$(wc -l < '{0}' | tr -d ' ')\" = \"$(cat '{1}')\" ] && sh '{2}'\ntrue\n",
+            at("looks"),
+            at("when"),
+            at("write")
+        );
+        std::fs::write(self.beside("filter"), filter).unwrap();
+        let repo = self.root.join(repo);
+        std::fs::write(repo.join(".gitattributes"), "a.txt filter=late\n").unwrap();
+        git(&repo, &["add", "-A"]);
+        git(&repo, &["commit", "-qm", "filter"]);
+        let run = format!("sh '{}'", at("filter"));
+        git(&repo, &["config", "filter.late.clean", &run]);
+    }
+
+    /// Archives a new chat while someone writes `file` during look number
+    /// `when` at `repo`. Returns the number of looks and where the file is.
+    fn archive_written_to(
+        &self,
+        repo: &str,
+        when: usize,
+        file: &str,
+    ) -> (Result<()>, usize, PathBuf) {
+        let (chat, dir) = self.made();
+        let file = dir.join(file);
+        std::fs::write(self.beside("when"), when.to_string()).unwrap();
+        let write = format!("echo mine > '{}'", file.display());
+        std::fs::write(self.beside("write"), write).unwrap();
+        // The same words anew, so that Git reads them each time.
+        std::fs::write(dir.join(repo).join("a.txt"), "a\n").unwrap();
+        std::fs::write(self.beside("looks"), "").unwrap();
+        let done = self.engine.archive_thread(&chat.id, true);
+        let looks = std::fs::read_to_string(self.beside("looks")).unwrap();
+        (done.map(drop), looks.lines().count(), file)
+    }
+}
+
 #[test]
 fn what_is_written_while_git_looks_at_the_checkouts_stays() {
     let shop = shop();
-    let at = |name: &str| shop.tmp.path().join(name);
-    // Git runs it for each look at `api`.
-    std::fs::write(
-        at("filter"),
-        format!(
-            "cat\necho x >> '{0}'\n\
-             [ \"$(wc -l < '{0}' | tr -d ' ')\" = \"$(cat '{1}')\" ] && sh '{2}'\ntrue\n",
-            at("looks").display(),
-            at("last").display(),
-            at("write").display()
-        ),
-    )
-    .unwrap();
-    let api = shop.root.join("api");
-    std::fs::write(api.join(".gitattributes"), "a.txt filter=late\n").unwrap();
-    git(&api, &["add", "-A"]);
-    git(&api, &["commit", "-qm", "filter"]);
-    let filter = format!("sh '{}'", at("filter").display());
-    git(&api, &["config", "filter.late.clean", &filter]);
+    shop.watched("api");
     shop.laid(&format!("{CREATE}\n{CREATE_DOCS}"), Some(REMOVE));
-    std::fs::write(at("last"), "0").unwrap();
-    let archive = || {
-        let (chat, dir) = shop.made();
-        let plan = dir.join("docs/plan.md");
-        std::fs::write(at("write"), format!("echo mine > '{}'", plan.display())).unwrap();
-        // The same words anew, so that Git reads them each time.
-        std::fs::write(dir.join("api/a.txt"), "a\n").unwrap();
-        std::fs::write(at("looks"), "").unwrap();
-        let done = shop.engine.archive_thread(&chat.id, true);
-        (done, plan)
-    };
-    archive().0.unwrap();
-    let looks = std::fs::read_to_string(at("looks")).unwrap();
-    assert!(looks.lines().count() > 1, "{looks}");
-    // Now someone writes during the last of them.
-    std::fs::write(at("last"), looks.lines().count().to_string()).unwrap();
-    let (done, plan) = archive();
+    let (done, looks, _) = shop.archive_written_to("api", 0, "docs/plan.md");
+    done.unwrap();
+    assert!(looks > 0);
+    let (done, _, plan) = shop.archive_written_to("api", looks, "docs/plan.md");
     assert!(plan.is_file(), "{done:?}");
     assert!(done.unwrap_err().to_string().contains("docs"));
+}
+
+#[test]
+fn what_is_written_into_a_checkout_git_has_looked_at_stays() {
+    let shop = shop();
+    // Looked at after `api`.
+    shop.watched("packages/web");
+    shop.laid(CREATE, Some(REMOVE));
+    let (done, looks, new) = shop.archive_written_to("packages/web", 1, "api/new.txt");
+    assert!(new.is_file() && looks > 0, "{done:?}");
+    assert!(done.is_err());
 }
 
 #[test]
@@ -900,4 +927,18 @@ fn a_detached_checkout_leaves_no_branch_for_a_commit_that_has_one() {
     std::fs::remove_dir_all(dir.join("api")).unwrap();
     shop.engine.restore_worktree(&chat.id).unwrap();
     assert_eq!(branches(), before);
+}
+
+#[test]
+fn what_finder_leaves_does_not_make_a_restore_hold_the_folder() {
+    let shop = shop();
+    shop.laid(&format!("{CREATE}\n{CREATE_DOCS}"), Some(REMOVE));
+    let (chat, dir) = shop.made();
+    let root = layout_root(&dir).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    std::fs::write(root.join(".DS_Store"), "finder").unwrap();
+    shop.engine.restore_worktree(&chat.id).unwrap();
+    assert!(dir.join("docs/readme").is_file());
+    shop.engine.archive_thread(&chat.id, true).unwrap();
+    assert!(!root.exists());
 }
