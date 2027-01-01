@@ -203,12 +203,7 @@ impl Engine {
                 continue;
             };
             for path in perihelion_git::modified_submodules(repo.root())? {
-                let below = path.strip_prefix(repo.root()).unwrap_or(&path);
-                let below = below.to_string_lossy();
-                let name = match &of {
-                    Some(of) => format!("{of}/{below}"),
-                    None => below.into_owned(),
-                };
+                let name = submodule_name(of.as_deref(), repo.root(), &path);
                 found.push(ThreadRepo { name, path });
             }
         }
@@ -460,6 +455,47 @@ impl Engine {
                 log::warn!("kept worktree {}: {error}", dir.display());
             }
         }
+    }
+}
+
+/// The top folder of the repository `dir` is in, spelled as Git spells it, without running it.
+pub(crate) fn repo_root(dir: &Path) -> Option<PathBuf> {
+    let root = dir.ancestors().find(|at| at.join(".git").exists())?;
+    root.canonicalize().ok()
+}
+
+/// The filled submodules declared in the repositories of `dirs`, each named as
+/// [`Engine::modified_submodules`] names it. A `dir` comes with its repository's name, `None`
+/// for the chat's own. Runs `git` only where there is a `.gitmodules` file.
+pub(crate) fn declared_submodules(dirs: &[(Option<&str>, &Path)]) -> Vec<ThreadRepo> {
+    let (names, roots): (Vec<_>, Vec<_>) = dirs
+        .iter()
+        .filter_map(|(name, dir)| {
+            // Git names the paths from the repository's root.
+            let root = repo_root(dir)?;
+            // A folder its repository doesn't track has no submodules of its own.
+            let untracked = || {
+                root.join(".gitmodules").is_file()
+                    && perihelion_git::untracking_parent(dir).is_some()
+            };
+            (!untracked()).then_some((*name, root))
+        })
+        .unzip();
+    perihelion_git::declared_submodules(&roots)
+        .into_iter()
+        .map(|(at, path)| ThreadRepo {
+            name: submodule_name(names[at], &roots[at], &path),
+            path,
+        })
+        .collect()
+}
+
+/// `path` as a repository of the repository `of` at `root`: `api/vendor/lib`.
+pub(crate) fn submodule_name(of: Option<&str>, root: &Path, path: &Path) -> String {
+    let below = path.strip_prefix(root).unwrap_or(path).to_string_lossy();
+    match of {
+        Some(of) => format!("{of}/{below}"),
+        None => below.into_owned(),
     }
 }
 
