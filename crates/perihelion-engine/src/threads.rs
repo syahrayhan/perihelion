@@ -158,16 +158,28 @@ impl Engine {
         title: &str,
         isolation: Isolation,
     ) -> Result<Thread> {
+        self.create_child_thread_in(&parent.project_id, parent, title, isolation)
+    }
+
+    /// [`Self::create_child_thread`] in `project_id`, which may not be the parent's.
+    pub(crate) fn create_child_thread_in(
+        &self,
+        project_id: &ProjectId,
+        parent: &Thread,
+        title: &str,
+        isolation: Isolation,
+    ) -> Result<Thread> {
         if isolation == Isolation::Worktree {
-            self.refuse_agent_layout(&parent.project_id, Some(&parent.id))?;
+            self.refuse_agent_layout(project_id, Some(&parent.id))?;
         }
         let (thread, _) = self.create_thread_inner(
-            &parent.project_id,
+            project_id,
             title,
             isolation,
             false,
             Some(parent.id.clone()),
-            Some(&parent.id),
+            // Which repositories the parent left out means nothing in another project.
+            (*project_id == parent.project_id).then_some(&parent.id),
         )?;
         self.hold_agent_worktree(&thread, Some(&parent.id))?;
         Ok(thread)
@@ -211,7 +223,11 @@ impl Engine {
         };
         // A helper chat works on its parent's files; a chat without a project
         // gets a folder of its own.
-        let folder = match &thread.parent_thread_id {
+        let beside = match &thread.parent_thread_id {
+            Some(parent) if self.thread_of(parent)?.project_id == project.id => Some(parent),
+            _ => None,
+        };
+        let folder = match beside {
             Some(parent) => self.thread_folder(parent)?,
             None if self.is_scratch_project(&project) => {
                 Some(self.claim_scratch_folder(&thread.id, title)?)
@@ -258,6 +274,12 @@ impl Engine {
         }
         let root = Path::new(&project.root_path);
         let (dir, branch) = self.worktree_place(project, id, title)?;
+        // A parent in another project has no work to start from here.
+        let elsewhere = match parent {
+            Some(parent) => self.thread_of(parent)?.project_id != project.id,
+            None => false,
+        };
+        let parent = parent.filter(|_| !elsewhere);
         if is_plain_folder(root) && self.has_repo_to_branch(project)? {
             let start = RepoStart {
                 // A part of a chat's work starts from that chat's branch.
@@ -279,7 +301,9 @@ impl Engine {
         let base = match parent {
             _ if carry => None,
             Some(parent) => self.base_of_chat(parent, &repo)?,
-            None => self.remote_base(&project.id, &repo, root),
+            None => self
+                .remote_base(&project.id, &repo, root)
+                .or_else(|| elsewhere.then(|| default_base(&repo, root)).flatten()),
         };
         let (path, carried) =
             self.build_worktree(project, id, &repo, (&dir, &branch), base.as_deref(), carry)?;
@@ -598,6 +622,7 @@ impl Engine {
         if let Err(error) = self.stop_delegated_tasks(thread_id) {
             log::warn!("couldn't stop the delegated tasks of {thread_id}: {error}");
         }
+        self.delete_tasks_elsewhere(thread_id)?;
         self.release_devices_of(vec![thread_id.clone()]);
         self.inner
             .store
@@ -654,6 +679,18 @@ impl Engine {
         self.sweep_kept_files();
         self.forget_answer_files(thread_id);
         Ok(kept)
+    }
+
+    /// Deletes what `thread_id` delegated into other projects. Their worktrees stay on disk.
+    pub(crate) fn delete_tasks_elsewhere(&self, thread_id: &ThreadId) -> Result<()> {
+        let tasks = self.tasks_deleted_with(thread_id).map_err(Error::Invalid)?;
+        // Deepest first, so that a second try still finds the rest.
+        for task in tasks.iter().rev() {
+            if self.inner.store.get_thread(task)?.is_some() {
+                self.delete_thread(task, false)?;
+            }
+        }
+        Ok(())
     }
 
     /// Whether another live thread works in one of `thread`'s worktrees: a
@@ -904,6 +941,14 @@ pub(crate) fn refuse_untracked_folder(root: &Path) -> Result<()> {
         ))),
         None => Ok(()),
     }
+}
+
+/// The local default branch of `repo`, when it is there.
+fn default_base(repo: &perihelion_git::Repo, root: &Path) -> Option<String> {
+    let name = repo.known_default_branch().ok()??;
+    perihelion_git::branch_exists(root, &name)
+        .is_ok_and(|there| there)
+        .then(|| format!("refs/heads/{name}"))
 }
 
 #[cfg(test)]

@@ -610,6 +610,17 @@ impl Engine {
     pub fn remove_project(&self, project_id: &ProjectId) -> Result<()> {
         // While the project is still known: what its chats half made goes.
         let mut chats = Vec::new();
+        let threads = self.inner.store.list_threads(project_id)?;
+        // Their tasks in other projects go first. Stopped, so that none starts one meanwhile.
+        for thread in &threads {
+            self.stop_delegated_tasks(&thread.id)
+                .map_err(Error::Invalid)?;
+        }
+        for thread in &threads {
+            if self.inner.store.get_thread(&thread.id)?.is_some() {
+                self.delete_tasks_elsewhere(&thread.id)?;
+            }
+        }
         for thread in self.inner.store.list_threads(project_id)? {
             self.forget_workspace_choice(&thread)?;
             chats.push(thread.id);

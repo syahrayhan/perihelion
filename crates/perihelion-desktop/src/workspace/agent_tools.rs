@@ -36,7 +36,7 @@ impl Workspace {
         let target = (call.args["chat_id"].as_str())
             .map(|id| ThreadId::from(id.to_owned()))
             .unwrap_or_else(|| call.chat.clone());
-        let catalog = self.agent_catalog(&call.chat, &target);
+        let catalog = self.tool_catalog(&call.chat, &call.tool, &call.args, &target);
         let engine = self.engine.clone();
         let (chat, tool, args) = (call.chat.clone(), call.tool.clone(), call.args.clone());
         let work =
@@ -215,23 +215,41 @@ impl Workspace {
         }
     }
 
+    /// The catalog of one call: a task delegated into another project gets that project's agents.
+    fn tool_catalog(
+        &mut self,
+        chat: &ThreadId,
+        tool: &str,
+        args: &Value,
+        target: &ThreadId,
+    ) -> AgentCatalog {
+        let mut catalog = self.agent_catalog(chat, target);
+        if tool == "delegate_task"
+            && let Some(project) = perihelion_engine::delegation_project(args)
+        {
+            catalog.agents = self.agent_entries_of(&project);
+        }
+        catalog
+    }
+
+    /// Every agent as a chat of `project` may use it.
+    fn agent_entries_of(&mut self, project: &ProjectId) -> Vec<AgentEntry> {
+        let off = self.engine.providers_off(project).unwrap_or_default();
+        (self.agents_for(project).iter())
+            .map(|choice| self.agent_entry(choice, &off))
+            .collect()
+    }
+
     pub(super) fn agent_catalog(&mut self, caller: &ThreadId, target: &ThreadId) -> AgentCatalog {
         for index in 0..self.agents.len() {
             self.load_kept_models(index);
         }
         // As the target's project may use them, which need not be the open one.
         let project = self.engine.store().get_thread(target).ok().flatten();
-        let (agents, off) = match project.map(|thread| thread.project_id) {
-            Some(project) => (
-                self.agents_for(&project),
-                self.engine.providers_off(&project).unwrap_or_default(),
-            ),
-            None => Default::default(),
+        let agents = match project {
+            Some(thread) => self.agent_entries_of(&thread.project_id),
+            None => Vec::new(),
         };
-        let agents = agents
-            .iter()
-            .map(|choice| self.agent_entry(choice, &off))
-            .collect();
         let caller_options = self
             .saved_chat_pick(caller)
             .map(|pick| pick.options.into_iter().collect())
@@ -323,9 +341,10 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::super::shortcuts::tests::window_with_chats;
+    use super::super::shortcuts::tests::{memory_window, window_with_chats};
     use super::{AgentCatalog, AgentEntry};
     use gpui_kit::{AppContext, TestAppContext};
+    use perihelion_engine::Isolation;
 
     #[gpui_kit::test]
     fn the_catalog_lists_every_agent_the_composer_has(cx: &mut TestAppContext) {
@@ -397,5 +416,70 @@ mod tests {
                 assert!(this.engine.pending_agent_requests().unwrap().is_empty());
             });
         });
+    }
+
+    #[gpui_kit::test]
+    fn a_task_in_another_project_gets_its_agents_and_goes_with_its_parent(cx: &mut TestAppContext) {
+        let (owner, window, ids, _dirs) = memory_window(cx, &["Parent", "Second"]);
+        let folder = tempfile::tempdir().unwrap();
+        let tasks = cx
+            .update_window(window, |_, window, app| {
+                owner.update(app, |this, cx| {
+                    let there = this.engine.add_project(folder.path()).unwrap();
+                    // A task elsewhere, as `delegate_task` records it, with no turn to run.
+                    let tasks: Vec<_> = (ids.iter().enumerate())
+                        .map(|(n, parent)| {
+                            let child = this
+                                .engine
+                                .create_thread(&there.id, "Task", Isolation::ProjectRoot)
+                                .unwrap();
+                            let task = serde_json::json!({"id": format!("t{n}"),
+                                "parent": parent, "child": child.id, "title": "Task",
+                                "agent": "codex", "model": null, "own_project": true});
+                            this.engine
+                                .store()
+                                .set_setting(&format!("delegated_task:t{n}"), &task.to_string())
+                                .unwrap();
+                            child.id
+                        })
+                        .collect();
+                    this.reload_projects();
+
+                    this.agents[0].available = true;
+                    let off = this.agents[0].provider.clone();
+                    this.engine
+                        .set_project_agent(&there.id, &off, false)
+                        .unwrap();
+                    let offered = |this: &mut super::Workspace, args: serde_json::Value| {
+                        let catalog = this.tool_catalog(&ids[0], "delegate_task", &args, &ids[0]);
+                        catalog.agents[0].available
+                    };
+                    assert!(offered(this, serde_json::json!({})));
+                    let away = serde_json::json!({"target": {"projectId": there.id.to_string()}});
+                    assert!(!offered(this, away), "off in the project it goes to");
+
+                    this.open_thread(&tasks[0], window, cx);
+                    this.remove_thread(ids[0].clone(), true, window, cx);
+                    tasks
+                })
+            })
+            .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, app| {
+            owner.update(app, |this, cx| {
+                let open =
+                    |this: &super::Workspace| this.open.as_ref().map(|o| o.thread.id.clone());
+                assert!(this.engine.store().get_thread(&tasks[0]).unwrap().is_none());
+                assert_ne!(open(this), Some(tasks[0].clone()), "not left on screen");
+
+                this.open_thread(&tasks[1], window, cx);
+                assert_eq!(open(this), Some(tasks[1].clone()));
+                let parent = this.engine.store().get_thread(&ids[1]).unwrap().unwrap();
+                this.remove_project(parent.project_id, window, cx);
+                assert!(this.engine.store().get_thread(&tasks[1]).unwrap().is_none());
+                assert_ne!(open(this), Some(tasks[1].clone()));
+            });
+        })
+        .unwrap();
     }
 }

@@ -8,7 +8,9 @@
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use perihelion_acp::ConfigOption;
-use perihelion_core::{ItemId, ProjectId, RunId, RunStatus, Thread, ThreadId, ThreadStatus};
+use perihelion_core::{
+    ItemId, Project, ProjectId, RunId, RunStatus, Thread, ThreadId, ThreadStatus,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
@@ -48,6 +50,10 @@ pub struct DelegatedTask {
     pub options: Vec<(String, String)>,
     #[serde(default)]
     pub cancelled: bool,
+    /// Delegated into a project chosen for it: it stays there when its parent moves, and goes
+    /// when its parent does.
+    #[serde(default)]
+    pub own_project: bool,
 }
 
 /// One agent the app can run, as it lists them in the composer.
@@ -100,6 +106,16 @@ impl AgentCatalog {
             .find(|a| a.provider == name && a.available)
             .or_else(|| self.find(name))
     }
+}
+
+/// The project a `delegate_task` call names in its target.
+pub fn delegation_project(args: &Value) -> Option<ProjectId> {
+    let target = &args["target"];
+    // Some providers send the whole object as JSON text.
+    let parsed = (target.as_str()).and_then(|text| serde_json::from_str::<Value>(text).ok());
+    (parsed.as_ref().unwrap_or(target)["projectId"].as_str())
+        .filter(|id| !id.is_empty())
+        .map(|id| ProjectId::from(id.to_owned()))
 }
 
 /// The agent options the composer offers, by id or category.
@@ -412,6 +428,72 @@ impl Engine {
         Ok(())
     }
 
+    /// The chats that go when `chat` is deleted: the tasks it delegated into another project,
+    /// with everything those delegated. Nearest first.
+    pub fn tasks_deleted_with(&self, chat: &ThreadId) -> Result<Vec<ThreadId>, String> {
+        let tasks = self.delegated_tasks()?;
+        let mut found: Vec<ThreadId> = (tasks.iter())
+            .filter(|task| task.own_project && task.parent == *chat)
+            .map(|task| task.child.clone())
+            .collect();
+        let mut at = 0;
+        while let Some(above) = found.get(at).cloned() {
+            for task in tasks.iter().filter(|task| task.parent == above) {
+                if !found.contains(&task.child) {
+                    found.push(task.child.clone());
+                }
+            }
+            at += 1;
+        }
+        found.retain(|id| matches!(self.store().get_thread(id), Ok(Some(_))));
+        Ok(found)
+    }
+
+    /// The chats above `chat` that delegated across projects on the way to it.
+    pub(crate) fn delegators_elsewhere(&self, chat: &ThreadId) -> Result<Vec<ThreadId>, String> {
+        let tasks = self.delegated_tasks()?;
+        let (mut at, mut across) = (chat.clone(), Vec::new());
+        for _ in 0..tasks.len() {
+            let Some(task) = tasks.iter().find(|task| task.child == at) else {
+                break;
+            };
+            at = task.parent.clone();
+            if task.own_project {
+                across.push(at.clone());
+            }
+        }
+        Ok(across)
+    }
+
+    /// Where a chat of `caller` may delegate besides its own project: only while chats are
+    /// shared with agents, as for everything else in another project. Stricter than T3 Code.
+    fn task_project(&self, caller: &ThreadId, id: &ProjectId) -> Result<Project, String> {
+        if !self.reaches(caller, Some(id))? {
+            return Err(
+                "Delegating into another project is turned off in Perihelion's settings. Ask \
+                 the user to turn on \"Share chat history with agents\", or omit \
+                 target.projectId."
+                    .into(),
+            );
+        }
+        self.project_of(id)
+            .map_err(|_| format!("Project {id} was not found."))
+    }
+
+    /// Refuses an agent that chats of `project` may not use.
+    fn check_agent_there(&self, project: &ProjectId, agent: &AgentEntry) -> Result<(), String> {
+        let off = self.providers_off(project).map_err(|e| e.to_string())?;
+        let on = (self.agents_in(project).iter())
+            .any(|choice| choice.provider_scope() == agent.id && choice.enabled);
+        if off.contains(&agent.provider) || !self.policy_allows_provider(&agent.provider) || !on {
+            return Err(format!(
+                "Provider {} is not available in that project.",
+                agent.id
+            ));
+        }
+        Ok(())
+    }
+
     /// `delegate_task`: makes the child chat and queues its task.
     pub(crate) fn delegate_task(
         &self,
@@ -439,8 +521,22 @@ impl Engine {
         self.delegation_limit(caller)?;
         crate::mcp_server::check_queue(self)?;
         let parent = self.thread_view(caller).map_err(|e| e.to_string())?;
+        let elsewhere = delegation_project(args)
+            .filter(|id| *id != parent.project.id)
+            .map(|id| self.task_project(caller, &id))
+            .transpose()?;
         let choice = self.child_agent(caller, &args["target"], catalog, parent.active_session)?;
-        let mode = self.child_mode(caller, text("runtimeMode"), &choice.agent)?;
+        // That project's own permission mode holds too, when it has one.
+        let cap = match &elsewhere {
+            Some(project) => {
+                self.check_agent_there(&project.id, &choice.agent)?;
+                self.project_defaults(&project.id)
+                    .map_err(|e| e.to_string())?
+                    .runtime_mode
+            }
+            None => None,
+        };
+        let mode = self.child_mode(caller, text("runtimeMode"), &choice.agent, cap)?;
         let planning = self.chat_planning(caller)?;
         let plan = match text("interactionMode") {
             "" | "inherit" => planning,
@@ -457,7 +553,8 @@ impl Engine {
             "" => crate::compare::short_title(prompt),
             title => title.chars().take(512).collect(),
         };
-        let child = self.delegated_chat(&parent.thread, &title, text("isolation"))?;
+        let isolation = text("isolation");
+        let child = self.delegated_chat(&parent.thread, elsewhere.as_ref(), &title, isolation)?;
         let task = DelegatedTask {
             id: format!("task-{}", ItemId::generate()),
             parent: caller.clone(),
@@ -467,6 +564,7 @@ impl Engine {
             model: choice.model.clone(),
             options: choice.options.clone(),
             cancelled: false,
+            own_project: elsewhere.is_some(),
         };
         let role = text("role");
         let prompt = match role {
@@ -525,6 +623,7 @@ impl Engine {
     fn delegated_chat(
         &self,
         parent: &Thread,
+        elsewhere: Option<&Project>,
         title: &str,
         isolation: &str,
     ) -> Result<Thread, String> {
@@ -542,16 +641,18 @@ impl Engine {
         } else {
             Isolation::ProjectRoot
         };
-        let child = self
-            .create_child_thread(parent, title, how)
-            .map_err(|e| format!("Couldn't start the task: {e}"))?;
+        let made = match elsewhere {
+            Some(project) => self.create_child_thread_in(&project.id, parent, title, how),
+            None => self.create_child_thread(parent, title, how),
+        };
+        let child = made.map_err(|e| format!("Couldn't start the task: {e}"))?;
         if worktree && child.worktree_path.is_none() {
             let _ = self.delete_thread(&child.id, false);
             return Err(
                 "isolation \"worktree\" needs a git repository with at least one commit.".into(),
             );
         }
-        if !worktree && parent.worktree_path.is_some() {
+        if !worktree && elsewhere.is_none() && parent.worktree_path.is_some() {
             // "Shared" is the parent's checkout, not the project's.
             self.store()
                 .modify_thread(&child.id, |thread| {
@@ -569,8 +670,10 @@ impl Engine {
         caller: &ThreadId,
         requested: &str,
         agent: &AgentEntry,
+        cap: Option<RuntimeMode>,
     ) -> Result<RuntimeMode, String> {
-        let limit = self.chat_runtime_mode(caller);
+        let parent = self.chat_runtime_mode(caller);
+        let limit = cap.map_or(parent, |cap| cap.min(parent));
         let inherited = matches!(requested, "" | "inherit");
         let mode = if inherited {
             limit
@@ -582,8 +685,12 @@ impl Engine {
                 .ok_or_else(|| format!("Unknown runtime mode: {requested}"))?
         };
         if mode > limit {
+            let whose = match limit == parent {
+                true => "parent",
+                false => "that project's",
+            };
             return Err(format!(
-                "Child runtime mode {} is broader than parent mode {}.",
+                "Child runtime mode {} is broader than {whose} mode {}.",
                 mode.id(),
                 limit.id()
             ));
@@ -622,7 +729,7 @@ impl Engine {
             }
             None => target,
         };
-        if target["environmentId"].is_string() || target["projectId"].is_string() {
+        if target["environmentId"].is_string() {
             return Err("Perihelion has no linked environments.".into());
         }
         let text = |key: &str| target[key].as_str().filter(|value| !value.is_empty());
