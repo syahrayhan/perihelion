@@ -17,6 +17,7 @@ reply() { printf '{"jsonrpc":"2.0","id":%s,%s}\n' "$1" "$2"; }
 upd() { printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"%s","update":%s}}\n' "$1" "$2"; }
 say() { upd "$1" "{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"$2\"}}"; }
 sub() { upd s1 "{\"sessionUpdate\":\"subagent_update\",\"sessionId\":\"a\",\"title\":\"Agent a\",\"state\":{\"state\":\"$1\"}}"; }
+again() { upd s1 '{"sessionUpdate":"subagent_update","sessionId":"a","state":{"state":"running"}}'; }
 two() { sub running; upd s1 '{"sessionUpdate":"subagent_update","sessionId":"b","title":"Agent b","state":{"state":"running"}}'; }
 ended() { printf '{"jsonrpc":"2.0","method":"_claude/sdkMessage","params":{"sessionId":"s1","message":{"type":"result","subtype":"success","is_error":false,"num_turns":%s}}}\n' "$1"; }
 ask() { printf '{"jsonrpc":"2.0","id":99,"method":"session/request_permission","params":{"sessionId":"%s","toolCall":{"toolCallId":"p1","title":"%s","kind":"execute"},"options":[{"optionId":"allow","name":"Allow","kind":"allow_once"},{"optionId":"reject","name":"Reject","kind":"reject_once"}]}}\n' "$1" "$2"; }
@@ -26,10 +27,10 @@ case "$line" in
 *'"method":"initialize"'*) reply "$id" '"result":{"protocolVersion":1,"agentCapabilities":{}}' ;;
 *'"method":"session/new"'*) reply "$id" '"result":{"sessionId":"s1"}' ;;
 *'"error":'*) ;;
-*'"id":99,'*cancelled*) if [ -e "$log.silent" ]; then sub running; else say s1 "Not answered."; fi ;;
+*'"id":99,'*cancelled*) if [ -e "$log.silent" ]; then again; else say s1 "Not answered."; fi ;;
 *'"id":99,'*) say s1 "Answered."; ended 1 ;;
 *'"method":"session/cancel"'*) if [ -n "$open" ]; then
-    ended 1; reply "$open" '"result":{"stopReason":"cancelled"}'; open=; sub running
+    ended 1; reply "$open" '"result":{"stopReason":"cancelled"}'; open=; again
   elif [ ! -e "$log.silent" ]; then say s1 "Too late."; fi ;;
 *'"method":"session/prompt"'*)
   case "$line" in
@@ -60,6 +61,9 @@ case "$line" in
   # `a` goes on, which alone opens a turn, and the agent sums up after its end.
   *rejoins*) sub running; ended 1; reply "$id" '"result":{"stopReason":"end_turn"}'
     ( go go; sub idle; sub running; go end; sub idle; say s1 "Summary."; ended 1 ) & ;;
+  *launches*) open=$id
+    ( go go; upd s1 '{"sessionUpdate":"subagent_update","sessionId":"b","title":"Agent b","state":{"state":"running"}}'
+      say b "Looking." ) & ;;
   *consults*) open=$id; sub running; ask a "rm target" ;;
   *inquires*) ended 1; reply "$id" '"result":{"stopReason":"end_turn"}'
     ( go go; ask s1 "rm target" ) & ;;
@@ -385,6 +389,33 @@ fn a_subagent_stopped_while_it_asks_starts_no_turn(cx: &mut TestAppContext) {
     cx.run_until_parked();
     run.0.act(cx, |ws, _, _| assert!(!run.running(ws)));
     assert_eq!(run.statuses(cx), stopped);
+}
+
+/// Claude woke by itself, say by a command that ended, and its first act shows
+/// as nothing but the new subagent.
+#[gpui_kit::test]
+fn a_new_subagent_after_a_stopped_turn_is_followed(cx: &mut TestAppContext) {
+    let run = Run::new(cx, "plain");
+    run.0.send(cx, TurnMessage::Typed("launches".into()));
+    run.0.wait(cx, |_| run.0.prompts().len() == 2);
+    run.0.act(cx, |ws, _, cx| ws.stop(cx));
+    run.0.wait(cx, |ws| !run.running(ws));
+    run.0.file("go");
+    run.0.wait(cx, |ws| {
+        run.running(ws) && !ws.engine.subagents_of(&run.0.thread).unwrap().is_empty()
+    });
+    // What it says is kept, though not written out while it comes in.
+    run.0.wait(cx, |ws| {
+        let child = ws
+            .engine
+            .subagents_of(&run.0.thread)
+            .unwrap()
+            .pop()
+            .unwrap();
+        ws.engine.thread_view(&child.thread_id).unwrap().items.len() == 1
+    });
+    assert_eq!(run.child(cx).1, SubagentStatus::Running);
+    assert_eq!(run.statuses(cx)[1], RunStatus::Interrupted);
 }
 
 #[gpui_kit::test]

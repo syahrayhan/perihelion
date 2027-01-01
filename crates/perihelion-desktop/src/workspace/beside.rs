@@ -37,6 +37,8 @@ pub(super) struct Beside {
     pub(super) stopped: bool,
     /// The last turn was stopped. A subagent may say once more that it runs,
     /// when a stop refused what it asked: that alone starts no turn either.
+    // shortcut: one the agent takes up again by itself says just the same, so
+    // it is followed only once the agent speaks.
     pub(super) halted: bool,
     /// The agent says it has commands or monitors running.
     pub(super) tasks: bool,
@@ -165,11 +167,15 @@ fn starts_a_turn(live: &Live, event: &AgentEvent) -> bool {
         } => own(session_id) && !entries.is_empty(),
         // One that had ended goes on, or a new one begins. Of an agent that
         // does not say when its turns end, such a turn would end the subagent.
+        // Only a new one comes with its title.
         AgentEvent::Subagent {
             session_id,
+            title,
             state: Some(perihelion_acp::SubagentState::Running),
             ..
-        } => own(session_id) && live.beside.reports_ends && !live.beside.halted,
+        } => {
+            own(session_id) && live.beside.reports_ends && (title.is_some() || !live.beside.halted)
+        }
         _ => false,
     }
 }
