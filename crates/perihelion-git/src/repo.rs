@@ -249,6 +249,44 @@ impl Repo {
     }
 }
 
+/// The local branch in the way of a new branch `name`: one that is a folder of the name or
+/// inside it, or differs only in case where the repository's files do not tell that apart.
+/// `None` for a branch of exactly this name.
+pub fn blocking_branch(dir: &Path, name: &str) -> Result<Option<String>> {
+    let config = |key: &str| -> Result<String> {
+        Ok(
+            Git::new(dir, ["config", "--type=bool-or-str", "--get", key])
+                .allow_exit(1)
+                .run()?
+                .text(),
+        )
+    };
+    // Reftable keeps branches out of the file system.
+    let folds =
+        config("core.ignorecase")? == "true" && config("extensions.refstorage")? != "reftable";
+    let fold = |text: &str| match folds {
+        true => text.to_lowercase(),
+        false => text.to_owned(),
+    };
+    let names = Git::new(dir, ["for-each-ref", "--format=%(refname)", "refs/heads"])
+        .run()?
+        .text();
+    let names = names
+        .lines()
+        .filter_map(|full| full.strip_prefix("refs/heads/"));
+    if names.clone().any(|held| held == name) {
+        return Ok(None);
+    }
+    let wanted = format!("{}/", fold(name));
+    Ok(names
+        .into_iter()
+        .find(|held| {
+            let held = format!("{}/", fold(held));
+            held.starts_with(&wanted) || wanted.starts_with(&held)
+        })
+        .map(str::to_owned))
+}
+
 /// The commits of local branch `name` that no other branch, tag or
 /// remote-tracking branch holds.
 pub fn only_on_branch(dir: &Path, name: &str) -> Result<usize> {

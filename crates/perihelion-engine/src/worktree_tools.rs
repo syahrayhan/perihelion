@@ -51,10 +51,17 @@ impl Engine {
         match tool {
             "worktree_status" => {
                 let view = self.thread_view(caller).map_err(error)?;
+                // The chat records the branch it was given; Git may have moved on since.
+                let branch = match view.thread.worktree_path.as_deref().map(Path::new) {
+                    Some(dir) if dir.join(".git").exists() => perihelion_git::Repo::discover(dir)
+                        .and_then(|repo| repo.current_branch())
+                        .unwrap_or(view.thread.branch),
+                    _ => view.thread.branch,
+                };
                 Ok(AgentAnswer::said(json!({
                     "attached": view.thread.worktree_path.is_some(),
                     "worktreePath": view.thread.worktree_path,
-                    "branch": view.thread.branch,
+                    "branch": branch,
                     "projectWorkspaceRoot": view.project.root_path,
                     "defaultStartFromOrigin": self
                         .start_from_remote(&view.project.id)
@@ -141,6 +148,12 @@ impl Engine {
         let branch = args["branch"].as_str().map(str::trim).unwrap_or("");
         if branch.is_empty() || branch.starts_with('-') {
             return Err("branch is required.".into());
+        }
+        if let Some(held) = perihelion_git::blocking_branch(root, branch).map_err(error)? {
+            return Err(format!(
+                "Branch '{branch}' conflicts with existing branch '{held}'. Choose a different \
+                 branch name."
+            ));
         }
         if perihelion_git::branch_exists(root, branch).map_err(error)? {
             return Err(format!(
