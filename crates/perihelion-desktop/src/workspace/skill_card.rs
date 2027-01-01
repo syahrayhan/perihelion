@@ -24,7 +24,12 @@ fn skill_word(text: &str, at: usize) -> Option<(std::ops::Range<usize>, &str)> {
     let name = text[start..end]
         .strip_prefix('$')?
         .trim_end_matches(['.', ',', ';', ':', '!', '?', ')']);
-    (!name.is_empty()).then(|| (start..start + 1 + name.len(), name))
+    if name.is_empty() {
+        return None;
+    }
+    // In code, or in a quote, `$name` is a variable or someone else's words: it calls nothing.
+    let skip = perihelion_engine::code_and_quotes(text)?;
+    (!skip.iter().any(|span| span.contains(&start))).then(|| (start..start + 1 + name.len(), name))
 }
 
 impl Workspace {
@@ -165,6 +170,13 @@ mod tests {
         assert_eq!(skill_word(text, 9), Some((3..8, "ship")));
         assert_eq!(skill_word(text, 0), None);
         assert_eq!(skill_word("a $ b", 3), None);
+    }
+
+    #[test]
+    fn a_variable_in_code_is_no_skill() {
+        assert_eq!(skill_word("run `echo $ship now`", 12), None);
+        assert_eq!(skill_word("```sh\necho $ship\n```", 13), None);
+        assert_eq!(skill_word("`a` $ship", 6), Some((4..9, "ship")));
     }
 
     #[gpui_kit::test]
