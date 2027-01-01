@@ -32,6 +32,8 @@ use crate::motion::Button;
 
 const SCRIPT: &str = include_str!("annotate.js");
 const CAPTURE_FAILED: &str = "Couldn't capture the annotation. Try again.";
+const PAGE_HIDDEN: &str =
+    "Couldn't capture the annotation: something covers the page. Close that, then attach again.";
 const START_FAILED: &str = "Couldn't annotate this page. Reload it and try again.";
 const CAPTURE_LIMIT: Duration = Duration::from_secs(10);
 
@@ -315,11 +317,9 @@ impl BrowserView {
             return;
         }
         let of = annotating.comment.entity_id();
-        // Also the page as it shows: a hidden one can't be pictured, and the
-        // marks and the comment would go with the failed attempt.
-        let session = |this: &Self, cx: &gpui_kit::App| {
-            let token = this.annotating.as_ref()?.session.token().to_owned();
-            Some((token, this.shown, this.annotatable_page(cx)))
+        let session = |this: &Self, _: &gpui_kit::App| {
+            let annotating = this.annotating.as_ref()?;
+            Some(annotating.session.token().to_owned())
         };
         dictate_box::send(of, self, cx, session, Self::collect_annotation);
     }
@@ -357,8 +357,7 @@ impl BrowserView {
             .filter(|page| *page == annotating.page)
             .and_then(|page| annotating.session.collected(reply.as_deref(), &page));
         let Some((annotation, area)) = collected else {
-            cx.emit(BrowserEvent::Failed(CAPTURE_FAILED));
-            return self.end_annotation(cx);
+            return self.capture_failed(cx);
         };
         let comment = annotating.comment.read(cx).value().trim().to_owned();
         let page = annotating.page.clone();
@@ -367,8 +366,7 @@ impl BrowserView {
         if !self.dress(true, false, cx, move |ok| {
             let _ = dressed.try_send(ok);
         }) {
-            cx.emit(BrowserEvent::Failed(CAPTURE_FAILED));
-            return self.end_annotation(cx);
+            return self.capture_failed(cx);
         }
         self.annotation_task = cx.spawn(async move |this, cx| {
             let timer = cx.background_executor().timer(CAPTURE_LIMIT);
@@ -395,17 +393,31 @@ impl BrowserView {
                 None => None,
             };
             let _ = this.update(cx, |this, cx| {
-                match png {
-                    Some(png) => cx.emit(BrowserEvent::Annotation {
-                        png,
-                        annotation: Box::new(annotation),
-                        comment,
-                    }),
-                    None => cx.emit(BrowserEvent::Failed(CAPTURE_FAILED)),
-                }
+                let Some(png) = png else {
+                    return this.capture_failed(cx);
+                };
+                cx.emit(BrowserEvent::Annotation {
+                    png,
+                    annotation: Box::new(annotation),
+                    comment,
+                });
                 this.end_annotation(cx);
             });
         });
+    }
+
+    /// Says so, and keeps what is marked and written for another try.
+    fn capture_failed(&mut self, cx: &mut Context<Self>) {
+        cx.emit(BrowserEvent::Failed(if self.shown {
+            CAPTURE_FAILED
+        } else {
+            PAGE_HIDDEN
+        }));
+        if let Some(annotating) = &mut self.annotating {
+            annotating.collecting = false;
+        }
+        self.redress(cx);
+        cx.notify();
     }
 
     /// The session's tools, style fields and comment, above the page.
@@ -646,6 +658,15 @@ mod tests {
             Root::new(view, window, app)
         });
         let view = owner.unwrap();
+        let failed: Rc<RefCell<Vec<&str>>> = Rc::default();
+        let seen = failed.clone();
+        let _events = cx.update(|app| {
+            app.subscribe(&view, move |_, event: &BrowserEvent, _| {
+                if let BrowserEvent::Failed(message) = event {
+                    seen.borrow_mut().push(message);
+                }
+            })
+        });
         cx.update_window(frame.into(), |_, window, app| {
             let (token, comment) = view.update(app, |view, cx| {
                 view.start_annotation(url::Url::parse("about:blank").unwrap(), window, cx);
@@ -665,17 +686,29 @@ mod tests {
                 view.attach_annotation(cx);
             });
             assert!(!collecting(app));
-            // Hidden when the words are in: nothing is sent, and nothing lost.
             let then = held.borrow_mut().take().unwrap();
-            view.update(app, |view, _| view.shown = !view.shown);
             then(window, app);
+            assert!(collecting(app));
+            // No page to picture, as when a menu hides it: all stays for another try.
+            view.update(app, |view, cx| {
+                let annotating = view.annotating.as_ref().unwrap();
+                let comment = annotating.comment.clone();
+                comment.update(cx, |input, cx| input.set_value("Make it blue", window, cx));
+                view.annotation_collected(&token, None, cx);
+            });
             assert!(!collecting(app));
-            view.update(app, |view, cx| view.attach_annotation(cx));
+            view.update(app, |view, cx| {
+                let annotating = view.annotating.as_ref().unwrap();
+                assert!(annotating.session.status().marked());
+                assert_eq!(annotating.comment.read(cx).value(), "Make it blue");
+                view.attach_annotation(cx);
+            });
             let then = held.borrow_mut().take().unwrap();
             then(window, app);
             assert!(collecting(app));
         })
         .unwrap();
+        assert_eq!(*failed.borrow(), [PAGE_HIDDEN]);
     }
 
     #[gpui_kit::test]
