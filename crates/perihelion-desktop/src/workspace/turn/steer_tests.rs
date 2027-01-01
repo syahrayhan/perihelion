@@ -340,3 +340,34 @@ fn rewinding_a_steered_turn_gives_back_every_message(cx: &mut TestAppContext) {
         assert!(text.contains("first") && text.ends_with("more"), "{text:?}");
     });
 }
+
+#[gpui_kit::test]
+fn a_steer_dismisses_the_secret_the_turn_asks_for(cx: &mut TestAppContext) {
+    let fake = steerable(cx);
+    working(&fake, cx);
+    answer(&fake, "injected");
+    let mut launch = perihelion_engine::McpLaunch::default();
+    fake.act(cx, |ws, w, cx| {
+        ws.engine
+            .set_builtin_mcp(Some(perihelion_acp::McpServerSpec {
+                name: perihelion_engine::MCP_SERVER_NAME.to_owned(),
+                command: "perihelion".to_owned(),
+                ..Default::default()
+            }));
+        ws.engine.offer_html_render(&mut launch.servers);
+        ws.engine.offer_secret_requests(&mut launch, &fake.thread);
+        // The window opened before the tools were set up.
+        ws.start_agent_browser(w, cx);
+    });
+    let env = launch.servers[0].env.iter().cloned().collect();
+    let asked =
+        crate::workspace::secret_cards::tests::over_the_bridge(&env, &fake.thread, "secretRef");
+    fake.wait(cx, |ws| ws.open_secret_cards() == 1);
+    fake.act(cx, |ws, w, cx| {
+        ws.composer
+            .update(cx, |state, cx| state.set_value("stop that", w, cx));
+        ws.steer(w, cx);
+        assert_eq!(ws.open_secret_cards(), 0);
+    });
+    fake.wait(cx, |_| asked.is_finished());
+}
