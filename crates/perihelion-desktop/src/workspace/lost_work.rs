@@ -29,14 +29,20 @@ impl Workspace {
         }
     }
 
-    /// `prompt` for a new agent of `thread`, with the news once. A command
-    /// stays a command, and the news waits for the next message.
+    /// `prompt` for an agent of `thread`, with the news if there is any. A
+    /// command stays a command, and the news waits for the next message.
     pub(super) fn with_lost_work(&self, thread: &ThreadId, prompt: &str) -> Option<String> {
         if prompt.starts_with('/') {
             return None;
         }
-        let lost = self.engine.store().delete_setting(&key(thread));
-        lost.unwrap_or(false)
-            .then(|| format!("{LOST_WORK}\n\n{prompt}"))
+        let lost = self.engine.store().get_setting(&key(thread));
+        (lost.ok().flatten()).map(|_| format!("{LOST_WORK}\n\n{prompt}"))
+    }
+
+    /// `prompt` has gone out: news it carried is told.
+    pub(super) fn lost_work_told(&self, thread: &ThreadId, prompt: &str) {
+        if prompt.starts_with(LOST_WORK) {
+            self.note_background(thread, false);
+        }
     }
 }

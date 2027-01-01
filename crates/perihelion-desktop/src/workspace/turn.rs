@@ -1124,8 +1124,8 @@ impl Workspace {
 
         let late = self.late_picks.remove(&key);
         let reconnected = connection.is_some();
-        if reconnected
-            && !self.works_in_background(&plan.thread_id)
+        // Also for an agent that is still there: its session may have failed to start.
+        if !self.works_in_background(&plan.thread_id)
             && let Some(told) = self.with_lost_work(&plan.thread_id, &plan.prompt_text)
         {
             plan.prompt_text = told;
@@ -1315,10 +1315,11 @@ impl Workspace {
                     &plan.prompt_text,
                     &images,
                 );
-                if result.is_ok()
-                    && let Some(recorder) = live.recorder.as_mut()
-                {
-                    recorder.prompt_dispatched(native);
+                if result.is_ok() {
+                    if let Some(recorder) = live.recorder.as_mut() {
+                        recorder.prompt_dispatched(native);
+                    }
+                    self.lost_work_told(&plan.thread_id, &plan.prompt_text);
                 }
                 result
             }
@@ -1797,6 +1798,8 @@ impl Workspace {
                             if let Some(recorder) = live.recorder.as_mut() {
                                 recorder.prompt_dispatched(&session_id);
                             }
+                            let thread = live.thread_id.clone();
+                            self.lost_work_told(&thread, &prompt);
                         }
                         Err(error) => {
                             unsent = live.submitted_draft.take();
