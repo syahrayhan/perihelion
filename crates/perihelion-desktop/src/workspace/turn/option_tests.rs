@@ -1163,11 +1163,14 @@ fn the_context_shown_is_the_running_turns(cx: &mut gpui_kit::TestAppContext) {
     });
 }
 
-/// A queued message whose agent was removed says so, and Edit gets it out.
-#[gpui_kit::test]
-fn a_queued_message_of_a_removed_agent_says_to_edit_it(cx: &mut gpui_kit::TestAppContext) {
-    let fake = working(cx);
-    let (other, _) = super::send_tests::add_other(&fake, cx);
+/// Queues a message for a second agent in the chat `fake` works in, which stays
+/// the picked one unless `back`.
+fn queue_for_other(
+    fake: &Fake,
+    back: bool,
+    cx: &mut gpui_kit::TestAppContext,
+) -> (String, std::path::PathBuf) {
+    let (other, log) = super::send_tests::add_other(fake, cx);
     cx.update_window(fake.frame, |_, window, app| {
         fake.workspace.update(app, |ws, cx| {
             ws.reload_agents();
@@ -1176,10 +1179,32 @@ fn a_queued_message_of_a_removed_agent_says_to_edit_it(cx: &mut gpui_kit::TestAp
             ws.composer
                 .update(cx, |state, cx| state.set_value("for Other", window, cx));
             assert!(ws.send(window, cx));
-            ws.select_agent(of(ws, &fake.choice.provider).unwrap(), cx);
+            if back {
+                ws.select_agent(of(ws, &fake.choice.provider).unwrap(), cx);
+            }
         });
     })
     .unwrap();
+    (other, log)
+}
+
+fn change_provider(
+    ws: &mut Workspace,
+    id: &str,
+    change: impl FnOnce(&mut perihelion_engine::CustomProviderConfig),
+) {
+    let all = ws.engine.custom_providers().unwrap();
+    let mut it = all.into_iter().find(|it| it.id == id).unwrap();
+    change(&mut it);
+    ws.engine.upsert_custom_provider(it).unwrap();
+    ws.reload_agents();
+}
+
+/// A queued message whose agent was removed says so, and Edit gets it out.
+#[gpui_kit::test]
+fn a_queued_message_of_a_removed_agent_says_to_edit_it(cx: &mut gpui_kit::TestAppContext) {
+    let fake = working(cx);
+    let (other, _) = queue_for_other(&fake, true, cx);
     fake.act(cx, |ws, _, cx| {
         ws.engine.remove_custom_provider(&other).unwrap();
         ws.reload_agents();
@@ -1243,5 +1268,82 @@ fn a_queued_message_for_another_agent_says_that_one_starts(cx: &mut gpui_kit::Te
         ws.queue.going(item);
         let starting = ws.starting_agent(&fake.thread).unwrap();
         assert_eq!(starting.label.to_string(), "Other");
+    });
+}
+
+/// So does one whose agent was turned off while it is still the picked one.
+#[gpui_kit::test]
+fn a_queued_message_of_an_agent_turned_off_says_to_edit_it(cx: &mut gpui_kit::TestAppContext) {
+    let fake = working(cx);
+    let (other, _) = queue_for_other(&fake, false, cx);
+    fake.act(cx, |ws, _, cx| {
+        change_provider(ws, &other, |it| it.enabled = false);
+        super::queue_tests::end_turn(ws, &fake.key, cx);
+    });
+    fake.wait(cx, |ws| ws.queue.is_paused(&fake.thread));
+    fake.workspace.read_with(cx, |ws, _| {
+        let said = ws.notice.clone().unwrap_or_default();
+        assert!(said.contains("Edit it"), "{said}");
+    });
+}
+
+/// In the message box it would go to the agent picked since.
+#[gpui_kit::test]
+fn a_queued_message_whose_agent_does_not_start_waits_with_its_pick(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    for dies in [false, true] {
+        let fake = working(cx);
+        let (other, log) = queue_for_other(&fake, true, cx);
+        std::fs::write(log.with_extension("how"), "nosession").unwrap();
+        fake.act(cx, |ws, _, cx| {
+            if dies {
+                change_provider(ws, &other, |it| it.program = "/usr/bin/false".into());
+            }
+            super::queue_tests::end_turn(ws, &fake.key, cx)
+        });
+        fake.wait(cx, |ws| ws.queue.is_paused(&fake.thread));
+        fake.workspace.read_with(cx, |ws, cx| {
+            assert_eq!(ws.composer.read(cx).value().as_ref(), "", "{dies}");
+            let item = ws.queue.for_thread(&fake.thread).next().unwrap();
+            assert_eq!(item.draft.text, "for Other");
+            assert_eq!(item.pick.as_ref().unwrap().agent_id, other);
+        });
+    }
+}
+
+/// Nor when its worktree could not be made.
+#[gpui_kit::test]
+fn a_queued_message_without_its_worktree_waits_with_its_pick(cx: &mut gpui_kit::TestAppContext) {
+    let fake = working(cx);
+    let (other, _) = queue_for_other(&fake, true, cx);
+    fake.act(cx, |ws, window, cx| {
+        let item = ws.queue.pop_next(&fake.thread).unwrap();
+        let draft = item.draft.clone();
+        ws.queue.going(item);
+        ws.not_sent(&fake.thread, draft, None, window, cx);
+        assert_eq!(ws.composer.read(cx).value().as_ref(), "");
+        let item = ws.queue.for_thread(&fake.thread).next().unwrap();
+        assert_eq!(item.pick.as_ref().unwrap().agent_id, other);
+        assert!(ws.queue.is_paused(&fake.thread));
+    });
+}
+
+/// A menu that was open when the message went out changes nothing of it.
+#[gpui_kit::test]
+fn a_pick_in_the_chats_own_window_waits_for_the_message_on_its_way(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    let fake = working(cx);
+    fake.act(cx, |ws, _, cx| {
+        ws.preparing.insert(fake.thread.clone());
+        let before = ws.selected_options.clone();
+        ws.popped_option(&fake.thread, "effort".into(), "low".into(), cx);
+        ws.popped_model(&fake.thread, "m2".into(), cx);
+        assert_eq!(ws.selected_options, before);
+        assert_eq!(ws.selected_model.as_deref(), Some("m1"));
+        ws.preparing.remove(&fake.thread);
+        ws.popped_option(&fake.thread, "effort".into(), "low".into(), cx);
+        assert_ne!(ws.selected_options, before);
     });
 }

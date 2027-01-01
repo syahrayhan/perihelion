@@ -78,6 +78,9 @@ mod steer_tests;
 #[cfg(test)]
 mod subagent_tests;
 
+/// A sent message as it was written, and its pick when it was queued.
+pub(super) type Submitted = (ComposerDraft, Option<ChatModelChoice>);
+
 /// The model, options, attachments and MCP servers a turn starts with.
 type TurnInput = (
     Option<String>,
@@ -91,7 +94,7 @@ type TurnInput = (
     // The agent's provider.
     String,
     // What goes back to the composer if the message is withheld.
-    Option<ComposerDraft>,
+    Option<Submitted>,
 );
 
 impl Workspace {
@@ -313,9 +316,12 @@ impl Workspace {
         // What was picked when the message was queued, when the chat has
         // another pick by now.
         let now = self.pick_of(&thread_id);
+        let usable = |pick: &ChatModelChoice| {
+            (self.turn_of(&thread_id, &pick.agent_id, None, Vec::new())).is_some()
+        };
         let own = (self.queue.for_thread(&thread_id).next())
             .and_then(|item| item.pick.clone())
-            .filter(|pick| now.as_ref() != Some(pick));
+            .filter(|pick| now.as_ref() != Some(pick) || !usable(pick));
         let other = if on_screen && own.is_none() {
             None
         } else {
@@ -337,11 +343,7 @@ impl Workspace {
                 // out or turned off, only Edit gets it to another one.
                 let gone = (self.queue.for_thread(&thread_id).next())
                     .and_then(|item| item.pick.clone())
-                    .filter(|pick| {
-                        thread.status != ThreadStatus::Archived
-                            && (self.turn_of(&thread_id, &pick.agent_id, None, Vec::new()))
-                                .is_none()
-                    });
+                    .filter(|pick| thread.status != ThreadStatus::Archived && !usable(pick));
                 let why = match gone {
                     Some(pick) => {
                         let name = (self.agents_for(&thread.project_id).iter())
@@ -1003,11 +1005,13 @@ impl Workspace {
             let _ = this.update_in(cx, |this, window, cx| {
                 this.preparing.remove(&thread_id);
                 // A queued message that could not go waits in its queue again,
-                // unless its chat's message box is here: that one takes it.
-                let waited = queued
-                    .then(|| this.queue.take_going(&thread_id))
-                    .flatten()
-                    .filter(|_| !this.composer_holds(&thread_id));
+                // unless its chat's message box is here and would send it to the
+                // same agent: that one takes it.
+                let waited = queued.then(|| this.queue.take_going(&thread_id)).flatten();
+                let own_pick = waited.as_ref().and_then(|item| item.pick.clone());
+                let waited = waited.filter(|item| {
+                    !this.composer_holds(&thread_id) || this.picked_for_another(item)
+                });
                 match outcome {
                     Ok((
                         plan,
@@ -1040,7 +1044,7 @@ impl Workspace {
                                 held,
                                 interaction_mode,
                                 provider,
-                                draft,
+                                draft.map(|draft| (draft, own_pick)),
                             ),
                             cx,
                         );
@@ -1965,8 +1969,8 @@ impl Workspace {
         if let Some(thread) = lost {
             self.note_lost_work(&thread);
         }
-        if let Some(draft) = unsent {
-            self.recover_draft_later(thread_id.clone(), draft, cx);
+        if let Some(sent) = unsent {
+            self.give_back(thread_id.clone(), sent, cx);
         }
         if let Some(config) = remembered {
             self.remember_config(key, &config);

@@ -202,7 +202,7 @@ struct Live {
     /// The pending prompt is a command that waits for plan mode to be confirmed.
     held_for_plan: bool,
     /// Editable input kept until the agent completes or rejects this prompt.
-    submitted_draft: Option<ComposerDraft>,
+    submitted_draft: Option<turn::Submitted>,
     /// Images sent along with `pending_prompt`.
     pending_images: Vec<PromptBlock>,
     /// Permission requests the user has already answered this turn.

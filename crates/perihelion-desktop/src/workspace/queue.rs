@@ -415,6 +415,12 @@ impl Workspace {
         id
     }
 
+    /// Whether `item` was queued with another pick than its chat has now: in the
+    /// message box it would go to that one.
+    pub(super) fn picked_for_another(&self, item: &QueuedPrompt) -> bool {
+        item.pick.is_some() && item.pick != self.pick_of(&item.thread_id)
+    }
+
     /// Edits a waiting follow-up: its words go back into the composer.
     pub(super) fn edit_queued(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
         let Some(open) = &self.open else { return };

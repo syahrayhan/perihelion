@@ -148,13 +148,13 @@ impl Workspace {
     }
 
     pub(super) fn popped_model(&mut self, id: &ThreadId, model: String, cx: &mut Context<Self>) {
-        if self.shows(id) {
-            self.select_model(model, cx);
-            return self.remember_pick();
-        }
         // A message on its way keeps what it was sent with.
         if self.picks_locked(Some(id)) {
             return;
+        }
+        if self.shows(id) {
+            self.select_model(model, cx);
+            return self.remember_pick();
         }
         let Some(thread) = self.popped_thread(id) else {
             return;
@@ -189,11 +189,11 @@ impl Workspace {
         value: String,
         cx: &mut Context<Self>,
     ) {
-        if self.shows(id) {
-            return self.select_option(option, value, cx);
-        }
         if self.picks_locked(Some(id)) {
             return;
+        }
+        if self.shows(id) {
+            return self.select_option(option, value, cx);
         }
         let Some((choice, mut pick)) = self.popped_thread(id).and_then(|t| self.popped_pick(&t))
         else {
