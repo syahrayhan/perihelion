@@ -6,6 +6,7 @@
 //! the result: whoever deletes it delivers it.
 
 use std::collections::HashSet;
+use std::path::Path;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use perihelion_acp::ConfigOption;
@@ -519,8 +520,16 @@ impl Engine {
                     .into(),
             );
         }
-        self.project_of(id)
-            .map_err(|_| format!("Project {id} was not found."))
+        let project = self
+            .project_of(id)
+            .map_err(|_| format!("Project {id} was not found."))?;
+        if self.project_meta(id).map_err(|e| e.to_string())?.archived {
+            return Err("That project is archived, so no task can be delegated to it.".into());
+        }
+        if !self.is_scratch_project(&project) && !Path::new(&project.root_path).is_dir() {
+            return Err("That project's folder is gone, so no task can be delegated to it.".into());
+        }
+        Ok(project)
     }
 
     /// Refuses an agent that chats of `project` may not use.

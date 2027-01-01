@@ -1758,6 +1758,26 @@ fn a_task_elsewhere_starts_from_origins_default_branch_without_a_local_one() {
 }
 
 #[test]
+fn no_task_goes_into_an_archived_project_or_one_whose_folder_is_gone() {
+    let setup = Setup::new();
+    setup.share_chats(true);
+    let engine = &setup.fx.engine;
+    let refused = |project: &perihelion_core::Project, why: &str| {
+        let error = setup.delegate_into(&project.id).unwrap_err();
+        assert!(error.contains(why), "{error}");
+        assert!(!error.contains(&project.root_path), "{error}");
+        assert!(engine.threads(&project.id).unwrap().is_empty());
+        assert!(engine.pending_agent_requests().unwrap().is_empty());
+    };
+    let archived = setup.other_project("archived");
+    engine.set_project_archived(&archived.id, true).unwrap();
+    refused(&archived, "is archived");
+    let gone = setup.other_project("gone");
+    std::fs::remove_dir_all(&gone.root_path).unwrap();
+    refused(&gone, "folder is gone");
+}
+
+#[test]
 fn a_task_elsewhere_holds_to_that_projects_limits() {
     let setup = Setup::new();
     setup.share_chats(true);
