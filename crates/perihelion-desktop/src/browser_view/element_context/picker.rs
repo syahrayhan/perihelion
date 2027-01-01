@@ -58,8 +58,12 @@ impl ElementPick {
 
 impl BrowserView {
     pub(in crate::browser_view) fn reset_element_pick(&mut self, cx: &mut Context<Self>) {
-        // Every change of page also ends a box being drawn on it.
-        self.reset_annotation(cx);
+        // Every change of page also ends an annotation of it.
+        self.end_annotation(cx);
+        self.cancel_element_pick(cx);
+    }
+
+    pub(in crate::browser_view) fn cancel_element_pick(&mut self, cx: &mut Context<Self>) {
         if let ElementPick::Waiting { request, page } = std::mem::take(&mut self.element_pick)
             && let (Some(native), Some(origin)) = (&self.page, origin(page.as_str()))
         {

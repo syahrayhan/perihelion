@@ -128,7 +128,9 @@ mod macos {
 }
 
 #[cfg(target_os = "macos")]
-use macos::{cancel, current_page, pick};
+pub(super) use macos::current_page;
+#[cfg(target_os = "macos")]
+use macos::{cancel, pick};
 
 #[cfg(test)]
 mod tests {

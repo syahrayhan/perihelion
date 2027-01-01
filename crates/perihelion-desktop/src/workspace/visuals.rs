@@ -421,7 +421,9 @@ pub(super) mod native {
                     FAILED
                 })?;
             let page = Rc::new(page);
-            let held = visual_page::harden(page.clone(), owned, dark, document)?;
+            let held = visual_page::harden(page.clone(), owned, dark, move |page| {
+                page.load_html(&document)
+            })?;
             Ok::<_, &'static str>((page, held))
         })
         .map_err(|_| FAILED)?
@@ -554,7 +556,9 @@ pub(super) mod native {
                     log::warn!("building a visual's web view: {error}");
                     FAILED
                 })?;
-            let held = visual_page::harden(view.handle(), WebViewHandle::raw, dark, document)?;
+            let held = visual_page::harden(view.handle(), WebViewHandle::raw, dark, move |page| {
+                page.load_html(&document)
+            })?;
             // In the chat it loads out of sight, its picture still showing.
             if let Some((width, height)) = in_place {
                 let zoom = crate::zoom::factor();

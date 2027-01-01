@@ -594,6 +594,11 @@ impl Engine {
     }
 }
 
+/// The bytes still free for this user on the disk of `dir`. Reads the disk.
+pub fn free_disk_space(dir: &Path) -> Option<u64> {
+    disk_space(dir).map(|(free, _)| free)
+}
+
 #[cfg(unix)]
 fn disk_space(dir: &Path) -> Option<(u64, u64)> {
     use std::os::unix::ffi::OsStrExt as _;

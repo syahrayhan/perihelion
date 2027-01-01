@@ -5,7 +5,7 @@ use super::terminal_context::TerminalExcerpt;
 use super::*;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::tooltip::Tooltip;
-use perihelion_engine::{ChatExcerpt, ChatReferencePreview, REFERENCE_DIVIDER};
+use perihelion_engine::{ChatExcerpt, ChatReferencePreview, PageAnnotation, REFERENCE_DIVIDER};
 use std::borrow::Cow;
 
 const MAX_REFERENCES: usize = 3;
@@ -36,6 +36,9 @@ pub(super) struct ChatReference {
     /// Set for lines taken from a terminal.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) terminal: Option<TerminalExcerpt>,
+    /// Set for what the user marked on a web page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) annotation: Option<Box<PageAnnotation>>,
     /// The words that stand for it in the message, such as `[Thread: Fix login]`. A cite
     /// has its own; none for one kept beside the text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -52,6 +55,7 @@ impl ChatReference {
             pull: None,
             quote: None,
             terminal: None,
+            annotation: None,
             mark: None,
         }
     }
@@ -64,6 +68,20 @@ impl ChatReference {
             pull: None,
             quote: Some(quote),
             terminal: None,
+            annotation: None,
+            mark: None,
+        }
+    }
+
+    pub(super) fn annotation(annotation: Box<PageAnnotation>) -> Self {
+        Self {
+            source: ThreadId::from(String::new()),
+            title: format!("Annotation of {}", annotation.site()),
+            messages: Vec::new(),
+            pull: None,
+            quote: None,
+            terminal: None,
+            annotation: Some(annotation),
             mark: None,
         }
     }
@@ -76,6 +94,7 @@ impl ChatReference {
             pull: None,
             quote: None,
             terminal: Some(excerpt),
+            annotation: None,
             mark: None,
         }
     }
@@ -97,6 +116,9 @@ impl ChatReference {
         }
         if self.terminal.is_some() || other.terminal.is_some() {
             return self.terminal == other.terminal;
+        }
+        if self.annotation.is_some() || other.annotation.is_some() {
+            return self.annotation == other.annotation;
         }
         if self.pull.is_some() != other.pull.is_some() {
             return false;
@@ -150,7 +172,11 @@ impl ChatReference {
 
     /// The kind a mark opens with, and the name in it.
     pub(super) fn mark_words(&self) -> (&'static str, String) {
-        use composer_chips::{PULL, TERMINAL, THREAD};
+        use composer_chips::{ANNOTATION, PULL, TERMINAL, THREAD};
+        if let Some(annotation) = &self.annotation {
+            // The site, not the page's title: the mark is part of the typed message.
+            return (ANNOTATION, annotation.site());
+        }
         match (&self.pull, &self.terminal) {
             (Some(pull), _) => (PULL, format!("#{} {}", pull.number, self.title)),
             (_, Some(_)) => (TERMINAL, self.title.clone()),
@@ -163,6 +189,9 @@ impl ChatReference {
     }
 
     pub(super) fn icon(&self) -> IconName {
+        if self.annotation.is_some() {
+            return IconName::MousePointerClick;
+        }
         match (&self.pull, &self.quote, &self.terminal) {
             (Some(pull), ..) => pull.icon(),
             (_, Some(_), _) => IconName::MessageSquareQuote,
@@ -179,6 +208,15 @@ enum Sent {
     Pull(SentPull),
     Chat(SentChat),
     Terminal(SentTerminal),
+    Annotation(SentAnnotation),
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SentAnnotation {
+    page_annotation: Box<PageAnnotation>,
+    #[serde(default)]
+    mark: Option<String>,
 }
 
 #[derive(serde::Deserialize)]
@@ -236,6 +274,10 @@ impl Sent {
     /// `None` for what Perihelion did not write.
     fn read(self) -> Option<ChatReference> {
         Some(match self {
+            Sent::Annotation(sent) => ChatReference {
+                mark: sent.mark,
+                ..ChatReference::annotation(sent.page_annotation)
+            },
             Sent::Terminal(sent) => ChatReference {
                 mark: sent.mark,
                 ..ChatReference::terminal(TerminalExcerpt::from_numbered(
@@ -248,6 +290,7 @@ impl Sent {
             Sent::Pull(sent) => ChatReference {
                 mark: sent.mark,
                 terminal: None,
+                annotation: None,
                 source: ThreadId::from(sent.pull_request.clone()),
                 title: sent.title.clone(),
                 messages: Vec::new(),
@@ -265,6 +308,7 @@ impl Sent {
             Sent::Chat(sent) => ChatReference {
                 mark: sent.mark,
                 terminal: None,
+                annotation: None,
                 source: ThreadId::from(sent.source_chat_id),
                 title: if sent.title.is_empty() {
                     "Thread".into()
@@ -382,10 +426,9 @@ pub(super) fn with_references(mut prompt: String, references: &[ChatReference]) 
         .collect();
     prompt.push_str(REFERENCE_DIVIDER);
     prompt.push_str(HEADER);
-    if references
-        .iter()
-        .any(|r| r.is_pointer() && r.pull.is_none() && r.terminal.is_none())
-    {
+    if references.iter().any(|r| {
+        r.is_pointer() && r.pull.is_none() && r.terminal.is_none() && r.annotation.is_none()
+    }) {
         prompt.push_str(READ_CHAT);
     }
     prompt.push_str(&serde_json::Value::Array(context).to_string());
@@ -394,6 +437,9 @@ pub(super) fn with_references(mut prompt: String, references: &[ChatReference]) 
 
 /// What the block says about one reference.
 fn entry_of(reference: &ChatReference) -> serde_json::Value {
+    if let Some(annotation) = &reference.annotation {
+        return serde_json::json!({ "page_annotation": annotation });
+    }
     if let Some(terminal) = &reference.terminal {
         return serde_json::json!({
             "terminal": terminal.name,
@@ -477,6 +523,7 @@ impl Workspace {
             pull: Some(pull),
             quote: None,
             terminal: None,
+            annotation: None,
             mark: None,
         };
         match of {
@@ -512,7 +559,10 @@ impl Workspace {
         let (id, project) = (open.thread.id.clone(), open.project.id.clone());
         let mut notice = None;
         self.attached_references.retain(|reference| {
-            if reference.pull.is_some() || reference.quote.is_some() || reference.terminal.is_some()
+            if reference.pull.is_some()
+                || reference.quote.is_some()
+                || reference.terminal.is_some()
+                || reference.annotation.is_some()
             {
                 return true;
             }
@@ -583,6 +633,7 @@ impl Workspace {
             pull: None,
             quote: None,
             terminal: None,
+            annotation: None,
             mark: None,
             messages: picker
                 .preview
@@ -654,6 +705,21 @@ impl Workspace {
                         .text_color(cx.theme().muted_foreground)
                         .child(quotes),
                 )
+                .into_any_element();
+        }
+        if let Some(annotation) = &reference.annotation {
+            return h_flex()
+                .id(SharedString::from(format!("annotation-chip-{ix}")))
+                .h_5()
+                .px_1()
+                .gap_1()
+                .min_w_0()
+                .child(Icon::new(IconName::MousePointerClick).size_3())
+                .child(div().max_w(px(230.)).min_w_0().truncate().child(title))
+                .tooltip({
+                    let summary = SharedString::from(annotation.summary());
+                    move |window, cx| Tooltip::new(summary.clone()).build(window, cx)
+                })
                 .into_any_element();
         }
         if let Some(terminal) = &reference.terminal {
@@ -1229,6 +1295,7 @@ mod tests {
             pull: None,
             quote: None,
             terminal: None,
+            annotation: None,
             mark: None,
         };
         let quoted = ChatReference {
@@ -1242,6 +1309,7 @@ mod tests {
             pull: None,
             quote: None,
             terminal: None,
+            annotation: None,
             mark: None,
         };
         let mut picked = pull(7, "https://github.com/up/r/pull/7");
@@ -1253,6 +1321,7 @@ mod tests {
             pull: Some(picked),
             quote: None,
             terminal: None,
+            annotation: None,
             mark: None,
         };
         let all = vec![pointer, quoted, pulled];

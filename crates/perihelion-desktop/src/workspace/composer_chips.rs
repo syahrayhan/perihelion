@@ -3,7 +3,9 @@
 //! deleted, undone and copied whole, and the agent reads it where it was written. The
 //! entry follows its mark (`sync_cites`), so cut, paste and undo keep it.
 
-use super::references::ChatReference;
+use super::drafts::ComposerDraft;
+use super::references::{ChatReference, MAX_POINTERS};
+use super::terminal_context::fits;
 use super::*;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::input::{InlineToken, InputContent, InputToken, Textarea, TextareaState};
@@ -14,6 +16,7 @@ const NAME_CHARS: usize = 60;
 pub(super) const THREAD: &str = "[Thread: ";
 pub(super) const PULL: &str = "[Pull request: ";
 pub(super) const TERMINAL: &str = "[Terminal: ";
+pub(super) const ANNOTATION: &str = "[Annotation: ";
 
 /// A name as a mark may hold it. Titles of pull requests and terminals are written by
 /// others, and the mark is part of the typed message: nothing in it may name a file
@@ -84,6 +87,34 @@ pub(super) fn write_mark_into(
             state.set_selected_range(at..at, cx);
         }
     });
+}
+
+/// What [`Workspace::attach_at_cursor`] does, for the draft of a chat that is not on
+/// screen: `words`, then the mark, go to its end. False when it holds no more.
+pub(super) fn attach_to_draft(
+    draft: &mut ComposerDraft,
+    words: &str,
+    mut reference: ChatReference,
+) -> bool {
+    if draft.references.len() >= MAX_POINTERS || !fits(&draft.references, &reference) {
+        return false;
+    }
+    if !words.is_empty() {
+        draft.text = match draft.text.trim_end() {
+            "" => words.to_owned(),
+            held => format!("{held}\n\n{words}"),
+        };
+    }
+    let taken: Vec<_> = draft.references.iter().collect();
+    let mark = new_mark(&reference, &taken, &draft.text);
+    let gap = match draft.text.chars().next_back() {
+        Some(last) if !last.is_whitespace() => " ",
+        _ => "",
+    };
+    draft.text = format!("{}{gap}{mark} ", draft.text);
+    reference.mark = Some(mark);
+    draft.references.push(reference);
+    true
 }
 
 /// Gives what `other` adds to a draft holding `held` marks of its own: one mark never
@@ -158,11 +189,21 @@ pub(super) fn named(text: &str, references: &[ChatReference]) -> String {
 
 /// What a mark says, without its brackets and kind.
 fn name_in(mark: &str) -> &str {
-    [THREAD, PULL, TERMINAL]
+    [THREAD, PULL, TERMINAL, ANNOTATION]
         .iter()
         .find_map(|kind| mark.strip_prefix(kind))
         .and_then(|rest| rest.strip_suffix(']'))
         .unwrap_or(mark)
+}
+
+/// What a click on a terminal's or a page's chip shows: the title, and what the agent gets.
+fn dialog_text(reference: &ChatReference) -> Option<(String, SharedString)> {
+    if let Some(terminal) = &reference.terminal {
+        return Some((terminal.label(), terminal.numbered().into()));
+    }
+    let annotation = reference.annotation.as_ref()?;
+    let text = serde_json::to_string_pretty(annotation).ok()?;
+    Some((reference.title().to_owned(), text.into()))
 }
 
 /// What the chip of `mark` says.
@@ -321,12 +362,11 @@ impl Workspace {
         if let Some(quote) = &reference.quote {
             let message = quote.message.clone();
             self.show_citation(&source, &message, window, cx);
-        } else if let Some(terminal) = &reference.terminal {
-            let (title, text) = (terminal.label(), SharedString::from(terminal.numbered()));
+        } else if let Some((title, text)) = dialog_text(reference) {
             window.open_dialog(cx, move |dialog, _, _| {
                 dialog.title(title.clone()).child(
                     div()
-                        .id("terminal-excerpt")
+                        .id("chip-contents")
                         .max_h(px(360.))
                         .overflow_y_scroll()
                         .text_xs()
@@ -356,6 +396,10 @@ impl Workspace {
                     Some(quote.text.clone().into()),
                 ),
                 (_, Some(terminal)) => (IconName::SquareTerminal, Some(terminal.preview().into())),
+                _ if reference.annotation.is_some() => {
+                    let summary = reference.annotation.as_ref().map(|a| a.summary().into());
+                    (reference.icon(), summary)
+                }
                 _ => (reference.icon(), None),
             };
             Some((mark, icon, more))
