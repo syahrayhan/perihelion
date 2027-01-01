@@ -127,9 +127,15 @@ impl Workspace {
         }
         let source = open.thread.id.clone();
         let project = open.project.id.clone();
-        // The next one starts where this one was going to: its base branch and
-        // origin, or its worktree.
-        let choice = open.workspace.clone();
+        // The next one starts the way this one was going to. It gets a worktree
+        // of its own, from the branch of the one this chat already has.
+        let choice = match open.workspace.clone() {
+            WorkspaceChoice::Existing { branch, .. } => WorkspaceChoice::NewWorktree {
+                base: branch,
+                from_origin: false,
+            },
+            choice => choice,
+        };
         let isolation = match choice {
             WorkspaceChoice::NewWorktree { .. } => Isolation::Worktree,
             _ => Isolation::ProjectRoot,

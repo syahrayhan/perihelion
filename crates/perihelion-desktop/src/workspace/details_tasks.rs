@@ -166,6 +166,11 @@ mod tests {
         let (owner, window, ids, _dirs) = window_with_chats(cx, &["One"]);
         let side = cx.update(|app| {
             owner.update(app, |ws, _| {
+                // Side chats start after the first message.
+                let choice = ws.agents.iter().find(|agent| agent.offline).unwrap();
+                ws.engine
+                    .begin_turn(&ids[0], choice, "first", false)
+                    .unwrap();
                 ws.engine.create_side_chat(&ids[0], "Aside").unwrap().id
             })
         });

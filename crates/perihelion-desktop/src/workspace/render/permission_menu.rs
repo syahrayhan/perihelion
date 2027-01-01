@@ -624,6 +624,7 @@ mod tests {
                     assert_eq!(ws.offered_modes(), offered, "{provider}");
                 }
                 ws.agents[0].provider = "kiro".into();
+                ws.composer_scopes = HashSet::from([ws.agents[0].provider_scope()]);
                 // The default of new chats, which alone would show nothing.
                 ws.settings.runtime_mode = Auto;
                 ws.runtime_mode = Auto;

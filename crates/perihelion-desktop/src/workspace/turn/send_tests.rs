@@ -111,7 +111,7 @@ fn the_other_chord_starts_in_the_background_then_goes_to_the_next_chat(cx: &mut 
 }
 
 #[gpui_kit::test]
-fn a_background_start_keeps_the_base_branch_or_the_worktree(cx: &mut TestAppContext) {
+fn a_background_start_keeps_the_base_branch_or_takes_the_worktrees(cx: &mut TestAppContext) {
     use perihelion_engine::WorkspaceChoice;
     cx.update(|app| {
         gpui_kit::init(app);
@@ -167,8 +167,16 @@ fn a_background_start_keeps_the_base_branch_or_the_worktree(cx: &mut TestAppCont
                 && fake.idle(ws)
                 && fake.prompts().len() == 1
         });
+        // A chat in a worktree hands on its branch, not the folder.
+        let next = match choice {
+            WorkspaceChoice::Existing { branch, .. } => WorkspaceChoice::NewWorktree {
+                base: branch,
+                from_origin: false,
+            },
+            choice => choice,
+        };
         fake.workspace.read_with(cx, |ws, _| {
-            assert_eq!(ws.open.as_ref().unwrap().workspace, choice);
+            assert_eq!(ws.open.as_ref().unwrap().workspace, next);
         });
     }
 }
