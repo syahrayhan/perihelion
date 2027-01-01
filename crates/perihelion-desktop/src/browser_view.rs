@@ -165,6 +165,9 @@ pub enum BrowserEvent {
     },
     #[cfg(target_os = "macos")]
     RecordingStarted(async_channel::Receiver<Result<PathBuf, String>>),
+    /// A recording ended by itself, and why.
+    #[cfg(target_os = "macos")]
+    RecordingEnded(&'static str),
     /// The user opened `url` themselves; kept for the empty tab.
     Visited(String),
     /// The page at `url` is called `title`.

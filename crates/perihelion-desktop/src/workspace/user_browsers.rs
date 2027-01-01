@@ -410,6 +410,10 @@ impl Workspace {
             BrowserEvent::RecordingStarted(written) => {
                 self.recording_started(written.clone(), cx);
             }
+            #[cfg(target_os = "macos")]
+            BrowserEvent::RecordingEnded(why) => {
+                self.keep_line(super::toasts::Kind::Warning, *why);
+            }
             BrowserEvent::Home if open && slot == 0 => {
                 if let Some(key) = self.app_page_key() {
                     self.browser_urls.remove(&key);

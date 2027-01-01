@@ -390,7 +390,8 @@ pub use history_swipe::{
 };
 pub use host_pressure::{
     HeavyAgent, HostPressure, MacMemory, PressureDismissal, PressureHide, PressureKind,
-    PressureLevel, PressureMonitor, PressureSample, PressureUsage, hide_pressure, shown_pressure,
+    PressureLevel, PressureMonitor, PressureSample, PressureUsage, free_disk_space, hide_pressure,
+    shown_pressure,
 };
 pub use html_render::{
     HTML_PREVIEW_TOOL, HTML_RENDER_MAX_HEIGHT, HTML_RENDER_MIN_HEIGHT, HTML_RENDER_TOOL,

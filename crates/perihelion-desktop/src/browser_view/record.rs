@@ -12,7 +12,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Sizable as _, button::ButtonVariants as _,
 };
-use gpui_kit::{App, Context, Task};
+use gpui_kit::{App, AppContext as _, Context, Task};
 use objc2::runtime::AnyObject;
 use objc2_app_kit::NSImage;
 use objc2_foundation::NSError;
@@ -25,8 +25,17 @@ use super::{BrowserEvent, BrowserView, Phase, native_js};
 use crate::motion::Button;
 
 const SCRIPT: &str = include_str!("record.js");
-/// shortcut: a recording left running ends itself; raise it when longer flows are asked for.
-const LIMIT: Duration = Duration::from_secs(10 * 60);
+/// T3 Code has no limit. Pictures go straight to the file, so memory does not grow
+/// with length, but the file does: 1 to 22 GB an hour at the writer's 2.5 to 50
+/// Mbit/s. So one that is forgotten ends, and no recording takes the disk's last room.
+const LIMIT: Duration = Duration::from_secs(2 * 60 * 60);
+const MIN_FREE: u64 = 2 << 30;
+const SPACE_EVERY: Duration = Duration::from_secs(5);
+const AT_LIMIT: &str = "Recording stopped after 2 hours, the longest one recording runs.";
+const DISK_LOW: &str = "Recording stopped because less than 2 GB of disk space is left.";
+const HIDDEN: &str = "Recording stopped because its window is no longer on screen.";
+const LEFT: &str = "Recording stopped because its page left the screen.";
+const NO_SPACE: &str = "Couldn't start recording: less than 2 GB of disk space is left.";
 /// A snapshot with no answer for this long no longer holds back the next.
 const STUCK: Duration = Duration::from_secs(2);
 const NO_START: &str = "Couldn't start recording. Reload the page and try again.";
@@ -48,6 +57,11 @@ impl Default for Options {
             folder: PathBuf::new(),
         }
     }
+}
+
+/// Free space that could not be asked for stops nothing.
+fn low_on_space(free: Option<u64>) -> bool {
+    free.is_some_and(|free| free < MIN_FREE)
 }
 
 pub(super) struct Recording {
@@ -154,6 +168,11 @@ impl BrowserView {
             "browser-recording-{}.mp4",
             perihelion_core::now_ms()
         ));
+        if low_on_space(perihelion_engine::free_disk_space(
+            &self.record_options.folder,
+        )) {
+            return cx.emit(BrowserEvent::Failed(NO_SPACE));
+        }
         let rate = self.record_options.rate.clamp(1, 60);
         let (frames, result) = video::start(path, rate);
         let dressed = Rc::new(Cell::new(false));
@@ -180,13 +199,30 @@ impl BrowserView {
         cx: &mut Context<Self>,
     ) -> Task<()> {
         let step = Duration::from_secs(1) / u32::from(rate);
+        let folder = self.record_options.folder.clone();
         cx.spawn(async move |this, cx| {
             let started = Instant::now();
+            let mut space_asked = started;
             // When the snapshot still being taken was asked for.
             let asked: Rc<Cell<Option<Instant>>> = Rc::default();
             // The writer gave up: it says why to whoever waits for the file.
             let failed: Rc<Cell<bool>> = Rc::default();
-            while started.elapsed() < LIMIT {
+            let ended = loop {
+                if started.elapsed() >= LIMIT {
+                    break Some(AT_LIMIT);
+                }
+                if space_asked.elapsed() >= SPACE_EVERY {
+                    space_asked = Instant::now();
+                    let folder = folder.clone();
+                    let free = cx
+                        .background_spawn(
+                            async move { perihelion_engine::free_disk_space(&folder) },
+                        )
+                        .await;
+                    if low_on_space(free) {
+                        break Some(DISK_LOW);
+                    }
+                }
                 cx.background_executor().timer(step).await;
                 // A closed or minimised window is not one the user watches.
                 let seen = this.update(cx, |this, cx| {
@@ -195,8 +231,11 @@ impl BrowserView {
                         window.is_some_and(|window| window.isVisible())
                     })
                 });
-                if !matches!(seen, Ok(true)) || failed.get() {
-                    break;
+                if failed.get() {
+                    break None;
+                }
+                if !matches!(seen, Ok(true)) {
+                    break Some(HIDDEN);
                 }
                 if !dressed.get() || asked.get().is_some_and(|at| at.elapsed() < STUCK) {
                     continue;
@@ -235,9 +274,20 @@ impl BrowserView {
                 if took.is_err() {
                     return;
                 }
-            }
-            let _ = this.update(cx, |this, cx| this.stop_recording(cx));
+            };
+            let _ = this.update(cx, |this, cx| match ended {
+                Some(why) => this.end_recording(why, cx),
+                None => this.stop_recording(cx),
+            });
         })
+    }
+
+    /// [`Self::stop_recording`] by something other than the user, who is told why.
+    fn end_recording(&mut self, why: &'static str, cx: &mut Context<Self>) {
+        if self.recording.is_some() {
+            self.stop_recording(cx);
+            cx.emit(BrowserEvent::RecordingEnded(why));
+        }
     }
 
     /// A new document has no dressing: pictures stop until it has.
@@ -296,8 +346,23 @@ impl BrowserView {
     pub(crate) fn follow_screen(&mut self, chat: Option<ThreadId>, cx: &mut Context<Self>) {
         if self.on_screen_for != chat {
             self.on_screen_for = chat;
-            self.stop_recording(cx);
+            self.end_recording(LEFT, cx);
             self.end_annotation(cx);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_recording_needs_room_left_on_the_disk() {
+        assert!(low_on_space(Some(MIN_FREE - 1)));
+        assert!(!low_on_space(Some(MIN_FREE)));
+        // A folder that can't be asked about is left to the writer to fail on.
+        assert!(!low_on_space(None));
+        let here = std::env::temp_dir();
+        assert!(perihelion_engine::free_disk_space(&here).is_some());
     }
 }
