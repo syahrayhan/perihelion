@@ -1049,7 +1049,7 @@ impl Workspace {
     pub(super) fn turn_started(
         &mut self,
         key: String,
-        plan: TurnPlan,
+        mut plan: TurnPlan,
         connection: Option<
             perihelion_engine::Result<(AgentConnection, async_channel::Receiver<AgentEvent>)>,
         >,
@@ -1124,6 +1124,12 @@ impl Workspace {
 
         let late = self.late_picks.remove(&key);
         let reconnected = connection.is_some();
+        if reconnected
+            && !self.works_in_background(&plan.thread_id)
+            && let Some(told) = self.with_lost_work(&plan.thread_id, &plan.prompt_text)
+        {
+            plan.prompt_text = told;
+        }
         // Events a restored session already queued (its config and start).
         let mut queued = None;
         match connection {
@@ -1402,7 +1408,9 @@ impl Workspace {
             return;
         }
         live.follow_background(&event);
-        if matches!(event, AgentEvent::BackgroundTasks { .. }) {
+        if let AgentEvent::BackgroundTasks { running, .. } = &event {
+            let thread = live.thread_id.clone();
+            self.note_background(&thread, *running);
             cx.notify();
             return;
         }
@@ -1468,6 +1476,7 @@ impl Workspace {
         }
         let mut notice = None;
         let mut unsent = None;
+        let mut lost = None;
         let mut remembered = None;
         match &event {
             AgentEvent::SessionStarted { .. } if live.connection.asks_first() => {
@@ -1723,6 +1732,9 @@ impl Workspace {
                     recorder.finish_if_needed();
                     finished = true;
                 }
+                if live.works_on() {
+                    lost = Some(live.thread_id.clone());
+                }
             }
             _ => {}
         }
@@ -1841,6 +1853,9 @@ impl Workspace {
         // next message, which starts a new agent.
         if matches!(event, AgentEvent::Exited { .. }) || (finished && closed) {
             self.live.remove(key);
+        }
+        if let Some(thread) = lost {
+            self.note_background(&thread, true);
         }
         if let Some(draft) = unsent {
             self.recover_draft_later(thread_id.clone(), draft, cx);

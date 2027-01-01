@@ -381,6 +381,26 @@ fn work_in_the_background_holds_what_would_close_the_agent(cx: &mut TestAppConte
 }
 
 #[gpui_kit::test]
+fn the_next_agent_hears_once_of_work_lost_with_the_last(cx: &mut TestAppContext) {
+    let run = Run::new(cx, "serves");
+    run.0.act(cx, |ws, _, cx| {
+        let live = &ws.live[&run.0.key];
+        let generation = live.generation;
+        live.connection.shutdown();
+        let exited = AgentEvent::Exited { code: None };
+        ws.on_agent_event(&run.0.key, generation, exited, cx);
+    });
+    run.0.wait(cx, |ws| !ws.live.contains_key(&run.0.key));
+    run.0.send(cx, TurnMessage::Typed("next".into()));
+    run.0.wait(cx, |ws| run.0.idle(ws));
+    let told = |ix: usize| run.0.prompts()[ix].contains("That work is lost");
+    assert!(!told(0) && told(1), "{:?}", run.0.prompts());
+    run.0.send(cx, TurnMessage::Typed("after".into()));
+    run.0.wait(cx, |ws| run.0.idle(ws));
+    assert!(!told(2));
+}
+
+#[gpui_kit::test]
 fn work_the_agent_waits_for_shows_as_working_until_it_ends(cx: &mut TestAppContext) {
     let run = Run::new(cx, "awaits");
     let thread = run.0.thread.clone();
