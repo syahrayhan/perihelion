@@ -185,6 +185,15 @@ fn a_submodule_no_longer_tracked_or_replaced_by_a_link_is_told_rightly() {
     let rewind = fx.engine.rewind_thread(&chat.id, &message, true).unwrap();
     assert_eq!(rewind.left_alone, ["libs/mid"]);
     assert_eq!(read(other.join("a.txt")), "the user's\n");
+
+    // One inside the project, which the rewind finds as well.
+    let (fx, chat, message, workdir) = turn();
+    let mid = workdir.join("libs/mid");
+    std::fs::remove_dir_all(&mid).unwrap();
+    repo(&workdir.join("other"));
+    std::os::unix::fs::symlink(workdir.join("other"), &mid).unwrap();
+    let rewind = fx.engine.rewind_thread(&chat.id, &message, true).unwrap();
+    assert_eq!(rewind.left_alone, ["libs/mid"]);
 }
 
 #[test]

@@ -596,9 +596,11 @@ mod tests {
             }
             let head = Git::new(&mid, ["rev-parse", "HEAD"]).run().unwrap().text();
             // A repository can ask for the look inside by name.
-            for ignore in ["", "none", "untracked"] {
+            for ignore in ["dirty", "none", "untracked"] {
                 let key = "submodule.libs/mid.ignore";
                 git(&root, &["config", "--replace-all", key, ignore]);
+                let key = "submodule.leaf.ignore";
+                git(&mid, &["config", "--replace-all", key, ignore]);
                 let checkpoint = crate::create_checkpoint(&root, ignore).unwrap();
                 let at = |path: &str| format!("{}:{path}", checkpoint.id);
                 let pinned = Git::new(&root, ["rev-parse", &at("libs/mid")]).run();

@@ -896,19 +896,29 @@ pub(crate) fn snapshot_tree(dir: &Path) -> Result<String> {
     Ok(idx.git(dir, ["write-tree"]).run()?.text())
 }
 
-/// Only the commit a submodule is at gets staged. Without this Git also looks for changed files
-/// in it, which fails when a submodule inside it is broken.
+/// Only the commit a submodule is at gets staged, but Git runs `status` in it all the same, which
+/// fails when a submodule inside it is broken. That `status` inherits this setting, and then does
+/// not look inside, unless the submodule sets `ignore` for the one in it.
 const PINS_ONLY: &str = "diff.ignoreSubmodules=dirty";
 
-/// A submodule whose `.git` leads nowhere stops `add -A`. Adds everything else, so that its
-/// pin stays as it is staged; fails with `error` when no submodule is broken.
+/// Whether the `status` that `add` runs in the submodule at `dir` goes well.
+fn status_works(dir: &Path) -> bool {
+    Git::new(dir, ["status", "--porcelain=2", "-uno"])
+        .config(PINS_ONLY)
+        .run()
+        .is_ok()
+}
+
+/// A submodule whose `.git` leads nowhere, or in which `status` fails, stops `add -A`. Adds
+/// everything else, so that its pin stays as it is staged; fails with `error` when no submodule
+/// is broken.
 fn add_around_broken_submodules(dir: &Path, idx: &TempIndex, error: Error) -> Result<()> {
     let root = crate::Repo::discover(dir)?.root().to_path_buf();
     let listed = idx.git(&root, ["ls-files", "-s", "-z"]).run()?.stdout;
     let broken: Vec<String> = crate::submodules::gitlinks_in(&root, &listed)?
         .into_iter()
         .filter(|slot| slot.join(".git").symlink_metadata().is_ok())
-        .filter(|slot| !crate::submodules::is_checkout_root(slot))
+        .filter(|slot| !crate::submodules::is_checkout_root(slot) || !status_works(slot))
         .filter_map(|slot| {
             let below = slot.strip_prefix(&root).ok()?.to_str()?;
             Some(format!(":(top,exclude,literal){below}"))

@@ -155,9 +155,10 @@ impl Engine {
     pub(crate) fn forget_repo_checkpoints(&self, thread: &Thread) {
         let repos = self.thread_repos(thread).unwrap_or_default();
         let own = self.workdir(thread).ok().filter(|_| self.is_repo(thread));
-        let dirs: Vec<_> = (repos.iter())
-            .map(|repo| (None, repo.path.as_path()))
-            .chain(own.as_deref().map(|dir| (None, dir)))
+        // In the order of `checkpoint_turn`, for the limit on submodules.
+        let dirs: Vec<_> = (own.as_deref().into_iter())
+            .chain(repos.iter().map(|repo| repo.path.as_path()))
+            .map(|dir| (None, dir))
             .collect();
         let modules = declared_submodules(&dirs);
         // One that is broken would have Git prune the repository around it.
@@ -331,14 +332,13 @@ impl Engine {
                 }
             }
             // Removed since: there is no folder to put their files back into.
-            // A link in its place leads to some other repository.
-            left_alone.extend(
-                (gone.into_iter())
-                    .filter(|(_, path)| {
-                        path.is_symlink() || path.join(".git").symlink_metadata().is_err()
-                    })
-                    .map(|(name, _)| name),
-            );
+            for (name, path) in gone {
+                // A link in its place leads to some other repository.
+                let lost = path.is_symlink() || path.join(".git").symlink_metadata().is_err();
+                if lost && !left_alone.contains(&name) {
+                    left_alone.push(name);
+                }
+            }
         }
 
         self.drop_rewound_answer_files(&thread.id, ordinal)?;
@@ -456,6 +456,8 @@ mod tests {
         assert_eq!(taken(app.join("m0")), 1);
         let of_api = (0..32).map(|n| taken(api.join(format!("m{n}"))));
         assert_eq!(of_api.sum::<usize>(), 31);
+        engine.forget_repo_checkpoints(&thread);
+        assert_eq!(taken(app.join("m0")), 0);
     }
 
     #[test]
