@@ -828,6 +828,7 @@ impl Workspace {
         self.drop_right_panels(|thread_id| doomed.contains(thread_id), cx);
         self.drop_split(|thread_id| doomed.contains(thread_id));
         self.drop_popouts(|thread_id| doomed.contains(thread_id), window, cx);
+        self.drop_setup_cards(|thread_id| doomed.contains(thread_id));
         self.forget_chats(|thread_id| doomed.contains(thread_id));
         self.collapsed_projects.remove(&project_id);
         self.reload_projects();

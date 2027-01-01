@@ -1,6 +1,6 @@
 //! The card of a worktree being made, with the fake agent of the prompt tests.
 
-use super::prompt_tests::Fake;
+use super::prompt_tests::{Fake, bound_to, fake_task, last_run, send_run};
 use super::*;
 use gpui_kit::TestAppContext;
 use gpui_kit::test::TestWindowExt as _;
@@ -528,4 +528,34 @@ fn an_agent_that_does_not_start_fails_its_step(cx: &mut TestAppContext) {
     assert!(!there(&fake, cx, "setup-cancel"));
     // The worktree is there, so the checkout is no longer offered.
     assert!(!there(&fake, cx, "setup-work-locally"));
+}
+
+#[gpui_kit::test]
+fn cancel_ends_a_scheduled_run_that_waits_for_its_worktree(cx: &mut TestAppContext) {
+    let fake = ready(cx);
+    waits_for_worktree(&fake, cx, Some("while [ ! -e go ]; do sleep 0.05; done"));
+    let task = fake_task(&fake, cx, bound_to(&fake));
+    send_run(&fake, cx, &task);
+    until(&fake, cx, |fake, cx| there(fake, cx, "setup-cancel"));
+    click(&fake, cx, "setup-cancel");
+    until(&fake, cx, |fake, cx| {
+        label(fake, cx, "setup-headline")
+            .is_some_and(|said| said.starts_with("Worktree setup cancelled, failed"))
+    });
+    let run = fake.act_read(cx, |ws| last_run(ws, &task)).unwrap();
+    assert_eq!(run.state, perihelion_engine::RunState::Failed);
+    assert_eq!(run.error.as_deref(), Some("Stopped. Nothing was sent."));
+    assert!(fake.requests("session/prompt").is_empty());
+}
+
+#[gpui_kit::test]
+fn a_removed_project_takes_the_cards_of_its_chats(cx: &mut TestAppContext) {
+    let fake = ready(cx);
+    let setup = perihelion_engine::SetupProgress::new(&crate::workspace::setup_card::SCRIPT_FIRST);
+    fake.act(cx, |ws, w, cx| {
+        ws.add_setup_card(&fake.thread, setup, cx);
+        let thread = ws.engine.store().get_thread(&fake.thread).unwrap().unwrap();
+        ws.remove_project(thread.project_id, w, cx);
+        assert!(ws.setup_of(&fake.thread).is_none());
+    });
 }

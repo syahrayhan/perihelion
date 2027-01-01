@@ -175,6 +175,8 @@ impl Workspace {
                         let mut images = images;
                         let unsent = draft_of(&message);
                         let mut after = None;
+                        // Pressed once more while the chat moved.
+                        let again = locally && this.take_work_locally(&thread_id);
                         if made.is_none() {
                             this.drop_setup_card(&thread_id);
                         }
@@ -185,7 +187,7 @@ impl Workspace {
                             }
                         }
                         // Stop counts until the turn starts.
-                        let stopped = stop.load(Ordering::Relaxed);
+                        let stopped = stop.load(Ordering::Relaxed) && !again;
                         if let Some((made, workdir, scripts, warning)) = made {
                             target.workdir = workdir.clone();
                             this.move_browser_choice(&thread_id, &root, &workdir);
@@ -239,10 +241,13 @@ impl Workspace {
                         }
                         if !started {
                             let said = this.notice.as_ref().map(ToString::to_string);
-                            let why = said.unwrap_or_default();
-                            this.setup_not_sent(&thread_id, (!stopped).then_some(why.as_str()));
+                            let told = said.as_deref().unwrap_or_default();
+                            this.setup_not_sent(&thread_id, (!stopped).then_some(told));
                             let why = "Perihelion could not send this message.";
                             this.engine.agent_turn_failed(&thread_id, why);
+                            if let Some(dispatch) = &task {
+                                this.task_run_failed(dispatch, said.as_deref().unwrap_or(why), cx);
+                            }
                             this.not_sent(&thread_id, unsent, task, window, cx);
                         }
                         match after {
