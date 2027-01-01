@@ -8,6 +8,7 @@
 use super::item_tabs::Item as Linked;
 use super::right_panel::{Surface, Tabs};
 use super::*;
+use crate::workspace::history_swipe::scrolls_sideways;
 use crate::writer::Writer;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::menu::PopupMenuItem;
@@ -988,6 +989,7 @@ impl Workspace {
                     .min_w_0()
                     .gap_1()
                     .overflow_x_scroll()
+                    .on_scroll(scrolls_sideways)
                     .children(tabs),
             )
             .child(

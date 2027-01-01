@@ -44,7 +44,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.popouts.get(id).is_none() {
+        if !self.popouts.contains_key(id) {
             return;
         }
         if self.pop_find_mut(id).is_none() {

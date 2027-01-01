@@ -316,13 +316,13 @@ fn the_chats_shells_move_to_its_window_and_come_back(cx: &mut TestAppContext) {
     popped.act(cx, |ws, window, cx| {
         assert_eq!(ws.terminals_held_by(&dir), Some(&one));
         // Nothing was started again.
-        assert_eq!(ws.terminals[&dir], [shell.clone()]);
+        assert_eq!(ws.terminals[&dir].as_slice(), std::slice::from_ref(&shell));
         ws.open_thread(&one, window, cx);
         ws.toggle_terminal(window, cx);
     });
     popped.act(cx, |ws, _, cx| {
         assert!(ws.render_terminal(cx).is_some());
-        assert_eq!(ws.terminals[&dir], [shell.clone()]);
+        assert_eq!(ws.terminals[&dir].as_slice(), std::slice::from_ref(&shell));
     });
     cx.update_window(popped.main, |_, window, app| {
         window.render_frame(app);
