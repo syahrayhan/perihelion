@@ -302,6 +302,19 @@ fn part(text: &str, selected: Range<usize>, format: FormatMark) -> Option<Part> 
     })
 }
 
+/// The backticks that keep `content` one code span: longer than any run in it, with a
+/// space where it starts or ends with one.
+// shortcut: the key does not take a padded span off again, when that is wanted `part`
+// must read the padding.
+fn code_marks(content: &str) -> (String, String) {
+    let longest = content.split(|c| c != '`').map(str::len).max().unwrap_or(0);
+    let fence = "`".repeat(longest + 1);
+    match content.starts_with('`') || content.ends_with('`') {
+        true => (format!("{fence} "), format!(" {fence}")),
+        false => (fence.clone(), fence),
+    }
+}
+
 /// The words of each selected line, after its list or quote mark.
 fn parts(text: &str, selection: &Range<usize>, format: FormatMark) -> Vec<Part> {
     let mut found = Vec::new();
@@ -358,10 +371,18 @@ pub fn toggle_format(text: &str, selection: Range<usize>, format: FormatMark) ->
     let (mut at, mut from, mut to) = (range.start, 0, 0);
     for (ix, part) in parts.iter().enumerate() {
         let outer = part.outer();
-        let width = part.has.filter(|_| remove).map_or(0, str::len);
-        let add = if part.has.is_none() { written } else { "" };
+        let width = part.has.filter(|_| remove).map_or(0, |mark| match format {
+            // A code span can open with several backticks: all of them go.
+            FormatMark::Code => part.left.min(part.right),
+            _ => mark.len(),
+        });
+        let (open, close) = match (part.has, format) {
+            (Some(_), _) => Default::default(),
+            (None, FormatMark::Code) => code_marks(&text[outer.clone()]),
+            (None, _) => (written.to_owned(), written.to_owned()),
+        };
         out.push_str(&text[at..outer.start]);
-        out.push_str(add);
+        out.push_str(&open);
         out.push_str(&text[outer.start..part.words.start - width]);
         if ix == 0 {
             from = out.len();
@@ -369,7 +390,7 @@ pub fn toggle_format(text: &str, selection: Range<usize>, format: FormatMark) ->
         out.push_str(&text[part.words.clone()]);
         to = out.len();
         out.push_str(&text[part.words.end + width..outer.end]);
-        out.push_str(add);
+        out.push_str(&close);
         at = outer.end;
     }
     ComposerEdit {
@@ -557,6 +578,11 @@ mod format_tests {
             ("_[word]_", Italic, "[word]"),
             ("x[ y ]z", Strike, "x ~~[y]~~ z"),
             ("[é]", Code, "`[é]`"),
+            // A backtick inside needs a longer fence, which the key takes off whole.
+            ("x [a`b] y", Code, "x ``[a`b]`` y"),
+            ("x ``[a`b]`` y", Code, "x [a`b] y"),
+            ("``[word]``", Code, "[word]"),
+            ("[a `b`]", Code, "`` [a `b]` ``"),
             // Each line on its own, after its list mark.
             ("[- one\n- two]", Bold, "- **[one**\n- **two]**"),
             ("- **[one**\n- **two]**", Bold, "- [one\n- two]"),
