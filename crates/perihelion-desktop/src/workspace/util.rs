@@ -844,7 +844,9 @@ pub(super) fn taken_media<'a>(
                 mime_type,
                 data_base64,
             } => audio && takes_audio(provider, mime_type, data_base64.len(), &mut wav_left),
-            _ => images,
+            PromptBlock::Image { .. } => images,
+            // A skill called at the end of the message.
+            PromptBlock::Text(_) => true,
         })
         .collect()
 }

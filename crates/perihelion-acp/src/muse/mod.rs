@@ -315,6 +315,10 @@ impl Adapter {
                 });
             }
             "session/set_mode" => self.set_mode(id, params["modeId"].as_str(), now),
+            "quota/status" => {
+                let report = items::quota(self.usage.as_ref());
+                self.reply(id, report);
+            }
             "session/set_model" | "session/set_config_option" => {
                 let Some(session) = self.session.as_mut() else {
                     return self.refuse(id, -32002, "no session is open");
@@ -526,6 +530,8 @@ impl Adapter {
                         "promptCapabilities": {"image": true},
                         "sessionCapabilities": {"resume": {}},
                         "mcpCapabilities": {"http": true},
+                        // Sent as Muse reports it, without being asked first.
+                        "quota": {"unprompted": true},
                     },
                     "agentInfo": {"name": "muse-code", "version": env!("CARGO_PKG_VERSION")},
                 }),

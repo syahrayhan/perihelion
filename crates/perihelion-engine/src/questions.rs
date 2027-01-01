@@ -293,6 +293,7 @@ impl Engine {
     }
 
     pub(crate) fn forget_answer_files(&self, thread: &ThreadId) {
+        self.forget_secret_refs(thread);
         let _ = std::fs::remove_dir_all(self.answer_files_dir(thread));
     }
 

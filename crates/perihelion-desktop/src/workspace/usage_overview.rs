@@ -12,6 +12,8 @@ const STALE_AFTER: i64 = 300;
 const MAX_METERS: usize = 16;
 const WORKERS: usize = 3;
 
+#[path = "usage_limits_json.rs"]
+mod limits_json;
 #[path = "usage_reset.rs"]
 mod reset;
 #[path = "usage_sources.rs"]
@@ -485,6 +487,25 @@ impl Workspace {
                                 resets.iter().any(|reset| *reset <= now)
                             )
                         ),
+                        lines,
+                    });
+                }
+                // Muse reports its limits only while one of its chats runs.
+                let reported = (choice.provider == "muse" && live.is_none() && allowed)
+                    .then(|| {
+                        self.live
+                            .values()
+                            .filter(|live| live.provider == choice.provider)
+                            .find_map(|live| live.connection.cached_account_quota())
+                    })
+                    .flatten()
+                    .filter(|snapshot| !snapshot.pools.is_empty());
+                if let Some(snapshot) = reported {
+                    let (lines, _) = acp_lines(&snapshot, self.settings.show_usage_consumed);
+                    blocks.push(UsageBlock {
+                        used: Vec::new(),
+                        marks: Vec::new(),
+                        provenance: "Reported by the running agent".into(),
                         lines,
                     });
                 }

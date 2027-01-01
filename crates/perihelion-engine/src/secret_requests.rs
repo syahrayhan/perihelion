@@ -1,5 +1,10 @@
 //! `request_secret`: an agent asks, the user types into a private card in the app,
-//! and the agent gets a file path, never the value.
+//! and the agent gets a `secretRef` or a file path, never the value.
+//!
+//! A `secretRef` (the default) is for the app's own tools that take one: the
+//! value stays in this app's memory, bound to the chat that asked, and is gone
+//! after one use, after 24 hours, with the chat or when the app quits. The rest
+//! of this list is about `delivery: "file"`.
 //!
 //! Who can read a value, when and for how long:
 //! - typed: only this app's memory, in the card's fields, until saved or declined.
@@ -15,10 +20,13 @@
 //! is shown as one line of plain text, apart from the app's own words, and its
 //! link is `https`, or this computer, with no sign-in that could pass for a host.
 
+use std::collections::HashMap;
 use std::io::Write as _;
 use std::path::PathBuf;
+use std::sync::PoisonError;
 use std::time::{Duration, SystemTime};
 
+use perihelion_core::ThreadId;
 use serde_json::{Map, Value, json};
 
 use crate::engine::Engine;
@@ -26,7 +34,8 @@ use crate::error::{Error, Result};
 
 /// The tool's name in Perihelion's MCP server.
 pub const REQUEST_SECRET_TOOL: &str = "request_secret";
-/// How long a saved value's file is kept.
+const REF_PREFIX: &str = "secret-ref:";
+/// How long a saved value's file or `secretRef` is kept.
 const FILE_LIFE: Duration = Duration::from_secs(24 * 60 * 60);
 /// How long a card waits unless the agent says otherwise, and at most.
 const DEFAULT_WAIT_MS: u64 = 10 * 60 * 1000;
@@ -60,6 +69,8 @@ pub struct SecretAsk {
     pub url: Option<String>,
     pub fields: Vec<SecretField>,
     pub wait: Duration,
+    /// Answered with a `secretRef` and no file.
+    pub by_ref: bool,
 }
 
 impl SecretAsk {
@@ -101,16 +112,26 @@ impl SecretAsk {
                 "Perihelion does not take a secret as an argument. Ask with a card.".into(),
             );
         }
-        if args["delivery"].as_str().is_some_and(|how| how != "file") {
-            return Err("Perihelion delivers secrets as files only: use delivery \"file\".".into());
-        }
+        let delivery = args.get("delivery").filter(|how| !how.is_null());
+        let delivery = match delivery.map(Value::as_str) {
+            None => None,
+            Some(Some(how @ ("secretRef" | "file"))) => Some(how),
+            Some(_) => return Err("delivery is \"secretRef\" or \"file\".".into()),
+        };
         let url = match text(args, "url") {
             Some(url) => Some(web_address(&url).ok_or(
                 "url must be an https address, or http for this computer, with no sign-in in it",
             )?),
             None => None,
         };
-        let fields = match args.get("fields").filter(|fields| !fields.is_null()) {
+        let several = args.get("fields").filter(|fields| !fields.is_null());
+        if several.is_some() && delivery == Some("secretRef") {
+            return Err(
+                "`fields` values are saved as files. Leave out `delivery: \"secretRef\"`.".into(),
+            );
+        }
+        let by_ref = several.is_none() && delivery != Some("file");
+        let fields = match several {
             None => vec![SecretField {
                 name: None,
                 label: label.clone(),
@@ -155,7 +176,46 @@ impl SecretAsk {
                     .unwrap_or(DEFAULT_WAIT_MS)
                     .clamp(1_000, MAX_WAIT.as_millis() as u64),
             ),
+            by_ref,
         })
+    }
+}
+
+/// The values behind the `secretRef`s not used yet. Never print this.
+#[derive(Default)]
+pub(crate) struct SecretRefs(HashMap<String, SecretRef>);
+
+struct SecretRef {
+    chat: ThreadId,
+    value: String,
+    saved: SystemTime,
+}
+
+impl SecretRefs {
+    fn sweep(&mut self, now: SystemTime) {
+        // A clock set back keeps nothing longer.
+        self.0
+            .retain(|_, kept| now.duration_since(kept.saved).unwrap_or(FILE_LIFE) < FILE_LIFE);
+    }
+
+    fn value(&mut self, chat: &ThreadId, secret_ref: &str, now: SystemTime) -> Result<String> {
+        let refused = |why: &str| Error::Invalid(why.to_owned());
+        let well_formed = secret_ref.strip_prefix(REF_PREFIX).is_some_and(|hex| {
+            hex.len() == 32 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        });
+        if !well_formed {
+            return Err(refused("That secretRef is not valid."));
+        }
+        let unavailable = "That secretRef was already used or does not exist. Ask the user again with request_secret.";
+        let kept = self.0.get(secret_ref).filter(|kept| kept.chat == *chat);
+        let kept = kept.ok_or_else(|| refused(unavailable))?;
+        if now.duration_since(kept.saved).unwrap_or(FILE_LIFE) >= FILE_LIFE {
+            self.0.remove(secret_ref);
+            return Err(refused(
+                "That secretRef expired. Ask the user again with request_secret.",
+            ));
+        }
+        Ok(kept.value.clone())
     }
 }
 
@@ -228,7 +288,7 @@ impl crate::BridgeCall {
 pub(crate) fn tool() -> Value {
     json!({
         "name": REQUEST_SECRET_TOOL,
-        "description": "Ask for secrets in a private card, one value per single-line input; never combine values in one. Open it, don't offer it. Returns a file read only in its command, e.g. `adb pair <ip:port> \"$(cat <file>)\"`, never print it. Asked how: call now. Sign-in link: `url`. Never from an old thread.",
+        "description": "Ask for secrets in a private card, one value per single-line input; never combine values in one. Open it, don't offer it. Returns one-use `secretRef`, or `delivery: \"file\"` a file read only in its command, e.g. `adb pair <ip:port> \"$(cat <file>)\"`, never print it. Asked how: call now. Sign-in link: `url`. Never from an old thread.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -236,7 +296,7 @@ pub(crate) fn tool() -> Value {
                 "reason": {"type": "string", "description": "What it is for and where to get it. A link goes in `url`."},
                 "url": {"type": "string", "description": "Sign-in or setup page for the value (https; http for this computer only). Shown as a button."},
                 "placeholder": {"type": "string"},
-                "delivery": {"type": "string", "enum": ["file"]},
+                "delivery": {"type": "string", "enum": ["secretRef", "file"], "description": "secretRef (default) for a Perihelion tool; file for a command."},
                 "fields": {
                     "type": "array",
                     "maxItems": MAX_FIELDS,
@@ -289,15 +349,36 @@ impl Engine {
         Ok(file)
     }
 
-    /// The tool's answer for a saved card: one file per filled field. Values
-    /// pair with `ask.fields`; an empty one is left out. Nothing stays when a
-    /// file can't be written.
-    pub fn save_secret_answer(&self, ask: &SecretAsk, values: &[String]) -> Result<Value> {
+    /// The tool's answer for a saved card of `chat`: a `secretRef`, or one file
+    /// per filled field. Values
+    /// pair with `ask.fields`; an empty one is left out. A 1Password reference
+    /// is read and its value delivered. Nothing stays when a reference can't be
+    /// read or a file can't be written. Blocks while 1Password is asked.
+    pub fn save_secret_answer(
+        &self,
+        chat: &ThreadId,
+        ask: &SecretAsk,
+        values: &[String],
+    ) -> Result<Value> {
+        let values = values
+            .iter()
+            .map(|value| self.card_value(value.trim()))
+            .collect::<Result<Vec<_>>>()?;
+        if ask.by_ref {
+            let value = values.into_iter().next().unwrap_or_default();
+            let secret_ref = format!("{REF_PREFIX}{}", uuid::Uuid::new_v4().simple());
+            let kept = SecretRef {
+                chat: chat.clone(),
+                value,
+                saved: SystemTime::now(),
+            };
+            self.secret_refs().0.insert(secret_ref.clone(), kept);
+            return Ok(json!({"status": "saved", "secretRef": secret_ref}));
+        }
         let mut written: Vec<PathBuf> = Vec::new();
         let mut files = Map::new();
         let mut single = None;
-        for (field, value) in ask.fields.iter().zip(values) {
-            let value = value.trim();
+        for (field, value) in ask.fields.iter().zip(&values) {
             if value.is_empty() {
                 continue;
             }
@@ -326,8 +407,42 @@ impl Engine {
         })
     }
 
-    /// Removes the files older than [`FILE_LIFE`].
+    fn secret_refs(&self) -> std::sync::MutexGuard<'_, SecretRefs> {
+        self.inner
+            .secret_refs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The value behind `secret_ref`, which stays usable until
+    /// [`Engine::use_secret_refs`].
+    pub(crate) fn secret_ref_value(&self, chat: &ThreadId, secret_ref: &str) -> Result<String> {
+        self.secret_refs()
+            .value(chat, secret_ref, SystemTime::now())
+    }
+
+    /// Ends every one of `used`, or none when one is no longer there, so that a
+    /// ref is never used twice.
+    pub(crate) fn use_secret_refs(&self, chat: &ThreadId, used: &[String]) -> Result<()> {
+        let mut refs = self.secret_refs();
+        let now = SystemTime::now();
+        for secret_ref in used {
+            refs.value(chat, secret_ref, now)?;
+        }
+        for secret_ref in used {
+            refs.0.remove(secret_ref);
+        }
+        Ok(())
+    }
+
+    /// What a deleted chat asked for goes with it.
+    pub(crate) fn forget_secret_refs(&self, chat: &ThreadId) {
+        self.secret_refs().0.retain(|_, kept| kept.chat != *chat);
+    }
+
+    /// Removes the files and `secretRef`s older than [`FILE_LIFE`].
     pub fn sweep_secret_files(&self) {
+        self.secret_refs().sweep(SystemTime::now());
         sweep(&self.secret_files_dir(), SystemTime::now());
     }
 }
@@ -381,6 +496,9 @@ mod tests {
     fn a_card_is_read_from_the_arguments_and_bad_ones_are_refused() {
         let one = ask(json!({"label": "Key", "reason": "why"})).unwrap();
         assert_eq!(one.fields.len(), 1);
+        assert!(one.by_ref, "a secretRef unless a file is asked for");
+        let file = ask(json!({"label": "Key", "reason": "why", "delivery": "file"})).unwrap();
+        assert!(!file.by_ref);
         assert!(one.fields[0].secret);
         assert_eq!(one.wait, Duration::from_secs(600));
         let two = ask(
@@ -389,13 +507,15 @@ mod tests {
             {"name": "password", "label": "Password", "optional": true}]}),
         )
         .unwrap();
-        assert!(!two.fields[0].secret && two.fields[1].optional);
+        assert!(!two.fields[0].secret && two.fields[1].optional && !two.by_ref);
         assert_eq!(two.wait, Duration::from_secs(1));
         for bad in [
             json!({"reason": "why"}),
             json!({"label": "Key"}),
             json!({"label": "Key", "reason": "why", "value": SECRET}),
-            json!({"label": "Key", "reason": "why", "delivery": "secretRef"}),
+            json!({"label": "Key", "reason": "why", "delivery": "email"}),
+            json!({"label": "Key", "reason": "why", "delivery": "secretRef",
+                "fields": [{"name": "a", "label": "A"}]}),
             json!({"label": "Key", "reason": "why", "url": "file:///etc/passwd"}),
             json!({"label": "Key", "reason": "why", "fields": []}),
             json!({"label": "Key", "reason": "why", "fields": [{"name": "../x", "label": "X"}]}),
@@ -449,6 +569,31 @@ mod tests {
     }
 
     #[test]
+    fn a_secret_ref_dies_after_a_day_and_with_its_chat() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(dir.path()).unwrap();
+        let chat = ThreadId::from("chat");
+        let ask = ask(json!({"label": "L", "reason": "r"})).unwrap();
+        let saved = || {
+            let typed = [SECRET.to_owned()];
+            let answer = engine.save_secret_answer(&chat, &ask, &typed).unwrap();
+            answer["secretRef"].as_str().unwrap().to_owned()
+        };
+        let old = saved();
+        let late = SystemTime::now() + FILE_LIFE;
+        let error = engine.secret_refs().value(&chat, &old, late).unwrap_err();
+        assert!(error.to_string().contains("expired"), "{error}");
+        let swept = saved();
+        engine.secret_refs().sweep(SystemTime::now() + FILE_LIFE);
+        assert!(engine.secret_ref_value(&chat, &swept).is_err());
+        let kept = saved();
+        assert_eq!(engine.secret_ref_value(&chat, &kept).unwrap(), SECRET);
+        engine.forget_secret_refs(&chat);
+        assert!(engine.secret_ref_value(&chat, &kept).is_err());
+        assert!(!engine.secret_files_dir().exists(), "no file for a ref");
+    }
+
+    #[test]
     fn a_saved_value_goes_to_a_private_file_that_expires_and_never_to_the_database() {
         let dir = tempfile::tempdir().unwrap();
         let db = dir.path().join("db.sqlite");
@@ -458,7 +603,11 @@ mod tests {
             {"name": "note", "label": "Note", "optional": true}]}))
         .unwrap();
         let answer = engine
-            .save_secret_answer(&ask, &[format!(" {SECRET}\n"), String::new()])
+            .save_secret_answer(
+                &ThreadId::from("chat"),
+                &ask,
+                &[format!(" {SECRET}\n"), String::new()],
+            )
             .unwrap();
         assert!(!answer.to_string().contains(SECRET));
         assert!(answer["files"].get("note").is_none());
@@ -492,5 +641,67 @@ mod tests {
         }
         sweep(folder, SystemTime::now() + FILE_LIFE);
         assert!(!file.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_1password_reference_is_read_before_delivery_or_nothing_is_delivered() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(dir.path()).unwrap();
+        let op = dir.path().join("op");
+        std::fs::write(
+            &op,
+            format!(
+                "#!/bin/sh\ncase \"$*\" in *locked*) exit 1;; esac\nprintf '%s\\n' '{SECRET}'\n"
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&op, std::fs::Permissions::from_mode(0o700)).unwrap();
+        engine.set_onepassword_program(op);
+        let ask = ask(json!({"label": "L", "reason": "r", "fields": [
+            {"name": "a", "label": "A"}, {"name": "b", "label": "B"}]}))
+        .unwrap();
+        let typed = |a: &str, b: &str| [a.to_owned(), b.to_owned()];
+        let written =
+            || std::fs::read_dir(engine.secret_files_dir()).map_or(0, |entries| entries.count());
+
+        let no_provider =
+            engine.save_secret_answer(&ThreadId::from("chat"), &ask, &typed("plain", "op://v/i/f"));
+        assert!(
+            no_provider
+                .unwrap_err()
+                .to_string()
+                .contains("Settings → Secrets")
+        );
+        engine
+            .set_secret_provider(crate::SecretProvider {
+                name: "Work".into(),
+                account: "my".into(),
+            })
+            .unwrap();
+        let locked = engine.save_secret_answer(
+            &ThreadId::from("chat"),
+            &ask,
+            &typed("plain", "op://v/locked/f"),
+        );
+        let error = locked.unwrap_err().to_string();
+        assert!(error.contains("secret provider \"Work\""), "{error}");
+        assert_eq!(written(), 0, "one unread reference delivers nothing");
+
+        let answer = engine
+            .save_secret_answer(
+                &ThreadId::from("chat"),
+                &ask,
+                &typed("plain", " op://v/i/f "),
+            )
+            .unwrap();
+        // As 1Password gave it, a closing line break included.
+        let file = answer["files"]["b"].as_str().unwrap();
+        assert_eq!(
+            std::fs::read_to_string(file).unwrap(),
+            format!("{SECRET}\n")
+        );
+        assert!(!answer.to_string().contains(SECRET));
     }
 }

@@ -11,8 +11,8 @@ use gpui_kit::component::{
     v_flex,
 };
 use gpui_kit::{
-    AnyElement, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Styled as _,
-    Window, div, prelude::FluentBuilder as _, px,
+    AnyElement, App, AppContext as _, Context, Entity, IntoElement, ParentElement as _,
+    Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
 use perihelion_git::{PrAction, PrDetail, PrState};
 
@@ -55,6 +55,19 @@ impl PrView {
 
     /// Posts what is typed for `number`, then closes or reopens it when asked.
     pub(super) fn post(&mut self, number: u64, then: Option<PrAction>, cx: &mut Context<Self>) {
+        let Some(input) = self.composers.get(&number) else {
+            return;
+        };
+        let to = move |this: &Self, _: &App| {
+            let input = this.composers.get(&number).map(Entity::entity_id);
+            (this.shown_pull(), input)
+        };
+        crate::dictate_box::send(input.entity_id(), self, cx, to, move |this, cx| {
+            this.post_now(number, then, cx)
+        });
+    }
+
+    fn post_now(&mut self, number: u64, then: Option<PrAction>, cx: &mut Context<Self>) {
         if self.shown_number() != Some(number) {
             return;
         }
@@ -221,7 +234,8 @@ impl PrView {
         let own = !detail.viewer.is_empty() && detail.viewer == detail.author;
         let change = detail.can_write || own;
         let state = detail.state;
-        let empty = input.read(cx).value().trim().is_empty();
+        let empty = input.read(cx).value().trim().is_empty()
+            && !crate::dictate_box::pending(input.entity_id(), cx);
         let busy = self.busy(cx);
         let posting = matches!(
             self.pending,
@@ -289,6 +303,7 @@ impl PrView {
                     .gap_2()
                     .flex_wrap()
                     .justify_end()
+                    .child(crate::dictate_box::mic(&input))
                     .children(toggle)
                     .child(
                         Button::new("pr-comment")

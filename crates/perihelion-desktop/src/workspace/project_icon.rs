@@ -61,9 +61,16 @@ enum Tab {
     Image,
 }
 
+/// What the icon is chosen for. A thread group takes no picture.
+#[derive(Clone)]
+enum For {
+    Project(ProjectId),
+    Group(String),
+}
+
 struct IconEditor {
     owner: WeakEntity<Workspace>,
-    project: ProjectId,
+    target: For,
     tab: Tab,
     emoji: Entity<InputState>,
     letters: Entity<InputState>,
@@ -87,9 +94,12 @@ impl IconEditor {
     }
 
     fn apply(&mut self, icon: Option<ProjectIcon>, window: &mut Window, cx: &mut Context<Self>) {
-        let project = self.project.clone();
+        let target = self.target.clone();
         let saved = self.owner.update(cx, |owner, cx| {
-            let saved = owner.engine.set_project_icon(&project, icon);
+            let saved = match &target {
+                For::Project(project) => owner.engine.set_project_icon(project, icon),
+                For::Group(id) => owner.engine.set_thread_group_icon(id, icon),
+            };
             owner.reload_projects();
             cx.notify();
             saved
@@ -127,7 +137,9 @@ impl IconEditor {
         cx.spawn_in(window, async move |this, cx| {
             let png = cx.background_spawn(async move { icon_png(&path) }).await;
             let _ = this.update_in(cx, |this, window, cx| {
-                let project = this.project.clone();
+                let For::Project(project) = this.target.clone() else {
+                    return;
+                };
                 let saved = png.map_err(str::to_owned).and_then(|png| {
                     this.owner
                         .update(cx, |owner, cx| {
@@ -268,7 +280,9 @@ impl Render for IconEditor {
                     .gap_1()
                     .child(self.tab("icon-tab-emoji", "Emoji", Tab::Emoji, cx))
                     .child(self.tab("icon-tab-monogram", "Monogram", Tab::Monogram, cx))
-                    .child(self.tab("icon-tab-image", "Image", Tab::Image, cx)),
+                    .when(matches!(self.target, For::Project(_)), |row| {
+                        row.child(self.tab("icon-tab-image", "Image", Tab::Image, cx))
+                    }),
             )
             .child(body)
     }
@@ -291,6 +305,34 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let icon = self.project_icon(project).cloned();
+        let root = self
+            .projects
+            .iter()
+            .find(|entry| entry.project.id == *project)
+            .map(|entry| entry.project.root_path.clone().into());
+        self.open_icon_editor(For::Project(project.clone()), icon, root, window, cx);
+    }
+
+    pub(super) fn open_group_icon(
+        &mut self,
+        id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let icon = (self.thread_groups.iter())
+            .find(|group| group.id == id)
+            .and_then(perihelion_engine::thread_group_icon);
+        self.open_icon_editor(For::Group(id.to_owned()), icon, None, window, cx);
+    }
+
+    fn open_icon_editor(
+        &mut self,
+        target: For,
+        icon: Option<ProjectIcon>,
+        root: Option<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let (mut tab, mut emoji, mut letters, mut color) =
             (Tab::Emoji, String::new(), String::new(), None);
         let chosen = icon.is_some();
@@ -313,16 +355,17 @@ impl Workspace {
         let emoji = input(emoji, "Emoji", cx);
         let letters = input(letters, "Letters", cx);
         let owner = cx.entity().downgrade();
-        let root = self
-            .projects
-            .iter()
-            .find(|entry| entry.project.id == *project)
-            .map(|entry| entry.project.root_path.clone())
-            .unwrap_or_default();
+        let (title, description) = match target {
+            For::Project(_) => (
+                "Choose project icon",
+                "Choose an emoji, monogram, or image.",
+            ),
+            For::Group(_) => ("Choose group icon", "Choose an emoji or monogram."),
+        };
         let editor = cx.new(|cx| IconEditor {
-            files: ImageFiles::new(root.into(), window, cx),
+            files: ImageFiles::new(root, window, cx),
             owner,
-            project: project.clone(),
+            target,
             tab,
             emoji,
             letters,
@@ -331,8 +374,8 @@ impl Workspace {
             error: None,
         });
         crate::dialogs::form(window, cx, move |form, _, cx| {
-            form.title("Choose project icon")
-                .description("Choose an emoji, monogram, or image.")
+            form.title(title)
+                .description(description)
                 .width(px(448.))
                 .child(editor.clone())
                 .footer(editor.update(cx, |view, cx| view.buttons(cx)))

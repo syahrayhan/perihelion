@@ -61,7 +61,12 @@ impl OpenThread {
 impl Workspace {
     /// Shows what `event` changed about subagents: the items their own chats
     /// gained, wherever such a chat is on screen, and how many run.
-    pub(super) fn show_subagents(&mut self, event: &AgentEvent, changes: Vec<ItemChange>) {
+    pub(super) fn show_subagents(
+        &mut self,
+        event: &AgentEvent,
+        changes: Vec<ItemChange>,
+        cx: &mut Context<Self>,
+    ) {
         for change in changes {
             let item = change.item;
             for split in self.panes_of(&item.thread_id) {
@@ -76,7 +81,20 @@ impl Workspace {
             }
         }
         if matches!(event, AgentEvent::Subagent { .. }) {
+            let open = self.open.as_ref().map(|open| open.thread.id.clone());
+            let running = |of: &HashMap<ThreadId, usize>| {
+                open.as_ref()
+                    .and_then(|id| of.get(id))
+                    .copied()
+                    .unwrap_or(0)
+            };
+            let before = running(&self.native_subagents);
             self.native_subagents = self.engine.running_subagents().unwrap_or_default();
+            if running(&self.native_subagents) > before
+                && let Some(id) = &open
+            {
+                self.offer_subagents(id.clone(), cx);
+            }
             self.refresh_subagent_list();
         }
     }

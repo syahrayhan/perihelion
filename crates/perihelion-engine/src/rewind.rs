@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use perihelion_core::{ItemId, ItemKind, RunStatus, Thread, ThreadId, ThreadStatus, now_ms};
+use perihelion_core::{Item, ItemId, ItemKind, RunStatus, Thread, ThreadId, ThreadStatus, now_ms};
 use perihelion_git::Checkpoint;
 
 use crate::engine::Engine;
@@ -16,6 +16,8 @@ pub struct Rewind {
     pub text: String,
     /// The messages steered into that turn, oldest first.
     pub steered: Vec<String>,
+    /// Whether the app or an agent wrote one of these messages.
+    pub by_app: bool,
     /// Runs taken out of the thread, the message's own run included.
     pub runs_removed: usize,
     /// Whether the work tree went back to how it was before the message.
@@ -177,10 +179,10 @@ impl Engine {
             ));
         }
         let ordinal = item.run_ordinal;
-        let steered = (store.list_items(&thread.id)?.into_iter())
+        let steered: Vec<Item> = (store.list_items(&thread.id)?.into_iter())
             .filter(|other| other.run_id == item.run_id && crate::joined_turn(other))
-            .map(|other| other.text)
             .collect();
+        let by_app = std::iter::once(&item).chain(&steered).any(crate::by_app);
 
         // Files first: when the restore fails, nothing else has changed.
         let mut files_restored = false;
@@ -239,7 +241,8 @@ impl Engine {
         }
         Ok(Rewind {
             text: item.text,
-            steered,
+            steered: steered.into_iter().map(|other| other.text).collect(),
+            by_app,
             runs_removed,
             files_restored,
             left_alone,

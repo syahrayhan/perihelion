@@ -406,7 +406,8 @@ impl Workspace {
                     Ok(Some(fix)) if still_open => {
                         let running = this.open.as_ref().is_some_and(|o| o.running.is_some());
                         let sent = if running || this.preparing.contains(&thread_id) {
-                            this.queue.push(thread_id.clone(), fix.prompt.clone());
+                            this.queue
+                                .push_by_app(thread_id.clone(), fix.prompt.clone());
                             true
                         } else {
                             this.start_turn(fix.prompt.clone(), Vec::new(), window, cx)
@@ -491,9 +492,7 @@ impl Workspace {
                 match result {
                     Ok((thread, prompt)) => {
                         this.open_thread(&thread.id, window, cx);
-                        this.composer
-                            .update(cx, |state, cx| state.set_value(prompt, window, cx));
-                        this.send(window, cx);
+                        this.send_prompt(prompt, window, cx);
                     }
                     Err(error) => this.fail("Couldn't start a thread from the issue", error),
                 }

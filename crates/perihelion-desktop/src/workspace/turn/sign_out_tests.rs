@@ -242,7 +242,7 @@ fn a_side_tab_asks_while_its_chat_works(cx: &mut gpui_kit::TestAppContext) {
             },
         );
         assert!(ws.thread_busy(&fake.thread));
-        assert!(ws.say_in_side_chat(&fake.thread, "/logout".into(), w, cx));
+        assert!(ws.say_in_side_chat(&fake.thread, TurnMessage::Said("/logout".into()), w, cx));
         assert!(!ws.queue.has(&fake.thread), "left waiting for the agent");
     });
     assert!(asks(cx, fake.frame));

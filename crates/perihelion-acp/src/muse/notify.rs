@@ -65,6 +65,10 @@ impl Adapter {
     pub(super) fn notification(&mut self, method: &str, params: &Value, now: Instant) {
         if method == "usage/changed" {
             self.usage = Some(params.clone());
+            let report = items::quota(self.usage.as_ref());
+            self.out.push(Effect::Client(json!({
+                "jsonrpc": "2.0", "method": "quota/status_update", "params": report,
+            })));
             return;
         }
         let ours = self.session.as_ref().map(|s| s.id.as_str());

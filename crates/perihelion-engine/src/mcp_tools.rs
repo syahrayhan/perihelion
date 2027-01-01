@@ -228,7 +228,8 @@ impl Engine {
             let how = if on { "on" } else { "off" };
             format!("An agent switched the MCP server {shown} {how} for a project.")
         } else {
-            let (config, files) = self.mcp_from_agent(name, scope, server, existing)?;
+            let (config, files, refs) =
+                self.mcp_from_agent(caller, name, scope, server, existing)?;
             let program = match config.url.is_empty() {
                 true => format!("{} {}", config.command, config.args.join(" ")),
                 false => config.url.clone(),
@@ -239,6 +240,8 @@ impl Engine {
             } else {
                 "added"
             };
+            // Good for one save: gone before it, so a second save finds nothing.
+            self.use_secret_refs(caller, &refs).map_err(failed)?;
             let saved = self.save_mcp_server(config).map_err(failed)?;
             if let Some(eager) = server["eager"].as_bool()
                 && let Some(new) = saved
@@ -260,14 +263,15 @@ impl Engine {
         ))
     }
 
-    /// The server `asked` describes, and the secret files it used.
+    /// The server `asked` describes, and the secret files and refs it uses.
     fn mcp_from_agent(
         &self,
+        caller: &ThreadId,
         name: &str,
         scope: Option<&str>,
         asked: &Value,
         existing: Option<&McpServerConfig>,
-    ) -> Result<(McpServerConfig, Vec<PathBuf>), String> {
+    ) -> Result<(McpServerConfig, Vec<PathBuf>, Vec<String>), String> {
         let text = |key: &str| asked[key].as_str().map(str::trim).unwrap_or("").to_owned();
         let (command, url) = (text("command"), text("url"));
         let has = |key: &str| !asked[key].is_null();
@@ -295,6 +299,7 @@ impl Engine {
             .and_then(|m| m.oauth.as_ref())
             .map_or(&[], |oauth| &oauth.client_secret);
         let mut files = Vec::new();
+        let mut refs = Vec::new();
         let mut var = |name: &str, value: &Value, stored: &[EnvVar]| -> Result<EnvVar, String> {
             let mut var = EnvVar {
                 name: name.to_owned(),
@@ -308,6 +313,13 @@ impl Engine {
                 }
                 var.sensitive = true;
                 var.keep_saved = true;
+            } else if let Some(secret_ref) = value["secretRef"].as_str() {
+                let secret = self
+                    .secret_ref_value(caller, secret_ref)
+                    .map_err(|e| e.to_string())?;
+                var.value = format!("{}{secret}", value["prefix"].as_str().unwrap_or(""));
+                var.sensitive = true;
+                refs.push(secret_ref.to_owned());
             } else if let Some(file) = value["secretFile"].as_str() {
                 let file = self.secret_file(file)?;
                 let secret = std::fs::read_to_string(&file)
@@ -317,7 +329,7 @@ impl Engine {
                 files.push(file);
             } else {
                 return Err(format!(
-                    "{name} is a string, {{\"secretFile\": path, \"prefix\"?}} from \
+                    "{name} is a string, {{\"secretRef\": ref, \"prefix\"?}} from \
                      request_secret, or {{\"stored\": true}}."
                 ));
             }
@@ -370,7 +382,7 @@ impl Engine {
             oauth,
             project: scope.map(str::to_owned),
         };
-        Ok((config, files))
+        Ok((config, files, refs))
     }
 
     /// `path` as a file `request_secret` wrote, and nothing else.

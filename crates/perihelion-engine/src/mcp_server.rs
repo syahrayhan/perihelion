@@ -617,6 +617,9 @@ pub(crate) fn list_chats(
         ));
         if let Some(group) = groups.iter().find(|g| g.members.contains(&thread.id)) {
             out.push_str(&format!(" group_id={} group=\"{}\"", group.id, group.name));
+            if let Some(icon) = &group.icon {
+                out.push_str(&format!(" group_icon={icon}"));
+            }
         }
         out.push('\n');
     }

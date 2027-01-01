@@ -58,6 +58,7 @@ pub(crate) struct Inner {
     preamble_owed: Mutex<HashSet<ProviderSessionId>>,
     /// Where sensitive environment values are kept.
     pub(crate) onepassword: Mutex<crate::secret_provider::OnePassword>,
+    pub(crate) secret_refs: Mutex<crate::secret_requests::SecretRefs>,
     pub(crate) secrets: crate::secrets::Secrets,
     pub(crate) file_icons: crate::project_meta::FileIcons,
     /// Whether `/clear` armed a fresh session, by chat, as the store has it: asked in every frame.
@@ -431,7 +432,7 @@ impl Engine {
     }
 
     fn with_store(store: Store, data_dir: &Path, secrets: Secrets) -> Engine {
-        Engine {
+        let engine = Engine {
             inner: Arc::new(Inner {
                 store: Arc::new(store),
                 data_dir: data_dir.to_path_buf(),
@@ -450,6 +451,7 @@ impl Engine {
                 injected_memories: Mutex::new(HashMap::new()),
                 scratch_available: OnceLock::new(),
                 preamble_owed: Mutex::default(),
+                secret_refs: Mutex::default(),
                 onepassword: Mutex::new(match &secrets {
                     Secrets::Keychain => crate::secret_provider::OnePassword::real(),
                     Secrets::Memory(_) => Default::default(),
@@ -477,7 +479,12 @@ impl Engine {
                 submodule_checkouts: Mutex::default(),
                 agy: crate::provider_usage::AgyHomes::new(data_dir.join("agy-temp")),
             }),
+        };
+        // Before anything runs git there.
+        if let Err(error) = engine.keep_outside_hooks_off() {
+            log::warn!("couldn't read which worktrees hold code from outside: {error}");
         }
+        engine
     }
 
     /// The memory snapshot `(id -> fingerprint)` already accounted for by `session`.

@@ -4,7 +4,7 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
-use perihelion_core::{ProjectId, Thread, ThreadId};
+use perihelion_core::{Project, ProjectId, Thread, ThreadId};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -26,6 +26,11 @@ const SETTLED_KEY: &str = "settled_handled";
 /// those that run by themselves ("held"). By folder: every chat there is bound.
 fn worktree_key(path: &str) -> String {
     format!("worktree_actions:{path}")
+}
+
+/// Marks a worktree of code from outside, which no git hook may run for.
+fn outside_key(path: &str) -> String {
+    format!("outside_worktree:{path}")
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -235,10 +240,97 @@ impl Engine {
     }
 
     /// Notes a worktree made at `path`. `held` when an agent asked for it below
-    /// Full access: no action runs there by itself.
+    /// Full access: no action runs there by itself, nor on code from outside.
     pub(crate) fn note_new_worktree(&self, path: &str, held: bool) -> Result<()> {
+        let held = held || self.is_outside_worktree(path)?;
         let mark = if held { "held" } else { "due" };
         Ok(self.store().set_setting(&worktree_key(path), mark)?)
+    }
+
+    /// Notes that the worktree at `path` holds code a link from outside named.
+    pub(crate) fn note_outside_worktree(&self, path: &str) -> Result<()> {
+        perihelion_git::keep_hooks_off(Path::new(path));
+        Ok(self.store().set_setting(&outside_key(path), "true")?)
+    }
+
+    /// Tells git, once per start, of every worktree [`Self::note_outside_worktree`] was told of.
+    pub(crate) fn keep_outside_hooks_off(&self) -> Result<()> {
+        for path in self.outside_worktrees()? {
+            perihelion_git::keep_hooks_off(Path::new(&path));
+        }
+        Ok(())
+    }
+
+    fn outside_worktrees(&self) -> Result<Vec<String>> {
+        let prefix = outside_key("");
+        let noted = self.store().settings_with_prefix(&prefix)?;
+        Ok(noted
+            .into_iter()
+            .filter_map(|(key, _)| key.strip_prefix(&prefix).map(str::to_owned))
+            .collect())
+    }
+
+    /// Whether a worktree that starts at `base` gets the work of one that
+    /// [`Self::note_outside_worktree`] was told of: its branch, here or on the remote, or a
+    /// commit of it that the project's checkout does not have.
+    pub(crate) fn is_outside_work(&self, project: &Project, base: Option<&str>) -> Result<bool> {
+        let outside = self.outside_worktrees()?;
+        let Some(base) = base.filter(|_| !outside.is_empty()) else {
+            return Ok(false);
+        };
+        let root = Path::new(&project.root_path);
+        let full = perihelion_git::full_ref(root, base)?;
+        let full = full.as_deref().unwrap_or(base);
+        let mut branches = Vec::new();
+        if let Some(branch) = full.strip_prefix("refs/heads/") {
+            branches.push(branch.to_owned());
+        } else if let Some(remote) = full.strip_prefix("refs/remotes/") {
+            branches.extend(remote.split_once('/').map(|(_, branch)| branch.to_owned()));
+            let local = perihelion_git::list_branches(root)?.into_iter();
+            branches.extend(
+                local
+                    .filter(|branch| branch.upstream.as_deref() == Some(remote))
+                    .map(|branch| branch.name),
+            );
+        }
+        let own = perihelion_git::is_in_history(root, base, "HEAD")?;
+        for thread in self.store().list_threads(&project.id)? {
+            let Some(path) = (thread.worktree_path.as_ref()).filter(|path| outside.contains(path))
+            else {
+                continue;
+            };
+            // The branch it was left on, also once its folder is gone, and a later one an
+            // agent made there.
+            let dir = Path::new(path);
+            let mut tips = Vec::new();
+            if dir.is_dir() {
+                tips.extend(perihelion_git::commit_of(dir, "HEAD")?);
+                let now = perihelion_git::head_branch(dir)?;
+                if now.is_some_and(|now| branches.contains(&now)) {
+                    return Ok(true);
+                }
+            }
+            if let Some(branch) = &thread.branch {
+                if branches.contains(branch) {
+                    return Ok(true);
+                }
+                tips.push(format!("refs/heads/{branch}"));
+            }
+            if own || !branches.is_empty() {
+                continue;
+            }
+            for tip in tips {
+                if perihelion_git::is_in_history(root, base, &tip)? {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    }
+
+    /// Whether [`Self::note_outside_worktree`] was told of `path`.
+    pub(crate) fn is_outside_worktree(&self, path: &str) -> Result<bool> {
+        Ok(self.store().get_setting(&outside_key(path))?.is_some())
     }
 
     /// Holds the actions of the worktree of `thread`, asked for by an agent,

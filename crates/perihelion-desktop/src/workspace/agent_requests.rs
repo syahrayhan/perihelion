@@ -529,7 +529,7 @@ mod tests {
     #[gpui_kit::test]
     fn messages_sent_without_the_user_are_marked(cx: &mut gpui_kit::TestAppContext) {
         use super::super::shortcuts::tests::window_with_chats;
-        let (owner, window, chats, _dirs) = window_with_chats(cx, &["a", "b", "c", "d", "e"]);
+        let (owner, window, chats, _dirs) = window_with_chats(cx, &["a", "b", "c", "d", "e", "f"]);
         // The offline agent answers on a thread of its own.
         cx.executor().allow_parking();
         let engine = owner.read_with(cx, |ws, _| ws.engine.clone());
@@ -559,6 +559,7 @@ mod tests {
                     TurnMessage::App("watch news".into()),
                     TurnMessage::Queued(queued, false, None, true),
                     TurnMessage::Typed("typed".into()),
+                    TurnMessage::Text("fix this comment".into()),
                 ];
                 for (chat, message) in chats[2..].iter().zip(sent) {
                     let thread = engine.store().get_thread(chat).unwrap().unwrap();
@@ -588,6 +589,6 @@ mod tests {
                     .is_some_and(|d| d.get("by_app").is_some())
             })
             .collect();
-        assert_eq!(marked, [true, false, true, true, false]);
+        assert_eq!(marked, [true, false, true, true, false, true]);
     }
 }

@@ -103,7 +103,9 @@ impl Workspace {
     }
 
     /// The readings of the sources still configured.
-    fn configured_readings(&self) -> impl Iterator<Item = (OffsetDateTime, &SourceReading)> {
+    pub(super) fn configured_readings(
+        &self,
+    ) -> impl Iterator<Item = (OffsetDateTime, &SourceReading)> {
         let sources = &self.settings.usage.limit_sources;
         self.usage_overview.sources.iter().flat_map(move |read| {
             read.1

@@ -1104,7 +1104,8 @@ pub(crate) fn capture(item: Shortcut, keystroke: &Keystroke) -> Result<String, &
     Ok(chord)
 }
 
-// App/system and native text editing keys can exist outside GPUI's keymap.
+// Quitting and editing stay where they are: a rule on one of these could not be undone
+// by hand. Find, close, hide and minimize go to a user's rule, as in T3 Code.
 const RESERVED: &[&str] = &[
     "mod-a",
     "mod-c",
@@ -1113,14 +1114,9 @@ const RESERVED: &[&str] = &[
     "mod-z",
     "mod-shift-z",
     "mod-y",
-    "mod-f",
     "mod-q",
-    "mod-w",
-    "mod-m",
-    "mod-h",
     "mod-shift-c",
     "mod-shift-v",
-    "mod-`",
 ];
 // GPUI reports shifted symbols on macOS without retaining `Shift` (e.g. `#`).
 const MAC_RESERVED: &[&str] = &[
@@ -1293,7 +1289,7 @@ pub(crate) fn rejected(rule: &KeyRule) -> Option<String> {
             item.label
         ));
     }
-    // Only editing and system keys are refused, and not where they are the command's own.
+    // Only quit, editing and screenshot keys are refused, and not where they are the command's own.
     let own = is_off(rule) || chord == item.default || item.also.contains(&chord);
     (!own && system_key(chord)).then(|| {
         format!(
@@ -2291,6 +2287,31 @@ mod tests {
                 assert!(keys(&ToggleSidebar).is_empty(), "{when}");
             }
         });
+    }
+
+    #[test]
+    fn a_rule_of_the_user_takes_a_key_unless_it_quits_or_edits() {
+        let rule = |chord: &str| KeyRule {
+            command: "diff.toggle".into(),
+            chord: chord.into(),
+            when: None,
+        };
+        for chord in ["mod-f", "mod-w", "mod-m", "mod-h", "mod-`"] {
+            assert_eq!(rejected(&rule(chord)), None, "{chord}");
+        }
+        for chord in ["mod-q", "mod-c", "mod-v", "mod-z", "mod-shift-v"] {
+            assert!(
+                rejected(&rule(chord)).unwrap().contains("reserved"),
+                "{chord}"
+            );
+        }
+        // The last rule wins over another command's default.
+        let rules = [rule("mod-w")];
+        assert!(
+            resolve(&rules)
+                .iter()
+                .any(|bound| { bound.chord == "mod-w" && bound.item.id == "diff.toggle" })
+        );
     }
 
     #[gpui_kit::test]

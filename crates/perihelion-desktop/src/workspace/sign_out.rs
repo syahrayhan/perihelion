@@ -17,7 +17,10 @@ fn is_prompt(choice: &AgentChoice, text: &str) -> bool {
 fn by_user(message: &TurnMessage) -> bool {
     matches!(
         message,
-        TurnMessage::Composer(_) | TurnMessage::Typed(_) | TurnMessage::Queued(.., false)
+        TurnMessage::Composer(_)
+            | TurnMessage::Typed(_)
+            | TurnMessage::Said(_)
+            | TurnMessage::Queued(.., false)
     )
 }
 
@@ -28,6 +31,7 @@ pub(super) fn signs_out(choice: &AgentChoice, message: &TurnMessage) -> bool {
     let text = match message {
         TurnMessage::Text(text)
         | TurnMessage::Typed(text)
+        | TurnMessage::Said(text)
         | TurnMessage::App(text)
         | TurnMessage::CarryOn(text)
         | TurnMessage::Request { text, .. } => text,

@@ -1,8 +1,9 @@
 //! What the appearance settings put around the conversation: the user's
 //! background image, and the saved looks once Settings is left.
 
+use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::{
-    AnyElement, Context, IntoElement as _, ObjectFit, ParentElement as _, Styled as _,
+    AnyElement, App, Context, IntoElement as _, ObjectFit, ParentElement as _, Styled as _,
     StyledImage as _, div, img,
 };
 
@@ -22,12 +23,14 @@ impl Workspace {
         }
     }
 
-    /// Covers the conversation, under everything in it.
-    pub(super) fn render_background(&self) -> Option<AnyElement> {
-        let name = self.settings.background_image.as_deref()?;
-        let image = img(self.engine.background_image_path(name))
-            .size_full()
-            .object_fit(ObjectFit::Cover);
+    /// Covers the conversation, under everything in it. A theme with an image of
+    /// its own shows that one.
+    pub(super) fn render_background(&self, cx: &App) -> Option<AnyElement> {
+        let path = crate::theme::theme_image(cx.theme().is_dark()).or_else(|| {
+            let name = self.settings.background_image.as_deref()?;
+            Some(self.engine.background_image_path(name))
+        })?;
+        let image = img(path).size_full().object_fit(ObjectFit::Cover);
         Some(
             div()
                 .absolute()

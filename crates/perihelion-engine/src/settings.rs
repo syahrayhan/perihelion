@@ -650,6 +650,8 @@ pub fn merge_settings(
             || key == "text_generators"
             || key == "github_tokens"
             || key == "secret_provider"
+            || key == "extra_secret_providers"
+            || key == "unnamed_secret_account"
             || key == "otlp"
             || key == "github_logins"
             || key == "bitbucket"
@@ -947,6 +949,8 @@ pub struct AppSettings {
     pub project_order: ProjectOrder,
     /// Projects as they were dragged, for [`ProjectOrder::Manual`].
     pub manual_project_order: Vec<String>,
+    /// Thread groups as their headings were dragged in Active; new ones lead.
+    pub group_order: Vec<String>,
     pub pinned_threads: Vec<String>,
     pub snoozed_threads: Vec<String>,
     /// Where each dragged chat sorts in Active and Settled; see
@@ -1054,6 +1058,13 @@ pub struct AppSettings {
     /// The 1Password account `op://` references are read from.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub secret_provider: Option<crate::SecretProvider>,
+    /// Further accounts, each named in the references that read from it.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub extra_secret_providers: Vec<crate::SecretProvider>,
+    /// The account that references without a name were reading from when it was
+    /// removed or replaced; unset, they read from the first one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unnamed_secret_account: Option<String>,
     /// The managed policy keeps provider launch settings out; never saved.
     #[serde(skip)]
     pub managed_launch: bool,
@@ -1220,6 +1231,7 @@ impl Default for AppSettings {
             sidebar_row_layout: Default::default(),
             project_order: ProjectOrder::default(),
             manual_project_order: Vec::new(),
+            group_order: Vec::new(),
             pinned_threads: Vec::new(),
             snoozed_threads: Vec::new(),
             thread_keys: BTreeMap::new(),
@@ -1271,6 +1283,8 @@ impl Default for AppSettings {
             provider_env: BTreeMap::new(),
             github_tokens: Vec::new(),
             secret_provider: None,
+            extra_secret_providers: Vec::new(),
+            unnamed_secret_account: None,
             managed_launch: false,
             pins: Default::default(),
             otlp: Default::default(),

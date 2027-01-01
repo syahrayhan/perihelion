@@ -19,6 +19,7 @@ use crate::{Error, Result};
 /// [`Error::NothingToCommit`] when the work tree matches `HEAD`; [`Error::InvalidInput`] for an
 /// empty message.
 pub fn commit_all(worktree: &Path, message: &str) -> Result<String> {
+    let _asked = crate::git::Hooks::asked_for();
     if message.trim().is_empty() {
         return Err(Error::InvalidInput("empty commit message".to_string()));
     }
@@ -197,6 +198,7 @@ pub fn discard_file(dir: &Path, path: &str) -> Result<()> {
 /// [`Error::NothingToCommit`] when the index matches `HEAD`; [`Error::InvalidInput`] for an
 /// empty message.
 pub fn commit_staged(dir: &Path, message: &str) -> Result<String> {
+    let _asked = crate::git::Hooks::asked_for();
     if message.trim().is_empty() {
         return Err(Error::InvalidInput("empty commit message".to_string()));
     }
@@ -212,6 +214,7 @@ pub fn commit_staged(dir: &Path, message: &str) -> Result<String> {
 /// [`Error::InvalidInput`] on a detached `HEAD` or an upstream on the local repository
 /// itself; [`Error::Git`] when the push is rejected or fails.
 pub fn push_branch(dir: &Path) -> Result<String> {
+    let _asked = crate::git::Hooks::asked_for();
     let dir = absolute(dir)?;
     let Some(branch) = head_branch(&dir)? else {
         return Err(Error::InvalidInput(

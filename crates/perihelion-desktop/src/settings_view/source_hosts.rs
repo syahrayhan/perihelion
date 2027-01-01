@@ -487,11 +487,16 @@ impl Render for SignInForm {
         v_flex()
             .gap_3()
             .children(self.group.fields.iter().zip(&self.inputs).map(
-                |(&(field, label, ..), input)| {
+                |(&(field, label, _, secret), input)| {
+                    let control = Input::new(input).aria_label(label);
+                    let control = match secret {
+                        true => crate::secret_source::with(input, control, true, cx),
+                        false => control.into_any_element(),
+                    };
                     v_flex()
                         .gap_1()
                         .child(div().text_xs().child(label))
-                        .child(Input::new(input).aria_label(label))
+                        .child(control)
                         .when(field == SignInField::ApiToken, |this| {
                             this.child(
                                 h_flex().child(

@@ -864,6 +864,13 @@ impl SettingsView {
             |this: &mut Self, _, _: &crate::updates::Installed, cx| this.welcome_recheck(cx),
         )
         .detach();
+        cx.subscribe(
+            &updates,
+            |this: &mut Self, _, _: &crate::updates::RegistryUpdated, cx| {
+                this.after_registry_change(cx)
+            },
+        )
+        .detach();
         cx.observe(&updates, |this: &mut Self, updates, cx| {
             this.releases = updates.read(cx).checks();
             cx.notify();
@@ -1625,6 +1632,7 @@ impl SettingsView {
 
 impl Render for SettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::secret_source::offer(&self.settings, cx);
         self.move_panel_preview(window, cx);
         if std::mem::take(&mut self.refused_write) {
             // The saved values: those of the picked project, if there is one.

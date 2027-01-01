@@ -172,6 +172,9 @@ impl Workspace {
             });
             self.schedule_composer_draft_save(cx);
         }
+        for anchor in self.parked_boxes_mut(chats) {
+            follow_rename(anchor, root, from, to);
+        }
         let parked = self.drafts.iter_mut().chain(
             self.spare_drafts
                 .iter_mut()
