@@ -245,7 +245,7 @@ impl Workspace {
                         cx,
                     ))
                 }))
-                .children(self.pane_question(&id))
+                .children(self.pane_question(&id, cx))
                 .children(
                     (native.is_none())
                         .then(|| self.render_side_box(&id, running, cx))

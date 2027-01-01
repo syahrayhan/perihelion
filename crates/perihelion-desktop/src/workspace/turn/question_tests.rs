@@ -467,3 +467,104 @@ fn an_agent_answers_a_question_and_nothing_else(cx: &mut TestAppContext) {
     assert_eq!(sent.len(), 1, "{sent:?}");
     assert!(sent[0].contains("\"store\":\"r\""), "{sent:?}");
 }
+
+/// Presses `keys` one after the other, or types them, in the main window.
+fn type_in_main(fake: &Fake, cx: &mut TestAppContext, text: &str, keys: &str) {
+    cx.update_window(fake.frame, |_, window, app| {
+        window.render_frame(app);
+        window.input(text, app);
+        window.render_frame(app);
+        if !keys.is_empty() {
+            window.press(keys, app);
+        }
+    })
+    .unwrap();
+    cx.run_until_parked();
+}
+
+fn in_composer(fake: &Fake, cx: &mut TestAppContext) -> String {
+    fake.workspace
+        .read_with(cx, |ws, cx| ws.composer.read(cx).value().to_string())
+}
+
+/// Picks the first option and goes on to the second question, whose answer is typed.
+fn on_to_the_text(fake: &Fake, cx: &mut TestAppContext) {
+    click(fake, cx, "question-option-0");
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(250));
+    cx.run_until_parked();
+}
+
+fn until_answered(fake: &Fake, cx: &mut TestAppContext) {
+    fake.wait(cx, |ws| ws.cards.is_empty() && fake.idle(ws));
+    // The draw without the card.
+    cx.update_window(fake.frame, |_, window, app| window.render_frame(app))
+        .unwrap();
+    cx.run_until_parked();
+}
+
+#[gpui_kit::test]
+fn the_composer_has_the_keyboard_again_once_a_question_is_gone(cx: &mut TestAppContext) {
+    // Answered with the mouse.
+    let fake = asked(cx);
+    on_to_the_text(&fake, cx);
+    click(&fake, cx, "question-submit");
+    until_answered(&fake, cx);
+    type_in_main(&fake, cx, "after", "");
+    assert_eq!(in_composer(&fake, cx), "after");
+    // Stopped, with the keyboard still in the card.
+    let fake = asked(cx);
+    type_in_main(&fake, cx, "", "");
+    click(&fake, cx, "question-stop");
+    until_answered(&fake, cx);
+    type_in_main(&fake, cx, "after", "");
+    assert_eq!(in_composer(&fake, cx), "after");
+}
+
+#[gpui_kit::test]
+fn the_enter_of_an_answer_pressed_twice_sends_no_draft(cx: &mut TestAppContext) {
+    let fake = asked(cx);
+    fake.act(cx, |ws, w, cx| {
+        // Nothing sent from the composer may reach an agent of this machine.
+        let mine = |a: &AgentChoice| a.provider == fake.choice.provider;
+        ws.agent_ix = ws.agents.iter().position(mine).unwrap();
+        ws.composer
+            .update(cx, |state, cx| state.set_value("half a thought", w, cx));
+    });
+    on_to_the_text(&fake, cx);
+    type_in_main(&fake, cx, "because", "enter");
+    until_answered(&fake, cx);
+    type_in_main(&fake, cx, "", "enter");
+    type_in_main(&fake, cx, "", "enter");
+    assert_eq!(fake.prompts().len(), 1);
+    assert_eq!(in_composer(&fake, cx), "half a thought");
+    // An Enter of its own sends as ever.
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(550));
+    type_in_main(&fake, cx, "", "enter");
+    fake.wait(cx, |_| fake.prompts().len() == 2);
+    assert!(fake.prompts()[1].contains("half a thought"));
+}
+
+/// The composer holds another chat's draft by then.
+#[gpui_kit::test]
+fn a_question_answered_in_a_pane_leaves_the_composer_alone(cx: &mut TestAppContext) {
+    let fake = asked(cx);
+    type_in_main(&fake, cx, "", "");
+    fake.act(cx, |ws, w, cx| {
+        let project = ws.open.as_ref().unwrap().project.id.clone();
+        let other = (ws.engine)
+            .create_thread(&project, "Other", perihelion_engine::Isolation::ProjectRoot)
+            .unwrap();
+        ws.reload_projects();
+        ws.open_thread(&other.id, w, cx);
+        ws.open_split(&fake.thread, cx);
+    });
+    on_to_the_text(&fake, cx);
+    type_in_main(&fake, cx, "", "");
+    fake.act(cx, |ws, w, cx| ws.focus_handle.focus(w, cx));
+    click(&fake, cx, "question-submit");
+    until_answered(&fake, cx);
+    type_in_main(&fake, cx, "after", "");
+    assert_eq!(in_composer(&fake, cx), "");
+}

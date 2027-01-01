@@ -740,11 +740,8 @@ fn the_box_has_the_keyboard_again_once_the_panel_is_gone(cx: &mut TestAppContext
     assert_eq!(cancels_after_escape(&fake, window, cx), 0);
 }
 
-/// A second Enter, meant for a comment that has just been added.
-#[gpui_kit::test]
-fn an_enter_after_a_comment_sends_nothing(cx: &mut TestAppContext) {
-    let (fake, window, _) = popped(cx, AGENT);
-    write(cx, window, "half a thought", "");
+/// Adds a comment in the panel beside the chat with Enter: its box closes.
+fn add_a_comment(fake: &Fake, window: AnyWindowHandle, cx: &mut TestAppContext) {
     fake.act(cx, |ws, _, cx| {
         let file = ws.draft_workdir(&fake.thread).unwrap().join("a.rs");
         std::fs::write(&file, "one\ntwo\n").unwrap();
@@ -766,6 +763,14 @@ fn an_enter_after_a_comment_sends_nothing(cx: &mut TestAppContext) {
     fake.workspace.read_with(cx, |ws, _| {
         assert_eq!(ws.drafts[&fake.thread].comments.len(), 1);
     });
+}
+
+/// A second Enter, meant for a comment that has just been added.
+#[gpui_kit::test]
+fn an_enter_after_a_comment_sends_nothing(cx: &mut TestAppContext) {
+    let (fake, window, _) = popped(cx, AGENT);
+    write(cx, window, "half a thought", "");
+    add_a_comment(&fake, window, cx);
     write(cx, window, "", "enter");
     assert!(fake.prompts().is_empty());
     assert_eq!(draft(&fake, cx), "half a thought");
@@ -813,6 +818,47 @@ fn a_question_popped_out_with_its_chat_gives_the_keyboard_to_the_box_there(
     cx.run_until_parked();
     write(cx, window, "after", "");
     assert_eq!(draft(&fake, cx), "after");
+}
+
+#[gpui_kit::test]
+fn a_question_right_after_a_comment_has_the_keyboard(cx: &mut TestAppContext) {
+    let (fake, window, _) = popped(cx, question_tests::ASKS);
+    write(cx, window, "go", "");
+    add_a_comment(&fake, window, cx);
+    fake.act(cx, |ws, w, cx| ws.send_popped(&fake.thread, false, w, cx));
+    fake.wait(cx, |ws| !ws.cards.is_empty());
+    found(cx, window, "question-stop");
+    cx.run_until_parked();
+    // Escape is the card's, and does not stop the turn that asks.
+    assert_eq!(cancels_after_escape(&fake, window, cx), 0);
+}
+
+#[gpui_kit::test]
+fn the_enter_of_an_answer_pressed_twice_sends_no_draft(cx: &mut TestAppContext) {
+    let (fake, window, _) = popped(cx, question_tests::ASKS);
+    write(cx, window, "go", "enter");
+    fake.wait(cx, |ws| !ws.cards.is_empty());
+    fake.act(cx, |ws, _, cx| {
+        let draft = ws.drafts.entry(fake.thread.clone()).or_default();
+        draft.text = "half a thought".into();
+        cx.notify();
+    });
+    found(cx, window, "question-stop");
+    click(cx, window, "question-option-0");
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(250));
+    cx.run_until_parked();
+    write(cx, window, "because", "enter");
+    fake.wait(cx, |ws| ws.cards.is_empty() && fake.idle(ws));
+    found(cx, window, "question-stop");
+    cx.run_until_parked();
+    write(cx, window, "", "enter");
+    assert_eq!(fake.prompts().len(), 1, "{:?}", fake.prompts());
+    assert_eq!(draft(&fake, cx), "half a thought");
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(550));
+    write(cx, window, "", "enter");
+    fake.wait(cx, |_| fake.prompts().len() == 2);
 }
 
 #[gpui_kit::test]

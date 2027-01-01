@@ -119,9 +119,17 @@ impl Workspace {
         if window.has_active_dialog(cx) || window.has_active_sheet(cx) {
             return;
         }
+        // The card that held it went, and the composer is there again.
+        if self.card_focus.gone {
+            return self.focus_content(window, cx);
+        }
+        let of_composer = self.composer.focus_handle(cx).is_focused(window);
         match window.focus_lost_restore_target(cx) {
             Some(near) if near != self.focus_handle => near.focus(window, cx),
             _ => self.focus_content(window, cx),
+        }
+        if of_composer {
+            self.wait_for_composer(window, cx);
         }
     }
 

@@ -156,8 +156,8 @@ impl QuestionCard {
 
     /// The input of the window that draws it, which it stands in for: only from there
     /// does it take the focus.
-    pub(super) fn stands_for(&mut self, composer: FocusHandle) {
-        self.composer = Some(composer);
+    pub(super) fn stands_for(&mut self, composer: Option<FocusHandle>) {
+        self.composer = composer;
     }
 
     /// Whether the user has opened the link it asks about.

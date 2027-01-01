@@ -1,6 +1,7 @@
 //! The questions agents wait on: their cards, sending the answer, and what
 //! becomes of typed words when a question goes away unanswered.
 
+use gpui_kit::FocusHandle;
 use perihelion_acp::{AcpError, Answers};
 use perihelion_engine::{AnswerFiles, PendingQuestion, QuestionOutcome, answers_with_files};
 
@@ -24,7 +25,60 @@ pub(super) struct Card {
     _events: Subscription,
 }
 
+/// What an Enter meant for a card that has just gone may no longer do: send the chat's draft.
+const SAME_ENTER: Duration = Duration::from_millis(500);
+
+/// The focus while a card stands in the main window's composer's place.
+#[derive(Default)]
+pub(super) struct CardFocus {
+    /// The open chat, when the last draw showed its card.
+    shown: Option<ThreadId>,
+    /// The composer came back in the last draw.
+    pub(super) gone: bool,
+    /// Where the focus waits for the composer, which the card gave it to.
+    waits: Option<FocusHandle>,
+    /// The chat whose card went last, and when, or when Enter was last held back for it.
+    went: Option<(ThreadId, Instant)>,
+}
+
 impl Workspace {
+    /// Called on every draw of the main window.
+    pub(super) fn note_question(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let open = self.open.as_ref().map(|open| open.thread.id.clone());
+        let shown =
+            (open.clone()).filter(|id| !self.popped(id) && self.question_card_of(id).is_some());
+        self.card_focus.gone = shown.is_none() && open.is_some() && self.card_focus.shown == open;
+        self.card_focus.shown = shown;
+        if self.card_focus.shown.is_none()
+            && let Some(at) = self.card_focus.waits.take()
+            && self.card_focus.gone
+            && at.is_focused(window)
+        {
+            self.focus_content(window, cx);
+        }
+    }
+
+    /// The lost focus went to where the focus is now. The composer gets it back if it was
+    /// the composer's and a card still stands there.
+    pub(super) fn wait_for_composer(&mut self, window: &Window, cx: &App) {
+        if self.card_focus.shown.is_some() {
+            self.card_focus.waits = window.focused(cx);
+        }
+    }
+
+    /// Whether an Enter in `chat`'s message box belongs to the card that stood there a
+    /// moment ago: pressed twice, or still held.
+    pub(super) fn enter_of_card(&mut self, chat: &ThreadId, cx: &App) -> bool {
+        let now = cx.background_executor().now();
+        match &mut self.card_focus.went {
+            Some((of, at)) if of == chat && now.duration_since(*at) < SAME_ENTER => {
+                *at = now;
+                true
+            }
+            _ => false,
+        }
+    }
+
     pub(super) fn new_card(
         &mut self,
         asker: Asker,
@@ -73,6 +127,9 @@ impl Workspace {
                         && (card.after_turn || open.iter().any(|q| q.request_id == card.request))
             });
         self.cards = kept;
+        if !gone.is_empty() {
+            self.card_focus.went = Some((thread.clone(), cx.background_executor().now()));
+        }
         // However a question went away, the agent gets a reply. One already
         // answered is unknown to the connection, so this sends nothing.
         for card in gone.iter().filter(|card| card.asker == asker) {
@@ -181,9 +238,15 @@ impl Workspace {
     }
 
     /// The card under a pane that only follows its chat.
-    pub(super) fn pane_question(&self, thread: &ThreadId) -> Option<impl IntoElement> {
-        self.question_card_of(thread)
-            .map(|card| div().flex_none().p_2().child(card))
+    pub(super) fn pane_question(
+        &self,
+        thread: &ThreadId,
+        cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement> {
+        let card = self.question_card_of(thread)?;
+        // The composer is another chat's here.
+        card.update(cx, |card, _| card.stands_for(None));
+        Some(div().flex_none().p_2().child(card))
     }
 
     /// The card in the composer's place, with the turn's Stop beside it.
@@ -194,7 +257,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let composer = self.composer.focus_handle(cx);
-        card.update(cx, |card, _| card.stands_for(composer));
+        card.update(cx, |card, _| card.stands_for(Some(composer)));
         v_flex()
             .w_full()
             .min_w_0()
@@ -300,6 +363,8 @@ impl Workspace {
                     return;
                 };
                 let thread = live.thread_id.clone();
+                let now = cx.background_executor().now();
+                self.card_focus.went = Some((thread.clone(), now));
                 let Some(recorder) = live.recorder.as_mut() else {
                     cx.notify();
                     return;

@@ -30,6 +30,10 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let open = self.open.as_ref().map(|open| open.thread.id.clone());
+        if open.is_some_and(|open| self.enter_of_card(&open, cx)) {
+            return;
+        }
         match enter_press(self.settings.send_shortcut, secondary, shift) {
             Some(false) => self.submit(window, cx),
             // The send keys have this chord; it comes here when none of them took it.
