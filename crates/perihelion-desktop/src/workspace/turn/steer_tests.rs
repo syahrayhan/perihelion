@@ -566,3 +566,22 @@ fn an_agent_sends_a_queued_skill_only_with_the_turn_it_saw(cx: &mut TestAppConte
         assert!(ws.live[&fake.key].stop_requested);
     });
 }
+
+#[gpui_kit::test]
+fn a_turn_that_news_started_is_marked_as_an_update(cx: &mut TestAppContext) {
+    let fake = steerable(cx);
+    fake.send(
+        cx,
+        TurnMessage::Request {
+            text: "a task finished".into(),
+            asked: "a task finished".into(),
+            fresh: false,
+            by_app: true,
+            news: true,
+        },
+    );
+    fake.wait(cx, |ws| !said(ws, &fake).is_empty());
+    fake.act(cx, |ws, _, _| {
+        assert!(perihelion_engine::is_update(&said(ws, &fake)[0]));
+    });
+}

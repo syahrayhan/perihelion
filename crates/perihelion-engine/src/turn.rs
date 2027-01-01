@@ -24,6 +24,9 @@ use crate::recorder::TurnRecorder;
 
 /// Key of a user message's detail that says it was sent with Steer.
 const STEER_DETAIL_KEY: &str = "steer";
+/// Key of a user message's detail that says news started the turn: a finished
+/// subagent or a watched pull request.
+const UPDATE_DETAIL_KEY: &str = "update";
 /// Key of a user message's detail that says it went into a turn already running.
 const JOINED_DETAIL_KEY: &str = "joined";
 /// Key of a user message's detail that says it never reached the agent.
@@ -99,6 +102,12 @@ pub fn joined_turn(item: &Item) -> bool {
         .is_some_and(|detail| detail[JOINED_DETAIL_KEY] == true)
 }
 
+/// Whether news started the turn of the user message `item`, not a request.
+pub fn is_update(item: &Item) -> bool {
+    let news = (item.detail.as_ref()).is_some_and(|detail| detail[UPDATE_DETAIL_KEY] == true);
+    news || is_background_turn(item)
+}
+
 /// Whether the app or an agent wrote the user message `item`.
 pub fn by_app(item: &Item) -> bool {
     (item.detail.as_ref()).is_some_and(|detail| detail[BY_APP_DETAIL_KEY] == true)
@@ -120,6 +129,7 @@ pub struct UserMessageContext {
     steer: Option<Steer>,
     automation: Option<Automation>,
     by_app: bool,
+    update: bool,
 }
 
 impl UserMessageContext {
@@ -131,6 +141,12 @@ impl UserMessageContext {
     /// The message was sent with Steer, which stopped the running turn for it.
     pub fn steering(mut self, how: Steer) -> Self {
         self.steer = Some(how);
+        self
+    }
+
+    /// The message brings news: see [`is_update`].
+    pub fn bringing_news(mut self) -> Self {
+        self.update = true;
         self
     }
 
@@ -274,6 +290,9 @@ impl UserMessageContext {
         }
         if self.by_app {
             detail.insert(BY_APP_DETAIL_KEY.into(), json!(true));
+        }
+        if self.update {
+            detail.insert(UPDATE_DETAIL_KEY.into(), json!(true));
         }
         (!detail.is_empty()).then_some(serde_json::Value::Object(detail))
     }

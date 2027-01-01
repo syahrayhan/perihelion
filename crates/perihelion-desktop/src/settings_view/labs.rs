@@ -90,6 +90,15 @@ impl SettingsView {
             |s, v| s.thread_popout_windows = v,
             cx,
         ));
+        rows.push(self.switch_row(
+            &look,
+            "fold-background-updates",
+            "Fold background updates",
+            "Fold short subagent and pull request updates once a newer reply replaces them. Expand the work duration to see them again.",
+            s.fold_background_updates,
+            |s, v| s.fold_background_updates = v,
+            cx,
+        ));
         if cfg!(target_os = "macos") {
             rows.push(self.switch_row(
                 &look,

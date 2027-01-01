@@ -596,7 +596,12 @@ impl Workspace {
         let mut context = perihelion_engine::UserMessageContext::default();
         match &message {
             TurnMessage::CarryOn(_) => context = context.carrying_on(),
-            TurnMessage::Request { asked, .. } => context = context.answering(asked.clone()),
+            TurnMessage::Request { asked, news, .. } => {
+                context = context.answering(asked.clone());
+                if *news {
+                    context = context.bringing_news();
+                }
+            }
             TurnMessage::Queued(_, _, Some(how), _) => context = context.steering(*how),
             _ => {}
         }

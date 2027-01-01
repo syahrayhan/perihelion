@@ -211,6 +211,7 @@ mod triage;
 mod turn;
 mod turn_changes;
 mod untrusted;
+mod update_folds;
 mod usage;
 mod voice;
 mod vsix;
@@ -554,9 +555,10 @@ pub use triage::{
 };
 pub use turn::{
     Automation, BACKGROUND_TURN_TEXT, Steer, TurnPlan, Unsent, UserMessageContext, automation_of,
-    by_app, delivery_of, is_background_turn, joined_turn,
+    by_app, delivery_of, is_background_turn, is_update, joined_turn,
 };
 pub use turn_changes::RepoTurnChanges;
+pub use update_folds::replaced_updates;
 pub use watch::{WATCH_FAILURE_LIMIT, WATCH_WAKE_LIMIT, WatchWake};
 pub use window_state::{SavedWindow, clamp_zoom_steps, zoom_factor};
 pub use workspace_choice::{MadeWorkspace, WorkspaceChoice};

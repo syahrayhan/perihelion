@@ -478,7 +478,7 @@ impl Group {
             Self::Labs => (
                 SettingsTab::Labs,
                 "Labs",
-                "beta experimental pop out popout thread chat window sidebar folders worktree",
+                "beta experimental pop out popout thread chat window sidebar folders worktree collapse hide subagent pull request watch status replies",
             ),
             Self::Licenses => (
                 SettingsTab::About,
@@ -751,6 +751,7 @@ impl Group {
                 "Two-line folder rows",
                 "Broadcast mode",
                 "Thread pop-out windows",
+                "Fold background updates",
                 "Fast worktree checkout",
                 "Delete old tool calls",
             ],
@@ -1084,6 +1085,7 @@ impl Group {
                 two_line_folder_rows => "Two-line folder rows",
                 broadcast_mode => "Broadcast mode",
                 thread_popout_windows => "Thread pop-out windows",
+                fold_background_updates => "Fold background updates",
                 fast_worktree_checkout => "Fast worktree checkout",
                 delete_old_tool_calls => "Delete old tool calls",
             },
