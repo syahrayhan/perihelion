@@ -39,6 +39,8 @@ enum Way {
     Join,
     /// It goes once the turn has ended.
     Wait,
+    /// A skill: the turn would have to be stopped for it.
+    OwnTurn,
     Interrupt,
 }
 
@@ -101,7 +103,13 @@ impl Workspace {
                 self.engine
                     .agent_runtime_mode(&live.thread_id, &live.provider),
             );
-        if ready { Way::Join } else { Way::Wait }
+        if !ready {
+            Way::Wait
+        } else if self.needs_own_turn(key, item) {
+            Way::OwnTurn
+        } else {
+            Way::Join
+        }
     }
 
     /// Sends a waiting follow-up of the open chat ahead of the others.
@@ -133,6 +141,9 @@ impl Workspace {
             return;
         };
         let way = running.as_ref().map(|key| self.steer_way(key, item));
+        if matches!(way, Some(Way::OwnTurn)) && how == Steer::Queued {
+            return self.ask_to_stop_for_skill(chat, id, cx);
+        }
         self.queue.move_to_front(id);
         self.queue.resume(&thread_id);
         self.queue.set_maybe_sent(id, false);
@@ -150,6 +161,8 @@ impl Workspace {
                     self.queue.mark_steer(id, how);
                 }
             }
+            // The composer's Steer of a skill runs next, like a command.
+            (Some(_), Some(Way::OwnTurn)) => self.notice_about(chat, queued_skill::NEEDS_NEW_TURN),
             (Some(_), _) => {}
             (None, _) => self.dispatch_queued_in(chat, window, cx),
         }
@@ -162,7 +175,6 @@ impl Workspace {
         };
         let thread_id = live.thread_id.clone();
         let stored = self.engine.store().get_thread(&thread_id).ok().flatten();
-        let project = stored.as_ref().map(|thread| thread.project_id.clone());
         let Some(workdir) = stored.and_then(|thread| self.engine.workdir(&thread).ok()) else {
             return;
         };
@@ -204,16 +216,6 @@ impl Workspace {
         }
         self.queue.remove(id);
         let files = item.draft.files.clone();
-        // A skill the typed words name goes last, as when a turn starts.
-        let said = (provider == "claude-code"
-            && !(item.by_app || item.agent.is_some())
-            && !item.draft.template
-            && item.draft.text.contains('$'))
-        .then(|| item.draft.text.clone());
-        let choice = (self.agents.iter())
-            .find(|choice| live_key(&thread_id, choice) == key)
-            .cloned();
-        let engine = self.engine.clone();
         let selected = AttachmentSelection::from_draft(&item.draft);
         self.queue.start_steering(Steering {
             item,
@@ -225,7 +227,7 @@ impl Workspace {
         });
         // Noted as on its way before it goes, see `save_queue`.
         self.save_queue(cx);
-        if files.is_empty() && said.is_none() {
+        if files.is_empty() {
             self.send_steer(id, Vec::new(), cx);
             return;
         }
@@ -235,12 +237,7 @@ impl Workspace {
                     let captures = selected.captures.clone();
                     let sent = selected.record(&workdir);
                     let images = split_images(&files, &workdir).0;
-                    let mut images = encode_images(&images, &provider, audio);
-                    let call = said.zip(choice).and_then(|(said, choice)| {
-                        let on = project.as_ref();
-                        agent_commands::skill_call(&engine, &choice, on, &workdir, &said)
-                    });
-                    images.extend(call.map(PromptBlock::Text));
+                    let images = encode_images(&images, &provider, audio);
                     (captures, sent, images)
                 })
                 .await;

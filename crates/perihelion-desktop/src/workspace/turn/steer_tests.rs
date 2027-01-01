@@ -3,7 +3,7 @@
 use super::prompt_tests::{AGENT, Fake};
 use super::queue_tests::end_turn;
 use super::*;
-use gpui_kit::TestAppContext;
+use gpui_kit::{TestAppContext, test::TestWindowExt as _};
 use perihelion_acp::SteerOutcome;
 use perihelion_engine::{
     RunState, ScheduledTask, Steer, TaskDelivery, TaskDestination, TaskRun, delivery_of,
@@ -457,4 +457,112 @@ fn a_steer_stays_back_while_kiro_may_act_unasked(cx: &mut TestAppContext) {
     fake.wait(cx, |ws| !ws.queue.is_steering(&fake.thread));
     fake.act(cx, |ws, _, _| assert_eq!(queued(ws, &fake), ["more"]));
     assert!(fake.requests("_session/steering").is_empty());
+}
+
+/// [`working`] with an agent that runs a skill only as a turn of its own.
+fn working_with_skill(fake: &Fake, cx: &mut TestAppContext) {
+    working(fake, cx);
+    fake.act(cx, |ws, _, _| {
+        ws.live.get_mut(&fake.key).unwrap().provider = "codex".into();
+        let names = vec!["deploy".to_owned()];
+        ws.queue.skills.names.insert(fake.thread.clone(), names);
+    });
+}
+
+#[gpui_kit::test]
+fn a_queued_skill_stops_the_turn_only_on_the_users_word(cx: &mut TestAppContext) {
+    let fake = steerable(cx);
+    working_with_skill(&fake, cx);
+    answer(&fake, "injected");
+    fake.act(cx, |ws, w, cx| {
+        ws.queue
+            .push(fake.thread.clone(), "ship it with $deploy".into());
+        ws.queue.push(fake.thread.clone(), "later".into());
+        let skill = id_of(ws, &fake, "ship it with $deploy");
+        ws.steer_queued(skill, w, cx);
+        assert!(ws.skill_question(&fake.thread, cx).is_some());
+        assert_eq!(queued(ws, &fake), ["ship it with $deploy", "later"]);
+        assert!(!ws.queue.is_steering(&fake.thread));
+    });
+    assert!(fake.requests("_session/steering").is_empty());
+    assert!(fake.requests("session/cancel").is_empty());
+    fake.how("slow");
+    // The card is a button like any other: the press is what stops the turn.
+    cx.update_window(fake.frame, |_, w, app| w.click("queued-skill-stop", app))
+        .unwrap();
+    // Once the agent has read the cancellation, the next turns end by themselves.
+    fake.wait(cx, |_| fake.requests("session/cancel").len() == 1);
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    // "confirm" also lets the next turns enter plan mode.
+    fake.how("confirm");
+    fake.wait(cx, |ws| said(ws, &fake).len() == 3);
+    fake.act(cx, |ws, _, _| {
+        let words: Vec<String> = said(ws, &fake).into_iter().map(|i| i.text).collect();
+        // The skill went first, and what waited behind it still followed.
+        assert!(words[1].ends_with("ship it with $deploy"), "{words:?}");
+        assert!(words[2].ends_with("later"), "{words:?}");
+    });
+}
+
+#[gpui_kit::test]
+fn a_skill_waits_behind_what_was_queued_before_it(cx: &mut TestAppContext) {
+    let fake = steerable(cx);
+    working_with_skill(&fake, cx);
+    fake.act(cx, |ws, w, cx| {
+        ws.queue.push(fake.thread.clone(), "first in line".into());
+        ws.queue.push(fake.thread.clone(), "$deploy".into());
+        let skill = id_of(ws, &fake, "$deploy");
+        ws.steer_queued(skill, w, cx);
+        assert!(ws.skill_question(&fake.thread, cx).is_none());
+        assert_eq!(queued(ws, &fake), ["first in line", "$deploy"]);
+        let notice = ws.notice.clone().unwrap();
+        assert!(notice.contains("after earlier queued work"), "{notice}");
+        // The composer's Steer runs it next, without stopping anything.
+        ws.composer
+            .update(cx, |state, cx| state.set_value("$deploy now", w, cx));
+        ws.steer(w, cx);
+        assert_eq!(queued(ws, &fake)[0], "$deploy now");
+        assert!(ws.skill_question(&fake.thread, cx).is_none());
+    });
+    assert!(fake.requests("_session/steering").is_empty());
+    assert!(fake.requests("session/cancel").is_empty());
+}
+
+#[gpui_kit::test]
+fn a_skill_question_lapses_with_its_turn(cx: &mut TestAppContext) {
+    let fake = steerable(cx);
+    working_with_skill(&fake, cx);
+    fake.act(cx, |ws, w, cx| {
+        ws.queue.push(fake.thread.clone(), "$deploy".into());
+        let skill = id_of(ws, &fake, "$deploy");
+        ws.steer_queued(skill, w, cx);
+        assert!(ws.skill_question(&fake.thread, cx).is_some());
+        ws.live.get_mut(&fake.key).unwrap().stop_requested = true;
+        assert!(ws.skill_question(&fake.thread, cx).is_none());
+    });
+}
+
+#[gpui_kit::test]
+fn an_agent_sends_a_queued_skill_only_with_the_turn_it_saw(cx: &mut TestAppContext) {
+    let fake = steerable(cx);
+    working_with_skill(&fake, cx);
+    fake.act(cx, |ws, w, cx| {
+        ws.queue.push(fake.thread.clone(), "$deploy".into());
+        let id = format!("user-{}", id_of(ws, &fake, "$deploy"));
+        let mut ask = |ws: &mut Workspace, args: serde_json::Value| {
+            ws.agent_queue(&fake.thread, &fake.thread, &args, w, cx)
+        };
+        let listed = ask(ws, serde_json::json!({"action": "list"})).unwrap();
+        let mut send = serde_json::json!({"action": "promote_to_steer", "queuedRunId": id});
+        let refused = ask(ws, send.clone()).unwrap_err();
+        assert!(refused.contains("Skills can't join"), "{refused}");
+        send["targetRunId"] = listed["targetRunId"].clone();
+        send["restartForSkillAttemptId"] = serde_json::json!("another");
+        let stale = ask(ws, send.clone()).unwrap_err();
+        assert!(stale.contains("changed"), "{stale}");
+        assert!(!ws.live[&fake.key].stop_requested);
+        send["restartForSkillAttemptId"] = listed["restartForSkillAttemptId"].clone();
+        ask(ws, send).unwrap();
+        assert!(ws.live[&fake.key].stop_requested);
+    });
 }

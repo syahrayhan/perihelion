@@ -102,6 +102,14 @@ pub(super) fn typed_words(message: &TurnMessage) -> Option<&str> {
 /// The last skill named wins, as in T3 Code. A name in code, in a quote or in a prompt
 /// a link, the app or an agent wrote calls nothing.
 pub(super) fn claude_skill_call(skills: &[perihelion_engine::Skill], text: &str) -> Option<String> {
+    skill_call_of(skills.iter().map(|skill| skill.name.as_str()), text)
+}
+
+/// [`claude_skill_call`] by the names of the skills alone.
+pub(super) fn skill_call_of<'a>(
+    names: impl Iterator<Item = &'a str> + Clone,
+    text: &str,
+) -> Option<String> {
     const AFTER: &str = "*~.,;:!?…)]}\"'’”»";
     let text = [LINK_PROMPT, APP_PROMPT].iter().fold(text, |text, mark| {
         text.split_once(mark).map_or(text, |(typed, _)| typed)
@@ -119,7 +127,7 @@ pub(super) fn claude_skill_call(skills: &[perihelion_engine::Skill], text: &str)
             let after = after.trim_start_matches(|c| AFTER.contains(c));
             after.is_empty() || after.starts_with(char::is_whitespace)
         };
-        let name = (skills.iter().map(|skill| skill.name.as_str()))
+        let name = (names.clone())
             .filter(|name| rest.strip_prefix(name).is_some_and(ends))
             .max_by_key(|name| name.len())?;
         let after = &rest[name.len()..];

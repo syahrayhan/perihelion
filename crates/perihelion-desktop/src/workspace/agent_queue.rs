@@ -60,7 +60,12 @@ impl Workspace {
                 .map(|(id, text)| entry(id.clone(), text, LISTED_CHARS))
                 .collect();
             let next = (end < waiting.len()).then_some(end);
-            return Ok(json!({"note": OTHER_CHAT, "items": items, "nextCursor": next}));
+            let mut listed = json!({"note": OTHER_CHAT, "items": items, "nextCursor": next});
+            if let Some((run, attempt)) = self.running_turn(chat) {
+                listed["targetRunId"] = json!(run.to_string());
+                listed["restartForSkillAttemptId"] = json!(attempt);
+            }
+            return Ok(listed);
         }
         let id = args["queuedRunId"]
             .as_str()
@@ -139,7 +144,22 @@ impl Workspace {
                                     stays queued."
                             .into());
                     }
-                    self.steer_queued(typed, window, cx);
+                    if let Some(attempt) = args["restartForSkillAttemptId"].as_str() {
+                        let run = args["targetRunId"]
+                            .as_str()
+                            .ok_or("This action needs `targetRunId`.")?;
+                        self.restart_for_skill(chat, typed, run, attempt, cx)?;
+                    } else {
+                        let skill = self.running_key(chat).is_some_and(|key| {
+                            (self.queue.for_thread(chat))
+                                .find(|item| item.id == typed)
+                                .is_some_and(|item| self.needs_own_turn(&key, item))
+                        });
+                        if skill {
+                            return Err(self.skill_refusal(chat, typed).into());
+                        }
+                        self.steer_queued(typed, window, cx);
+                    }
                 }
             }
             _ => {

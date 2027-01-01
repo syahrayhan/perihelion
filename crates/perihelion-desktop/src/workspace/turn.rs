@@ -816,6 +816,8 @@ impl Workspace {
                         let on = project.as_ref();
                         agent_commands::skill_call(&engine, &turn_choice, on, &agent_dir, &said)
                     });
+                    let skills =
+                        queued_skill::turn_skills(&engine, &turn_choice, &planned, &agent_dir);
                     let planning = interaction_mode == InteractionMode::Plan;
                     let draft = if command {
                         context = context.as_agent_command();
@@ -922,7 +924,7 @@ impl Workspace {
                         blocks,
                         bound_quota,
                         (mcp, own_server),
-                        held,
+                        (held, skills),
                     ))
                 })
                 .await;
@@ -935,9 +937,17 @@ impl Workspace {
                     .flatten()
                     .filter(|_| !this.composer_holds(&thread_id));
                 match outcome {
-                    Ok((plan, connection, blocks, bound_quota, (mcp, own_server), held)) => {
+                    Ok((
+                        plan,
+                        connection,
+                        blocks,
+                        bound_quota,
+                        (mcp, own_server),
+                        (held, skills),
+                    )) => {
                         // The engine forgot any cut-off turn when this one began.
                         this.interrupted.remove(&thread_id);
+                        this.queue.skills.names.insert(thread_id.clone(), skills);
                         // A held command must be able to come back.
                         let draft = editable.clone().or_else(|| {
                             (held && own).then(|| ComposerDraft {
