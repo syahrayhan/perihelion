@@ -604,7 +604,12 @@ impl CustomProviderConfig {
             program: self.program.clone(),
             args: self.args.clone(),
             env: self.env.clone(),
-            env_remove: Vec::new(),
+            env_remove: match self.id == crate::UsageProvider::Copilot.id() {
+                true => crate::copilot_account::GITHUB_TOKENS
+                    .map(str::to_owned)
+                    .to_vec(),
+                false => Vec::new(),
+            },
         }
     }
 }

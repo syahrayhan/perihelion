@@ -101,7 +101,7 @@ impl ProviderPage {
 
 /// How the dot of a row reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Tone {
+pub(super) enum Tone {
     Ready,
     Warning,
     Neutral,
@@ -501,6 +501,11 @@ impl SettingsView {
         }
         if self.release(&agent.id).is_some_and(|r| r.is_newer()) {
             return say(Tone::Warning, "Update available");
+        }
+        if agent.id == super::COPILOT
+            && let Some(status) = self.copilot_status(probe.map(|p| &p.status))
+        {
+            return status;
         }
         // The terminal login of an agent that runs on accounts is never asked.
         let asked = row.account.is_some() || !facts.managed;
@@ -2066,6 +2071,62 @@ mod tests {
                     .update(cx, |s, cx| s.set_value("/opt/codex", w, cx));
                 assert!(this.unfinished(cx));
             });
+        });
+    }
+
+    #[cfg(unix)]
+    #[gpui_kit::test]
+    fn the_copilot_row_says_who_is_signed_in_and_signs_out(cx: &mut TestAppContext) {
+        use super::super::copilot::{COPILOT, tests};
+
+        cx.executor().allow_parking();
+        let data = tempfile::tempdir().unwrap();
+        let engine = tests::engine(data.path());
+        cx.update(gpui_kit::init);
+        let mut view = None;
+        let window: AnyWindowHandle = cx
+            .open_window(size(px(1200.), px(850.)), |window, app| {
+                let entity = app.new(|cx| {
+                    let mut this = SettingsView::new_unprobed(engine.clone(), None, window, cx);
+                    this.tab = SettingsTab::Providers;
+                    this.agents = this.engine.agents();
+                    this.agents.retain(|agent| agent.id == COPILOT);
+                    this.probe_provider(COPILOT, cx);
+                    this
+                });
+                view = Some(entity.clone());
+                Root::new(entity, window, app)
+            })
+            .into();
+        let view = view.unwrap();
+        let status = |cx: &mut TestAppContext| {
+            cx.update(|app| {
+                let this = view.read(app);
+                let row = this.listed().into_iter().next().unwrap();
+                this.row_status(&row, &this.agent_facts(row.agent))
+            })
+        };
+        tests::settle(&view, cx, |view| view.probing.is_empty());
+        assert_eq!(
+            status(cx),
+            (
+                Tone::Ready,
+                "Authenticated as octocat · Copilot Business".into()
+            )
+        );
+
+        frame(window, cx, |w, app| {
+            w.click("signout-registry-github-copilot-cli", app);
+            w.render_frame(app);
+            w.click("signout-confirm-registry-github-copilot-cli", app);
+        });
+        tests::settle(&view, cx, |view| {
+            view.signing_out.is_empty() && view.probing.is_empty()
+        });
+        assert_eq!(status(cx), (Tone::Warning, "Not authenticated".into()));
+        cx.update(|app| {
+            let said = view.read(app).status.clone();
+            assert_eq!(said.as_deref(), Some("Signed out of GitHub Copilot."));
         });
     }
 }

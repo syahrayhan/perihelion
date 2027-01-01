@@ -6,7 +6,7 @@
 
 use std::collections::BTreeSet;
 use std::fs;
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -94,7 +94,9 @@ pub fn create_checkpoint(worktree: &Path, label: &str) -> Result<Checkpoint> {
     let mut last_err = None;
     for _ in 0..8 {
         let reference = format!("{REF_PREFIX}{n}");
-        match Git::new(&dir, ["update-ref", &reference, &commit, ""]).run() {
+        // No reflog, also where the user logs every ref: one would keep a pruned snapshot.
+        let update = Git::new(&dir, ["update-ref", &reference, &commit, ""]);
+        match update.config("core.logAllRefUpdates=true").run() {
             Ok(_) => {
                 return Ok(Checkpoint {
                     id: commit,
@@ -243,11 +245,13 @@ pub(crate) fn resolve(dir: &Path, id: &str) -> Result<Checkpoint> {
 /// Only files whose content differs from the snapshot are rewritten. Ignored files are left
 /// alone. `HEAD`, the current branch and the real index are not modified, so a file that was
 /// staged after the checkpoint stays in the index even though it disappears from disk.
+/// Submodules are left as they are: each has checkpoints of its own. Returns the folders of
+/// those the checkpoint pins and the work tree no longer has.
 ///
 /// # Errors
 /// [`Error::CheckpointNotFound`] for an unknown id, and [`Error::Refused`] in a folder its
 /// repository does not track, where the files are not the folder's alone.
-pub fn restore_checkpoint(worktree: &Path, id: &str) -> Result<()> {
+pub fn restore_checkpoint(worktree: &Path, id: &str) -> Result<Vec<PathBuf>> {
     let dir = absolute(worktree)?;
     if let Some(parent) = crate::untracking_parent(&dir) {
         return Err(Error::Refused(format!(
@@ -280,6 +284,7 @@ pub fn restore_checkpoint(worktree: &Path, id: &str) -> Result<()> {
     .run()?;
     let mut to_write: Vec<Vec<u8>> = Vec::new();
     let mut to_delete: Vec<String> = Vec::new();
+    let mut gone = Vec::new();
     let mut tokens: Vec<&[u8]> = diff.stdout.split(|b| *b == 0).collect();
     if tokens.last().is_some_and(|t| t.is_empty()) {
         tokens.pop();
@@ -296,7 +301,10 @@ pub fn restore_checkpoint(worktree: &Path, id: &str) -> Result<()> {
             return Err(Error::Parse(format!("bad diff-tree record: {meta:?}")));
         };
         if old_mode == MODE_GITLINK || new_mode == MODE_GITLINK {
-            continue; // Submodules are not managed by checkpoints.
+            if old_mode != MODE_GITLINK {
+                gone.push(root.join(String::from_utf8_lossy(path).as_ref()));
+            }
+            continue; // A submodule has checkpoints of its own.
         }
         if status.starts_with('D') {
             to_delete.push(String::from_utf8_lossy(path).into_owned());
@@ -365,7 +373,7 @@ pub fn restore_checkpoint(worktree: &Path, id: &str) -> Result<()> {
     for rel in last.iter().filter(|rel| !kept.contains(*rel)) {
         delete(&root, rel)?;
     }
-    Ok(())
+    Ok(gone)
 }
 
 /// Which file `path` names: two spellings the disk takes for one give the same.

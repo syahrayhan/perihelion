@@ -151,7 +151,9 @@ fn a_folder_its_repository_does_not_track_is_never_restored() {
     std::fs::write(home.join("a.txt"), "edited\n").unwrap();
     std::fs::write(home.join("thesis.txt"), "years of work\n").unwrap();
     let panel = || {
-        perihelion_git::restore_checkpoint(&shop, &snapshot.id).map_err(|error| error.to_string())
+        perihelion_git::restore_checkpoint(&shop, &snapshot.id)
+            .map(drop)
+            .map_err(|error| error.to_string())
     };
     for refused in [
         fx.engine

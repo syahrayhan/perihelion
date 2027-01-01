@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Usage shows GitHub Copilot's monthly limits. Who already allowed usage access for Copilot also allows it to use the sign-in for them.
+- Settings shows who is signed in to GitHub Copilot and with which plan, and can sign out.
+- What an agent changes in a Git submodule shows in the turn's changes as a repository of its own, and a rewind with files puts it back.
 - A chat in its own window can send one prompt to several models, each in a worktree of its own.
 - "Send now" on a queued skill offers to stop the running turn and send it, as Claude and Codex run a skill only in a turn of its own; agents can do the same with their queue tool.
 - Labs: fold short background updates once a newer reply replaces them.
@@ -41,6 +44,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - With proactive panels on, the Subagents tab opens when a subagent starts, without taking the place of a tab you opened.
 
 ### Changed
+- GitHub Copilot keeps its own account: it no longer signs in with a GitHub token from your shell or with the GitHub account chosen in Settings. Set `COPILOT_GITHUB_TOKEN` in its variables to use a token.
 - The model picker in a chat's own window is the main window's: every agent, search and starred models.
 - Settings: "Group threads by project" and "Two-line folder rows" are under General and "Fast worktree checkout" is under Worktrees, no longer in Labs.
 - The Find bar no longer covers what it jumps to.
@@ -55,6 +59,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A rule in `keybindings.json` can take the keys of Find, close, hide and minimize.
 
 ### Fixed
+- A submodule with a broken `.git` no longer stops the snapshot of its project.
 - Repositories in a folder whose name ends in a space are read and changed in that folder.
 - A message sent into the running turn closes the secret request the turn waits on.
 - No shortcut switches chats while an input method is composing a word.
