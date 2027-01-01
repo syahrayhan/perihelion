@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Annotate any page in your own browser tab: pick elements, draw regions and strokes, try other styles and write a comment. It all goes into the chat's draft with a picture.
+- On macOS an HTML file of the workspace is shown as a page in the file viewer; its source is one click away.
+
+### Changed
+- A browser recording runs for up to two hours, stops before the disk is full, and says why when it ended by itself.
+
 ## [0.2.1] - 2026-12-28
 
 ### Fixed
