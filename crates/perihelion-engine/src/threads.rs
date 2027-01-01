@@ -951,12 +951,16 @@ pub(crate) fn refuse_untracked_folder(root: &Path) -> Result<()> {
     }
 }
 
-/// The local default branch of `repo`, when it is there.
+/// The default branch of `repo`: the local one, else `origin`'s.
 fn default_base(repo: &perihelion_git::Repo, root: &Path) -> Option<String> {
     let name = repo.known_default_branch().ok()??;
-    perihelion_git::branch_exists(root, &name)
+    if perihelion_git::branch_exists(root, &name).is_ok_and(|there| there) {
+        return Some(format!("refs/heads/{name}"));
+    }
+    let remote = format!("origin/{name}");
+    perihelion_git::remote_branch_exists(root, &remote)
         .is_ok_and(|there| there)
-        .then(|| format!("refs/heads/{name}"))
+        .then(|| format!("refs/remotes/{remote}"))
 }
 
 #[cfg(test)]

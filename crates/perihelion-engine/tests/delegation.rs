@@ -1728,6 +1728,36 @@ fn a_task_elsewhere_takes_nothing_of_the_parents_folder() {
 }
 
 #[test]
+fn a_task_elsewhere_starts_from_origins_default_branch_without_a_local_one() {
+    let setup = Setup::new();
+    setup.share_chats(true);
+    let mut settings = setup.fx.engine.settings().unwrap();
+    settings.start_worktree_from_remote = false;
+    setup.fx.engine.save_settings(&settings).unwrap();
+    let there = setup.other_project("there");
+    let root = std::path::Path::new(&there.root_path);
+    let default = common::git(root, &["rev-parse", "HEAD"]);
+    common::git(root, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    let origin_head = ["symbolic-ref", "refs/remotes/origin/HEAD"];
+    common::git(
+        root,
+        &[&origin_head[..], &["refs/remotes/origin/main"]].concat(),
+    );
+    common::git(root, &["switch", "-q", "-c", "topic"]);
+    let commit = ["commit", "-q", "--allow-empty", "-m", "on a topic"];
+    common::git(root, &commit);
+    common::git(root, &["branch", "-q", "-D", "main"]);
+
+    let args = json!({"task": "t", "isolation": "worktree",
+        "target": {"projectId": there.id.to_string()}});
+    let reply = setup.tool("delegate_task", args).unwrap();
+    let child = ThreadId::from(reply["childThreadId"].as_str().unwrap().to_owned());
+    let folder = setup.fx.engine.workdir(&setup.thread(&child).unwrap());
+    let head = common::git(&folder.unwrap(), &["rev-parse", "HEAD"]);
+    assert_eq!(head, default);
+}
+
+#[test]
 fn a_task_elsewhere_holds_to_that_projects_limits() {
     let setup = Setup::new();
     setup.share_chats(true);
