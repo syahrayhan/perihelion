@@ -302,7 +302,9 @@ impl BrowserView {
     pub(super) fn redress(&self, cx: &Context<Self>) {
         let recording = self.recording.as_ref().map(|r| r.dressed.clone());
         let mirror = self.mirrored.then(|| self.mirror_dressed.clone());
-        let wanted = recording.is_some() || mirror.is_some();
+        // An annotation that is being pictured outlives a recording that ends.
+        let pictured = self.annotating.as_ref().is_some_and(|a| a.collecting);
+        let wanted = recording.is_some() || mirror.is_some() || pictured;
         self.dress(wanted, recording.is_some(), cx, move |ok| {
             for ready in recording.iter().chain(&mirror) {
                 ready.set(ok && wanted);

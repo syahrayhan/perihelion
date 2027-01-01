@@ -50,7 +50,7 @@ pub(super) struct Annotating {
     styles_open: bool,
     /// Width and height keep their ratio.
     locked: bool,
-    collecting: bool,
+    pub(super) collecting: bool,
     _subscriptions: Vec<Subscription>,
 }
 
