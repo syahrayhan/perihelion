@@ -302,7 +302,32 @@ impl Engine {
     /// Checks `branch` out at `dir` and prepares it: the project's copied
     /// files, linked repositories and submodules. Returns its path and how
     /// many changed files came along with `carry`.
+    ///
+    /// One that starts from code of outside is code from outside too: no hook runs as it is
+    /// made, nor later.
     pub(crate) fn build_worktree(
+        &self,
+        project: &Project,
+        id: &ThreadId,
+        repo: &perihelion_git::Repo,
+        place: (&Path, &str),
+        base: Option<&str>,
+        carry: bool,
+    ) -> Result<(PathBuf, usize)> {
+        if !self.is_outside_work(project, base)? {
+            return self.build_worktree_at(project, id, repo, place, base, carry);
+        }
+        perihelion_git::without_hooks(|| {
+            let made = self.build_worktree_at(project, id, repo, place, base, carry)?;
+            if let Err(error) = self.note_outside_worktree(&made.0.to_string_lossy()) {
+                remove_worktree_quietly(project, &made.0);
+                return Err(error);
+            }
+            Ok(made)
+        })
+    }
+
+    fn build_worktree_at(
         &self,
         project: &Project,
         id: &ThreadId,

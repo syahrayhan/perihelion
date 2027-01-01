@@ -16,7 +16,9 @@ fn step(
     back: bool,
 ) -> Option<Option<(Recalled, Vec<ChatReference>)>> {
     let mut sent: Vec<(&ItemId, String, Vec<ChatReference>)> = Vec::new();
-    for item in items.iter().filter(|i| i.kind == ItemKind::UserMessage) {
+    // What the app or an agent wrote is no message of the user's: sent again it would count as typed.
+    let by_app = |i: &Item| i.detail.as_ref().is_some_and(|d| d.get("by_app").is_some());
+    for item in (items.iter()).filter(|i| i.kind == ItemKind::UserMessage && !by_app(i)) {
         let text = item.text.strip_prefix(PLAN_PREFIX).unwrap_or(&item.text);
         // Comments quote lines that may have changed; they do not come back.
         let text = crate::review_comment::split_comments(text).0;
@@ -116,6 +118,7 @@ mod tests {
         let mut items: Vec<Item> = Vec::new();
         for (kind, text) in [
             (ItemKind::UserMessage, "first".to_owned()),
+            (ItemKind::UserMessage, "by the app".to_owned()),
             (ItemKind::AssistantMessage, "an answer".to_owned()),
             (ItemKind::UserMessage, format!("{PLAN_PREFIX}second")),
             (ItemKind::UserMessage, "second".to_owned()),
@@ -135,6 +138,7 @@ mod tests {
                 created_at: 0,
             });
         }
+        items[1].detail = Some(serde_json::json!({ "by_app": true }));
         let walk = |at: Option<&Recalled>, draft: &str, back| {
             step(&items, at, draft, back).map(|next| next.map(|(at, _)| at))
         };
@@ -143,7 +147,7 @@ mod tests {
         assert_eq!(walk(None, "typed", true), None);
         assert_eq!(walk(None, "", false), None);
         let second = walk(None, "", true).unwrap().unwrap();
-        assert_eq!(second, (items[3].id.clone(), "second".to_owned()));
+        assert_eq!(second, (items[4].id.clone(), "second".to_owned()));
         let first = walk(Some(&second), "second", true).unwrap().unwrap();
         assert_eq!(first.1, "first");
         assert_eq!(walk(Some(&first), "first", true), None);

@@ -240,8 +240,9 @@ impl Engine {
     }
 
     /// Notes a worktree made at `path`. `held` when an agent asked for it below
-    /// Full access: no action runs there by itself.
+    /// Full access: no action runs there by itself, nor on code from outside.
     pub(crate) fn note_new_worktree(&self, path: &str, held: bool) -> Result<()> {
+        let held = held || self.is_outside_worktree(path)?;
         let mark = if held { "held" } else { "due" };
         Ok(self.store().set_setting(&worktree_key(path), mark)?)
     }
@@ -254,12 +255,53 @@ impl Engine {
 
     /// Tells git, once per start, of every worktree [`Self::note_outside_worktree`] was told of.
     pub(crate) fn keep_outside_hooks_off(&self) -> Result<()> {
-        for (key, _) in self.store().settings_with_prefix(&outside_key(""))? {
-            if let Some(path) = key.strip_prefix(&outside_key("")) {
-                perihelion_git::keep_hooks_off(Path::new(path));
-            }
+        for path in self.outside_worktrees()? {
+            perihelion_git::keep_hooks_off(Path::new(&path));
         }
         Ok(())
+    }
+
+    fn outside_worktrees(&self) -> Result<Vec<String>> {
+        let prefix = outside_key("");
+        let noted = self.store().settings_with_prefix(&prefix)?;
+        Ok(noted
+            .into_iter()
+            .filter_map(|(key, _)| key.strip_prefix(&prefix).map(str::to_owned))
+            .collect())
+    }
+
+    /// Whether a worktree that starts at `base` gets the work of one that
+    /// [`Self::note_outside_worktree`] was told of: its branch, or the commit it is on.
+    pub(crate) fn is_outside_work(&self, project: &Project, base: Option<&str>) -> Result<bool> {
+        let outside = self.outside_worktrees()?;
+        let Some(base) = base.filter(|_| !outside.is_empty()) else {
+            return Ok(false);
+        };
+        let branch = base.strip_prefix("refs/heads/");
+        if branch.is_none() && base.starts_with("refs/") {
+            return Ok(false);
+        }
+        let commit = perihelion_git::commit_of(Path::new(&project.root_path), base)?;
+        for thread in self.store().list_threads(&project.id)? {
+            let Some(path) = (thread.worktree_path.as_ref()).filter(|path| outside.contains(path))
+            else {
+                continue;
+            };
+            let dir = Path::new(path);
+            let there = dir.is_dir();
+            let same = match branch {
+                // The branch it was left on, or a later one an agent made there.
+                Some(branch) => {
+                    thread.branch.as_deref() == Some(branch)
+                        || there && perihelion_git::head_branch(dir)?.as_deref() == Some(branch)
+                }
+                None => there && perihelion_git::commit_of(dir, "HEAD")? == commit,
+            };
+            if same {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// Whether [`Self::note_outside_worktree`] was told of `path`.

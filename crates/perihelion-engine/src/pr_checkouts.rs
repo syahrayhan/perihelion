@@ -361,6 +361,30 @@ mod tests {
         assert!(Path::new(&path).join("setup.sh").exists());
         assert!(!ran.exists(), "a hook ran as the worktree was made again");
         by_itself(&path);
+        // Nor in the worktrees of its parts, which start from its branch, nor in theirs.
+        let part = |title: &str| crate::Subtask {
+            title: title.into(),
+            task: "Do it".into(),
+        };
+        let mut from = thread.id.clone();
+        for _ in 0..2 {
+            let parts = engine.start_subtasks(&from, &[part("a"), part("b")]);
+            for child in parts.unwrap() {
+                let dir = child.worktree_path.unwrap();
+                assert!(Path::new(&dir).join(".githooks").exists());
+                assert!(!ran.exists(), "a hook ran as a part's worktree was made");
+                std::fs::write(Path::new(&dir).join("a"), "three").unwrap();
+                perihelion_git::create_checkpoint(Path::new(&dir), "turn").unwrap();
+                assert!(!ran.exists(), "a hook ran at a part's checkpoint");
+                assert_eq!(engine.take_worktree_action(&child.id).unwrap(), None);
+                from = child.id;
+            }
+        }
+        // A chat of its own on the project's branch is no code from outside.
+        let own = engine.create_thread(&project.id, "Own", Isolation::Worktree);
+        let own = own.unwrap();
+        assert!(engine.take_worktree_action(&own.id).unwrap().is_some());
+        assert!(!(engine.is_outside_worktree(own.worktree_path.as_deref().unwrap())).unwrap());
         // What the user asks for runs hooks, as elsewhere.
         perihelion_git::commit_all(Path::new(&path), "mine").unwrap();
         assert!(ran.exists());

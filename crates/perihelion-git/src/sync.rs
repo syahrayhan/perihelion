@@ -283,6 +283,7 @@ pub fn merge_base_in(dir: &Path, base: &str) -> Result<BaseMerge> {
 /// [`Error::InvalidInput`] when no merge is in progress or a file still has conflicts or
 /// conflict markers.
 pub fn finish_merge(dir: &Path) -> Result<String> {
+    let _asked = crate::git::Hooks::asked_for();
     let dir = absolute(dir)?;
     if !merge_in_progress(&dir)? {
         return Err(Error::InvalidInput("no merge in progress".to_owned()));

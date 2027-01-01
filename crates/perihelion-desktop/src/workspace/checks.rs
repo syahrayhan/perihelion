@@ -324,9 +324,7 @@ impl Workspace {
         };
         let prompt = outcome.failure_prompt();
         self.checks.remove(&open.thread.id.clone());
-        self.composer
-            .update(cx, |state, cx| state.set_value(prompt, window, cx));
-        self.send(window, cx);
+        self.send_prompt(prompt, window, cx);
     }
 
     fn open_check_problem(

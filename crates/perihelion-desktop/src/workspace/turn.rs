@@ -167,6 +167,20 @@ impl Workspace {
         sent
     }
 
+    /// Sends a prompt with words the user did not write, such as an issue's: a `$name`
+    /// among them calls no skill, also once the prompt is back in the box.
+    pub(super) fn send_prompt(
+        &mut self,
+        prompt: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let prompt = agent_commands::as_not_typed(prompt);
+        self.composer
+            .update(cx, |state, cx| state.set_value(prompt, window, cx));
+        self.send(window, cx);
+    }
+
     /// Sends or queues the composer's message. `false` when it stays unsent.
     pub(super) fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         self.send_as(false, window, cx)
@@ -2761,10 +2775,7 @@ impl Workspace {
             SlashCommand::Spec => self.run_spec(args, window, cx),
             SlashCommand::Tour => {
                 if self.open.is_some() {
-                    let prompt = perihelion_engine::tour_prompt(args);
-                    self.composer
-                        .update(cx, |state, cx| state.set_value(prompt, window, cx));
-                    self.send(window, cx);
+                    self.send_prompt(perihelion_engine::tour_prompt(args), window, cx);
                 } else {
                     self.notice = Some("Open a chat to tour its changes.".into());
                 }

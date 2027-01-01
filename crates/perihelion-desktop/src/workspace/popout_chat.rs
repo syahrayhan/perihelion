@@ -72,7 +72,10 @@ impl Workspace {
             return;
         };
         popout.error = None;
-        self.drafts.entry(id.clone()).or_default().text = text;
+        let draft = self.drafts.entry(id.clone()).or_default();
+        // Typed into, it is the user's own text and no template any more.
+        draft.template &= draft.text == text;
+        draft.text = text;
         self.schedule_composer_draft_save(cx);
         cx.notify();
     }
