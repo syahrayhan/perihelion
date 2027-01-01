@@ -173,9 +173,17 @@ pub fn indent(text: &str, selection: Range<usize>, out: bool) -> Option<Composer
     // Where each line's change is, in the old text, and how much it adds.
     let mut changes: Vec<(usize, isize)> = Vec::new();
     let mut at = start;
+    let mut fence = fenced(text, start);
     let lines: Vec<String> = block
         .split('\n')
         .map(|line| {
+            // A code block among the chosen list lines keeps its text.
+            let inside = !code && (fence.is_some() || opening(line).is_some());
+            fence = after_line(fence, line);
+            if inside {
+                at += line.len() + 1;
+                return line.to_owned();
+            }
             let quote = !code && line.starts_with('>');
             let unit = if quote { "> " } else { "  " };
             let new = if !out {
@@ -680,6 +688,12 @@ mod tests {
         assert_eq!(tab("```\n  |a", true).as_deref(), Some("```\n|a"));
         assert_eq!(tab("- a|\n", true).as_deref(), Some("- a|\n"));
         assert_eq!(tab("plain|", false), None);
+        // Fenced code among chosen list lines is left as it is.
+        let (text, _) = marked("- a\n```\n  b\n```\n- c|");
+        for (out, wanted) in [(false, "  - a\n```\n  b\n```\n  - c"), (true, &text[..])] {
+            let edit = indent(&text, 0..text.len(), out).unwrap();
+            assert_eq!(edit.text, wanted);
+        }
     }
 
     #[test]

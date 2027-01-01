@@ -2212,3 +2212,24 @@ fn a_new_start_ends_the_commands_left_running_and_nothing_else() {
     assert_eq!(status(&done), ItemStatus::Completed);
     assert_eq!(status(&reply), ItemStatus::InProgress);
 }
+
+#[test]
+fn a_chats_notes_about_lost_work_and_results_go_with_it() {
+    let store = store();
+    let first = project(&store);
+    let gone = thread_in(&store, &first, "gone", 100);
+    let removed = thread_in(&store, &first, "removed", 200);
+    let keys = |id: &ThreadId| [format!("lost_work:{id}"), format!("claimed_wake:{id}")];
+    for key in keys(&gone.id).iter().chain(&keys(&removed.id)) {
+        store.set_setting(key, "1").unwrap();
+    }
+
+    store.delete_thread(&gone.id).unwrap();
+    for key in keys(&gone.id) {
+        assert_eq!(store.get_setting(&key).unwrap(), None, "{key}");
+    }
+    store.delete_project(&first.id).unwrap();
+    for key in keys(&removed.id) {
+        assert_eq!(store.get_setting(&key).unwrap(), None, "{key}");
+    }
+}

@@ -217,6 +217,8 @@ impl Workspace {
         }
         if item.by_app || item.agent.is_some() {
             context = context.by_app();
+        } else {
+            self.dismiss_secret_cards(&thread_id, cx);
         }
         self.queue.remove(id);
         let files = item.draft.files.clone();

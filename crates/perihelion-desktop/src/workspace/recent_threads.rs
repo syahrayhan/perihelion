@@ -65,7 +65,11 @@ impl Workspace {
     }
 
     fn open_recent(&mut self, backwards: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if self.covered(cx) || window.has_active_dialog(cx) || self.recent.is_open() {
+        if self.covered(cx)
+            || window.has_active_dialog(cx)
+            || self.recent.is_open()
+            || self.composing(window, cx)
+        {
             return;
         }
         let recent: Vec<(ThreadId, i64)> = self

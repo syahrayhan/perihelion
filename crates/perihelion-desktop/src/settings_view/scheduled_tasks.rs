@@ -492,6 +492,8 @@ struct TaskEditor {
     prompt: Entity<TextareaState>,
     time: Entity<InputState>,
     run_on: Entity<InputState>,
+    /// What `run_on` said when the dialog opened.
+    shown_run_on: String,
     every: Entity<InputState>,
     checkout: Entity<InputState>,
     gate: Entity<InputState>,
@@ -573,6 +575,7 @@ impl TaskEditor {
                 *minutes,
             ),
         };
+        let shown_run_on = run_on.clone();
         let checkout = match &draft.workspace {
             TaskWorkspace::Checkout { path } => path.clone(),
             _ => String::new(),
@@ -619,6 +622,7 @@ impl TaskEditor {
             prompt,
             time: input(window, cx, "09:00", time),
             run_on: input(window, cx, "2026-12-31 09:00", run_on),
+            shown_run_on,
             every: input(window, cx, "15", every.to_string()),
             checkout: input(window, cx, "/path/to/checkout", checkout),
             gate: input(
@@ -676,8 +680,9 @@ impl TaskEditor {
             Mode::Once => {
                 let typed = text(&self.run_on);
                 let at = match self.draft.schedule {
-                    // Unchanged, it keeps its instant, even a past one.
-                    Schedule::Once { at } if local_time_text(at) == typed => at,
+                    // Unchanged, it keeps its instant, even a past one. Compared
+                    // with what was shown: the time zone may have changed since.
+                    Schedule::Once { at } if typed == self.shown_run_on => at,
                     _ => parse_snooze_until(&typed, now_ms())
                         .ok_or("Enter a future date and time as YYYY-MM-DD HH:MM.")?,
                 };
@@ -1219,6 +1224,40 @@ mod tests {
             status_line(&task, 0),
             "Weekdays at 09:00 · Paused · Gate script"
         );
+    }
+
+    #[gpui_kit::test]
+    fn an_untouched_run_time_keeps_its_instant_after_a_time_zone_change(cx: &mut TestAppContext) {
+        let data = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(data.path()).unwrap();
+        cx.update(gpui_kit::init);
+        let window = cx.open_window(size(px(600.), px(600.)), |window, app| {
+            let view = app.new(|_| gpui_kit::Empty);
+            Root::new(view, window, app)
+        });
+        cx.update_window(window.into(), |_, window, app| {
+            let task = ScheduledTask {
+                name: "Once".into(),
+                schedule: Schedule::Once { at: 3_600_000 },
+                ..ScheduledTask::default()
+            };
+            let editor = app.new(|cx| {
+                let owner = WeakEntity::new_invalid();
+                let engine = engine.clone();
+                TaskEditor::new(owner, engine, Vec::new(), task, None, window, cx)
+            });
+            editor.update(app, |editor, cx| {
+                // The text of another zone: this one writes the instant otherwise.
+                editor.shown_run_on = "1970-01-01 10:00".to_owned();
+                let shown = editor.shown_run_on.clone();
+                editor
+                    .run_on
+                    .update(cx, |input, cx| input.set_value(shown, window, cx));
+                let saved = editor.task(cx).map(|task| task.schedule);
+                assert_eq!(saved, Ok(Schedule::Once { at: 3_600_000 }));
+            });
+        })
+        .unwrap();
     }
 
     #[gpui_kit::test]

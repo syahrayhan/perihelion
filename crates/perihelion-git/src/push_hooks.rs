@@ -103,8 +103,8 @@ pub struct PushHooks {
 pub fn push_hooks(dir: &Path) -> Result<Option<PushHooks>> {
     let top = Git::new(dir, ["rev-parse", "--show-toplevel"])
         .run()?
-        .text();
-    let top = Path::new(&top);
+        .path();
+    let top = top.as_path();
     let folder = Git::new(top, ["rev-parse", "--git-path", "hooks"])
         .run()?
         .text();

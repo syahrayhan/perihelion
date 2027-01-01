@@ -33,7 +33,6 @@ const RECENT_FROM: i64 = 1_795_305_600_000;
 const UNTIL: i64 = 1_798_761_600_000;
 
 const HOUR_MS: i64 = 3_600_000;
-const DAY_MS: i64 = 24 * HOUR_MS;
 /// With fewer prompts than this, the longest thread is an ordinary one.
 const LONG_THREAD_PROMPTS: usize = 40;
 /// A break is long enough to have left the computer and short enough to be one absence.
@@ -228,8 +227,8 @@ struct Task {
 struct Spent {
     /// What ran in Perihelion, by model; `None` for a model without a name.
     items: Vec<(Option<Model>, f64)>,
-    /// The same by UTC day start, where the day is known.
-    by_day: Vec<(i64, f64)>,
+    /// The same by when it ran, where that is known.
+    by_time: Vec<(i64, f64)>,
     since: Option<i64>,
     /// What other tools on this computer ran since `since`.
     elsewhere: f64,
@@ -828,13 +827,9 @@ fn spend_report(spent: &Spent, prompts: &[Prompt], clock: &Clock) -> Option<Spen
             .then_some((sent, *family, share))
     });
 
-    let utc_day = |ms: i64| {
-        let at = Timestamp::from_millisecond(ms).unwrap_or(Timestamp::UNIX_EPOCH);
-        TimeZone::UTC.to_datetime(at).date()
-    };
     let mut daily: BTreeMap<Date, f64> = BTreeMap::new();
-    for (day, usd) in &spent.by_day {
-        *daily.entry(utc_day(*day)).or_default() += usd;
+    for (at, usd) in &spent.by_time {
+        *daily.entry(clock.day(*at)).or_default() += usd;
     }
     let peak_day = daily
         .iter()
@@ -852,9 +847,9 @@ fn spend_report(spent: &Spent, prompts: &[Prompt], clock: &Clock) -> Option<Spen
         models: by_model,
         rest,
         recent: spent
-            .by_day
+            .by_time
             .iter()
-            .filter(|(day, _)| *day >= RECENT_FROM)
+            .filter(|(at, _)| *at >= RECENT_FROM)
             .map(|(_, usd)| usd)
             .sum(),
         peak_day,
@@ -1063,7 +1058,7 @@ fn spent(rows: &WrappedRows, records: &[Record], settings: &UsageSettings, scann
         };
         let model = model_of(&session.provider, model);
         spent.items.push((model, usd));
-        spent.by_day.push((record.time - record.time % DAY_MS, usd));
+        spent.by_time.push((record.time, usd));
         spent.since = Some(spent.since.map_or(record.time, |s| s.min(record.time)));
     }
     let mut last_run: HashMap<&str, i64> = HashMap::new();

@@ -11,7 +11,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use perihelion_acp::ConfigOption;
 use perihelion_core::{
-    ItemId, Project, ProjectId, RunId, RunStatus, Thread, ThreadId, ThreadStatus,
+    ItemId, Project, ProjectId, RunId, RunStatus, Thread, ThreadId, ThreadStatus, now_ms,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -20,7 +20,7 @@ use crate::agent_requests::{ChatProgress, RequestExtras};
 use crate::agent_usage::AgentUsage;
 use crate::engine::Engine;
 use crate::questions::{QuestionRecord, QuestionState};
-use crate::settings::RuntimeMode;
+use crate::settings::{RuntimeMode, is_settled};
 use crate::threads::Isolation;
 
 /// Tasks one tree of delegations may have at work at once, as many as
@@ -403,6 +403,32 @@ impl Engine {
             .delegated_tasks()?
             .into_iter()
             .find(|task| task.child == *chat))
+    }
+
+    /// Whether a chat that `chat` works for, however far up, was settled or
+    /// archived: nobody waits for its work to be carried on.
+    pub fn delegator_closed(&self, chat: &ThreadId) -> bool {
+        let Ok(settings) = self.settings() else {
+            return false;
+        };
+        let tasks = self.delegated_tasks().unwrap_or_default();
+        let mut at = chat.clone();
+        // No chain is longer than the tasks, even one that names itself.
+        for _ in 0..tasks.len() {
+            let Some(task) = tasks.iter().find(|task| task.child == at) else {
+                break;
+            };
+            at = task.parent.clone();
+            let Ok(Some(thread)) = self.store().get_thread(&at) else {
+                continue;
+            };
+            // As in the sidebar, a mark older than the chat's last activity is none.
+            let mark = settings.settle_marks.get(at.as_str()).copied();
+            if thread.status == ThreadStatus::Archived || is_settled(&thread, mark, 0, now_ms()) {
+                return true;
+            }
+        }
+        false
     }
 
     /// The chat that began the delegations `chat` is part of, and how deep it is.

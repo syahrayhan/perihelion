@@ -82,6 +82,7 @@ pub(super) fn prepare(
         };
         let mut hasher = DefaultHasher::new();
         section.hash(&mut hasher);
+        prepared.marks.get(&file.path).hash(&mut hasher);
         prepared.marks.insert(file.path.clone(), hasher.finish());
         if !(hide_tests && is_test_path(&file.path)) {
             let drawn = quiet_sections
@@ -96,7 +97,12 @@ pub(super) fn prepare(
                 shown.push_str(drawn);
             }
         }
-        prepared.sections.insert(file.path.clone(), section);
+        let kept = prepared.sections.entry(file.path.clone()).or_default();
+        match (kept.find("\n@@ "), section.find("\n@@ ")) {
+            (Some(before), Some(after)) => *kept = both_sides(kept, before, &section, after),
+            (Some(_), None) => {}
+            _ => *kept = section,
+        }
     }
     if !shown.is_empty() {
         match DiffFile::parse(&shown) {
@@ -117,6 +123,27 @@ impl Prepared {
         }
         self
     }
+}
+
+/// A file that changed type, such as into a link, is a deletion and then a creation at
+/// one path. As one section: a changed file with the hunks of both, which start at
+/// `before` and `after`.
+fn both_sides(deletion: &str, before: usize, creation: &str, after: usize) -> String {
+    let line = |section: &str, start: &str| {
+        let mut lines = section.split_inclusive('\n');
+        lines
+            .find(|line| line.starts_with(start))
+            .unwrap_or_default()
+            .to_string()
+    };
+    [
+        &line(deletion, "diff --git "),
+        &line(deletion, "--- "),
+        &line(creation, "+++ "),
+        &deletion[before + 1..],
+        &creation[after + 1..],
+    ]
+    .concat()
 }
 
 fn held(file: &FileChange, loaded: &HashSet<String>) -> bool {
@@ -1833,5 +1860,25 @@ mod tests {
         assert!(prepared.error.is_none(), "{:?}", prepared.error);
         assert_eq!(prepared.shown.len(), 1);
         assert_eq!(prepared.files[0].additions, 9000);
+    }
+
+    #[test]
+    fn a_file_that_changed_type_keeps_both_its_sides() {
+        let patch = "diff --git a/x b/x\ndeleted file mode 100644\nindex 1111111..0000000\n\
+                     --- a/x\n+++ /dev/null\n@@ -1,2 +0,0 @@\n-one\n-two\n\
+                     diff --git a/x b/x\nnew file mode 120000\nindex 0000000..2222222\n\
+                     --- /dev/null\n+++ b/x\n@@ -0,0 +1 @@\n+elsewhere\n\\ No newline at end of file\n";
+        let section = prepare(patch, false, false, &HashSet::new())
+            .sections
+            .remove("x")
+            .unwrap();
+        for (old_side, text) in [(true, "-one"), (false, "+elsewhere")] {
+            let excerpt = perihelion_git::excerpt_patch(&section, old_side, 1, 1, 3).unwrap();
+            assert!(excerpt.contains(text), "{excerpt}");
+            assert!(DiffFile::parse(&excerpt).is_ok(), "{excerpt}");
+        }
+        let whole = DiffFile::parse(&section).unwrap();
+        assert_eq!(whole.len(), 1, "{section}");
+        assert_eq!(parse_patch(&section)[0].hunks.len(), 2);
     }
 }

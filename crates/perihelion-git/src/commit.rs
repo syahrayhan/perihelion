@@ -167,7 +167,7 @@ pub fn discard_file(dir: &Path, path: &str) -> Result<()> {
     let target = dir.join(rel);
     let root = Git::new(&dir, ["rev-parse", "--show-toplevel"])
         .run()?
-        .text();
+        .path();
     let root = std::fs::canonicalize(root)?;
     let parent = target
         .parent()
@@ -415,6 +415,17 @@ mod tests {
         let script = dir.join("hooks").join(hook);
         std::fs::write(&script, format!("#!/bin/sh\n{body}\n")).unwrap();
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    #[test]
+    fn a_folder_whose_name_ends_in_a_space_is_itself() {
+        let parent = tempfile::tempdir().unwrap();
+        let dir = parent.path().join("repo ");
+        std::fs::create_dir(&dir).unwrap();
+        Git::new(&dir, ["init", "-q"]).run().unwrap();
+        std::fs::write(dir.join("loose.txt"), "b").unwrap();
+        discard_file(&dir, "loose.txt").unwrap();
+        assert!(!dir.join("loose.txt").exists());
     }
 
     /// Commits everything and cancels once the hook runs.

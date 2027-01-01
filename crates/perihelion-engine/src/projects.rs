@@ -12,7 +12,11 @@ use crate::error::{Error, Result};
 
 /// `path` as typed, with a leading `~/` expanded.
 pub fn expand_home(path: &str) -> PathBuf {
-    let path = path.trim();
+    expand_home_exact(path.trim())
+}
+
+/// [`expand_home`] of a path given whole: a folder's name may end in a space.
+pub(crate) fn expand_home_exact(path: &str) -> PathBuf {
     match (path.strip_prefix("~/"), std::env::var_os("HOME")) {
         (Some(rest), Some(home)) => PathBuf::from(home).join(rest),
         _ => PathBuf::from(path),

@@ -44,14 +44,7 @@ impl Repo {
             )));
         }
         match Git::new(path, ["rev-parse", "--show-toplevel"]).run() {
-            Ok(out) => {
-                let root = String::from_utf8_lossy(&out.stdout)
-                    .trim_end_matches('\n')
-                    .to_string();
-                Ok(Repo {
-                    root: PathBuf::from(root),
-                })
-            }
+            Ok(out) => Ok(Repo { root: out.path() }),
             Err(Error::Git { stderr, .. })
                 if stderr.contains("not a git repository")
                     || stderr.contains("must be run in a work tree") =>

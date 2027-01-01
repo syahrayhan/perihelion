@@ -167,3 +167,24 @@ fn every_hook_a_push_runs_counts_and_a_change_is_told() {
     write(".husky/pre-push", "two");
     assert_ne!(found().unwrap(), before);
 }
+
+#[cfg(unix)]
+#[test]
+fn a_repository_whose_folder_ends_in_a_space_still_names_its_hook() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let parent = tempfile::tempdir().unwrap();
+    let repo = parent.path().join("repo ");
+    std::fs::create_dir(&repo).unwrap();
+    assert!(
+        Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(&repo)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let hook = repo.join(".git/hooks/pre-push");
+    std::fs::write(&hook, "#!/bin/sh\n").unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(pre_push_hook(&repo).is_some());
+}
