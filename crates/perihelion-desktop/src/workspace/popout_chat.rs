@@ -380,6 +380,17 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Asked now, not when the running turn lets it leave the queue.
+        let message = TurnMessage::Composer(draft);
+        if let Some((_, choice)) = self.chat_turn(id)
+            && sign_out::signs_out(&choice, &message)
+        {
+            self.keep_sign_out(id, choice, &message, window, cx);
+            return;
+        }
+        let TurnMessage::Composer(draft) = message else {
+            return;
+        };
         let allowed = may_steer && send_keys::lets_steer(&draft.text, self.items_shown(id));
         let fresh = self.fresh_session_due(id);
         let wanted = self.settings.queue_follow_ups == other || self.declinable(id).is_some();

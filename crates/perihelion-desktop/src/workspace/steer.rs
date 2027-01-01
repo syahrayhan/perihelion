@@ -164,6 +164,7 @@ impl Workspace {
             return;
         };
         let provider = live.provider.clone();
+        let audio = live.connection.supports_audio();
         let Some(item) = (self.queue.for_thread(&thread_id))
             .find(|item| item.id == id)
             .cloned()
@@ -215,7 +216,8 @@ impl Workspace {
                 .background_spawn(async move {
                     let captures = selected.captures.clone();
                     let sent = selected.record(&workdir);
-                    let images = encode_images(&split_images(&files, &workdir).0);
+                    let images = split_images(&files, &workdir).0;
+                    let images = encode_images(&images, &provider, audio);
                     (captures, sent, images)
                 })
                 .await;

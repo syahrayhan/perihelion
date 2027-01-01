@@ -2066,6 +2066,7 @@ impl Workspace {
         self.ensure_surface(window, cx);
         self.refresh_subagent_list();
         self.sample_servers(cx);
+        self.sample_automations(cx);
         self.right.note(thread_id);
         self.sync_browser(cx);
         self.apply_composer_draft(draft, !popped, window, cx);

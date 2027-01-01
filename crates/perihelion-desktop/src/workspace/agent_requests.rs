@@ -148,7 +148,7 @@ impl Workspace {
         }
     }
 
-    fn run_agent_request(
+    pub(super) fn run_agent_request(
         &mut self,
         request: AgentRequest,
         hint: SessionHint,
@@ -202,6 +202,10 @@ impl Workspace {
             .agent_request_refusal_on(&request, &choice.provider)
         {
             self.refuse_agent_request(&request, &thread, &reason, window, cx);
+            return;
+        }
+        if let Some(reason) = self.sign_out_refusal(&choice, &request.text) {
+            self.refuse_agent_request(&request, &thread, reason, window, cx);
             return;
         }
         let model = request.model.clone().or(model);

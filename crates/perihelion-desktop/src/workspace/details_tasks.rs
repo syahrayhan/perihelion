@@ -35,28 +35,38 @@ fn heading(words: &'static str, cx: &App) -> AnyElement {
 }
 
 impl Workspace {
-    /// Reads the open chat's scheduled tasks again, if the card would show them.
+    /// Reads the open chat's scheduled tasks again off the UI thread, if the
+    /// card would show them.
     pub(super) fn sample_automations(&mut self, cx: &mut Context<Self>) {
         let Some(open) = &self.open else { return };
         if !self.details_shown() || !self.details_item("automations") {
             return;
         }
         let thread = open.thread.id.clone();
-        let tasks = match self.engine.scheduled_tasks() {
-            Ok(tasks) => tasks,
-            Err(error) => {
-                log::warn!("reading the scheduled tasks: {error}");
-                return;
-            }
-        };
-        let next = tasks
-            .into_iter()
-            .filter(|task| task.thread_id.as_ref() == Some(&thread))
-            .collect::<Vec<ScheduledTask>>();
-        if self.details_rows.automations != next {
-            self.details_rows.automations = next;
-            cx.notify();
-        }
+        let engine = self.engine.clone();
+        cx.spawn(async move |this, cx| {
+            let tasks = cx
+                .background_spawn(async move { engine.scheduled_tasks() })
+                .await;
+            let tasks = match tasks {
+                Ok(tasks) => tasks,
+                Err(error) => {
+                    log::warn!("reading the scheduled tasks: {error}");
+                    return;
+                }
+            };
+            let next = tasks
+                .into_iter()
+                .filter(|task| task.thread_id.as_ref() == Some(&thread))
+                .collect::<Vec<ScheduledTask>>();
+            let _ = this.update(cx, |this, cx| {
+                if this.details_rows.automations != next {
+                    this.details_rows.automations = next;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     fn switch_automation(&mut self, id: String, enabled: bool, cx: &mut Context<Self>) {

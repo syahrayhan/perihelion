@@ -15,7 +15,7 @@ use gpui_kit::{
 /// A chat with a window of its own.
 pub(super) struct Popout {
     pub(super) pane: split::SplitPane,
-    window: Option<AnyWindowHandle>,
+    pub(super) window: Option<AnyWindowHandle>,
     /// Plan mode as this window has it.
     pub(super) interaction: InteractionMode,
     /// Why the last message did not go.

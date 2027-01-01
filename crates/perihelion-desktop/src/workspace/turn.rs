@@ -128,7 +128,7 @@ impl Workspace {
             return;
         }
         if self.asks_to_sign_out(&text) {
-            self.ask_sign_out(window, cx);
+            self.ask_sign_out_here(window, cx);
             return;
         }
         if let Some((command, args)) = slash_parse(&text) {
@@ -208,6 +208,12 @@ impl Workspace {
             self.notice = Some("Still reading the project. Send again in a moment.".into());
             cx.notify();
             return false;
+        }
+        // Asked now: behind a running turn or a compaction it would only wait.
+        if self.several_models().is_none() && self.asks_to_sign_out(draft.text.trim()) {
+            self.ask_sign_out_here(window, cx);
+            self.clear_composer(window, cx);
+            return true;
         }
         if self.several_models().is_none() && self.compact_before_send(&draft, window, cx) {
             self.clear_composer(window, cx);
@@ -476,12 +482,9 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> bool {
         let message: TurnMessage = text.into();
+        // Every turn starts here, whoever asked for it.
         if super::sign_out::signs_out(&choice, &message) {
-            self.notice = Some(
-                "Only a person can sign out of a provider from chat. Sign out in Settings.".into(),
-            );
-            cx.notify();
-            return false;
+            return self.keep_sign_out(&target.thread_id, choice, &message, window, cx);
         }
         if let TurnMessage::Typed(typed) = &message
             && self.refuses_long_text(typed, cx)
@@ -632,6 +635,7 @@ impl Workspace {
         let native_alive =
             existing.is_some_and(|live| live.native.is_some() && live.model == model);
         let needs_connection = existing.is_none();
+        let heard = existing.is_some_and(|live| live.connection.supports_audio());
         let quota_revision = self.quota_profile_revision;
         let typed = message.is_typed();
         let queued = matches!(message, TurnMessage::Queued(..));
@@ -839,7 +843,11 @@ impl Workspace {
                             context,
                         )?,
                     };
-                    let blocks = encode_images(&images);
+                    let audio = match &connection {
+                        Some(Ok((agent, _))) => agent.supports_audio(),
+                        _ => heard,
+                    };
+                    let blocks = encode_images(&images, &turn_choice.provider, audio);
                     // Before the servers' secrets are read for nothing.
                     engine.end_stopped_turn(&plan)?;
                     // A new session takes the MCP servers. Reading their

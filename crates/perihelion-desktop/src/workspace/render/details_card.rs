@@ -150,6 +150,7 @@ impl Workspace {
             self.details_over_chat = !self.details_over_chat;
             cx.notify();
         }
+        self.sample_automations(cx);
     }
 
     pub(in crate::workspace) fn edit_settings(
