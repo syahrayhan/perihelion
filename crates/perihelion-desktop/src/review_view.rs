@@ -1446,6 +1446,7 @@ impl ReviewView {
                         this.run_revert(
                             move |worktree| {
                                 perihelion_git::restore_checkpoint(&worktree, &id)
+                                    .map(drop)
                                     .map_err(|error| error.to_string())
                             },
                             cx,
