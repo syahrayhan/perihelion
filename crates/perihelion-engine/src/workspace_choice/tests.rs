@@ -1,4 +1,13 @@
 use super::*;
+use crate::{SetupProgress, SetupStep, StepState};
+
+const NEW_STEPS: [SetupStep; 5] = [
+    SetupStep::Fetch,
+    SetupStep::Checkout,
+    SetupStep::Submodules,
+    SetupStep::Script,
+    SetupStep::Agent,
+];
 
 fn demo() -> (tempfile::TempDir, Engine, Project) {
     let tmp = tempfile::tempdir().unwrap();
@@ -90,9 +99,20 @@ fn the_worktree_starts_from_the_chosen_base() {
     engine
         .set_workspace_choice(&thread.id, choice, &[])
         .unwrap();
-    let made = make(&engine, &thread).unwrap().unwrap();
+    let setup = SetupProgress::new(&NEW_STEPS);
+    let made = setup.watch(|| make(&engine, &thread)).unwrap().unwrap();
     let dir = PathBuf::from(made.thread.worktree_path.as_deref().unwrap());
     assert!(dir.join("topic.txt").exists());
+    let now = setup.snapshot();
+    let state = |step| now.stage(step).unwrap().state;
+    assert_eq!(state(SetupStep::Fetch), StepState::Skipped);
+    assert_eq!(state(SetupStep::Checkout), StepState::Done);
+    assert_eq!(now.stage(SetupStep::Checkout).unwrap().percent, Some(100));
+    assert_eq!(state(SetupStep::Submodules), StepState::Skipped);
+    assert_eq!(state(SetupStep::Agent), StepState::Pending);
+    assert_eq!(now.base.as_deref(), Some("topic"));
+    assert_eq!(now.branch, made.thread.branch);
+    assert_eq!(now.path.as_deref(), made.thread.worktree_path.as_deref());
     assert!(
         made.thread
             .branch
@@ -143,12 +163,33 @@ fn start_from_origin_takes_the_remote_branch_as_it_is_now() {
         from_origin: true,
     };
     engine
-        .set_workspace_choice(&thread.id, choice, &[])
+        .set_workspace_choice(&thread.id, choice.clone(), &[])
         .unwrap();
-    let made = make(&engine, &thread).unwrap().unwrap();
+    let setup = SetupProgress::new(&NEW_STEPS);
+    let made = setup.watch(|| make(&engine, &thread)).unwrap().unwrap();
     let dir = PathBuf::from(made.thread.worktree_path.unwrap());
     assert!(dir.join("upstream.txt").exists());
     assert!(!root.join("upstream.txt").exists());
+    assert_eq!(setup.state(SetupStep::Fetch), Some(StepState::Done));
+
+    // A remote that does not answer is a warning on that step, not a failure.
+    let gone = tmp.path().join("gone.git");
+    git(
+        &root,
+        &["remote", "set-url", "origin", gone.to_str().unwrap()],
+    );
+    let second = waiting(&engine, &project);
+    engine
+        .set_workspace_choice(&second.id, choice, &[])
+        .unwrap();
+    let setup = SetupProgress::new(&NEW_STEPS);
+    setup.watch(|| make(&engine, &second)).unwrap().unwrap();
+    assert_eq!(setup.state(SetupStep::Fetch), Some(StepState::Warning));
+    assert_eq!(setup.state(SetupStep::Checkout), Some(StepState::Done));
+    git(
+        &root,
+        &["remote", "set-url", "origin", remote.to_str().unwrap()],
+    );
     let upstream = git(&dir, &["rev-parse", "--abbrev-ref", "@{upstream}"]);
     assert!(upstream.starts_with("origin/"), "{upstream}");
 }

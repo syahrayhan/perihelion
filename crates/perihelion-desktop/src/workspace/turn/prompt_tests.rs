@@ -134,6 +134,14 @@ impl Fake {
         std::fs::write(self.log.with_extension("how"), how).unwrap();
     }
 
+    pub(super) fn act_read<T>(
+        &self,
+        cx: &mut gpui_kit::TestAppContext,
+        read: impl FnOnce(&Workspace) -> T,
+    ) -> T {
+        self.workspace.read_with(cx, |ws, _| read(ws))
+    }
+
     pub(super) fn act(
         &self,
         cx: &mut gpui_kit::TestAppContext,
@@ -539,7 +547,7 @@ fn the_subagent_notice_says_what_else_does_not_run_and_how_to_end_a_wait() {
 
 /// Saves a task that the fake agent runs: in a new chat, or bound to the
 /// fake's own.
-fn fake_task(
+pub(super) fn fake_task(
     fake: &Fake,
     cx: &mut gpui_kit::TestAppContext,
     change: impl FnOnce(&mut perihelion_engine::ScheduledTask),
@@ -568,7 +576,7 @@ fn fake_task(
     id
 }
 
-fn bound_to(fake: &Fake) -> impl FnOnce(&mut perihelion_engine::ScheduledTask) + '_ {
+pub(super) fn bound_to(fake: &Fake) -> impl FnOnce(&mut perihelion_engine::ScheduledTask) + '_ {
     |task| {
         task.destination = perihelion_engine::TaskDestination::Continue;
         task.thread_id = Some(fake.thread.clone());
@@ -576,7 +584,7 @@ fn bound_to(fake: &Fake) -> impl FnOnce(&mut perihelion_engine::ScheduledTask) +
 }
 
 /// "Run now", sent as the workspace sends it.
-fn send_run(fake: &Fake, cx: &mut gpui_kit::TestAppContext, id: &str) {
+pub(super) fn send_run(fake: &Fake, cx: &mut gpui_kit::TestAppContext, id: &str) {
     fake.act(cx, |ws, w, cx| {
         // The test opened the chat before the fake agent had worked in it.
         ws.thread_models.remove(&fake.thread);
@@ -589,7 +597,7 @@ fn send_run(fake: &Fake, cx: &mut gpui_kit::TestAppContext, id: &str) {
     });
 }
 
-fn last_run(ws: &Workspace, id: &str) -> Option<perihelion_engine::TaskRun> {
+pub(super) fn last_run(ws: &Workspace, id: &str) -> Option<perihelion_engine::TaskRun> {
     ws.engine.scheduled_task(id).unwrap()?.runs.first().cloned()
 }
 

@@ -21,6 +21,8 @@ impl Workspace {
 
     /// Stop, while the worktree of `id` is being made. `false` when none is.
     pub(super) fn stop_making_of(&mut self, id: &ThreadId) -> bool {
+        // Of two presses the later counts: "Work locally" sets it again.
+        self.take_work_locally(id);
         if let Some(wait) = self.actions.waiting.get(id) {
             wait.stop.store(true, Ordering::Relaxed);
             return true;
@@ -64,7 +66,12 @@ impl Workspace {
             .making
             .insert(thread_id.clone(), (stop.clone(), root.clone()));
         self.preparing.insert(thread_id.clone());
-        self.progress(PREPARING);
+        let setup = perihelion_engine::SetupProgress::new(&setup_card::NEW_WORKTREE);
+        self.add_setup_card(&thread_id, setup.clone(), cx);
+        // Where the card can't be seen, the notice says it.
+        if !self.setup_card_on_screen(&thread_id) {
+            self.progress(PREPARING);
+        }
         self.watch_submodules(cx);
         // The saved draft keeps the message until it is sent or back in the
         // composer: the composer is cleared now, and quitting warns.
@@ -76,6 +83,7 @@ impl Workspace {
         cx.notify();
 
         let engine = self.engine.clone();
+        let local_engine = engine.clone();
         let turn_choice = choice.clone();
         cx.spawn_in(window, async move |this, cx| {
             let id = thread_id.clone();
@@ -84,7 +92,7 @@ impl Workspace {
                 .background_spawn(async move {
                     // Refused before anything is made for it.
                     engine.check_agent_on(&id, &turn_choice)?;
-                    let Some(made) = engine.make_workspace(&id, &flag)? else {
+                    let Some(made) = setup.watch(|| engine.make_workspace(&id, &flag))? else {
                         return Ok(None);
                     };
                     let workdir = engine.workdir(&made.thread)?;
@@ -101,6 +109,9 @@ impl Workspace {
                     // Before the chat shows its new folder, which looks the choice up.
                     this.move_browser_choice(&thread_id, &root, workdir);
                     let action = this.engine.take_worktree_action(&thread_id).ok().flatten();
+                    if let Some(action) = &action {
+                        this.setup_action_taken(&thread_id, action);
+                    }
                     if let Some(action) = &action
                         && !action.run_async
                     {
@@ -125,6 +136,25 @@ impl Workspace {
                     Self::run_worktree_action(&this, id, action, &stop, cx).await;
                 }
             }
+            // "Work locally": this same message goes from the project's checkout,
+            // and what was typed meanwhile stays in the box.
+            let locally = made.is_err()
+                && this
+                    .update(cx, |this, _| this.take_work_locally(&thread_id))
+                    .unwrap_or(false);
+            let made = if locally {
+                stop.store(false, Ordering::Relaxed);
+                let in_use = this.update(cx, |this, _| this.terminal_folders());
+                let (id, in_use) = (thread_id.clone(), in_use.unwrap_or_default());
+                cx.background_spawn(async move {
+                    let moved = WorkspaceChoice::Current;
+                    local_engine.set_workspace_choice(&id, moved, &in_use)?;
+                    Ok(None)
+                })
+                .await
+            } else {
+                made
+            };
             let _ = this.update_in(cx, |this, window, cx| {
                 this.preparing.remove(&thread_id);
                 if this.strip.making.remove(&thread_id).is_some()
@@ -145,8 +175,19 @@ impl Workspace {
                         let mut images = images;
                         let unsent = draft_of(&message);
                         let mut after = None;
+                        // Pressed once more while the chat moved.
+                        let again = locally && this.take_work_locally(&thread_id);
+                        if made.is_none() {
+                            this.drop_setup_card(&thread_id);
+                        }
+                        if locally {
+                            this.reload_popouts();
+                            if this.shows(&thread_id) {
+                                this.open_thread_inner(&thread_id, false, window, cx);
+                            }
+                        }
                         // Stop counts until the turn starts.
-                        let stopped = stop.load(Ordering::Relaxed);
+                        let stopped = stop.load(Ordering::Relaxed) && !again;
                         if let Some((made, workdir, scripts, warning)) = made {
                             target.workdir = workdir.clone();
                             this.move_browser_choice(&thread_id, &root, &workdir);
@@ -177,6 +218,9 @@ impl Workspace {
                                     format!("{kept} This chat has a new worktree."),
                                 );
                             }
+                            if !stopped {
+                                this.setup_script_planned(&thread_id, scripts.as_ref());
+                            }
                             after = Some((scripts, workdir, shown));
                         }
                         this.take_late_picks(&mut target, &choice);
@@ -196,16 +240,25 @@ impl Workspace {
                             (refused, told) => this.notice = refused.or(told),
                         }
                         if !started {
+                            let said = this.notice.as_ref().map(ToString::to_string);
+                            let told = said.as_deref().unwrap_or_default();
+                            this.setup_not_sent(&thread_id, (!stopped).then_some(told));
                             let why = "Perihelion could not send this message.";
                             this.engine.agent_turn_failed(&thread_id, why);
+                            if let Some(dispatch) = &task {
+                                this.task_run_failed(dispatch, said.as_deref().unwrap_or(why), cx);
+                            }
                             this.not_sent(&thread_id, unsent, task, window, cx);
                         }
                         match after {
-                            Some((Some(scripts), _, true)) => {
-                                this.start_setup(&scripts, window, cx)
+                            Some((Some(scripts), workdir, true)) => {
+                                this.start_setup(&scripts, window, cx);
+                                this.setup_tab_started(&thread_id, &workdir, cx);
                             }
                             Some((Some(scripts), workdir, false)) => {
-                                this.start_setup_in(&thread_id, workdir, &scripts, window, cx)
+                                let dir = workdir.clone();
+                                this.start_setup_in(&thread_id, workdir, &scripts, window, cx);
+                                this.setup_tab_started(&thread_id, &dir, cx);
                             }
                             _ => {}
                         }
@@ -215,6 +268,7 @@ impl Workspace {
                         this.engine
                             .agent_turn_failed(&thread_id, &error.to_string());
                         let why = (!stop.load(Ordering::Relaxed)).then(|| error.to_string());
+                        this.setup_not_sent(&thread_id, why.as_deref());
                         this.setup_failed.insert(thread_id.clone(), why);
                         if stop.load(Ordering::Relaxed) {
                             this.notice = Some("Stopped. No worktree was made.".into());
@@ -300,8 +354,9 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let in_use = self.terminal_folders();
-        if let Some(open) = &self.open {
-            self.setup_failed.remove(&open.thread.id);
+        if let Some(id) = self.open.as_ref().map(|open| open.thread.id.clone()) {
+            self.setup_failed.remove(&id);
+            self.drop_setup_card(&id);
         }
         self.change_workspace(
             "Couldn't change the workspace",

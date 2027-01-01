@@ -139,7 +139,10 @@ impl ProjectPicker {
 impl Workspace {
     /// Whether the chat on screen is still a blank page.
     pub(super) fn is_blank(&self, open: &OpenThread) -> bool {
-        open.items.is_empty() && open.running.is_none() && !self.preparing_open()
+        open.items.is_empty()
+            && open.running.is_none()
+            && !self.preparing_open()
+            && !self.setup_card_shown(&open.thread.id, &open.items, false)
     }
 
     /// Lists the projects in the menu, the chat's own first, and measures the

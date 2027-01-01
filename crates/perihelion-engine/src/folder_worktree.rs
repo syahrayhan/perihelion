@@ -336,6 +336,7 @@ impl Engine {
             .filter(|root| perihelion_git::branch_exists(root, branch).is_ok_and(|there| !there))
             .collect();
         let made = |error| Error::io(format!("creating {}", dir.display()), error);
+        crate::threads::checkout_starts();
         std::fs::create_dir_all(dir).map_err(made)?;
         let dir = canonical(dir);
         self.store()
@@ -368,6 +369,7 @@ impl Engine {
         if let Err(error) = self.workdir_port(&dir) {
             log::warn!("reserving ports for {}: {error}", dir.display());
         }
+        crate::threads::checkout_ends();
         Ok(dir)
     }
 

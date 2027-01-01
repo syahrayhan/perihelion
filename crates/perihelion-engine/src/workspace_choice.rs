@@ -705,6 +705,10 @@ impl Engine {
         let (dir, branch) = (making.dir.clone(), making.branch.clone());
         pending.making = Some(making.clone());
         self.save_pending(thread_id, &pending)?;
+        crate::setup_progress::report(|setup| {
+            setup.set_base(pending.base.clone());
+            setup.set_branch(&branch);
+        });
 
         let built = perihelion_git::cancellable(stop.clone(), || match &repo {
             Some(repo) => self.build_worktree(
@@ -748,6 +752,12 @@ impl Engine {
                 if let Some(path) = &made.thread.worktree_path {
                     self.note_new_worktree(path, false)?;
                 }
+                crate::setup_progress::report(|setup| {
+                    if let Some(path) = &made.thread.worktree_path {
+                        setup.set_path(path);
+                    }
+                    setup.worktree_made();
+                });
                 Ok(Some(made))
             }
             Err(error) => {
@@ -776,10 +786,8 @@ impl Engine {
                 Some(found) => found.upstream.unwrap_or(format!("origin/{base}")),
                 None => format!("origin/{base}"),
             };
-            if remote.starts_with("origin/")
-                && let Err(error) = perihelion_git::fetch_origin(root)
-            {
-                log::warn!("couldn't fetch before starting from {remote}: {error}");
+            if remote.starts_with("origin/") {
+                crate::setup_progress::fetch_start(root, &remote);
             }
             if perihelion_git::remote_branch_exists(root, &remote)? {
                 return Ok(Some(format!("refs/remotes/{remote}")));

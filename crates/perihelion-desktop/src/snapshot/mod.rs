@@ -15,21 +15,30 @@ use gpui_kit::{App, Global};
 use perihelion_core::ItemId;
 use perihelion_engine::snapshots::{
     Accessibility, Bounds, CaptureError, Chord, FrontApp, MAX_HEIGHT, MAX_WIDTH, PairWatch,
-    SnapShortcut, captured_window, chord, front_window, sweep_captures,
+    SettingsWindow, SnapShortcut, captured_window, chord, front_window, sweep_captures,
 };
 
 #[cfg(test)]
 pub(crate) mod fake;
 mod feedback;
+mod helper;
 pub(crate) mod icon;
 #[cfg(target_os = "macos")]
 mod mac;
 mod service;
 mod sound;
 
+pub(crate) use helper::show as show_permission_helper;
 pub use service::Captured;
 pub(crate) fn is_overlay(window: gpui_kit::AnyWindowHandle) -> bool {
     window.downcast::<feedback::Overlay>().is_some()
+        || window.downcast::<helper::Helper>().is_some()
+}
+
+/// Whether the app has no window open: a capture's flash and the permission
+/// helper are not one.
+pub fn no_windows(cx: &App) -> bool {
+    cx.windows().into_iter().all(is_overlay)
 }
 pub(crate) use service::{play, restart, state, suppress, sync};
 
@@ -78,6 +87,28 @@ pub trait System: Send + Sync {
     fn allowed(&self, permission: Permission) -> bool;
     /// Has macOS ask for it. Only the setup's buttons call this.
     fn ask(&self, permission: Permission);
+    /// The app bundle Perihelion runs from, which the permission helper needs.
+    fn app_bundle(&self) -> Option<PathBuf> {
+        None
+    }
+    /// Where System Settings is. May be asked off the UI thread.
+    fn settings_window(&self) -> SettingsWindow {
+        SettingsWindow::Unknown
+    }
+    /// `window`, made to float over other apps without taking the keyboard.
+    fn panel(&self, _window: &mut gpui_kit::Window) -> Option<Box<dyn Panel>> {
+        None
+    }
+    /// Shows `path` in the file manager.
+    fn reveal(&self, _path: &Path) {}
+}
+
+/// A floating window of ours. Call it outside any update of a window: the system
+/// calls back into GPUI.
+pub trait Panel {
+    /// Shows it at `at`, in the screen's points from the top left of the main
+    /// display, without bringing the app forward; `None` hides it.
+    fn place(&self, at: Option<Bounds>);
 }
 
 struct Unsupported;

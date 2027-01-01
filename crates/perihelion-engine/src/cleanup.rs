@@ -1288,7 +1288,9 @@ impl Engine {
     ) -> Result<()> {
         let project = self.project_of(&thread.project_id)?;
         if crate::folder_worktree::is_plain_folder(Path::new(&project.root_path)) {
-            return self.restore_folder_worktree(&project, thread_id, (&path, &branch));
+            self.restore_folder_worktree(&project, thread_id, (&path, &branch))?;
+            crate::setup_progress::report(|setup| setup.worktree_made());
+            return Ok(());
         }
         let repo = perihelion_git::Repo::discover(&project.root_path)?;
         if !perihelion_git::list_branches(repo.root())?
@@ -1315,9 +1317,15 @@ impl Engine {
             std::fs::create_dir_all(parent)
                 .map_err(|e| Error::io(format!("creating {}", parent.display()), e))?;
         }
+        crate::setup_progress::report(|setup| {
+            setup.set_branch(&branch);
+            setup.set_path(&path.to_string_lossy());
+        });
+        crate::threads::checkout_starts();
         if crate::layout::layout_root(&path).is_some() && self.project_layout(&project).is_some() {
             self.lay_out(&project, thread_id, (&path, &branch), None)?;
             self.prepare_new_worktree(Path::new(&project.root_path), &path);
+            crate::setup_progress::report(|setup| setup.worktree_made());
             return Ok(());
         }
         self.make_worktree(&repo, &path, &branch, None)?;
@@ -1325,7 +1333,9 @@ impl Engine {
         let repos = self.linked_repos(&project.id)?;
         let linked = (&project, repos.as_slice());
         self.create_linked_worktrees(linked, thread_id, &path, &branch, &Default::default());
+        crate::threads::checkout_ends();
         self.init_worktree_submodules(&project.id, &path);
+        crate::setup_progress::report(|setup| setup.worktree_made());
         Ok(())
     }
 }

@@ -158,7 +158,9 @@ impl Repo {
             reject_option_like(base, "base ref")?;
         }
         let mut git = Git::new(&self.root, ["worktree", "add"]).timeout(crate::git::LONG_TIMEOUT);
-        if !checkout {
+        if checkout {
+            git = git.reports_progress();
+        } else {
             git = git.arg("--no-checkout");
         }
         if !branch_exists(&self.root, branch)? {

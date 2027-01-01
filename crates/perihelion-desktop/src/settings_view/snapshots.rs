@@ -305,9 +305,10 @@ impl Setup {
                     .small()
                     .label("Allow")
                     .accessibility_label(format!("Allow {title}"))
-                    .on_click(cx.listener(move |_, _, _, cx| {
+                    .on_click(cx.listener(move |_, _, window, cx| {
                         snapshot::system(cx).ask(permission);
                         cx.open_url(permission.settings_url());
+                        snapshot::show_permission_helper(permission, window, cx);
                         cx.notify();
                     }))
                     .into_any_element()
@@ -502,6 +503,17 @@ mod tests {
         // Left before capture works: it goes off again.
         frame(&page, cx, |w, app| w.click("snapshot-setup-close", app));
         assert!(!page.engine.settings().unwrap().snap_shot.enabled);
+    }
+
+    #[gpui_kit::test]
+    fn allow_in_the_app_bundle_brings_the_helper(cx: &mut TestAppContext) {
+        let page = open(cx, enabled(), false);
+        page.fake.lock().bundle = Some("/Applications/Perihelion.app".into());
+        frame(&page, cx, |w, app| w.click("snapshots-setup", app));
+        let open = cx.windows().len();
+        frame(&page, cx, |w, app| w.click("snapshot-allow-screen", app));
+        assert_eq!(cx.windows().len(), open + 1);
+        assert!(snapshot::is_overlay(cx.windows()[open]));
     }
 
     #[gpui_kit::test]

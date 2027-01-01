@@ -511,7 +511,6 @@ impl Workspace {
             out.push(stop);
         }
         out.extend(self.render_branch_notice(open, cx));
-        out.extend(self.render_setup_failed(open, cx));
 
         if let Some(queue) = self.render_queue(open, cx) {
             out.push(queue);
@@ -817,8 +816,23 @@ impl Workspace {
             .is_some_and(|last| rows.shows(last));
         let row = |el: AnyElement| lane(column(el));
         let mut rows: Vec<AnyElement> = Vec::new();
+<<<<<<< HEAD
         if preparing && open.running.is_none() {
             let label = match self.starting_agent(&open.thread.id) {
+=======
+        // A subagent's chat has no worktree of its own to make.
+        let setup = (!self.viewing_subagent(open))
+            .then(|| {
+                let running = open.running.is_some() || preparing;
+                self.render_setup_card(&open.thread.id, &open.items, running, cx)
+            })
+            .flatten();
+        let has_setup = setup.is_some();
+        rows.extend(setup.map(|card| row(card).into_any_element()));
+        // The card's last step says the agent is starting.
+        if preparing && open.running.is_none() && !has_setup {
+            let label = match self.agents.get(self.agent_ix) {
+>>>>>>> origin/develop
                 _ if self.rewinding.contains(&open.thread.id) => {
                     "Putting the files back…".to_owned()
                 }
