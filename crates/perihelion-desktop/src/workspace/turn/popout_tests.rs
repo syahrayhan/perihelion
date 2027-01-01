@@ -3,9 +3,11 @@
 use super::option_tests;
 use super::prompt_tests::{AGENT, Fake};
 use super::question_tests;
+use super::send_tests;
 use super::*;
 use crate::review_comment::ReviewComment;
 use crate::workspace::drafts::ComposerDraft;
+use crate::workspace::multi_model::ModelPick;
 use crate::workspace::references::ChatReference;
 use crate::workspace::reply::ReplyDraft;
 use crate::workspace::terminal_context::TerminalExcerpt;
@@ -1530,4 +1532,224 @@ fn new_run_in_the_window_leaves_the_main_window_in_front(cx: &mut TestAppContext
     leaves_main_in_front(cx, "/new", |ws, chat| {
         ws.shows(chat) && ws.drafts.get(chat).is_none_or(|d| d.text.is_empty())
     });
+}
+
+/// A new chat of a Git project in its own window, with a second fake agent to
+/// pick: its scope, and where it logs what reaches it.
+fn popped_with_two_agents(
+    cx: &mut TestAppContext,
+) -> (Fake, AnyWindowHandle, String, std::path::PathBuf) {
+    let (fake, window, _) = popped(cx, AGENT);
+    send_tests::commit(fake.folder.path());
+    let (other, log) = send_tests::add_other(&fake, cx);
+    fake.act(cx, |ws, _, cx| {
+        ws.reload_agents();
+        cx.notify();
+    });
+    let scope = fake.workspace.read_with(cx, |ws, _| {
+        let second = ws.agents.iter().find(|a| a.provider == other).unwrap();
+        second.provider_scope()
+    });
+    assert_fake_agent(&fake, cx);
+    (fake, window, scope, log)
+}
+
+/// Opens the window's picker with its shortcut and searches for `query`.
+fn search_models(cx: &mut TestAppContext, window: AnyWindowHandle, query: &str) {
+    let main = if cfg!(target_os = "macos") {
+        "cmd"
+    } else {
+        "ctrl"
+    };
+    cx.update_window(window, |_, window, app| {
+        window.render_frame(app);
+        window.press(&format!("{main}-shift-m"), app);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    write(cx, window, query, "");
+    cx.run_until_parked();
+}
+
+fn shift_click(cx: &mut TestAppContext, window: AnyWindowHandle, id: String) {
+    cx.update_window(window, |_, window, app| {
+        window.render_frame(app);
+        window.click_with_modifiers(SharedString::from(id), gpui_kit::Modifiers::shift(), app);
+    })
+    .unwrap();
+    cx.run_until_parked();
+}
+
+fn button_says(cx: &mut TestAppContext, window: AnyWindowHandle) -> String {
+    cx.update_window(window, |_, window, app| {
+        window.render_frame(app);
+        window.find("popout-model").label().unwrap().to_owned()
+    })
+    .unwrap()
+}
+
+fn picked(fake: &Fake, cx: &mut TestAppContext) -> usize {
+    fake.workspace.read_with(cx, |ws, _| {
+        ws.multi_models.get(&fake.thread).map_or(0, Vec::len)
+    })
+}
+
+fn prompts_of(log: &std::path::Path) -> usize {
+    std::fs::read_to_string(log)
+        .unwrap_or_default()
+        .matches("\"method\":\"session/prompt\"")
+        .count()
+}
+
+#[gpui_kit::test]
+fn models_are_marked_added_and_taken_out_in_the_window(cx: &mut TestAppContext) {
+    let (fake, window, scope, _) = popped_with_two_agents(cx);
+    search_models(cx, window, "other");
+    let row = format!("model-choice-{scope}-default");
+
+    // Shift+Enter adds the first match to the chat's own model.
+    write(cx, window, "", "shift-enter");
+    assert_eq!(picked(&fake, cx), 2);
+    assert_eq!(button_says(cx, window), "Choose model: 2 models");
+    shift_click(cx, window, row.clone());
+    assert_eq!(picked(&fake, cx), 0, "one left is a plain pick again");
+    shift_click(cx, window, row.clone());
+    assert_eq!(picked(&fake, cx), 2);
+
+    // Picks belong to the chat: the main window has them when it is back.
+    fake.act(cx, |ws, _, cx| ws.return_popout(&fake.thread, cx));
+    fake.act(cx, |ws, _, _| {
+        ws.open.as_mut().unwrap().repository = Some(true);
+        assert_eq!(ws.several_models().unwrap().len(), 2);
+    });
+}
+
+#[gpui_kit::test]
+fn a_plain_pick_in_the_window_ends_the_set_and_can_change_agent(cx: &mut TestAppContext) {
+    let (fake, window, scope, _) = popped_with_two_agents(cx);
+    search_models(cx, window, "default");
+    shift_click(cx, window, format!("model-choice-{scope}-default"));
+    assert_eq!(picked(&fake, cx), 2);
+    click(
+        cx,
+        window,
+        SharedString::from(format!("model-choice-{scope}-default")),
+    );
+    assert_eq!(picked(&fake, cx), 0);
+    fake.workspace.read_with(cx, |ws, _| {
+        let pick = ws.saved_chat_pick(&fake.thread).unwrap();
+        assert_eq!(pick.agent_id, scope);
+        assert_eq!(pick.model.as_deref(), Some("default"));
+    });
+}
+
+#[gpui_kit::test]
+fn several_models_from_the_window_each_get_the_prompt(cx: &mut TestAppContext) {
+    let (fake, window, scope, log) = popped_with_two_agents(cx);
+    let file = fake.folder.path().join("new.png");
+    std::fs::write(&file, "x").unwrap();
+    search_models(cx, window, "default");
+    shift_click(cx, window, format!("model-choice-{scope}-default"));
+    fake.act(cx, |ws, w, cx| {
+        ws.popped_permissions(&fake.thread, RuntimeMode::FullAccess, cx);
+        ws.toggle_model_pick(
+            Some(&fake.thread),
+            ModelPick {
+                scope: "gone".into(),
+                model: "x".into(),
+                label: "Gone".into(),
+            },
+            cx,
+        );
+        ws.parked_draft(&fake.thread).files.push("new.png".into());
+        ws.composer
+            .update(cx, |state, cx| state.set_value("for the other", w, cx));
+    });
+    assert_eq!(button_says(cx, window), "Choose model: 3 models");
+    write(cx, window, "", "escape");
+    cx.update_window(window, |_, window, app| {
+        window.render_frame(app);
+        window.click("popout-composer", app);
+    })
+    .unwrap();
+    assert_fake_agent(&fake, cx);
+    write(cx, window, "compare this", "enter");
+    fake.wait(cx, |ws| {
+        ws.preparing.is_empty() && fake.prompts().len() == 1 && prompts_of(&log) == 1
+    });
+    // The file the worktree lacks goes by its full path.
+    assert!(fake.prompts()[0].contains(file.canonicalize().unwrap().to_str().unwrap()));
+    assert_eq!(draft(&fake, cx), "compare this");
+    fake.workspace.read_with(cx, |ws, cx| {
+        let said = ws.popouts[&fake.thread].error.clone().unwrap_or_default();
+        assert!(said.contains("Started 2 chats"), "{said}");
+        assert!(said.contains("Couldn't start Gone"), "{said}");
+        let made: Vec<_> = (ws.projects.iter().flat_map(|entry| &entry.threads))
+            .filter(|thread| thread.worktree_path.is_some())
+            .collect();
+        assert_eq!(made.len(), 2);
+        for thread in made {
+            let mode = ws.engine.stored_runtime_mode(&thread.id);
+            assert_eq!(mode, RuntimeMode::FullAccess);
+        }
+        assert_eq!(ws.multi_models[&fake.thread].len(), 1);
+        assert_eq!(ws.composer.read(cx).value().as_ref(), "for the other");
+    });
+
+    // Sending again goes to the one left alone, never to a model that ran.
+    write(cx, window, "", "enter");
+    fake.wait(cx, |ws| ws.preparing.is_empty());
+    assert_eq!((fake.prompts().len(), prompts_of(&log)), (1, 1));
+}
+
+#[gpui_kit::test]
+fn a_send_to_several_models_from_the_window_clears_it_and_the_picks(cx: &mut TestAppContext) {
+    let (fake, window, scope, log) = popped_with_two_agents(cx);
+    search_models(cx, window, "default");
+    shift_click(cx, window, format!("model-choice-{scope}-default"));
+    write(cx, window, "", "escape");
+    cx.update_window(window, |_, window, app| {
+        window.render_frame(app);
+        window.click("popout-composer", app);
+    })
+    .unwrap();
+    write(cx, window, "compare this", "enter");
+    fake.wait(cx, |ws| {
+        ws.preparing.is_empty() && fake.prompts().len() == 1 && prompts_of(&log) == 1
+    });
+    assert_eq!(draft(&fake, cx), "");
+    assert_eq!(picked(&fake, cx), 0);
+    fake.workspace.read_with(cx, |ws, _| {
+        // The window stays on its chat, which is still empty.
+        assert!(ws.popped(&fake.thread));
+        assert!(
+            ws.engine
+                .store()
+                .list_items(&fake.thread)
+                .unwrap()
+                .is_empty()
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn the_window_waits_for_its_project_to_be_read(cx: &mut TestAppContext) {
+    let (fake, window, scope, log) = popped_with_two_agents(cx);
+    search_models(cx, window, "default");
+    shift_click(cx, window, format!("model-choice-{scope}-default"));
+    write(cx, window, "", "escape");
+    fake.act(cx, |ws, _, _| {
+        ws.popouts.get_mut(&fake.thread).unwrap().repository = None;
+        ws.parked_draft(&fake.thread).text = "compare this".into();
+    });
+    fake.act(cx, |ws, w, cx| ws.send_popped(&fake.thread, false, w, cx));
+    fake.workspace.read_with(cx, |ws, _| {
+        assert_eq!(
+            ws.popouts[&fake.thread].error.as_deref(),
+            Some("Still reading the project. Send again in a moment.")
+        );
+    });
+    assert_eq!(draft(&fake, cx), "compare this");
+    assert!(fake.prompts().is_empty());
+    assert_eq!(prompts_of(&log), 0);
 }
