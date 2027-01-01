@@ -69,7 +69,7 @@ case "$line" in
     ( go go; say s1 "Woke up."; ask s1 "rm target" ) & ;;
   *consults*) open=$id; sub running; ask a "rm target" ;;
   *inquires*) ended 1; reply "$id" '"result":{"stopReason":"end_turn"}'
-    ( go go; ask s1 "rm target" ) & ;;
+    ( go go; ask s1 "rm target"; go again; ask s1 "rm target" ) & ;;
   # Two subagents; `a` ends and is then taken up again, with no word of it.
   *resumes*) two; ended 1; reply "$id" '"result":{"stopReason":"end_turn"}'
     ( go go; sub idle; go again; ask a "rm target"; say b "B." ) & ;;
@@ -440,6 +440,28 @@ fn a_request_of_a_turn_after_a_stopped_one_is_asked(cx: &mut TestAppContext) {
         run.shows(ws, "Woke up.Answered.") && !run.running(ws)
     });
     assert!(run.0.answers()[0].contains("\"allow\""));
+}
+
+/// A turn that opened with its request has not ended with a word that trails in.
+#[gpui_kit::test]
+fn a_stopped_turn_that_opened_with_a_request_asks_no_more(cx: &mut TestAppContext) {
+    let run = Run::new(cx, "inquires");
+    run.0.file("go");
+    run.0.wait(cx, |ws| {
+        run.running(ws) && ws.live[&run.0.key].permission().is_some()
+    });
+    run.0.act(cx, |ws, _, cx| ws.stop(cx));
+    run.0
+        .wait(cx, |_| !run.0.requests("session/cancel").is_empty());
+    // "Too late." and "Not answered." are on their way.
+    std::thread::sleep(Duration::from_millis(100));
+    run.0.file("again");
+    run.0.wait(cx, |ws| {
+        assert!(ws.live[&run.0.key].permission().is_none());
+        run.0.answers().len() == 2
+    });
+    assert!(run.0.answers()[1].contains("cancelled"));
+    assert_eq!(run.statuses(cx).len(), 2);
 }
 
 /// Without a word of its turns' ends, the stopped one may still be going on.

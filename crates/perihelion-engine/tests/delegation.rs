@@ -1944,6 +1944,11 @@ fn a_task_elsewhere_goes_with_its_parent_but_does_not_move_with_it() {
     let args = json!({"task": "t", "target": {"projectId": there.id.to_string()}});
     let reply = setup.tool_as(&idle.id, "delegate_task", args).unwrap();
     let stays = ThreadId::from(reply["childThreadId"].as_str().unwrap().to_owned());
+    // Of several chats at once, each one's.
+    let all = engine
+        .tasks_deleted_with([&setup.parent.id, &beside, &idle.id])
+        .unwrap();
+    assert_eq!(all, [away.clone(), stays.clone(), below.clone()]);
     engine.store().move_thread(&idle.id, &next.id).unwrap();
     assert_eq!(setup.thread(&stays).unwrap().project_id, there.id);
 

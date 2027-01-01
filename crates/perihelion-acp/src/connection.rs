@@ -258,6 +258,12 @@ struct State {
     image_sessions: HashSet<String>,
 }
 
+impl State {
+    fn prompted(&self) -> bool {
+        (self.pending.values()).any(|p| matches!(p, Pending::Prompt { .. }))
+    }
+}
+
 struct Core {
     launch_name: String,
     options: ClientOptions,
@@ -695,13 +701,12 @@ impl Core {
             }
             AgentEvent::MessageChunk { text, .. } | AgentEvent::ThoughtChunk { text, .. }
                 if text.is_empty() => {}
+            AgentEvent::Plan { entries, .. } if entries.is_empty() => {}
             AgentEvent::MessageChunk { .. }
             | AgentEvent::ThoughtChunk { .. }
             | AgentEvent::ToolCall { .. }
             | AgentEvent::Plan { .. } => {
-                let prompted =
-                    (state.pending.values()).any(|p| matches!(p, Pending::Prompt { .. }));
-                if !prompted && !state.own_turn {
+                if !state.prompted() && !state.own_turn {
                     state.own_turn = true;
                     state.stopped &= !state.reports_ends;
                 }
@@ -838,6 +843,16 @@ impl Core {
                 _ => self.respond_error(id, -32800, "the user stopped this turn"),
             }
             return;
+        }
+        // A turn of the agent's own can open with a request, before any word of it.
+        if let Some(session) = params
+            .and_then(|p| p.get("sessionId"))
+            .and_then(Value::as_str)
+        {
+            let mut state = lock(&self.state);
+            if !state.prompted() && !state.subagents.contains_key(session) {
+                state.own_turn = true;
+            }
         }
         match method {
             "session/request_permission" => self.handle_permission_request(id, params),
