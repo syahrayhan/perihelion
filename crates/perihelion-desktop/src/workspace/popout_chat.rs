@@ -206,7 +206,7 @@ impl Workspace {
                 return this.set_runtime_mode(mode, cx);
             }
             match this.engine.set_chat_runtime_mode(id, mode) {
-                Ok(()) => this.push_mode_to_live(id),
+                Ok(()) => this.push_mode_to_live(id, cx),
                 Err(error) => {
                     let why = format!("Couldn't save the chat's permissions: {error}");
                     this.notice = Some(why.into());

@@ -267,3 +267,74 @@ fn the_question_counts_the_other_chats_that_are_working(cx: &mut gpui_kit::TestA
         assert!(said.contains("1 other chat"), "{said}");
     });
 }
+
+#[gpui_kit::test]
+fn a_queued_logout_never_joins_the_running_turn(cx: &mut gpui_kit::TestAppContext) {
+    let fake = Fake::with_agent(cx, &super::steer_tests::takes_steers());
+    fake.how("hang");
+    fake.send(cx, TurnMessage::Typed("work".into()));
+    fake.wait(cx, |_| fake.prompts().len() == 1);
+    let mut choice = fake.choice.clone();
+    fake.act(cx, |ws, w, cx| {
+        let account = ws.engine.add_provider_account("antigravity", "Work");
+        choice.provider = "antigravity".into();
+        choice.account = Some(account.unwrap());
+        choice.enabled = false;
+        // The running fake, taken for that account's agent.
+        let mut live = ws.live.remove(&fake.key).unwrap();
+        live.provider = choice.provider.clone();
+        let key = live_key(&fake.thread, &choice);
+        ws.live.insert(key.clone(), live);
+        ws.open.as_mut().unwrap().running = Some(key);
+        (ws.agents, ws.agent_ix) = (vec![choice.clone()], 0);
+        assert!(ws.joins_turn());
+        let id = ws.queue.push(fake.thread.clone(), "/logout".into());
+        ws.send_now(id, perihelion_engine::Steer::Queued, w, cx);
+        assert!(ws.queue.has(&fake.thread));
+    });
+    cx.run_until_parked();
+    assert!(fake.requests("_session/steering").is_empty());
+    assert!(fake.requests("session/cancel").is_empty());
+}
+
+#[gpui_kit::test]
+fn logout_is_for_one_chat(cx: &mut gpui_kit::TestAppContext) {
+    use crate::workspace::{multi_model::ModelPick, sign_out::ONE_CHAT};
+    let (fake, mut choice) = antigravity(cx, "");
+    choice.enabled = true;
+    let chats = |ws: &Workspace| -> usize { ws.projects.iter().map(|p| p.threads.len()).sum() };
+    let mut before = 0;
+    fake.act(cx, |ws, w, cx| {
+        (ws.agents, ws.agent_ix) = (vec![choice.clone(), fake.choice.clone()], 0);
+        ws.open.as_mut().unwrap().repository = Some(true);
+        before = chats(ws);
+        let pick = ModelPick {
+            scope: choice.provider_scope(),
+            model: "m1".into(),
+            label: "m1".into(),
+        };
+        ws.multi_models
+            .insert(fake.thread.clone(), vec![pick.clone(), pick]);
+        let draft = ComposerDraft {
+            text: "/logout".into(),
+            ..ComposerDraft::default()
+        };
+        ws.send_to_models(draft, w, cx);
+    });
+    cx.run_until_parked();
+    fake.act(cx, |ws, w, cx| {
+        let said = ws.notice.take().unwrap_or_default();
+        assert!(said.contains("/logout is for one chat"), "{said}");
+        assert_eq!(chats(ws), before);
+        // Nor as the task of a comparison.
+        ws.compare_picks = [&choice, &fake.choice].map(|a| a.id.clone()).into();
+        ws.compare_input
+            .update(cx, |input, cx| input.set_value("/logout", w, cx));
+        ws.run_comparison_from_input(w, cx);
+        assert_eq!(ws.notice.as_deref(), Some(ONE_CHAT));
+    });
+    cx.run_until_parked();
+    assert!(!asks(cx, fake.frame));
+    fake.act(cx, |ws, _, _| assert_eq!(chats(ws), before));
+    assert!(fake.prompts().is_empty());
+}

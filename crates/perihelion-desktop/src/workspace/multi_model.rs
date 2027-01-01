@@ -157,6 +157,11 @@ impl Workspace {
                 Some(choice) if self.off_here(choice) => {
                     failed.push((pick, "its agent is turned off for this project".to_owned()));
                 }
+                Some(choice)
+                    if sign_out::signs_out(choice, &TurnMessage::Composer(draft.clone())) =>
+                {
+                    failed.push((pick, sign_out::ONE_CHAT.trim_end_matches('.').to_owned()));
+                }
                 Some(choice) if can_compare(choice) => targets.push((pick, choice.clone())),
                 _ => failed.push((pick, "its agent isn't set up".to_owned())),
             }

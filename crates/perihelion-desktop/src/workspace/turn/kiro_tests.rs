@@ -5,7 +5,7 @@ use super::*;
 
 /// Sessions start with Autopilot on, as Kiro's do, except for `offnew`. By
 /// `$0.how`: `deny` refuses to turn it off and `stuck` answers without turning
-/// it off; `old` has no switch and `late` lists it once `$0.late` is there; the
+/// it off, `silent` does not answer and `back-silent` only the first time; `old` has no switch and `late` lists it once `$0.late` is there; the
 /// `back` ones turn it on again under a reply, which `back` accepts off again,
 /// `back-deny` refuses and `back-always` keeps undoing.
 const AGENT: &str = r#"auto=on; asked=
@@ -31,7 +31,9 @@ case "$line" in
   value=${line#*\"value\":\"}; value=${value%%\"*}
   answer=$how
   [ "$how" = back-deny ] && [ -n "$asked" ] && answer=deny
+  [ "$how" = back-silent ] && [ -n "$asked" ] && answer=silent
   case $answer in
+    silent) ;;
     deny) reply '"error":{"code":-32603,"message":"not now"}' ;;
     stuck) reply "\"result\":{\"configOptions\":$(config)}" ;;
     *) auto=$value; reply "\"result\":{\"configOptions\":$(config)}" ;;
@@ -235,4 +237,80 @@ fn a_reply_stops_when_autopilot_does_not_stay_off(cx: &mut gpui_kit::TestAppCont
         assert!(said.contains("did not keep Autopilot off"), "{how}: {said}");
         assert_eq!(asked(&fake), ["off", "off"], "{how}");
     }
+}
+
+/// Runs the clock on what Kiro has yet to say.
+fn time_is_up(cx: &mut gpui_kit::TestAppContext) {
+    cx.run_until_parked();
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(11));
+}
+
+#[gpui_kit::test]
+fn a_message_that_waits_goes_once_the_chat_has_full_access(cx: &mut gpui_kit::TestAppContext) {
+    let fake = running_kiro(cx, "old");
+    send(&fake, cx);
+    waiting(&fake, cx);
+    set_mode(&fake, cx, RuntimeMode::FullAccess);
+    sent(&fake, cx, 2);
+    // The clock that ran for it ends nothing.
+    time_is_up(cx);
+    fake.act(cx, |ws, _, _| assert!(ws.live.contains_key(&fake.key)));
+}
+
+#[gpui_kit::test]
+fn silence_about_autopilot_keeps_the_message_back(cx: &mut gpui_kit::TestAppContext) {
+    let fake = chat(cx, "silent", RuntimeMode::ApprovalRequired);
+    send(&fake, cx);
+    fake.wait(cx, |_| asked(&fake) == ["off"]);
+    waiting(&fake, cx);
+    time_is_up(cx);
+    fake.wait(cx, |ws| fake.idle(ws));
+    assert!(fake.prompts().is_empty());
+    let said = notice(&fake, cx);
+    assert!(said.contains("did not turn Autopilot off"), "{said}");
+    // The next one asks again.
+    fake.how("");
+    send(&fake, cx);
+    sent(&fake, cx, 1);
+    assert_eq!(asked(&fake), ["off", "off"]);
+}
+
+#[gpui_kit::test]
+fn silence_about_autopilot_stops_the_reply(cx: &mut gpui_kit::TestAppContext) {
+    let fake = chat(cx, "back-silent", RuntimeMode::ApprovalRequired);
+    send(&fake, cx);
+    fake.wait(cx, |_| asked(&fake) == ["off", "off"]);
+    time_is_up(cx);
+    fake.wait(cx, |ws| fake.idle(ws) && !ws.live.contains_key(&fake.key));
+    let said = notice(&fake, cx);
+    assert!(said.contains("did not keep Autopilot off"), "{said}");
+}
+
+#[gpui_kit::test]
+fn a_reply_put_in_supervised_stops_when_autopilot_stays_on(cx: &mut gpui_kit::TestAppContext) {
+    // The reply runs on until Autopilot is off, which no one says.
+    let fake = chat(cx, "back-silent", RuntimeMode::FullAccess);
+    send(&fake, cx);
+    fake.wait(cx, |_| fake.prompts().len() == 1);
+    set_mode(&fake, cx, RuntimeMode::ApprovalRequired);
+    fake.wait(cx, |_| asked(&fake) == ["off"]);
+    time_is_up(cx);
+    fake.wait(cx, |ws| fake.idle(ws) && !ws.live.contains_key(&fake.key));
+}
+
+#[gpui_kit::test]
+fn a_new_session_has_its_own_time_to_list_the_switch(cx: &mut gpui_kit::TestAppContext) {
+    let fake = running_kiro(cx, "old");
+    send(&fake, cx);
+    waiting(&fake, cx);
+    time_is_up(cx);
+    fake.wait(cx, |ws| fake.idle(ws));
+    fake.act(cx, |ws, _, _| {
+        let live = ws.live.get_mut(&fake.key).unwrap();
+        live.mode.new_session();
+    });
+    send(&fake, cx);
+    waiting(&fake, cx);
+    assert!(!notice(&fake, cx).contains("Update Kiro CLI"));
 }

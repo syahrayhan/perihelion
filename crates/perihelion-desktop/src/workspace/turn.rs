@@ -1305,6 +1305,7 @@ impl Workspace {
                 if let Some(config) = &mut live.session_config {
                     config.config_options.clear();
                 }
+                live.mode.new_session();
                 live.pending_prompt = Some(plan.prompt_text.clone());
                 live.pending_images = images;
                 live.connection.new_session_with_mcp(workdir, &mcp)
@@ -2659,7 +2660,7 @@ impl Workspace {
         }
         self.runtime_mode = mode;
         if let Some(chat) = self.open.as_ref().map(|open| open.thread.id.clone()) {
-            self.push_mode_to_live(&chat);
+            self.push_mode_to_live(&chat, cx);
         }
         cx.notify();
     }
@@ -2696,7 +2697,7 @@ impl Workspace {
                 self.drop_held_command(&key, plan_hold::TURNED_OFF, cx);
             }
         }
-        self.push_mode_to_live(chat);
+        self.push_mode_to_live(chat, cx);
     }
 
     /// The key in `live` of the turn of `chat` that runs.
@@ -2721,7 +2722,7 @@ impl Workspace {
 
     /// Gives `chat` the modes its composer shows, in the main window or its
     /// own, and asks its agent to switch to them.
-    pub(super) fn push_mode_to_live(&mut self, chat: &ThreadId) {
+    fn ask_live_mode(&mut self, chat: &ThreadId) {
         let shown = (self.open.as_ref()).is_some_and(|open| open.thread.id == *chat);
         // The composer already belongs to the next draft.
         if shown && self.holding_send() {

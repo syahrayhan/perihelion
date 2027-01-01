@@ -6,6 +6,10 @@ use super::*;
 const REFUSED: &str = "Not sent: only you can sign out of a provider. Type /logout in the chat, \
     or sign out in Settings.";
 
+/// Said where `/logout` would go to several chats at once.
+pub(super) const ONE_CHAT: &str =
+    "/logout is for one chat: type it in a chat of that account, or sign out in Settings.";
+
 /// Whether `text`, sent to `choice`, asks to sign out. Antigravity always runs
 /// on a Perihelion account, so there is no other login to remove.
 fn is_prompt(choice: &AgentChoice, text: &str) -> bool {

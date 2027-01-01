@@ -19,7 +19,8 @@ pub(super) const SUBAGENTS_REFUSED: &str = "Below Full access, Perihelion can't 
     OpenCode's subagents, so what they would ask about is refused, and agents of mode `all` can't \
     be started as subagents. If a command such as /review waits without an end, press Stop.";
 
-/// How long a started Kiro session has to list its `autopilot` option.
+/// How long a started Kiro session has to list its `autopilot` option, and to
+/// answer a request to set it.
 const AUTOPILOT_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// How the reason starts when a prompt is kept from an agent's looser mode.
@@ -103,6 +104,7 @@ pub(super) fn request_autopilot(
         .set_config_option(session, "autopilot", value)?;
     live.mode.autopilot = Some(value);
     live.mode.autopilot_refused = false;
+    live.mode.autopilot_watched = false;
     Ok(())
 }
 
@@ -179,9 +181,11 @@ pub(in crate::workspace) struct ModeState {
     autopilot: Option<&'static str>,
     /// The agent did not switch Autopilot.
     autopilot_refused: bool,
-    /// A clock runs for the session to list its Autopilot option.
+    /// A clock runs for the session to list its Autopilot option, or to answer.
     autopilot_watched: bool,
-    /// It ran out.
+    /// The number of the latest clock; an earlier one counts for nothing.
+    autopilot_clock: u32,
+    /// The option was not listed in time.
     autopilot_overdue: bool,
     /// Autopilot came back on during this reply and was turned off once.
     pub(super) autopilot_again: bool,
@@ -215,6 +219,15 @@ pub(super) fn request_mode(
 }
 
 impl ModeState {
+    /// Forgets what the session before said of Autopilot.
+    pub(super) fn new_session(&mut self) {
+        self.autopilot = None;
+        self.autopilot_refused = false;
+        self.autopilot_watched = false;
+        self.autopilot_clock += 1;
+        self.autopilot_overdue = false;
+    }
+
     /// Keeps track of the switch in flight as the agent answers.
     pub(super) fn on_event(&mut self, event: &AgentEvent, config: Option<&mut SessionConfig>) {
         match event {
@@ -370,36 +383,82 @@ impl Workspace {
         prompt_gate(live, runtime, live.mode.interaction, agent)
     }
 
-    /// Starts the clock on a Kiro session that has not listed its Autopilot
-    /// option: what waits for it is not sent once the time is up.
+    /// Starts the clock on what a session has yet to say of Autopilot: that it
+    /// has the option, or the answer to a request. Silence counts as a no, so
+    /// that no prompt waits for ever and no reply runs on with Autopilot on.
     pub(super) fn watch_autopilot(&mut self, key: &str, cx: &mut Context<Self>) {
+        let unlisted = |live: &Live| live.provider == "kiro" && !lists_autopilot(live);
         let Some(live) = self.live.get_mut(key) else {
             return;
         };
-        if live.provider != "kiro"
-            || lists_autopilot(live)
+        if live.native.is_none()
+            || (live.mode.autopilot.is_none() && !unlisted(live))
             || std::mem::replace(&mut live.mode.autopilot_watched, true)
         {
             return;
         }
-        let (key, generation) = (key.to_owned(), live.generation);
+        live.mode.autopilot_clock += 1;
+        let (key, generation, clock) = (key.to_owned(), live.generation, live.mode.autopilot_clock);
         let wait = cx.background_executor().timer(AUTOPILOT_WAIT);
         cx.spawn(async move |this, cx| {
             wait.await;
             let _ = this.update(cx, |this, cx| {
-                let Some(live) = (this.live.get_mut(&key)).filter(|l| l.generation == generation)
+                let Some(live) = (this.live.get_mut(&key))
+                    .filter(|l| l.generation == generation && l.mode.autopilot_clock == clock)
                 else {
                     return;
                 };
-                live.mode.autopilot_overdue = true;
-                if live.pending_prompt.is_some()
-                    && let PromptGate::Refuse(reason) = this.gate_of(&key)
-                {
-                    this.withdraw_prompt(&key, Some(reason), cx);
+                live.mode.autopilot_watched = false;
+                let unanswered = live.mode.autopilot;
+                if unanswered.is_none() {
+                    if !unlisted(live) {
+                        return;
+                    }
+                    live.mode.autopilot_overdue = true;
                 }
+                this.look_again(&key, unanswered.unwrap_or_default(), cx);
             });
         })
         .detach();
+    }
+
+    /// Decides anew about the prompt that waits and the reply that runs under
+    /// `key`, as an answer of the agent does: to the request for the Autopilot
+    /// `value`, or to none.
+    fn look_again(&mut self, key: &str, value: &str, cx: &mut Context<Self>) {
+        let Some(live) = self.live.get(key) else {
+            return;
+        };
+        let (generation, Some(session_id)) = (live.generation, live.native.clone()) else {
+            return;
+        };
+        let event = AgentEvent::ConfigOptionAnswered {
+            session_id,
+            config_id: "autopilot".to_owned(),
+            value: value.to_owned(),
+            ok: false,
+        };
+        self.on_agent_event(key, generation, event, cx);
+    }
+
+    /// Asks the running agent of `chat` for the modes the chat is in now. A
+    /// message that waited for the modes before may go with these.
+    pub(in crate::workspace) fn push_mode_to_live(
+        &mut self,
+        chat: &ThreadId,
+        cx: &mut Context<Self>,
+    ) {
+        self.ask_live_mode(chat);
+        let keys: Vec<_> = (self.live.iter())
+            .filter(|(_, live)| live.thread_id == *chat)
+            .map(|(key, live)| (key.clone(), live.pending_prompt.is_some()))
+            .collect();
+        for (key, waits) in keys {
+            self.watch_autopilot(&key, cx);
+            if waits {
+                self.look_again(&key, "", cx);
+            }
+        }
     }
 
     /// Turns Autopilot off again when it comes on under a reply of a chat below
@@ -427,7 +486,7 @@ impl Workspace {
             && let Some(native) = live.native.clone()
             && request_autopilot(live, &native, "off").is_ok()
         {
-            return;
+            return self.watch_autopilot(key, cx);
         }
         let chat = live.thread_id.clone();
         let agent = self

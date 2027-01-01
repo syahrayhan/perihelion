@@ -843,7 +843,11 @@ pub(super) fn taken_media<'a>(
             PromptBlock::Audio {
                 mime_type,
                 data_base64,
-            } => audio && takes_audio(provider, mime_type, data_base64.len(), &mut wav_left),
+            } => {
+                let padding = data_base64.bytes().rev().take_while(|b| *b == b'=').count();
+                let bytes = (data_base64.len() / 4 * 3 - padding) as u64;
+                audio && takes_audio(provider, mime_type, bytes, &mut wav_left)
+            }
             PromptBlock::Image { .. } => images,
             // A skill called at the end of the message.
             PromptBlock::Text(_) => true,
@@ -853,11 +857,10 @@ pub(super) fn taken_media<'a>(
 
 /// Antigravity takes every format [`split_images`] lets through. The others get
 /// WAV, up to 10 MiB a message.
-fn takes_audio(provider: &str, mime_type: &str, encoded: usize, wav_left: &mut u64) -> bool {
+fn takes_audio(provider: &str, mime_type: &str, bytes: u64, wav_left: &mut u64) -> bool {
     if provider == "antigravity" {
         return true;
     }
-    let bytes = (encoded / 4 * 3) as u64;
     let fits = mime_type == "audio/wav" && bytes <= *wav_left;
     if fits {
         *wav_left -= bytes;
@@ -975,8 +978,7 @@ pub(super) fn encode_images(paths: &[PathBuf], provider: &str, audio: bool) -> V
         let unread = |error| log::warn!("couldn't read attachment {}: {error}", path.display());
         let size = std::fs::metadata(path).map_err(unread).ok()?.len();
         let mut wav = wav_left;
-        let encoded = (size.div_ceil(3) * 4) as usize;
-        if recording.is_some() && !(audio && takes_audio(provider, mime, encoded, &mut wav))
+        if recording.is_some() && !(audio && takes_audio(provider, mime, size, &mut wav))
             || size > MAX_MEDIA_BYTES - media
         {
             return None;
@@ -1618,7 +1620,7 @@ mod tests {
             std::fs::write(dir.path().join(name), bytes).unwrap();
         };
         write("a.mp3", b"ID3", MAX_AUDIO_BYTES);
-        write("b.wav", b"RIFF\0\0\0\0WAVE", MAX_WAV_BYTES - 2);
+        write("b.wav", b"RIFF\0\0\0\0WAVE", MAX_WAV_BYTES);
         write("c.png", b"x", 4);
         write("d.wav", b"not a recording", 16);
         let files = ["d.wav", "a.mp3", "b.wav", "c.png"].map(str::to_owned);
@@ -1642,11 +1644,9 @@ mod tests {
 
     #[test]
     fn only_antigravity_takes_every_format_and_size() {
-        let encoded = |bytes: u64| (bytes / 3 * 4) as usize;
         let mut left = MAX_WAV_BYTES;
-        let mut takes = |provider: &str, mime: &str, bytes| {
-            takes_audio(provider, mime, encoded(bytes), &mut left)
-        };
+        let mut takes =
+            |provider: &str, mime: &str, bytes| takes_audio(provider, mime, bytes, &mut left);
         assert!(takes("antigravity", "audio/mpeg", MAX_AUDIO_BYTES));
         assert!(!takes("codex", "audio/mpeg", 3));
         assert!(!takes("codex", "audio/wav", MAX_WAV_BYTES + 3));
