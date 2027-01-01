@@ -1759,3 +1759,27 @@ fn the_window_waits_for_its_project_to_be_read(cx: &mut TestAppContext) {
     assert!(fake.prompts().is_empty());
     assert_eq!(prompts_of(&log), 0);
 }
+
+/// As before the picker came to the window: a model counts from the next message on.
+#[gpui_kit::test]
+fn while_the_agent_works_its_own_models_can_be_picked(cx: &mut TestAppContext) {
+    let (fake, window, scope, _) = popped_with_two_agents(cx);
+    fake.how("hang");
+    write(cx, window, "first", "enter");
+    fake.wait(cx, |_| fake.prompts().len() == 1);
+    search_models(cx, window, "default");
+    let disabled = |cx: &mut TestAppContext, id: String| {
+        let id = SharedString::from(id);
+        cx.update_window(window, |_, window, app| {
+            window.render_frame(app);
+            window.find(id).disabled() == Some(true)
+        })
+        .unwrap()
+    };
+    assert!(!disabled(cx, "model-choice-default".into()));
+    let other = format!("model-choice-{scope}-default");
+    assert!(
+        disabled(cx, other),
+        "another agent can't take the turn over"
+    );
+}

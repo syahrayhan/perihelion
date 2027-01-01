@@ -204,7 +204,7 @@ impl Workspace {
     }
 
     /// The button that names the window's model, and the picker it opens.
-    /// While the agent works nothing in it can change, as in the main window.
+    /// While the agent works only its own models can be picked, for the next message.
     pub(super) fn popped_model_picker(
         &self,
         id: &ThreadId,

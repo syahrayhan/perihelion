@@ -316,10 +316,14 @@ impl Workspace {
             None => self.preparing_open() || self.turn_running(),
             Some(id) => self.preparing.contains(id) || self.split_state(id).0,
         };
-        if self.picker_query(of).is_empty() || working {
+        if self.picker_query(of).is_empty() {
             return;
         }
         if let Some(row) = self.model_rows(of).into_iter().next() {
+            let current = self.picker_current(of).map(|(agent, _)| agent);
+            if working && !self.picks_while_working(of, Some(row.agent) == current) {
+                return;
+            }
             let scope = self.agents[row.agent].provider_scope();
             if add && self.offers_several_models(of) {
                 let (model, label) = (row.id, row.label);
@@ -337,6 +341,14 @@ impl Workspace {
                 self.choose_model(of, &scope, row.id, cx);
             }
         }
+    }
+
+    /// Whether a model of the chat's own agent (`current`) or another can be picked
+    /// while the agent works. It counts from the next message on.
+    // shortcut: a window of its own only, and its own agent; the main window's
+    // picks take part in the running turn's display and need more care.
+    fn picks_while_working(&self, of: Option<&ThreadId>, current: bool) -> bool {
+        current && of.is_some_and(|id| !self.preparing.contains(id))
     }
 
     /// The models on show: every agent's while searching, else the rail's pick.
@@ -639,6 +651,7 @@ impl Workspace {
             .map(|row| {
                 let agent = &self.agents[row.agent];
                 let current = Some(row.agent) == current_agent;
+                let locked = busy && !self.picks_while_working(of, current);
                 let scope = agent.provider_scope();
                 let checked = match self.several_models_of(of) {
                     Some(picks) => picks.iter().any(|p| p.scope == scope && p.model == row.id),
@@ -686,7 +699,7 @@ impl Workspace {
                     .w_full()
                     .flex_none()
                     .child(
-                        choice(id, &row.label, checked, busy, cx)
+                        choice(id, &row.label, checked, locked, cx)
                             .pr(px(32.))
                             .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
                                 let of = of.as_ref();
