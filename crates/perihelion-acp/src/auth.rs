@@ -24,8 +24,23 @@ use crate::shell_env::{Cancel, login_path, run_with_timeout};
 const LOGOUT_TIMEOUT: Duration = Duration::from_secs(30);
 /// Antigravity's app data directory name, relative to its `--gemini-dir`.
 const AGY_APP_DATA: &str = "antigravity-acp";
-/// Antigravity's token file inside the app data directory.
-const AGY_TOKEN_FILE: &str = "acp_token.json";
+/// The files inside the app data directory that hold a Google sign-in: before
+/// agy 1.5, since then, and the one it shares with Google's other tools.
+const AGY_TOKEN_FILES: [&str; 3] = [
+    "acp_token.json",
+    "antigravity-oauth-token",
+    "antigravity-oauth-token-unified",
+];
+/// Selects the shared sign-in over the other.
+const AGY_UNIFIED_MARKER: &str = "antigravity-oauth-token-unified-session";
+/// Names the method of the last sign-in, also of one kept in the Keychain.
+const AGY_AUTH_STATE: &str = "cache/acp-auth-state.json";
+
+/// What makes `agy` keep a Google sign-in in a file.
+const AGY_FILE_TOKEN: [(&str, &str); 2] = [
+    ("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "1"),
+    ("SSH_CONNECTION", "127.0.0.1 0 127.0.0.1 0"),
+];
 
 /// Variables that leak the host session into a child agent.
 const SESSION_VARS: [&str; 2] = ["CLAUDECODE", "ELECTRON_RUN_AS_NODE"];
@@ -208,16 +223,21 @@ fn isolation(provider: &str, dir: &Path) -> (Vec<(String, String)>, Vec<String>)
     };
     match provider {
         "claude-code" => (vec![pair("CLAUDE_CONFIG_DIR", &d)], Vec::new()),
-        "antigravity" => (
-            vec![
+        "antigravity" => {
+            let mut env = vec![
                 pair("GEMINI_HOME", &d),
                 pair("AGY_ACP_FORCE_FILE_STORAGE", "1"),
                 pair("AGY_CLI_DISABLE_AUTO_UPDATE", "true"),
-            ],
-            ["--gemini-dir", &d, "--app-data-dir", AGY_APP_DATA]
-                .map(str::to_owned)
-                .to_vec(),
-        ),
+            ];
+            // agy 1.5 on ignores the variable above and keeps every account's
+            // Google sign-in in the one Keychain item of the terminal's `agy`.
+            // As T3 Code does; the first 1.5 releases take only the second.
+            if antigravity_sign_in(dir).method == ANTIGRAVITY_METHODS[0].0 {
+                env.extend(AGY_FILE_TOKEN.map(|(name, value)| pair(name, value)));
+            }
+            let args = ["--gemini-dir", &d, "--app-data-dir", AGY_APP_DATA];
+            (env, args.map(str::to_owned).to_vec())
+        }
         "codex" => (vec![pair("CODEX_HOME", &d)], Vec::new()),
         "opencode" | "kiro" => (xdg(), Vec::new()),
         "gemini" => (
@@ -283,6 +303,16 @@ pub fn isolate(provider: &str, launch: &mut AgentLaunch, profile: &Profile<'_>) 
             set_env(&mut launch.env, k, v);
         }
         launch.args.extend(args);
+    }
+}
+
+/// Fits an Antigravity `launch` made earlier to the sign-in method the account
+/// in `dir` has now. With the wrong one `agy` uses the terminal's sign-in.
+pub fn refit_antigravity(launch: &mut AgentLaunch, dir: &Path) {
+    let file_token = |name: &str| AGY_FILE_TOKEN.iter().any(|(known, _)| *known == name);
+    launch.env.retain(|(name, _)| !file_token(name));
+    for (name, value) in isolation("antigravity", dir).0 {
+        set_env(&mut launch.env, name, value);
     }
 }
 
@@ -483,10 +513,38 @@ fn replace_file(target: &Path, content: &[u8]) -> io::Result<()> {
 
 /// Drops the Google sign-in the account in `dir` holds.
 pub fn forget_antigravity_token(dir: &Path) -> io::Result<()> {
-    match std::fs::remove_file(dir.join(AGY_APP_DATA).join(AGY_TOKEN_FILE)) {
-        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
-        _ => Ok(()),
+    let data = dir.join(AGY_APP_DATA);
+    for file in AGY_TOKEN_FILES
+        .into_iter()
+        .chain([AGY_UNIFIED_MARKER, AGY_AUTH_STATE])
+    {
+        match std::fs::remove_file(data.join(file)) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+            _ => {}
+        }
     }
+    Ok(())
+}
+
+/// Whether a file of the account in `dir` holds a Google sign-in `agy` takes.
+fn antigravity_has_token(dir: &Path) -> bool {
+    let data = dir.join(AGY_APP_DATA);
+    let shared = data.join(AGY_UNIFIED_MARKER).exists();
+    AGY_TOKEN_FILES
+        .into_iter()
+        .filter(|file| shared || !file.ends_with("-unified"))
+        .any(|file| has_token(&data.join(file)))
+}
+
+/// Whether the last sign-in of the account in `dir` was with the method it is
+/// set to. Says so of a sign-in in the Keychain, where Gemini Enterprise is.
+fn antigravity_signed_in_before(dir: &Path) -> bool {
+    let state = std::fs::read(dir.join(AGY_APP_DATA).join(AGY_AUTH_STATE))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .unwrap_or_default();
+    let method = state["methodId"].as_str().unwrap_or_default();
+    !method.is_empty() && antigravity_settings(dir)["auth"]["type"] == method
 }
 
 /// Create the profile directory and the config files the provider needs for a
@@ -785,10 +843,15 @@ pub fn status(
                 signed_in("Application Default Credentials, not checked")
             }
             "gemini-api-key" | "agent-platform" => AuthStatus::SignedOut,
-            _ if has_token(&dir.join(AGY_APP_DATA).join(AGY_TOKEN_FILE)) => AuthStatus::SignedIn {
-                detail: antigravity_enterprise_through_google(dir)
-                    .then(|| "Google sign-in".to_owned()),
-            },
+            method
+                if antigravity_has_token(dir)
+                    || method == "oauth-business" && antigravity_signed_in_before(dir) =>
+            {
+                AuthStatus::SignedIn {
+                    detail: antigravity_enterprise_through_google(dir)
+                        .then(|| "Google sign-in".to_owned()),
+                }
+            }
             _ => AuthStatus::SignedOut,
         };
     }
@@ -1026,7 +1089,33 @@ mod tests {
         assert_eq!(env_of(&l.env, "GEMINI_HOME"), Some("/p/acct"));
         assert_eq!(env_of(&l.env, "AGY_ACP_FORCE_FILE_STORAGE"), Some("1"));
         assert_eq!(env_of(&l.env, "AGY_CLI_DISABLE_AUTO_UPDATE"), Some("true"));
-        assert_eq!(env_of(&l.env, "SSH_CONNECTION"), None);
+        assert_eq!(
+            env_of(&l.env, "AGY_CLI_FORCE_FILE_TOKEN_STORAGE"),
+            Some("1")
+        );
+        assert!(env_of(&l.env, "SSH_CONNECTION").is_some());
+    }
+
+    #[test]
+    fn only_a_google_account_is_kept_out_of_the_keychain() {
+        let dir = tempfile::tempdir().unwrap();
+        let profile = isolated(dir.path());
+        let mut sign_in = antigravity_sign_in(dir.path());
+        for (method, project, forced) in [
+            ("oauth-personal", "", true),
+            ("oauth-business", "p", false),
+            // Gemini Enterprise through a Google sign-in.
+            ("oauth-personal", "p", false),
+            ("gemini-api-key", "", false),
+        ] {
+            sign_in.method = method.to_owned();
+            sign_in.project = project.to_owned();
+            set_antigravity_sign_in(dir.path(), &sign_in).unwrap();
+            let mut l = launch("agy", &["acp"]);
+            isolate("antigravity", &mut l, &profile);
+            let set = env_of(&l.env, "AGY_CLI_FORCE_FILE_TOKEN_STORAGE").is_some();
+            assert_eq!(set, forced, "{method} {project}");
+        }
     }
 
     #[test]
@@ -1289,20 +1378,51 @@ mod tests {
         );
 
         prepare_profile("antigravity", dir.path(), AuthMode::OfficialCli).unwrap();
-        let token = dir.path().join("antigravity-acp").join("acp_token.json");
-        std::fs::write(&token, "").unwrap();
-        assert_eq!(
-            status("antigravity", cli, &profile, &[], timeout),
-            AuthStatus::SignedOut
-        );
-        std::fs::write(&token, "{}").unwrap();
-        assert_eq!(
-            status("antigravity", cli, &profile, &[], timeout),
-            AuthStatus::SignedIn { detail: None }
-        );
+        for file in AGY_TOKEN_FILES {
+            let data = dir.path().join("antigravity-acp");
+            let token = data.join(file);
+            std::fs::write(&token, "").unwrap();
+            assert_eq!(
+                status("antigravity", cli, &profile, &[], timeout),
+                AuthStatus::SignedOut
+            );
+            std::fs::write(&token, "{}").unwrap();
+            if file == "antigravity-oauth-token-unified" {
+                assert_eq!(
+                    status("antigravity", cli, &profile, &[], timeout),
+                    AuthStatus::SignedOut
+                );
+                std::fs::write(data.join(AGY_UNIFIED_MARKER), "").unwrap();
+            }
+            assert_eq!(
+                status("antigravity", cli, &profile, &[], timeout),
+                AuthStatus::SignedIn { detail: None }
+            );
+            logout("antigravity", cli, &profile, &[]).unwrap();
+            assert!(!token.exists());
+        }
         logout("antigravity", cli, &profile, &[]).unwrap();
-        assert!(!token.exists());
+
+        // A Google account in the Keychain is not this account's own; Gemini
+        // Enterprise has no other place.
+        let state = dir.path().join("antigravity-acp/cache/acp-auth-state.json");
+        std::fs::create_dir_all(state.parent().unwrap()).unwrap();
+        std::fs::write(&state, r#"{"methodId":"oauth-personal"}"#).unwrap();
+        let signed_in = || {
+            matches!(
+                status("antigravity", cli, &profile, &[], timeout),
+                AuthStatus::SignedIn { .. }
+            )
+        };
+        assert!(!signed_in());
+        let mut sign_in = antigravity_sign_in(dir.path());
+        sign_in.method = "oauth-business".to_owned();
+        set_antigravity_sign_in(dir.path(), &sign_in).unwrap();
+        assert!(!signed_in());
+        std::fs::write(&state, r#"{"methodId":"oauth-business"}"#).unwrap();
+        assert!(signed_in());
         logout("antigravity", cli, &profile, &[]).unwrap();
+        assert!(!signed_in());
     }
 
     #[test]
@@ -1592,7 +1712,7 @@ fi"#,
         set_antigravity_sign_in(dir.path(), &google).unwrap();
         assert!(antigravity_enterprise_through_google(dir.path()));
         assert_eq!(antigravity_sign_in(dir.path()).method, "oauth-business");
-        let token = dir.path().join(AGY_APP_DATA).join(AGY_TOKEN_FILE);
+        let token = dir.path().join(AGY_APP_DATA).join(AGY_TOKEN_FILES[0]);
         std::fs::write(&token, r#"{"token":"x"}"#).unwrap();
         let detail = Some("Google sign-in".to_owned());
         assert_eq!(check(&[]), AuthStatus::SignedIn { detail });
