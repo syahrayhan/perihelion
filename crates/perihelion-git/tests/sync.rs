@@ -163,6 +163,45 @@ fn a_merge_leaves_the_ignored_files_in_a_folder_that_becomes_a_submodule() {
 }
 
 #[test]
+fn a_merge_keeps_an_ignored_file_among_much_else_that_changes() {
+    let Some(t) = diverged(false) else { return };
+    t.git(&["checkout", "-q", "main"]);
+    for folder in 0..501 {
+        t.write(&format!("a{folder}/f"), "in a folder\n");
+    }
+    t.write(".gitignore", "*.env\n");
+    t.commit_all("folders");
+    // A submodule that becomes a folder: Git tells of no name when one is in there.
+    let commit = t.git(&["rev-parse", "HEAD"]);
+    let link = format!("160000,{commit},lib");
+    t.git(&["update-index", "--add", "--cacheinfo", &link]);
+    t.git(&["commit", "-q", "-m", "a submodule"]);
+    t.git(&["checkout", "-q", "feature"]);
+    t.git(&["merge", "-q", "main"]);
+    t.git(&["checkout", "-q", "main"]);
+    t.git(&["rm", "-q", "-r", "--cached", "."]);
+    for folder in 0..501 {
+        std::fs::remove_dir_all(t.root.join(format!("a{folder}"))).unwrap();
+        t.write(&format!("a{folder}"), "a file\n");
+    }
+    let _ = std::fs::remove_dir_all(t.root.join("lib"));
+    t.write("lib/x.env", "theirs\n");
+    t.write("new.env", "theirs\n");
+    t.git(&["add", "-f", "."]);
+    t.git(&["commit", "-q", "-m", "files for the folders"]);
+    t.git(&["checkout", "-q", "feature"]);
+    t.git(&["init", "-q", "lib"]);
+    t.write("lib/x.env", "mine\n");
+    t.write("new.env", "mine\n");
+    let refused = merge_base_in(&t.root, "main").unwrap_err().to_string();
+    assert!(refused.contains("in the way: new.env."), "{refused}");
+    assert_eq!(
+        std::fs::read_to_string(t.root.join("new.env")).unwrap(),
+        "mine\n"
+    );
+}
+
+#[test]
 fn uncommitted_work_and_bad_names_are_refused() {
     let Some(t) = diverged(false) else { return };
     assert!(matches!(

@@ -126,7 +126,7 @@ fn move_first(files: &str) -> String {
 /// `--no-overwrite-ignore` covers a fast-forward only. As there, one with the same
 /// content counts too.
 // shortcut: looks at the names the base has. Lost as with plain Git are a file at the new name
-// of a folder that one side renamed, those in a submodule that becomes a file, and one whose
+// of a folder that one side renamed, those in a submodule that becomes something else, and one whose
 // name differs in the case of a letter beyond ASCII. Compare with the tree of
 // `git merge-tree --write-tree` if that is reported.
 fn ignored_in_the_way(dir: &Path, target: &str) -> Result<Vec<String>> {
@@ -157,23 +157,30 @@ fn ignored_in_the_way(dir: &Path, target: &str) -> Result<Vec<String>> {
             break;
         }
     }
-    // Git cannot tell of a name in a submodule, and refuses such a merge by itself.
-    folders.extend(crate::git::ignored_paths(&root, &files));
-    if folders.is_empty() {
-        return Ok(Vec::new());
+    // Most are tracked. Git tells of none when one is in a submodule.
+    match crate::git::check_ignored(&root, &files, &[]) {
+        Ok(ignored) => folders.extend(ignored),
+        Err(_) => folders.extend(files),
     }
     // A name that differs only in case can be a tracked file's, which `check-ignore` misses.
     let args = ["ls-files", "--others", "--ignored", "--exclude-standard"];
-    // No more than a command line holds.
-    let lost = (folders.iter().take(500))
-        .fold(Git::new(&root, args).arg("-z").arg("--"), |git, name| {
-            git.arg(format!(":(icase,literal){name}"))
-        });
-    let lost = lost.env("GIT_LITERAL_PATHSPECS", "0").run()?;
-    Ok((lost.stdout.split(|byte| *byte == 0))
-        .filter(|name| !name.is_empty())
-        .map(|name| String::from_utf8_lossy(name).into_owned())
-        .collect())
+    let (asked, mut lost) = (Vec::from_iter(folders), Vec::new());
+    // No more at once than a command line holds.
+    for some in asked.chunks(500) {
+        let found = some
+            .iter()
+            .fold(Git::new(&root, args).arg("-z").arg("--"), |git, name| {
+                git.arg(format!(":(icase,literal){name}"))
+            })
+            .env("GIT_LITERAL_PATHSPECS", "0")
+            .run()?;
+        lost.extend(
+            (found.stdout.split(|byte| *byte == 0))
+                .filter(|name| !name.is_empty())
+                .map(|name| String::from_utf8_lossy(name).into_owned()),
+        );
+    }
+    Ok(lost)
 }
 
 /// Runs a switch, checkout or fast-forward told not to overwrite ignored files, and says which
