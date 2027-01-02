@@ -157,7 +157,7 @@ impl UserMessageContext {
     }
 
     /// The message is the prompt of a scheduled task.
-    pub(crate) fn sent_by_task(mut self, id: &str, title: &str) -> Self {
+    pub fn sent_by_task(mut self, id: &str, title: &str) -> Self {
         self.automation = Some(Automation {
             id: id.to_owned(),
             title: title.to_owned(),
@@ -228,6 +228,30 @@ impl UserMessageContext {
     pub fn joined_prompt(&self, text: &str) -> String {
         let request = prompt_with_reply(text, self.reply_to.as_ref()).into_owned();
         crate::snapshots::with_captures(request, &self.captures)
+    }
+
+    /// The row of a message whose turn is still being prepared, for a chat to
+    /// show meanwhile. It is never stored.
+    pub fn pending_item(
+        self,
+        thread_id: &ThreadId,
+        id: ItemId,
+        text: String,
+        created_at: i64,
+    ) -> Item {
+        Item {
+            detail: self.into_detail(thread_id, &id),
+            id,
+            thread_id: thread_id.clone(),
+            run_id: None,
+            run_ordinal: 0,
+            session_id: None,
+            kind: ItemKind::UserMessage,
+            text,
+            status: ItemStatus::Completed,
+            run_status: None,
+            created_at,
+        }
     }
 
     /// The row of a message that joined the turn of `run`.

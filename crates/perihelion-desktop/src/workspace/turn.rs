@@ -68,6 +68,8 @@ mod queue_tests;
 #[cfg(test)]
 mod send_tests;
 #[cfg(test)]
+mod sent_message_tests;
+#[cfg(test)]
 mod setup_card_tests;
 #[cfg(test)]
 mod side_chat_tests;
@@ -633,14 +635,7 @@ impl Workspace {
             self.launch_after_action(action, target, choice, message, images, window, cx);
             return true;
         }
-        let fresh = match &message {
-            TurnMessage::Composer(_) => self.fresh_session_due(&target.thread_id),
-            TurnMessage::Queued(_, fresh, ..) | TurnMessage::Request { fresh, .. } => *fresh,
-            TurnMessage::Task(dispatch) => {
-                dispatch.task.destination == perihelion_engine::TaskDestination::FreshSession
-            }
-            _ => false,
-        };
+        let fresh = self.starts_fresh(&target.thread_id, &message);
         // A fresh session closes the agent, and with it what still works.
         if fresh && self.works_in_background(&target.thread_id) {
             self.notice = Some(keep_awake::WORKS_ON.into());
@@ -733,11 +728,12 @@ impl Workspace {
         let heard = existing.is_some_and(|live| live.connection.supports_audio());
         let quota_revision = self.quota_profile_revision;
         let typed = message.is_typed();
+        let sent = self.sent_of(&thread_id, &workdir, &message);
         // What did not come from the user says so if it lands in the box.
         let by_app = !typed || matches!(message, TurnMessage::Queued(.., true));
         let said = agent_commands::typed_words(&message).map(str::to_owned);
         let queued = matches!(message, TurnMessage::Queued(..));
-        let (mut text, editable, follow_on_send) = message.into_parts();
+        let (mut text, editable) = message.into_parts();
         // Sharing may have been turned off since the chips were picked.
         if editable.is_some() && !self.settings.share_chats_with_agents {
             text = references::without_chat_reading(text);
@@ -823,7 +819,7 @@ impl Workspace {
         let restore = !workdir.is_dir() || self.engine.restorable_worktree(&thread_id);
         // The agent must work in this thread's checkout whatever is on screen
         // by the time it starts, so the folder travels with the request.
-        self.preparing.insert(thread_id.clone());
+        self.prepare_turn(&thread_id, sent);
         self.late_picks.remove(&key);
         // Sending in the open chat reads it, as in T3 Code.
         if self.open.as_ref().is_some_and(|o| o.thread.id == thread_id) {
@@ -832,13 +828,6 @@ impl Workspace {
         let made_again = self.setup_message_leaves(&thread_id, restore, cx);
         if restore {
             self.watch_submodules(cx);
-        }
-        // Follow the send now, not when async planning finishes: a later
-        // marker click or wheel gesture must win, even as streaming starts.
-        if follow_on_send && self.open.as_ref().is_some_and(|o| o.thread.id == thread_id) {
-            self.scroll_anim = None;
-            self.transcript_scroll
-                .set_follow_mode(gpui_kit::FollowMode::Tail);
         }
         cx.notify();
 
@@ -1004,7 +993,7 @@ impl Workspace {
                 })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
-                this.preparing.remove(&thread_id);
+                this.preparing.pause(&thread_id);
                 // A queued message that could not go waits in its queue again,
                 // unless its chat's message box is here and would send it to the
                 // same agent: that one takes it.
@@ -1132,6 +1121,7 @@ impl Workspace {
                 if restore && let Some(warning) = this.engine.take_worktree_warnings(&thread_id) {
                     this.notice_about(&thread_id, warning);
                 }
+                this.preparing.settle(&thread_id);
                 cx.notify();
             });
         })
@@ -1157,10 +1147,9 @@ impl Workspace {
             log::warn!("turn planning: {warning}");
         }
 
-        for pane in self.panes_of(&plan.thread_id) {
-            upsert(&mut pane.items, plan.user_item.clone());
-            pane.scroll_to_bottom();
-        }
+        // The message was in view already: a reader who left it stays.
+        let seen = self.preparing.has_message(&plan.thread_id);
+        self.message_landed(&plan.thread_id, &plan.user_item.id);
         // A new chat takes its title from the first prompt, on screen or not.
         let stored = self.engine.store().get_thread(&plan.thread_id);
         if let Ok(Some(thread)) = &stored
@@ -1189,17 +1178,40 @@ impl Workspace {
         }
         // Show what planning added: the user's message and any handoff marker.
         for split in self.panes_of(&plan.thread_id) {
+            let stays = seen && !split.at_bottom();
             for item in &plan.new_items {
                 upsert(&mut split.items, item.clone());
             }
-            split.scroll_to_bottom();
+            if !stays {
+                split.scroll_to_bottom();
+            }
         }
         if let Some(open) = &mut self.open
             && open.thread.id == plan.thread_id
         {
+            // A reader inside the message on its way, at the top of the last row,
+            // goes with it into its own row.
+            let list = &self.transcript_scroll;
+            let top = list.logical_scroll_top();
+            let inside = (self.preparing.unarrived(&plan.thread_id, &open.items)).is_some()
+                && !list.is_following_tail()
+                && top.item_ix + 1 == list.item_count();
+            let above = self.preparing.above_message(&plan.thread_id, &open.items);
             for item in &plan.new_items {
                 let ix = upsert(&mut open.items, item.clone());
                 open.transcript.changed(ix);
+            }
+            if inside {
+                let rows = open.transcript.sync(open, list);
+                if let Some(place) = view_position::place_in_message(
+                    &open.items,
+                    &rows,
+                    &plan.user_item.id,
+                    above,
+                    top.offset_in_item,
+                ) {
+                    list.scroll_to(place);
+                }
             }
             // The turn stores the branch it starts on. A new one was read from
             // the checkout, which may have moved since the branches were listed.
@@ -2199,6 +2211,12 @@ impl Workspace {
 
     /// Re-reads the open thread's record, items and sessions from the store.
     pub(super) fn reload_open_thread(&mut self) {
+        let Some(open) = &self.open else { return };
+        // The row of a message on its way may be among the items now.
+        let sent = self.preparing.has_message(&open.thread.id);
+        if sent {
+            self.park_view_position();
+        }
         let Some(open) = &mut self.open else { return };
         if let Ok(view) = self.engine.thread_view(&open.thread.id) {
             open.thread = view.thread;
@@ -2208,6 +2226,9 @@ impl Workspace {
                 open.items = view.items;
                 open.transcript.changed(0);
             }
+        }
+        if sent {
+            self.restore_view_position(false);
         }
     }
 

@@ -672,7 +672,7 @@ pub struct Workspace {
     /// The line under the composer.
     strip: render::context_strip::Strip,
     /// Threads whose turn is being planned or whose agent is starting.
-    preparing: HashSet<ThreadId>,
+    preparing: sent_message::Preparing,
     /// Picks made while a turn was being planned, by live session key.
     late_picks: HashMap<String, turn::LatePicks>,
     /// The picks of agents left while a chat worked, see `switch_agent_pick`.
@@ -1069,6 +1069,7 @@ use send_keys::SendKey;
 mod folder_drop;
 pub(crate) mod row_badges;
 mod row_card;
+mod sent_message;
 #[cfg(test)]
 mod settings_tests;
 mod setup_card;
@@ -1551,7 +1552,7 @@ impl Workspace {
             quota_profile_revision: 0,
             usage_overview: usage_overview::UsageOverview::new(&settings),
             strip: render::context_strip::Strip::new(window, cx),
-            preparing: HashSet::new(),
+            preparing: Default::default(),
             late_picks: HashMap::new(),
             left_picks: HashMap::new(),
             unconfirmed: HashMap::new(),

@@ -22,7 +22,7 @@ use super::idle_compaction;
 use super::*;
 use crate::command_palette::{PALETTE_HEIGHT, PALETTE_WIDTH};
 use crate::motion::{FadeIn as _, Row};
-use gpui_kit::base::{FocusTrapElement as _, TestSupportExt as _};
+use gpui_kit::base::{ElementExt as _, FocusTrapElement as _, TestSupportExt as _};
 use gpui_kit::component::{ThemeStyled as _, text::TextViewState};
 use gpui_kit::{Animation, AnimationExt as _, relative};
 
@@ -816,6 +816,26 @@ impl Workspace {
             .is_some_and(|last| rows.shows(last));
         let row = |el: AnyElement| lane(column(el));
         let mut rows: Vec<AnyElement> = Vec::new();
+        // The message on its way, where its own row will be.
+        let sent = (self.preparing).message_after(&open.thread.id, &open.items);
+        let divided = sent.is_some()
+            && self.preparing.starts_session(&open.thread.id)
+            && fresh_session::divides(&open.items);
+        if divided {
+            // Measured for a reader who is below it when the rows arrive.
+            let height = self.preparing.divider.clone();
+            let space = if ix > 0 { gap } else { px(0.) };
+            let divider = div()
+                .w_full()
+                .child(fresh_session::divider(cx))
+                .on_prepaint(move |bounds, _, _| height.set(space + bounds.size.height));
+            rows.push(row(divider.into_any_element()).into_any_element());
+        }
+        rows.extend(sent.map(|item| {
+            row(self.render_prompt(open, item, roomy, |_, _, _| {}, window, cx))
+                .when(divided, |prompt| prompt.pt(px(32.) - gap))
+                .into_any_element()
+        }));
         // A subagent's chat has no worktree of its own to make.
         let setup = (!self.viewing_subagent(open))
             .then(|| {
@@ -852,15 +872,22 @@ impl Workspace {
             Some(repos) => !repos.is_empty(),
             None => !open.changes.is_empty(),
         };
-        if changed && open.running.is_none() {
+        // The last turn's changes would stand below the new message.
+        if changed && open.running.is_none() && sent.is_none() {
             rows.push(row(self.render_changes_card(open, cx)).into_any_element());
         }
 
         let has_gap = ix > 0 && !rows.is_empty();
+        // A prompt stands further from what is above it, see `row_gap`.
+        let above = if sent.is_some() && !divided {
+            px(32.)
+        } else {
+            gap
+        };
         v_flex()
             .w_full()
             .gap(gap)
-            .when(has_gap, |footer| footer.pt(gap))
+            .when(has_gap, |footer| footer.pt(above))
             .children(rows)
             .into_any_element()
     }

@@ -308,7 +308,8 @@ impl Workspace {
     ) {
         let thread = target.thread_id.clone();
         // Nothing else is sent to the chat meanwhile.
-        self.preparing.insert(thread.clone());
+        let sent = self.sent_of(&thread, &target.workdir, &message);
+        self.prepare_turn(&thread, sent);
         let stop = Arc::new(AtomicBool::new(false));
         self.hold_for_action(&thread, &action, stop.clone());
         // A chat made for one of several models has its card already.
@@ -324,7 +325,7 @@ impl Workspace {
         cx.spawn_in(window, async move |this, cx| {
             Self::run_worktree_action(&this, thread.clone(), action, &stop, cx).await;
             let _ = this.update_in(cx, |this, window, cx| {
-                this.preparing.remove(&thread);
+                this.preparing.pause(&thread);
                 let (unsent, task) = (draft_of(&message), task_of(&message));
                 let stopped = stop.load(Ordering::Relaxed);
                 let started = if stopped {
@@ -344,6 +345,7 @@ impl Workspace {
                     }
                     this.not_sent(&thread, unsent, task, window, cx);
                 }
+                this.preparing.settle(&thread);
                 this.replay_held(&thread, cx);
                 this.end_wait(&thread, cx);
                 cx.notify();
