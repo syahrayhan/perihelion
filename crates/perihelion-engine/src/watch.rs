@@ -57,6 +57,8 @@ struct WatchState {
     /// The last removal from the merge queue that is known.
     removal: Option<String>,
     seen: HashSet<String>,
+    /// When the watch began; 0 for one saved before this was noted.
+    started: TimestampMs,
     wakes: u32,
     failures: u32,
     /// Whether checks were still to finish at the last read; `None` until a read says.
@@ -122,6 +124,8 @@ struct Remark {
     body: String,
     url: String,
     trusted: bool,
+    /// When the host says it was made.
+    at: Option<TimestampMs>,
 }
 
 /// What one read of a pull request found.
@@ -333,10 +337,12 @@ fn evaluate(before: &WatchState, now: &Snapshot) -> (Vec<Change>, WatchState) {
         .remarks
         .iter()
         .filter(|r| !next.seen.contains(&r.id) && !r.author.eq_ignore_ascii_case(&now.viewer))
+        // The first read is the baseline, but for what was said once the watch had begun.
+        .filter(|r| before.seeded || since(before.started, r.at))
         .cloned()
         .collect();
     next.seen.extend(now.remarks.iter().map(|r| r.id.clone()));
-    if before.seeded && !fresh.is_empty() {
+    if !fresh.is_empty() {
         changes.push(Change::Remarks(fresh));
     }
     if let Some(conflicting) = now.conflicting {
@@ -367,6 +373,15 @@ fn evaluate(before: &WatchState, now: &Snapshot) -> (Vec<Change>, WatchState) {
         next.wakes += 1;
     }
     (changes, next)
+}
+
+/// Whether a remark stamped `at` was made once the watch had `started`. Hosts can stamp to the
+/// whole second, so one made just after the start can carry an earlier time than it.
+// shortcut: compares this machine's clock with the host's, as T3 Code does. With this clock
+// behind, an older comment counts as news; allow for the host's skew if that is reported.
+fn since(started: TimestampMs, at: Option<TimestampMs>) -> bool {
+    let second = started - started % 1000;
+    started > 0 && at.is_some_and(|at| at >= started || (at % 1000 == 0 && at >= second))
 }
 
 /// Where a failure that was sent is saved.
@@ -507,6 +522,7 @@ fn snapshot(detail: &PrDetail, activity: &PrActivity) -> Snapshot {
                 body: note.body.clone(),
                 url: note.url.clone(),
                 trusted: note.trusted,
+                at: (note.at.parse::<jiff::Timestamp>().ok()).map(|at| at.as_millisecond()),
             })
             .collect(),
         at: now_ms(),
@@ -631,6 +647,7 @@ impl Engine {
             // One that ended is replaced.
             watches.list.retain(|w| !here(w));
             let state = WatchState {
+                started: now_ms(),
                 until: until.unwrap_or_default(),
                 ..WatchState::default()
             };
@@ -825,7 +842,9 @@ impl Engine {
             // it stops. Comments already there when the watch began are its baseline, not news.
             if shipping {
                 now.conflicting = None;
-                if before.seeded {
+                if !before.seeded {
+                    now.remarks.retain(|r| !since(before.started, r.at));
+                } else {
                     now.remarks.clear();
                 }
                 if !now.failed.is_empty() {
@@ -1282,7 +1301,42 @@ mod tests {
             body: "hi".into(),
             url: "u".into(),
             trusted: true,
+            at: None,
         }
+    }
+
+    #[test]
+    fn a_comment_made_as_the_watch_starts_is_news_at_the_first_read() {
+        let made = |id: &str, at| Remark {
+            at: Some(at),
+            ..remark(id, "bo")
+        };
+        let started = WatchState {
+            started: 10_500,
+            ..WatchState::default()
+        };
+        let mut now = open();
+        now.remarks = vec![
+            made("before", 9_000),
+            made("early", 10_400),
+            made("same second", 10_000),
+            made("after", 11_000),
+        ];
+        let (changes, state) = evaluate(&started, &now);
+        let news = [made("same second", 10_000), made("after", 11_000)];
+        assert_eq!(changes, [Change::Remarks(news.to_vec())]);
+        assert!(evaluate(&state, &now).0.is_empty());
+
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(dir.path()).unwrap();
+        let (url, id) = (
+            "https://github.com/o/r/pull/1",
+            ThreadId::from("one".to_owned()),
+        );
+        engine.auto_link(&id, url, "");
+        engine.watch_item(&id, url).unwrap();
+        now.remarks = vec![made("first", now_ms() + 1)];
+        assert!(engine.apply_read(&id, url, now).is_some());
     }
 
     #[test]

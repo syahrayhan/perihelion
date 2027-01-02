@@ -548,6 +548,29 @@ fn a_handoff_moves_the_chat_once_its_turn_ends() {
         setup.tool("worktree_status", json!({})).unwrap()["attached"],
         false
     );
+    // A name that only differs in case names the branch in its way.
+    let root = engine
+        .thread_view(&setup.parent.id)
+        .unwrap()
+        .project
+        .root_path;
+    let git = |dir: &str, args: &[&str]| {
+        let run = std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(run.status.success(), "{args:?}");
+    };
+    git(&root, &["config", "core.ignorecase", "true"]);
+    git(&root, &["branch", "taken"]);
+    for asked in ["Taken", "Taken/x"] {
+        let refused = setup
+            .tool("worktree_handoff", json!({"branch": asked}))
+            .unwrap_err();
+        assert!(refused.contains("existing branch 'taken'"), "{refused}");
+    }
     let made = setup
         .tool("worktree_handoff", json!({"branch": "feature/x"}))
         .unwrap();
@@ -582,6 +605,20 @@ fn a_handoff_moves_the_chat_once_its_turn_ends() {
     assert!(waiting[0].user, "it needs no leave to manage chats");
     assert!(waiting[0].text.contains("feature/x"));
     assert!(!engine.worktree_handoff_pending(&setup.parent.id));
+
+    // The status tells what Git has checked out, which the chat's record may not.
+    let dir = made["worktreePath"].as_str().unwrap();
+    engine
+        .begin_turn(&setup.parent.id, &setup.fx.a, "on", false)
+        .unwrap();
+    for (args, branch) in [
+        (&["switch", "-q", "-c", "elsewhere"][..], json!("elsewhere")),
+        (&["checkout", "-q", "--detach"][..], json!(null)),
+    ] {
+        git(dir, args);
+        let status = setup.tool("worktree_status", json!({})).unwrap();
+        assert_eq!(status["branch"], branch);
+    }
 }
 
 #[test]

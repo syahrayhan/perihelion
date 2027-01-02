@@ -79,7 +79,11 @@ impl Workspace {
             } else if self.split_state(id).1 {
                 Some(TabActivity::NeedsApproval)
             } else {
-                self.thread_busy(id).then_some(TabActivity::Running)
+                // Also between turns, while what its turn started still runs.
+                (self.thread_busy(id)
+                    || self.native_subagents.contains_key(id)
+                    || self.awaits_background(id))
+                .then_some(TabActivity::Running)
             };
         }
         // A native subagent's chat keeps its own record of how it stands.
@@ -158,6 +162,28 @@ mod tests {
     fn a_pull_request_tab_says_its_state() {
         assert_eq!(state_words(PrState::Merged), "merged");
         assert_eq!(state_words(PrState::Draft), "draft");
+    }
+
+    #[gpui_kit::test]
+    fn a_side_chat_runs_while_its_background_work_does(cx: &mut TestAppContext) {
+        let (owner, window, ids, _dirs) = window_with_chats(cx, &["One"]);
+        cx.update_window(window, |_, window, app| {
+            owner.update(app, |view, cx| {
+                view.open_thread(&ids[0], window, cx);
+                // Side chats start after the first message.
+                let choice = view.agents.iter().find(|agent| agent.offline).unwrap();
+                view.engine
+                    .begin_turn(&ids[0], choice, "first", false)
+                    .unwrap();
+                let side = view.engine.create_side_chat(&ids[0], "Aside").unwrap().id;
+                view.reload_projects();
+                assert!(view.side_chat(&side).is_some());
+                assert_eq!(view.thread_activity(&side), None);
+                view.native_subagents.insert(side.clone(), 1);
+                assert_eq!(view.thread_activity(&side), Some(TabActivity::Running));
+            });
+        })
+        .unwrap();
     }
 
     #[gpui_kit::test]

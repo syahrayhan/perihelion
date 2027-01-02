@@ -175,7 +175,10 @@ impl Engine {
         ]
         .iter()
         .any(|list| list.contains(&id));
-        Ok(!waits && !kept && !self.ci_autofix_enabled(thread_id)?)
+        Ok(!waits
+            && !kept
+            && !self.watched_threads().contains(thread_id)
+            && !self.ci_autofix_enabled(thread_id)?)
     }
 }
 
@@ -386,6 +389,41 @@ mod tests {
         let lost = f.engine.scheduled_task(&saved.id).unwrap().unwrap().runs[0].clone();
         assert_eq!(lost.state, RunState::Failed);
         assert_eq!(lost.error.as_deref(), Some(JOIN_UNANSWERED));
+    }
+
+    #[test]
+    fn a_join_that_could_not_be_written_is_made_at_the_next_tick() {
+        let f = fixture();
+        let (saved, dispatch, chat, run) = joined(&f);
+        let stored =
+            |f: &Fixture| f.engine.scheduled_task(&saved.id).unwrap().unwrap().runs[0].clone();
+        let db = crate::database_path(&f.dir.path().join("data"));
+        let db = rusqlite::Connection::open(db).unwrap();
+        db.execute_batch(
+            "CREATE TRIGGER stuck BEFORE UPDATE ON scheduled_tasks \
+             BEGIN SELECT RAISE(ABORT, 'stuck'); END",
+        )
+        .unwrap();
+        assert!(f.engine.task_joined(&dispatch).is_err());
+        db.execute_batch("DROP TRIGGER stuck").unwrap();
+        // The turn ends before the write is made again.
+        finish(&f, &chat, &run, RunStatus::Completed);
+        let due = f.engine.tick_scheduled_tasks(&at(9, 1)).unwrap();
+        assert!(due.iter().all(|claim| claim.task.id != saved.id), "{due:?}");
+        f.engine.finish_scheduled_runs(&none()).unwrap();
+        assert_eq!(stored(&f).state, RunState::Succeeded);
+    }
+
+    #[test]
+    fn a_watched_pull_request_keeps_the_chat() {
+        let f = fixture();
+        let (_, thread, run) = started(&f, save(&f, task(&f.project)));
+        let url = "https://github.com/me/repo/pull/7";
+        f.engine.auto_link(&thread, url, "");
+        f.engine.watch_item(&thread, url).unwrap();
+        finish(&f, &thread, &run, RunStatus::Completed);
+        assert!(!f.engine.finish_task_turn(&thread, 1, &none()).unwrap());
+        assert!(!settled(&f, &thread));
     }
 
     #[test]

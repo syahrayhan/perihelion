@@ -2,6 +2,7 @@
 //! hook, filter or submodule runs, no link is made, nothing is registered in the repository,
 //! and nothing untracked comes along.
 
+use crate::sync::run_keeping_ignored;
 use std::path::{Component, Path, PathBuf};
 
 use crate::git::{Git, LONG_TIMEOUT, NETWORK_TIMEOUT, absolute};
@@ -214,13 +215,14 @@ pub(crate) fn switch_to(
         == 0;
     if there {
         // What the branch holds here is kept; it only moves forward.
-        Git::new(dir, ["switch"]).arg(&local).run()?;
-        Git::new(dir, ["merge", "--ff-only", "FETCH_HEAD"]).run()?;
+        run_keeping_ignored(Git::new(dir, ["switch", "--no-overwrite-ignore"]).arg(&local))?;
+        let forward = ["merge", "--ff-only", "--no-overwrite-ignore", "FETCH_HEAD"];
+        run_keeping_ignored(Git::new(dir, forward))?;
     } else {
-        Git::new(dir, ["switch", "--create"])
+        let create = Git::new(dir, ["switch", "--no-overwrite-ignore", "--create"])
             .arg(&local)
-            .arg("FETCH_HEAD")
-            .run()?;
+            .arg("FETCH_HEAD");
+        run_keeping_ignored(create)?;
         // A fork's pull request on GitHub keeps tracking its own ref, as `gh pr checkout`
         // leaves it, so the branch is known as that pull request's.
         if own || (repo.host == PrHost::GitHub && head == format!("refs/pull/{number}/head")) {
@@ -441,6 +443,65 @@ mod tests {
             refused.to_string().contains("another repository"),
             "{refused}"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn checking_out_a_pull_request_keeps_an_ignored_file_that_it_tracks() {
+        let dir = tempfile::tempdir().unwrap();
+        let (work, origin) = (dir.path().join("work"), dir.path().join("origin.git"));
+        std::fs::create_dir(&work).unwrap();
+        let git = |args: &[&str]| {
+            Git::new(&work, args.iter().copied()).run().unwrap();
+        };
+        git(&["init", "-q", "-b", "main"]);
+        git(&["config", "user.name", "T"]);
+        git(&["config", "user.email", "t@e"]);
+        git(&["config", "commit.gpgsign", "false"]);
+        std::fs::write(work.join(".gitignore"), "local.env\n").unwrap();
+        git(&["add", ".gitignore"]);
+        git(&["commit", "-q", "-m", "initial"]);
+        git(&["init", "-q", "--bare", origin.to_str().unwrap()]);
+        git(&["switch", "-q", "-c", "theirs"]);
+        std::fs::write(work.join("local.env"), "theirs").unwrap();
+        git(&["add", "-f", "local.env"]);
+        git(&["commit", "-q", "-m", "tracks it"]);
+        git(&[
+            "push",
+            "-q",
+            origin.to_str().unwrap(),
+            "HEAD:refs/heads/topic",
+        ]);
+        git(&["switch", "-q", "main"]);
+        git(&["remote", "add", "origin", "git@github.com:o/r.git"]);
+        // No network: "ssh" serves the bare repository beside.
+        let serve = format!("f() {{ git-upload-pack '{}'; }}; f", origin.display());
+        git(&["config", "core.sshCommand", &serve]);
+        git(&["config", "ssh.variant", "simple"]);
+        std::fs::write(work.join("local.env"), "mine").unwrap();
+        let repo = RepoId {
+            host: PrHost::GitHub,
+            domain: "github.com".to_owned(),
+            path: "o/r".to_owned(),
+        };
+        let refused = || {
+            let out = switch_to(&work, &repo, 1, "topic", false, || unreachable!());
+            assert_eq!(
+                out.unwrap_err().to_string(),
+                "Files Git does not track are in the way: local.env. Move or rename them first."
+            );
+            assert_eq!(
+                std::fs::read_to_string(work.join("local.env")).unwrap(),
+                "mine"
+            );
+        };
+        // Making the branch, moving it forward, and switching to one that has the file.
+        refused();
+        git(&["branch", "topic", "main"]);
+        refused();
+        git(&["switch", "-q", "main"]);
+        git(&["branch", "-f", "topic", "theirs"]);
+        refused();
     }
 
     /// Serves the files of `root` to who signs in as `x-token-auth:SEKRET`, as a "dumb" git

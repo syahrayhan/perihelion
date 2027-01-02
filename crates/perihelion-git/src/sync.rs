@@ -1,6 +1,7 @@
 //! Bringing a feature branch up to date with its base: merge the base in, list what
 //! conflicts, and finish the merge once the conflicts are resolved.
 
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::time::Duration;
 
@@ -63,11 +64,23 @@ pub fn pull(dir: &Path) -> Result<Pulled> {
         format!("{remote}/{merge_branch}")
     };
     let before = head_sha(&dir)?;
+    // Git replaces an ignored file with one the new commits track, and keeps no copy. Pull
+    // has no flag against that, but its merge reads these options.
+    let keep_ignored = format!("{} --no-overwrite-ignore", config("mergeoptions")?);
+    // Through the environment: `-c` would split a branch name at its first `=`.
+    let held = std::env::var("GIT_CONFIG_COUNT").ok();
+    let at: usize = held.and_then(|count| count.parse().ok()).unwrap_or(0);
     let run = |args: &[&str]| {
         // With `merge.autoStash` a pull "succeeds" over changes it could not put back, and
         // with `pull.rebase` it refuses any change without it.
         Git::new(&dir, ["pull", "--ff-only", "--no-autostash", "--no-rebase"])
             .args(args)
+            .env("GIT_CONFIG_COUNT", (at + 1).to_string())
+            .env(
+                format!("GIT_CONFIG_KEY_{at}"),
+                format!("branch.{branch}.mergeoptions"),
+            )
+            .env(format!("GIT_CONFIG_VALUE_{at}"), keep_ignored.trim())
             .timeout(PULL_TIMEOUT)
             .run()
     };
@@ -90,20 +103,117 @@ pub fn pull(dir: &Path) -> Result<Pulled> {
     }
 }
 
+/// Git lists the files in the way, one per indented line.
+fn listed(stderr: &str) -> String {
+    let files: Vec<_> = stderr
+        .lines()
+        .filter_map(|line| line.strip_prefix('\t'))
+        .collect();
+    files.join(", ")
+}
+
+/// Git's refusal to replace files it does not track, in words. `git status` does not show the
+/// ignored ones, and discarding would delete what the refusal protects.
+fn untracked_in_the_way(stderr: &str) -> Option<String> {
+    (stderr.contains("untracked working tree files")).then(|| move_first(&listed(stderr)))
+}
+
+fn move_first(files: &str) -> String {
+    format!("Files Git does not track are in the way: {files}. Move or rename them first.")
+}
+
+/// The ignored files here that a merge of `target` would write over. Git's own
+/// `--no-overwrite-ignore` covers a fast-forward only. As there, one with the same
+/// content counts too.
+// shortcut: looks at the names the base has. Lost as with plain Git are a file at the new name
+// of a folder that one side renamed, those in a submodule that becomes something else, and one whose
+// name differs in the case of a letter beyond ASCII. Compare with the tree of
+// `git merge-tree --write-tree` if that is reported.
+fn ignored_in_the_way(dir: &Path, target: &str) -> Result<Vec<String>> {
+    let root = Git::new(dir, ["rev-parse", "--show-toplevel"])
+        .run()?
+        .path();
+    let args = ["diff", "--raw", "--no-renames", "--diff-filter=d", "-z"];
+    let theirs = Git::new(&root, args)
+        .arg(format!("HEAD...{target}"))
+        .run()?;
+    let (mut folders, mut files) = (BTreeSet::new(), Vec::new());
+    let mut fields = theirs.stdout.split(|byte| *byte == 0);
+    while let (Some(modes), Some(name)) = (fields.next(), fields.next()) {
+        let Ok(name) = std::str::from_utf8(name) else {
+            continue;
+        };
+        // What stands at the name, or where one of its folders has to be. A submodule
+        // comes without its files, so a folder there is left as it is.
+        let submodule = modes.split(|byte| *byte == b' ').nth(1) == Some(b"160000");
+        let ends = name.match_indices('/').map(|(at, _)| at);
+        for part in ends.chain([name.len()]).map(|end| &name[..end]) {
+            match root.join(part).symlink_metadata() {
+                Ok(found) if !found.is_dir() => files.push(part.to_owned()),
+                Ok(_) if part == name && !submodule => drop(folders.insert(part.to_owned())),
+                Ok(_) => continue,
+                Err(_) => {}
+            }
+            break;
+        }
+    }
+    // Most are tracked. Git tells of none when one is in a submodule.
+    match crate::git::check_ignored(&root, &files, &[]) {
+        Ok(ignored) => folders.extend(ignored),
+        Err(_) => folders.extend(files),
+    }
+    // A name that differs only in case can be a tracked file's, which `check-ignore` misses.
+    let args = ["ls-files", "--others", "--ignored", "--exclude-standard"];
+    let (asked, mut lost) = (Vec::from_iter(folders), Vec::new());
+    // No more at once than a command line holds.
+    for some in asked.chunks(500) {
+        let found = some
+            .iter()
+            .fold(Git::new(&root, args).arg("-z").arg("--"), |git, name| {
+                git.arg(format!(":(icase,literal){name}"))
+            })
+            .env("GIT_LITERAL_PATHSPECS", "0")
+            .run()?;
+        lost.extend(
+            (found.stdout.split(|byte| *byte == 0))
+                .filter(|name| !name.is_empty())
+                .map(|name| String::from_utf8_lossy(name).into_owned()),
+        );
+    }
+    Ok(lost)
+}
+
+/// Runs a switch, checkout or fast-forward told not to overwrite ignored files, and says which
+/// are in the way when Git refuses.
+pub(crate) fn run_keeping_ignored(git: Git<'_>) -> Result<()> {
+    match git.run() {
+        Err(Error::Git {
+            command,
+            status,
+            stderr,
+        }) => Err(match untracked_in_the_way(&stderr) {
+            Some(words) => Error::Refused(words),
+            None => Error::Git {
+                command,
+                status,
+                stderr,
+            },
+        }),
+        done => done.map(drop),
+    }
+}
+
 /// Why `git pull --ff-only` did not go through, in words.
 fn pull_refusal(stderr: &str) -> String {
     let has = |part: &str| stderr.contains(part);
     if has("Not possible to fast-forward") || has("diverg") {
         "Branch has diverged from upstream. Rebase/merge first.".into()
+    } else if let Some(words) = untracked_in_the_way(stderr) {
+        words
     } else if has("would be overwritten") {
-        // Git lists the files in the way, one per indented line.
-        let files: Vec<_> = stderr
-            .lines()
-            .filter_map(|line| line.strip_prefix('\t'))
-            .collect();
         format!(
             "Uncommitted changes are in the way: {}. Commit or discard them first.",
-            files.join(", ")
+            listed(stderr)
         )
     } else if has("Authentication failed")
         || has("Permission denied (publickey")
@@ -251,6 +361,15 @@ pub fn merge_base_in(dir: &Path, base: &str) -> Result<BaseMerge> {
         ));
     }
     let target = base_ref(&dir, base)?;
+    let in_the_way = ignored_in_the_way(&dir, &target)?;
+    if !in_the_way.is_empty() {
+        let (shown, more) = in_the_way.split_at(in_the_way.len().min(10));
+        let more = match more.len() {
+            0 => String::new(),
+            more => format!(" and {more} more"),
+        };
+        return Err(Error::Refused(move_first(&(shown.join(", ") + &more))));
+    }
     let before = head_sha(&dir)?;
     let merged = Git::new(&dir, ["merge", "--no-edit", "--no-ff", "--quiet"])
         .arg(&target)
@@ -406,6 +525,24 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(clone.join("ours.txt")).unwrap(),
             "ours"
+        );
+    }
+
+    #[test]
+    fn a_pull_keeps_an_ignored_file_that_the_new_commits_track() {
+        let (_dir, remote, clone) = behind();
+        write(&remote, "local.env", "theirs");
+        std::fs::write(clone.join(".git/info/exclude"), "local.env\n").unwrap();
+        std::fs::write(clone.join("local.env"), "mine").unwrap();
+        // The branch's own merge options stay beside the one added.
+        git(&clone, &["config", "branch.main.mergeOptions", "--no-stat"]);
+        assert_eq!(
+            refusal(&clone),
+            "Files Git does not track are in the way: local.env. Move or rename them first."
+        );
+        assert_eq!(
+            std::fs::read_to_string(clone.join("local.env")).unwrap(),
+            "mine"
         );
     }
 
