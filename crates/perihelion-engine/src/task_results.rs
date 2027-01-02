@@ -177,7 +177,7 @@ impl Engine {
         .any(|list| list.contains(&id));
         Ok(!waits
             && !kept
-            && !self.watches_any(thread_id)
+            && !self.watched_threads().contains(thread_id)
             && !self.ci_autofix_enabled(thread_id)?)
     }
 }
