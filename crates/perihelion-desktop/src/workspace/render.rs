@@ -818,8 +818,16 @@ impl Workspace {
         let mut rows: Vec<AnyElement> = Vec::new();
         // The message on its way, where its own row will be.
         let sent = (self.preparing).message_after(&open.thread.id, &open.items);
+        let divided = sent.is_some()
+            && self.preparing.starts_session(&open.thread.id)
+            && fresh_session::divides(&open.items);
+        if divided {
+            rows.push(row(fresh_session::divider(cx)).into_any_element());
+        }
         rows.extend(sent.map(|item| {
-            row(self.render_prompt(open, item, roomy, |_, _, _| {}, window, cx)).into_any_element()
+            row(self.render_prompt(open, item, roomy, |_, _, _| {}, window, cx))
+                .when(divided, |prompt| prompt.pt(px(32.) - gap))
+                .into_any_element()
         }));
         // A subagent's chat has no worktree of its own to make.
         let setup = (!self.viewing_subagent(open))
@@ -864,7 +872,11 @@ impl Workspace {
 
         let has_gap = ix > 0 && !rows.is_empty();
         // A prompt stands further from what is above it, see `row_gap`.
-        let above = if sent.is_some() { px(32.) } else { gap };
+        let above = if sent.is_some() && !divided {
+            px(32.)
+        } else {
+            gap
+        };
         v_flex()
             .w_full()
             .gap(gap)

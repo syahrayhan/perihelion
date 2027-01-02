@@ -165,6 +165,10 @@ impl Workspace {
                 })
                 .collect();
             let chat = popped.is_some().then_some(&split.thread.id);
+            let divider = (sent.is_some()
+                && self.preparing.starts_session(&split.thread.id)
+                && fresh_session::divides(items))
+            .then(|| fresh_session::divider(cx));
             let sent =
                 sent.and_then(|item| split_row(self, item, running, streaming, chat, popped, cx));
             div()
@@ -181,6 +185,7 @@ impl Workspace {
                         .p_4()
                         .gap_3()
                         .children(rows)
+                        .children(divider)
                         .children(sent)
                         .children(setup),
                 )

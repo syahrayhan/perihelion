@@ -2,6 +2,7 @@
 //! of the chat starts that session below a "New session" divider.
 
 use super::*;
+use drafts::TurnMessage;
 
 /// The divider above the first message of a fresh session.
 pub(super) fn divider(cx: &App) -> AnyElement {
@@ -20,7 +21,28 @@ pub(super) fn divider(cx: &App) -> AnyElement {
         .into_any_element()
 }
 
+/// Whether a fresh session of a chat with `items` starts below a divider: one
+/// where something was said, see `Engine::divide_session`.
+pub(super) fn divides(items: &[Item]) -> bool {
+    items.iter().any(|item| {
+        item.kind == ItemKind::UserMessage
+            && item.run_status != Some(perihelion_core::RunStatus::RolledBack)
+    })
+}
+
 impl Workspace {
+    /// Whether `message` is to start a fresh session in `thread`.
+    pub(super) fn starts_fresh(&self, thread: &ThreadId, message: &TurnMessage) -> bool {
+        match message {
+            TurnMessage::Composer(_) => self.fresh_session_due(thread),
+            TurnMessage::Queued(_, fresh, ..) | TurnMessage::Request { fresh, .. } => *fresh,
+            TurnMessage::Task(dispatch) => {
+                dispatch.task.destination == perihelion_engine::TaskDestination::FreshSession
+            }
+            _ => false,
+        }
+    }
+
     /// Whether the next message of `thread` is to start a fresh session: `/clear` armed one and
     /// no waiting follow-up carries it already.
     pub(super) fn fresh_session_due(&self, thread: &ThreadId) -> bool {

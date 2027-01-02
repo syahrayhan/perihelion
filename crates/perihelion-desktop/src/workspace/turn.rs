@@ -577,14 +577,7 @@ impl Workspace {
             self.launch_after_action(action, target, choice, message, images, window, cx);
             return true;
         }
-        let fresh = match &message {
-            TurnMessage::Composer(_) => self.fresh_session_due(&target.thread_id),
-            TurnMessage::Queued(_, fresh, ..) | TurnMessage::Request { fresh, .. } => *fresh,
-            TurnMessage::Task(dispatch) => {
-                dispatch.task.destination == perihelion_engine::TaskDestination::FreshSession
-            }
-            _ => false,
-        };
+        let fresh = self.starts_fresh(&target.thread_id, &message);
         // A fresh session closes the agent, and with it what still works.
         if fresh && self.works_in_background(&target.thread_id) {
             self.notice = Some(keep_awake::WORKS_ON.into());
@@ -1095,11 +1088,12 @@ impl Workspace {
 
         // The message was in view already: a reader who left it stays.
         let seen = self.preparing.has_message(&plan.thread_id);
-        for pane in self.panes_of(&plan.thread_id) {
-            let stays = seen && !pane.at_bottom();
-            upsert(&mut pane.items, plan.user_item.clone());
-            if !stays {
-                pane.scroll_to_bottom();
+        // What the reader opened in it stays open in its row.
+        if let Some(shown) = self.preparing.message_id(&plan.thread_id) {
+            for opened in [&mut self.unfolded, &mut self.unfolded_files] {
+                if opened.remove(shown) {
+                    opened.insert(plan.user_item.id.clone());
+                }
             }
         }
         // A new chat takes its title from the first prompt, on screen or not.
@@ -1141,9 +1135,27 @@ impl Workspace {
         if let Some(open) = &mut self.open
             && open.thread.id == plan.thread_id
         {
+            // A reader inside the message on its way, at the top of the last row,
+            // goes with it into its own row.
+            let list = &self.transcript_scroll;
+            let top = list.logical_scroll_top();
+            let inside = (self.preparing.unarrived(&plan.thread_id, &open.items)).is_some()
+                && !list.is_following_tail()
+                && top.item_ix + 1 == list.item_count();
             for item in &plan.new_items {
                 let ix = upsert(&mut open.items, item.clone());
                 open.transcript.changed(ix);
+            }
+            let first = plan.new_items.first();
+            if inside
+                && let Some(at) =
+                    first.and_then(|first| open.items.iter().position(|item| item.id == first.id))
+            {
+                let row = open.transcript.sync(open, list).row_for(at);
+                list.scroll_to(gpui_kit::ListOffset {
+                    item_ix: row,
+                    offset_in_item: top.offset_in_item,
+                });
             }
             // The turn stores the branch it starts on. A new one was read from
             // the checkout, which may have moved since the branches were listed.

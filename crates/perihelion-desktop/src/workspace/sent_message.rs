@@ -6,14 +6,24 @@ use super::*;
 use composer_attachments::AttachmentSelection;
 use drafts::TurnMessage;
 use perihelion_engine::UserMessageContext;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// A message about to be prepared, see [`Workspace::prepare_turn`].
 pub(super) struct Sent {
     /// `None` for what the conversation does not show.
-    picture: Option<Item>,
+    picture: Option<Shown>,
     /// A queued or scheduled message does not move a reader.
     follow: bool,
+}
+
+/// The picture of a message on its way.
+#[derive(Clone)]
+pub(super) struct Shown {
+    pub item: Item,
+    /// Where its files were looked up.
+    pub workdir: PathBuf,
+    /// It starts a fresh session, so its row comes below a divider.
+    pub fresh: bool,
 }
 
 /// Chats whose turn is being planned or whose agent is starting, and the
@@ -21,7 +31,7 @@ pub(super) struct Sent {
 #[derive(Default)]
 pub(super) struct Preparing {
     chats: HashSet<ThreadId>,
-    messages: HashMap<ThreadId, Item>,
+    messages: HashMap<ThreadId, Shown>,
 }
 
 impl Preparing {
@@ -60,8 +70,8 @@ impl Preparing {
         *self = Self::default();
     }
 
-    pub fn put(&mut self, message: Item) {
-        self.messages.insert(message.thread_id.clone(), message);
+    pub fn put(&mut self, shown: Shown) {
+        self.messages.insert(shown.item.thread_id.clone(), shown);
     }
 
     /// Ends a wait that the same update may follow with the next step, which
@@ -82,14 +92,32 @@ impl Preparing {
         self.messages.contains_key(chat)
     }
 
+    /// Whether `chat` waits, also between a [`Self::pause`] and its next step.
+    pub fn holds(&self, chat: &ThreadId) -> bool {
+        self.contains(chat) || self.has_message(chat)
+    }
+
     pub fn is_picture(&self, item: &Item) -> bool {
-        (self.messages.get(&item.thread_id)).is_some_and(|message| message.id == item.id)
+        self.message_id(&item.thread_id) == Some(&item.id)
+    }
+
+    pub fn message_id(&self, chat: &ThreadId) -> Option<&ItemId> {
+        self.messages.get(chat).map(|shown| &shown.item.id)
+    }
+
+    pub fn starts_session(&self, chat: &ThreadId) -> bool {
+        self.messages.get(chat).is_some_and(|shown| shown.fresh)
     }
 
     /// The message to show after `items`: none once its own row is among them,
     /// as when the chat is read again before the agent has started.
     pub fn message_after(&self, chat: &ThreadId, items: &[Item]) -> Option<&Item> {
-        let message = self.messages.get(chat).filter(|_| self.contains(chat))?;
+        self.unarrived(chat, items).filter(|_| self.contains(chat))
+    }
+
+    /// [`Self::message_after`], also between a [`Self::pause`] and its next step.
+    pub fn unarrived(&self, chat: &ThreadId, items: &[Item]) -> Option<&Item> {
+        let message = &self.messages.get(chat)?.item;
         let arrived = (items.iter().rev())
             .take_while(|item| item.created_at >= message.created_at)
             .any(|item| {
@@ -134,10 +162,15 @@ impl Workspace {
         }
     }
 
-    fn picture_of(&self, chat: &ThreadId, workdir: &Path, message: &TurnMessage) -> Option<Item> {
+    fn picture_of(&self, chat: &ThreadId, workdir: &Path, message: &TurnMessage) -> Option<Shown> {
+        let waited = self.preparing.messages.get(chat);
+        // A wait hands its message on: its files are looked up once per folder.
+        if let Some(shown) = waited.filter(|shown| shown.workdir == workdir) {
+            return Some(shown.clone());
+        }
         // A message that waited keeps its row's identity.
-        let (id, at) = (self.preparing.messages.get(chat))
-            .map(|m| (m.id.clone(), m.created_at))
+        let (id, at) = waited
+            .map(|m| (m.item.id.clone(), m.item.created_at))
             .unwrap_or_else(|| (ItemId::generate(), perihelion_core::now_ms()));
         let mut context = UserMessageContext::default();
         let (text, draft) = match message {
@@ -178,6 +211,10 @@ impl Workspace {
         } else {
             with_plan_prefix(&as_plain_message(typed, text), self.interaction_for(chat))
         };
-        Some(context.pending_item(chat, id, text, at))
+        Some(Shown {
+            item: context.pending_item(chat, id, text, at),
+            workdir: workdir.into(),
+            fresh: self.starts_fresh(chat, message),
+        })
     }
 }

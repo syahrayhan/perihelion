@@ -2,9 +2,12 @@
 //! measured in a different conversation or an outdated row index.
 use super::*;
 
+type RowOf = (ItemId, std::mem::Discriminant<transcript::Row>);
+
 pub(super) struct ViewPosition {
-    /// The top item, the kind of row that drew it, and how far into that row.
-    anchor: Option<(ItemId, std::mem::Discriminant<transcript::Row>, Pixels)>,
+    /// The top item and the kind of row that drew it, and how far into that
+    /// row. No item is the row below the history, kept while the chat waits.
+    anchor: Option<(Option<RowOf>, Pixels)>,
     expanded: HashSet<ItemId>,
     expanded_runs: HashSet<ItemId>,
 }
@@ -15,13 +18,15 @@ impl Workspace {
         let rows = open.transcript.sync(open, &self.transcript_scroll);
         let offset = self.transcript_scroll.logical_scroll_top();
         let anchor = (!self.transcript_scroll.is_following_tail())
-            .then(|| rows.entries.get(offset.item_ix))
+            .then(|| match rows.entries.get(offset.item_ix) {
+                Some(row) => open.items.get(row.item()).map(|item| {
+                    let kind = std::mem::discriminant(row);
+                    Some((item.id.clone(), kind))
+                }),
+                None => self.preparing.holds(&open.thread.id).then_some(None),
+            })
             .flatten()
-            .and_then(|row| Some((open.items.get(row.item())?, row)))
-            .map(|(item, row)| {
-                let kind = std::mem::discriminant(row);
-                (item.id.clone(), kind, offset.offset_in_item)
-            });
+            .map(|row| (row, offset.offset_in_item));
         self.view_positions.insert(
             open.thread.id.clone(),
             ViewPosition {
@@ -42,8 +47,17 @@ impl Workspace {
             open.expanded_runs = saved.expanded_runs.clone();
         }
         let rows = open.transcript.sync(open, &self.transcript_scroll);
+        // What a waiting chat sent is at its end.
+        let waiting = self.preparing.holds(&open.thread.id);
         let target = match saved.and_then(|saved| saved.anchor) {
-            Some((id, kind, offset)) => {
+            // Scrolled to, not held: reaching the end follows again.
+            Some((None, offset_in_item)) if waiting => {
+                return self.transcript_scroll.scroll_to(gpui_kit::ListOffset {
+                    item_ix: rows.entries.len(),
+                    offset_in_item,
+                });
+            }
+            Some((Some((id, kind)), offset)) => {
                 open.items
                     .iter()
                     .position(|item| item.id == id)
@@ -58,7 +72,7 @@ impl Workspace {
                         (item_ix, if same { offset } else { px(0.) })
                     })
             }
-            None => (newly_shown && self.settings.open_threads_at_last_message)
+            _ => (newly_shown && !waiting && self.settings.open_threads_at_last_message)
                 .then(|| {
                     open.items
                         .iter()

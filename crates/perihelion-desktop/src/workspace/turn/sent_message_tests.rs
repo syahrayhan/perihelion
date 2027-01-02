@@ -6,8 +6,9 @@ use super::setup_card_tests::{click, frame, ready, send, there, until, waits_for
 use super::*;
 use crate::workspace::drafts::{ComposerDraft, TurnMessage};
 use crate::workspace::multi_model::ModelPick;
+use crate::workspace::sent_message::{Preparing, Shown};
 use gpui_kit::test::TestWindowExt as _;
-use gpui_kit::{FollowMode, SharedString, TestAppContext};
+use gpui_kit::{FollowMode, SharedString, TestAppContext, px};
 
 /// The id of the message on its way in `chat`.
 fn on_its_way(fake: &Fake, cx: &mut TestAppContext, chat: &ThreadId) -> Option<ItemId> {
@@ -413,9 +414,13 @@ fn a_chat_read_again_while_preparing_shows_the_message_once() {
         item.detail = detail;
         item
     };
-    let mut preparing = super::super::sent_message::Preparing::default();
+    let mut preparing = Preparing::default();
     preparing.insert(chat.clone());
-    preparing.put(row(10, None));
+    preparing.put(Shown {
+        item: row(10, None),
+        workdir: Default::default(),
+        fresh: false,
+    });
     let earlier = row(9, None);
     let background = row(11, Some(serde_json::json!({"background": true})));
     assert!(
@@ -428,4 +433,231 @@ fn a_chat_read_again_while_preparing_shows_the_message_once() {
             .message_after(&chat, &[earlier, row(10, None)])
             .is_none()
     );
+}
+
+/// Where the top of the message `id` is drawn.
+fn top_of(window: &Window, id: &ItemId) -> gpui_kit::Pixels {
+    window.find(named("prompt", id)).bounds().origin.y
+}
+
+fn following(fake: &Fake, cx: &mut TestAppContext) -> bool {
+    fake.act_read(cx, |ws| ws.transcript_scroll.is_following_tail())
+}
+
+/// Presses Enter and reads the first frame, before anything is planned.
+fn pressed<T>(
+    fake: &Fake,
+    cx: &mut TestAppContext,
+    text: &str,
+    read: impl FnOnce(&mut Window, &mut gpui_kit::App, ItemId) -> T,
+) -> T {
+    cx.update_window(fake.frame, |_, window, app| {
+        fake.workspace.update(app, |ws, cx| {
+            assert_eq!(ws.agents[ws.agent_ix].provider, fake.choice.provider);
+            ws.composer
+                .update(cx, |input, cx| input.set_value(text, window, cx));
+            assert!(ws.send(window, cx));
+        });
+        window.render_frame(app);
+        let ws = fake.workspace.read(app);
+        let id = ws.preparing.message_id(&fake.thread).unwrap().clone();
+        read(window, app, id)
+    })
+    .unwrap()
+}
+
+/// A finished turn of the fake agent, which then hangs again.
+fn said(fake: &Fake, cx: &mut TestAppContext, text: &str) {
+    fake.how("say");
+    send(fake, cx, text);
+    until(fake, cx, |fake, cx| {
+        fake.act_read(cx, |ws| {
+            (ws.open.as_ref()).is_some_and(|open| open.running.is_none() && !open.items.is_empty())
+                && ws.preparing.is_empty()
+        })
+    });
+    fake.how("hang");
+}
+
+/// Sends a long message, opens it whole, reads 300 pixels into it, and lets
+/// its row land.
+fn a_reader_inside_the_message_lands(cx: &mut TestAppContext, earlier: bool) {
+    let fake = ready(cx);
+    if earlier {
+        said(&fake, cx, "first");
+    }
+    let long = "a line\n".repeat(80);
+    let (id, before) = pressed(&fake, cx, &long, |window, app, id| {
+        window.click(named("show-full", &id), app);
+        // Its folded files, as a press on "Show more" leaves them.
+        fake.workspace.update(app, |ws, _| {
+            ws.unfolded_files.insert(id.clone());
+        });
+        window.render_frame(app);
+        let list = fake.workspace.read(app).transcript_scroll.clone();
+        list.scroll_to(gpui_kit::ListOffset {
+            item_ix: list.item_count() - 1,
+            offset_in_item: px(300.),
+        });
+        window.render_frame(app);
+        let top = top_of(window, &id);
+        (id, top)
+    });
+    assert!(before < px(0.), "the reader is inside it: {before:?}");
+    let count = if earlier { 2 } else { 1 };
+    until(&fake, cx, |fake, cx| rows(fake, cx).len() == count);
+    let row = rows(&fake, cx).pop().unwrap();
+    frame(&fake, cx, |window, _| {
+        assert_eq!(top_of(window, &row), before)
+    });
+    assert!(!following(&fake, cx));
+    fake.act_read(cx, |ws| {
+        assert!(ws.unfolded.contains(&row) && !ws.unfolded.contains(&id));
+        assert!(ws.unfolded_files.contains(&row));
+    });
+}
+
+#[gpui_kit::test]
+fn a_reader_inside_the_message_stays_when_its_row_lands_in_a_new_chat(cx: &mut TestAppContext) {
+    a_reader_inside_the_message_lands(cx, false);
+}
+
+#[gpui_kit::test]
+fn a_reader_inside_the_message_stays_when_its_row_lands_after_a_turn(cx: &mut TestAppContext) {
+    a_reader_inside_the_message_lands(cx, true);
+}
+
+#[gpui_kit::test]
+fn a_reader_at_the_end_is_followed_as_the_row_lands(cx: &mut TestAppContext) {
+    let fake = ready(cx);
+    send(&fake, cx, &"a line\n\n".repeat(80));
+    frame(&fake, cx, |_, _| {});
+    until(&fake, cx, |fake, cx| !rows(fake, cx).is_empty());
+    frame(&fake, cx, |_, _| {});
+    assert!(following(&fake, cx));
+}
+
+#[gpui_kit::test]
+fn a_reader_who_went_to_the_top_during_a_setup_stays_there(cx: &mut TestAppContext) {
+    let fake = ready(cx);
+    waits_for_worktree(&fake, cx, Some("while [ ! -e go ]; do sleep 0.05; done"));
+    send(&fake, cx, &"a line\n".repeat(9));
+    let id = on_its_way(&fake, cx, &fake.thread).unwrap();
+    until(&fake, cx, |fake, cx| there(fake, cx, "setup-card"));
+    let up = gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(5000.)));
+    frame(&fake, cx, |window, app| {
+        window.scroll("transcript", up, app);
+    });
+    let before = frame(&fake, cx, |window, _| top_of(window, &id));
+    assert!(!following(&fake, cx), "the chat overflows and was left");
+    let dir = fake.act_read(cx, |ws| ws.engine.workdir_of(&fake.thread).unwrap());
+    std::fs::write(dir.join("go"), "").unwrap();
+    until(&fake, cx, |fake, cx| {
+        frame(fake, cx, |_, _| {});
+        !rows(fake, cx).is_empty()
+    });
+    let row = rows(&fake, cx).pop().unwrap();
+    frame(&fake, cx, |window, _| {
+        assert_eq!(top_of(window, &row), before)
+    });
+    assert!(!following(&fake, cx));
+}
+
+#[gpui_kit::test]
+fn a_message_that_starts_a_fresh_session_does_not_jump(cx: &mut TestAppContext) {
+    let fake = ready(cx);
+    said(&fake, cx, "first");
+    fake.act(cx, |ws, _, _| {
+        assert!(ws.engine.arm_fresh_session(&fake.thread).unwrap());
+    });
+    let before = pressed(&fake, cx, "second", |window, _, id| top_of(window, &id));
+    until(&fake, cx, |fake, cx| rows(fake, cx).len() == 2);
+    let row = rows(&fake, cx).pop().unwrap();
+    frame(&fake, cx, |window, _| {
+        assert_eq!(top_of(window, &row), before)
+    });
+}
+
+#[gpui_kit::test]
+fn a_pane_shows_the_divider_above_a_message_of_a_fresh_session(cx: &mut TestAppContext) {
+    let fake = ready(cx);
+    said(&fake, cx, "first");
+    fake.act(cx, |ws, w, cx| {
+        let project = ws.open.as_ref().unwrap().project.id.clone();
+        let other = ws
+            .engine
+            .create_thread(&project, "Other", perihelion_engine::Isolation::ProjectRoot)
+            .unwrap()
+            .id;
+        ws.open_thread(&other, w, cx);
+        ws.open_split(&fake.thread, cx);
+        assert!(ws.engine.arm_fresh_session(&fake.thread).unwrap());
+    });
+    // The frame before anything is planned.
+    let (id, before) = cx
+        .update_window(fake.frame, |_, window, app| {
+            fake.workspace.update(app, |ws, cx| {
+                let (target, choice) = ws.chat_turn(&fake.thread).unwrap();
+                assert_eq!(choice.provider, fake.choice.provider);
+                let draft = ComposerDraft {
+                    text: "second".into(),
+                    ..ComposerDraft::default()
+                };
+                let message = TurnMessage::Composer(draft);
+                assert!(ws.launch_turn(target, choice, message, Vec::new(), window, cx));
+            });
+            window.render_frame(app);
+            let ws = fake.workspace.read(app);
+            let id = ws.preparing.message_id(&fake.thread).unwrap().clone();
+            let top = window.find(named("split-prompt", &id)).bounds().origin.y;
+            (id, top)
+        })
+        .unwrap();
+    let row = |fake: &Fake, cx: &mut TestAppContext| {
+        fake.act_read(cx, |ws| {
+            let items = &ws.split.as_ref().unwrap().items;
+            (items.iter())
+                .find(|item| item.text == "second")
+                .map(|item| item.id.clone())
+        })
+    };
+    until(&fake, cx, |fake, cx| row(fake, cx).is_some());
+    let row = row(&fake, cx).unwrap();
+    frame(&fake, cx, |window, _| {
+        assert!(window.try_find(named("split-prompt", &id)).is_none());
+        let now = window.find(named("split-prompt", &row)).bounds();
+        assert_eq!(now.origin.y, before);
+    });
+}
+
+#[gpui_kit::test]
+fn the_files_of_a_message_are_looked_up_once_in_one_folder(cx: &mut TestAppContext) {
+    let fake = ready(cx);
+    let file = fake.folder.path().join("notes.txt");
+    std::fs::write(&file, "notes").unwrap();
+    let origin =
+        crate::attachment_preview::PickedAttachment::local(&file, fake.folder.path()).unwrap();
+    let message = TurnMessage::Composer(ComposerDraft {
+        files: vec!["notes.txt".into()],
+        attachment_origins: [("notes.txt".into(), origin)].into(),
+        ..ComposerDraft::default()
+    });
+    fake.act(cx, |ws, _, _| {
+        let chat = fake.thread.clone();
+        let found = |ws: &Workspace| {
+            let item = ws.preparing.message_after(&chat, &[]).unwrap();
+            let saved = perihelion_core::SentAttachments::from_item(item, &chat).unwrap();
+            saved.entries[0].locator.is_some()
+        };
+        let sent = ws.sent_of(&chat, fake.folder.path(), &message);
+        ws.prepare_turn(&chat, sent);
+        assert!(found(ws));
+        // A second look would not find it.
+        std::fs::remove_file(&file).unwrap();
+        ws.preparing.pause(&chat);
+        let sent = ws.sent_of(&chat, fake.folder.path(), &message);
+        ws.prepare_turn(&chat, sent);
+        assert!(found(ws));
+        ws.preparing.remove(&chat);
+    });
 }
