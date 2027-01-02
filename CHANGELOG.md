@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Agent, model and effort can be changed while the agent works; the pick counts from the next message on.
 - `worktreeLayout` works for a project folder that holds several repositories: its command makes the chat's worktrees of all of them, and a checkout missing from such a folder is made again with the next message.
 - A Codex artifact template in a reply shows as a card with "Use template", which adds its prompt to the message box.
 - Agents can keep a pull request watch until the merge (`until`), and run a Bitbucket pipeline again with `ci_rerun`.
@@ -49,6 +50,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - With proactive panels on, the Subagents tab opens when a subagent starts, without taking the place of a tab you opened.
 
 ### Changed
+- A queued message keeps the agent, model and effort that were picked when it was queued.
+- A steer after another model of the same agent was picked joins the running turn; one for another agent never does.
 - A watched pull request keeps its chat under Working only while there is something to wait for, and the agent is told when no checks report for 15 minutes.
 - GitHub Copilot keeps its own account: it no longer signs in with a GitHub token from your shell or with the GitHub account chosen in Settings. Set `COPILOT_GITHUB_TOKEN` in its variables to use a token.
 - The model picker in a chat's own window is the main window's: every agent, search and starred models.
@@ -65,6 +68,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A rule in `keybindings.json` can take the keys of Find, close, hide and minimize.
 
 ### Fixed
+- In a chat's own window the model picker no longer offers an agent that is off, misses one that is on only for its project, or opens out of sight.
+- `/goal clear` and `/goal pause` reach the agent that holds the goal, whichever agent is picked now.
 - News of lost background work is no longer used up by an agent that stops while it gets it.
 - A turn that changed only files in a submodule opens the changes like any other, and a rewind says when a submodule is gone.
 - A submodule with a broken `.git` no longer stops the snapshot of its project.

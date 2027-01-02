@@ -156,9 +156,11 @@ impl Workspace {
             true => self.lineage_rows_of(id, true, cx),
             false => Vec::new(),
         };
-        let agent = self.popped_pick(&thread).map(|(choice, pick)| {
-            let model = pick.model.unwrap_or_else(|| choice.model.clone());
-            choice.with_model(model)
+        let agent = self.running_agent(id).or_else(|| {
+            self.popped_pick(&thread).map(|(choice, pick)| {
+                let model = pick.model.unwrap_or_else(|| choice.model.clone());
+                choice.with_model(model)
+            })
         });
         let mut usage = self.usage_rows_of(agent.as_ref(), &details.sessions, cx);
         if let Some(agent) = agent.as_ref().filter(|_| self.details_item("usage")) {

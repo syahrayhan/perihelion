@@ -181,7 +181,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.model_menu_open || self.preparing_open() || self.turn_running() {
+        if !self.model_menu_open || self.picks_locked(None) {
             return;
         }
         if let Some(row) = self.model_rows(None).into_iter().nth(ix) {
@@ -199,8 +199,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         if self.picked_agent().is_none()
-            || self.preparing_open()
-            || self.turn_running()
+            || self.picks_locked(None)
             || self.ultrathink(cx) == Some(Ultrathink::Body)
         {
             return;
@@ -312,18 +311,10 @@ impl Workspace {
         add: bool,
         cx: &mut Context<Self>,
     ) {
-        let working = match of {
-            None => self.preparing_open() || self.turn_running(),
-            Some(id) => self.preparing.contains(id) || self.split_state(id).0,
-        };
-        if self.picker_query(of).is_empty() {
+        if self.picker_query(of).is_empty() || self.picks_locked(of) {
             return;
         }
         if let Some(row) = self.model_rows(of).into_iter().next() {
-            let current = self.picker_current(of).map(|(agent, _)| agent);
-            if working && !self.picks_while_working(of, Some(row.agent) == current) {
-                return;
-            }
             let scope = self.agents[row.agent].provider_scope();
             if add && self.offers_several_models(of) {
                 let (model, label) = (row.id, row.label);
@@ -343,12 +334,13 @@ impl Workspace {
         }
     }
 
-    /// Whether a model of the chat's own agent (`current`) or another can be picked
-    /// while the agent works. It counts from the next message on.
-    // shortcut: a window of its own only, and its own agent; the main window's
-    // picks take part in the running turn's display and need more care.
-    fn picks_while_working(&self, of: Option<&ThreadId>, current: bool) -> bool {
-        current && of.is_some_and(|id| !self.preparing.contains(id))
+    /// Whether nothing can be picked: a message is on its way, as in T3 Code.
+    /// While the agent works a pick counts from the next message on.
+    pub(in crate::workspace) fn picks_locked(&self, of: Option<&ThreadId>) -> bool {
+        match of {
+            None => self.preparing_open() || self.holding_send(),
+            Some(id) => self.preparing.contains(id) || (self.shows(id) && self.holding_send()),
+        }
     }
 
     /// The models on show: every agent's while searching, else the rail's pick.
@@ -395,7 +387,7 @@ impl Workspace {
             .into_iter()
             .find(|&ix| self.agents[ix].provider_scope() == scope);
         if let Some(agent) = agent {
-            self.load_models(agent, cx);
+            self.load_models_of(of, agent, cx);
         }
         cx.notify();
     }
@@ -429,9 +421,8 @@ impl Workspace {
     }
 
     /// The composer's `Opus 5.5 Medium` button and the popup it opens.
-    /// While the agent works only the permissions in it can change: they
-    /// count from the next request on.
-    pub(super) fn model_picker(&self, busy: bool, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn model_picker(&self, cx: &mut Context<Self>) -> AnyElement {
+        let locked = self.picks_locked(None);
         let agents = self.pickable_agents();
         let blocked = self.blocked_named_scope.is_some();
         if !self.has_usable_agent() {
@@ -556,8 +547,8 @@ impl Workspace {
                     .overflow_hidden()
                     .w(px(552.))
                     .child(
-                        self.render_picker_columns(None, &agents, &active, busy, cx)
-                            .child(self.render_options_column(options, busy, cx)),
+                        self.render_picker_columns(None, &agents, &active, cx)
+                            .child(self.render_options_column(options, locked, cx)),
                     )
                     .child(self.render_permissions(cx))
                     .child(frame.capture()),
@@ -571,14 +562,13 @@ impl Workspace {
         of: Option<&ThreadId>,
         agents: &[usize],
         active: &str,
-        busy: bool,
         cx: &mut Context<Self>,
     ) -> gpui_kit::Div {
         h_flex()
             .items_stretch()
             .h(px(PICKER_H))
             .child(self.render_agent_rail(of, agents, cx))
-            .child(self.render_model_list(of, active, busy, cx))
+            .child(self.render_model_list(of, active, cx))
     }
 
     /// The agents down the popup's left edge; one click shows its models.
@@ -640,18 +630,17 @@ impl Workspace {
         &self,
         of: Option<&ThreadId>,
         active: &str,
-        busy: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let muted = cx.theme().muted_foreground;
         let current_agent = self.picker_current(of).map(|(agent, _)| agent);
+        let locked = self.picks_locked(of);
         let rows: Vec<AnyElement> = self
             .model_rows(of)
             .into_iter()
             .map(|row| {
                 let agent = &self.agents[row.agent];
                 let current = Some(row.agent) == current_agent;
-                let locked = busy && !self.picks_while_working(of, current);
                 let scope = agent.provider_scope();
                 let checked = match self.several_models_of(of) {
                     Some(picks) => picks.iter().any(|p| p.scope == scope && p.model == row.id),
@@ -1067,9 +1056,9 @@ mod tests {
             assert!(w.try_find("model-choice-model-0").is_some());
             w.click("model-choice-model-0", app);
             assert_eq!(
-                workspace.read(app).selected_model,
-                None,
-                "models wait for the turn"
+                workspace.read(app).selected_model.as_deref(),
+                Some("model-0"),
+                "a model is picked for the next message"
             );
             let approval = RuntimeMode::ALL[0];
             w.click(

@@ -32,7 +32,6 @@ impl Workspace {
         // Comments or attached references alone are a message.
         controls.has_draft |=
             !self.review_comments.read(cx).is_empty() || !self.attached_references.is_empty();
-        let busy = controls.primary != Primary::Send;
         let mut hint = controls.hint(
             !self.attached_files.is_empty(),
             self.settings.send_shortcut == SendShortcut::Enter,
@@ -43,6 +42,9 @@ impl Workspace {
         }
         if hint == composer_controls::INTERRUPTS_HINT && self.joins_turn() {
             hint = composer_controls::JOINS_HINT;
+        }
+        if hint == composer_controls::INTERRUPTS_HINT && self.steer_waits() {
+            hint = composer_controls::WAITS_HINT;
         }
         let planning = self.interaction_mode == InteractionMode::Plan;
 
@@ -84,7 +86,7 @@ impl Workspace {
             .flex_wrap()
             .justify_end()
             .gap_1p5()
-            .child(self.picker_and_permissions(busy, cx))
+            .child(self.picker_and_permissions(cx))
             .when(controls.show_follow_ups && controls.has_draft, |row| {
                 row.child(
                     // The one Enter does is outlined.

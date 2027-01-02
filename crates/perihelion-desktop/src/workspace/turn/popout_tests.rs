@@ -1769,9 +1769,9 @@ fn the_window_waits_for_its_project_to_be_read(cx: &mut TestAppContext) {
     assert_eq!(prompts_of(&log), 0);
 }
 
-/// As before the picker came to the window: a model counts from the next message on.
+/// A model of any agent counts from the next message on.
 #[gpui_kit::test]
-fn while_the_agent_works_its_own_models_can_be_picked(cx: &mut TestAppContext) {
+fn while_the_agent_works_any_model_can_be_picked(cx: &mut TestAppContext) {
     let (fake, window, scope, _) = popped_with_two_agents(cx);
     fake.how("hang");
     write(cx, window, "first", "enter");
@@ -1787,8 +1787,219 @@ fn while_the_agent_works_its_own_models_can_be_picked(cx: &mut TestAppContext) {
     };
     assert!(!disabled(cx, "model-choice-default".into()));
     let other = format!("model-choice-{scope}-default");
-    assert!(
-        disabled(cx, other),
-        "another agent can't take the turn over"
-    );
+    assert!(!disabled(cx, other));
+}
+
+/// Nothing reaches the running session: the next message sends the pick.
+#[gpui_kit::test]
+fn a_pick_in_the_window_leaves_the_running_turn_alone(cx: &mut TestAppContext) {
+    let (fake, window, _) = popped(cx, option_tests::AGENT);
+    fake.how("m1");
+    let hold = fake.hold();
+    // The turn's prompt waits on the answer to its own pick.
+    fake.act(cx, |ws, _, cx| {
+        ws.popped_model(&fake.thread, "m2".into(), cx)
+    });
+    write(cx, window, "go", "enter");
+    fake.wait(cx, |ws| {
+        ws.live.values().any(|live| live.recorder.is_some())
+    });
+    fake.wait(cx, |_| {
+        !fake.requests("session/set_config_option").is_empty()
+    });
+    let sent = fake.requests("session/set_config_option").len();
+    fake.act(cx, |ws, _, cx| {
+        ws.popped_model(&fake.thread, "m1".into(), cx);
+        ws.popped_option(&fake.thread, "effort".into(), "low".into(), cx);
+        assert_eq!(ws.live[&fake.key].model.as_deref(), Some("m2"));
+        assert!(ws.live[&fake.key].options.is_empty());
+    });
+    std::fs::remove_file(hold).unwrap();
+    fake.wait(cx, |ws| fake.prompts().len() == 1 && fake.idle(ws));
+    assert_eq!(fake.requests("session/set_config_option").len(), sent);
+}
+
+#[gpui_kit::test]
+fn the_window_keeps_several_models_while_the_main_one_holds_sends(cx: &mut TestAppContext) {
+    let (fake, window, scope, log) = popped_with_two_agents(cx);
+    search_models(cx, window, "other");
+    shift_click(cx, window, format!("model-choice-{scope}-default"));
+    assert_eq!(picked(&fake, cx), 2);
+    write(cx, window, "", "escape");
+    fake.act(cx, |ws, w, cx| {
+        ws.open_thread(&fake.thread, w, cx);
+        ws.creating = true;
+        ws.moving_draft = Some(fake.thread.clone());
+        assert!(ws.holding_send());
+        ws.parked_draft(&fake.thread).text = "compare this".into();
+        ws.send_popped(&fake.thread, false, w, cx);
+        assert!(ws.popouts[&fake.thread].error.is_some());
+    });
+    assert_eq!(draft(&fake, cx), "compare this");
+    assert!(fake.prompts().is_empty());
+    assert_eq!(prompts_of(&log), 0);
+}
+
+/// An agent turned on for the chat's project alone is asked for its models.
+#[gpui_kit::test]
+fn the_window_asks_an_agent_its_project_turns_on(cx: &mut TestAppContext) {
+    let (fake, _, scope, _) = popped_with_two_agents(cx);
+    fake.act(cx, |ws, _, cx| {
+        ws.model_probe = Some(|_, _| None);
+        let ix = (ws.agents.iter())
+            .position(|a| a.provider_scope() == scope)
+            .unwrap();
+        // Off in Settings, and so in the main window's project.
+        ws.agents[ix].enabled = false;
+        ws.agents[ix].available = false;
+        ws.load_models_of(Some(&fake.thread), ix, cx);
+        let asked = catalog_scope(&ws.agents[ix]);
+        assert!(ws.probing_models.contains(&asked), "{asked} was not asked");
+    });
+}
+
+#[gpui_kit::test]
+fn the_shortcut_opens_no_picker_that_is_not_drawn(cx: &mut TestAppContext) {
+    let (fake, _, _) = popped(cx, question_tests::ASKS);
+    let window = cx
+        .windows()
+        .into_iter()
+        .find(|window| *window != fake.frame)
+        .unwrap();
+    let toggle = |cx: &mut TestAppContext| {
+        cx.update_window(window, |_, window, app| {
+            fake.workspace.update(app, |ws, cx| {
+                ws.popped_toggle_picker(&fake.thread, window, cx);
+                ws.picker_open(&fake.thread)
+            })
+        })
+        .unwrap()
+    };
+    write(cx, window, "go", "enter");
+    fake.wait(cx, |ws| ws.question_card_of(&fake.thread).is_some());
+    assert!(!toggle(cx), "a question stands where the button is");
+    // A chat whose agent is no longer listed.
+    fake.act(cx, |ws, _, cx| {
+        ws.stop_popped(&fake.thread, cx);
+        let pick = ChatModelChoice {
+            agent_id: "gone".into(),
+            model: None,
+            options: Default::default(),
+        };
+        ws.keep_chat_pick(fake.thread.clone(), pick);
+    });
+    fake.wait(cx, |ws| ws.question_card_of(&fake.thread).is_none());
+    assert!(!toggle(cx), "no button is drawn");
+}
+
+#[gpui_kit::test]
+fn a_row_of_an_agent_turned_off_is_not_saved_as_the_pick(cx: &mut TestAppContext) {
+    let (fake, _, scope, _) = popped_with_two_agents(cx);
+    fake.act(cx, |ws, _, cx| {
+        let project = ws.popouts[&fake.thread].pane.thread.project_id.clone();
+        let provider = (ws.agents.iter())
+            .find(|a| a.provider_scope() == scope)
+            .unwrap()
+            .provider
+            .clone();
+        let defaults = perihelion_engine::ProjectDefaults {
+            disabled_providers: vec![provider],
+            ..Default::default()
+        };
+        ws.engine
+            .save_project_defaults(&project, &defaults)
+            .unwrap();
+        let before = ws.saved_chat_pick(&fake.thread);
+        let default = ws.settings.default_provider_id.clone();
+        ws.popped_pick_model(&fake.thread, &scope, "default".into(), cx);
+        assert_eq!(ws.saved_chat_pick(&fake.thread), before);
+        assert_eq!(ws.settings.default_provider_id, default);
+    });
+}
+
+/// A message on its way keeps the model and options it was sent with.
+#[gpui_kit::test]
+fn nothing_is_picked_while_a_message_is_on_its_way(cx: &mut TestAppContext) {
+    let (fake, _, _) = popped(cx, AGENT);
+    let (other, _) = send_tests::add_other(&fake, cx);
+    fake.act(cx, |ws, w, cx| {
+        ws.reload_agents();
+        ws.preparing.insert(fake.thread.clone());
+        let before = ws.saved_chat_pick(&fake.thread);
+        ws.popped_model(&fake.thread, "m2".into(), cx);
+        ws.popped_option(&fake.thread, "effort".into(), "low".into(), cx);
+        ws.popped_pick_model(&fake.thread, &other, "default".into(), cx);
+        assert_eq!(ws.saved_chat_pick(&fake.thread), before);
+        assert!(ws.late_picks.is_empty());
+        // `/model` in the main window.
+        ws.preparing.remove(&fake.thread);
+        ws.open_thread(&fake.thread, w, cx);
+        ws.preparing.insert(fake.thread.clone());
+        let model = ws.selected_model.clone();
+        ws.run_slash(SlashCommand::Model, "default", w, cx);
+        assert_eq!(ws.selected_model, model);
+        assert!(ws.notice.as_deref().unwrap().contains("busy"));
+    });
+}
+
+/// A queued message of a window comes back into its box with Edit.
+#[gpui_kit::test]
+fn a_queued_message_is_edited_in_its_window(cx: &mut TestAppContext) {
+    let (fake, window, _) = popped(cx, AGENT);
+    fake.how("hang");
+    write(cx, window, "first", "enter");
+    fake.wait(cx, |_| fake.prompts().len() == 1);
+    let (other, _) = send_tests::add_other(&fake, cx);
+    fake.act(cx, |ws, _, cx| {
+        ws.reload_agents();
+        let scope = fake.choice.provider_scope();
+        ws.popped_pick_model(&fake.thread, &other, "default".into(), cx);
+        let draft = ComposerDraft {
+            text: "queued".into(),
+            ..Default::default()
+        };
+        ws.queue_typed(fake.thread.clone(), draft);
+        ws.popped_pick_model(&fake.thread, &scope, "default".into(), cx);
+    });
+    write(cx, window, "typed", "");
+    let id = fake.workspace.read_with(cx, |ws, _| {
+        ws.queue.for_thread(&fake.thread).next().unwrap().id
+    });
+    click(cx, window, ("popout-edit-queued", id));
+    assert_eq!(draft(&fake, cx), "queued\n\ntyped");
+    fake.workspace.read_with(cx, |ws, _| {
+        assert!(!ws.queue.has(&fake.thread));
+        let pick = ws.saved_chat_pick(&fake.thread).unwrap();
+        assert_eq!(pick.agent_id, other);
+    });
+}
+
+/// The same for `/model` typed in the window and for its option menus.
+#[gpui_kit::test]
+fn a_windows_command_and_menus_wait_for_a_message_on_its_way(cx: &mut TestAppContext) {
+    let (fake, window, _) = popped(cx, option_tests::AGENT);
+    fake.how("m1");
+    write(cx, window, "first", "enter");
+    fake.wait(cx, |ws| fake.prompts().len() == 1 && fake.idle(ws));
+    // The open chat's session says which options there are.
+    fake.act(cx, |ws, w, cx| ws.open_thread(&fake.thread, w, cx));
+    let disabled = |cx: &mut TestAppContext| {
+        cx.update_window(window, |_, window, app| {
+            window.render_frame(app);
+            window.find("popout-option-effort").disabled()
+        })
+        .unwrap()
+    };
+    assert_ne!(disabled(cx), Some(true));
+    fake.act(cx, |ws, _, cx| {
+        ws.preparing.insert(fake.thread.clone());
+        cx.notify();
+    });
+    assert_eq!(disabled(cx), Some(true));
+    write(cx, window, "/model m2 ", "enter");
+    assert_eq!(draft(&fake, cx), "/model m2 ");
+    fake.workspace.read_with(cx, |ws, _| {
+        let said = ws.popouts[&fake.thread].error.clone().unwrap_or_default();
+        assert!(said.contains("busy"), "{said}");
+    });
 }

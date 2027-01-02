@@ -3,6 +3,7 @@
 use super::prompt_tests::{AGENT, Fake};
 use super::queue_tests::end_turn;
 use super::*;
+use crate::workspace::drafts::ComposerDraft;
 use gpui_kit::{TestAppContext, test::TestWindowExt as _};
 use perihelion_acp::SteerOutcome;
 use perihelion_engine::{
@@ -653,4 +654,149 @@ fn a_turn_that_news_started_is_marked_as_an_update(cx: &mut TestAppContext) {
     fake.act(cx, |ws, _, _| {
         assert!(perihelion_engine::is_update(&said(ws, &fake)[0]));
     });
+}
+
+/// As in T3 Code: another agent's message never joins the turn. An agent that
+/// T3 can restart is stopped for it; the others go on, and it follows.
+#[gpui_kit::test]
+fn a_steer_after_another_agent_was_picked_never_joins_the_turn(cx: &mut TestAppContext) {
+    for (provider, stops) in [
+        ("claude-code", false),
+        ("muse", false),
+        ("pi", false),
+        ("registry-x", false),
+        ("other", true),
+    ] {
+        let fake = steerable(cx);
+        working(&fake, cx);
+        answer(&fake, "injected");
+        let (other, _) = super::send_tests::add_other(&fake, cx);
+        fake.act(cx, |ws, w, cx| {
+            ws.reload_agents();
+            ws.live.get_mut(&fake.key).unwrap().provider = provider.to_owned();
+            let theirs = ws.agents.iter().position(|a| a.provider == other).unwrap();
+            ws.select_agent(theirs, cx);
+            assert!(!ws.joins_turn());
+            assert_eq!(ws.steer_waits(), !stops);
+            ws.composer
+                .update(cx, |state, cx| state.set_value("theirs", w, cx));
+            ws.steer(w, cx);
+            assert_eq!(queued(ws, &fake), ["theirs"]);
+            assert_eq!(ws.live[&fake.key].stop_requested, stops, "{provider}");
+        });
+        cx.run_until_parked();
+        assert!(fake.requests("_session/steering").is_empty(), "{provider}");
+    }
+}
+
+/// The same agent takes it: its new model counts from the next turn.
+#[gpui_kit::test]
+fn a_steer_after_another_model_was_picked_joins_the_turn(cx: &mut TestAppContext) {
+    let fake = steerable(cx);
+    working(&fake, cx);
+    answer(&fake, "injected");
+    fake.act(cx, |ws, w, cx| {
+        ws.select_model("another".into(), cx);
+        ws.composer
+            .update(cx, |state, cx| state.set_value("also", w, cx));
+        ws.steer(w, cx);
+        assert!(!ws.live[&fake.key].stop_requested);
+    });
+    fake.wait(cx, |_| fake.requests("_session/steering").len() == 1);
+}
+
+/// An unattended run joins only a turn that has the chat's model and options.
+#[gpui_kit::test]
+fn a_scheduled_run_waits_when_another_model_or_option_was_picked(cx: &mut TestAppContext) {
+    for effort in [false, true] {
+        let fake = steerable(cx);
+        working(&fake, cx);
+        answer(&fake, "injected");
+        fake.act(cx, |ws, _, cx| {
+            if effort {
+                ws.select_option("effort".into(), "low".into(), cx);
+            } else {
+                ws.select_model("another".into(), cx);
+            }
+        });
+        let task = run_task(&fake, cx);
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        cx.run_until_parked();
+        assert!(fake.requests("_session/steering").is_empty(), "{effort}");
+        fake.act(cx, |ws, _, _| {
+            assert_eq!(run_of(ws, &task).state, RunState::Queued);
+        });
+    }
+}
+
+/// A chat a task or an agent made has no pick of its own until somebody picks.
+#[gpui_kit::test]
+fn a_scheduled_run_joins_a_turn_off_screen_in_a_chat_without_a_pick(cx: &mut TestAppContext) {
+    let fake = steerable(cx);
+    working(&fake, cx);
+    answer(&fake, "injected");
+    fake.act(cx, |ws, _, _| {
+        ws.open = None;
+        ws.thread_models.remove(&fake.thread);
+        let key = crate::workspace::turn::chat_pick_key(&fake.thread);
+        ws.engine.store().set_setting(&key, "").unwrap();
+        assert!(ws.saved_chat_pick(&fake.thread).is_none());
+    });
+    let task = run_task(&fake, cx);
+    fake.wait(cx, |ws| {
+        run_of(ws, &task).joined && fake.requests("_session/steering").len() == 1
+    });
+}
+
+/// The button of a waiting follow-up goes by the follow-up's own agent.
+#[gpui_kit::test]
+fn a_queued_rows_button_says_what_its_own_pick_does(cx: &mut TestAppContext) {
+    let fake = steerable(cx);
+    working(&fake, cx);
+    let (other, _) = super::send_tests::add_other(&fake, cx);
+    let mut ids = (0, 0);
+    fake.act(cx, |ws, _, cx| {
+        ws.reload_agents();
+        let of = |ws: &Workspace, id: &str| ws.agents.iter().position(|a| a.provider == id);
+        ws.agent_ix = of(ws, &fake.choice.provider).unwrap();
+        let mine = ws.queue_typed(
+            fake.thread.clone(),
+            ComposerDraft {
+                text: "mine".into(),
+                ..Default::default()
+            },
+        );
+        ws.select_agent(of(ws, &other).unwrap(), cx);
+        let theirs = ws.queue_typed(
+            fake.thread.clone(),
+            ComposerDraft {
+                text: "theirs".into(),
+                ..Default::default()
+            },
+        );
+        ids = (mine, theirs);
+    });
+    let label = |cx: &mut TestAppContext, id: u64| {
+        cx.update_window(fake.frame, |_, window, app| {
+            window.render_frame(app);
+            window
+                .find(("queued-steer", id as usize))
+                .label()
+                .map(str::to_owned)
+        })
+        .unwrap()
+    };
+    // The composer holds the other agent, then the fake one: neither counts.
+    assert_eq!(
+        label(cx, ids.0).as_deref(),
+        Some("Send into the running turn")
+    );
+    fake.act(cx, |ws, _, cx| {
+        let mine = |a: &AgentChoice| a.provider == fake.choice.provider;
+        ws.select_agent(ws.agents.iter().position(mine).unwrap(), cx);
+    });
+    assert_eq!(
+        label(cx, ids.1).as_deref(),
+        Some("Stop the agent and send this now")
+    );
 }

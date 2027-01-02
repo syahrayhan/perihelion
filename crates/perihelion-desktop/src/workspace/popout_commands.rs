@@ -156,6 +156,9 @@ impl Workspace {
         if query.is_empty() {
             return Slash::Refused("Pick the model below the message box.".into());
         }
+        if self.picks_locked(Some(&thread.id)) {
+            return Slash::Refused("This chat is busy. Try again in a moment.".into());
+        }
         let Some((choice, _)) = self.popped_pick(thread) else {
             return Slash::Refused("The agent of this chat is not available.".into());
         };

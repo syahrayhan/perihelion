@@ -178,7 +178,8 @@ impl Workspace {
         &self,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
-        match self.agents.get(self.agent_ix) {
+        let running = (self.open.as_ref()).and_then(|open| self.running_agent(&open.thread.id));
+        match running.as_ref().or_else(|| self.agents.get(self.agent_ix)) {
             Some(choice) => self.render_source_limits_of(choice, cx),
             None => {
                 self.read_stale_limit_sources(cx);
