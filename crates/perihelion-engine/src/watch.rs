@@ -305,6 +305,8 @@ fn evaluate(before: &WatchState, now: &Snapshot) -> (Vec<Change>, WatchState) {
 
 /// Whether a remark stamped `at` was made once the watch had `started`. Hosts can stamp to the
 /// whole second, so one made just after the start can carry an earlier time than it.
+// shortcut: compares this machine's clock with the host's, as T3 Code does. With this clock
+// behind, an older comment counts as news; allow for the host's skew if that is reported.
 fn since(started: TimestampMs, at: Option<TimestampMs>) -> bool {
     let second = started - started % 1000;
     started > 0 && at.is_some_and(|at| at >= started || (at % 1000 == 0 && at >= second))
