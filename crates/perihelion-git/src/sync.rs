@@ -125,52 +125,55 @@ fn move_first(files: &str) -> String {
 /// The ignored files here that a merge of `target` would write over. Git's own
 /// `--no-overwrite-ignore` covers a fast-forward only. As there, one with the same
 /// content counts too.
+// shortcut: looks at the names the base has. Lost as with plain Git are a file at the new name
+// of a folder that one side renamed, those in a submodule that becomes a file, and one whose
+// name differs in the case of a letter beyond ASCII. Compare with the tree of
+// `git merge-tree --write-tree` if that is reported.
 fn ignored_in_the_way(dir: &Path, target: &str) -> Result<Vec<String>> {
     let root = Git::new(dir, ["rev-parse", "--show-toplevel"])
         .run()?
         .path();
-    let args = [
-        "diff",
-        "--name-only",
-        "--no-renames",
-        "--diff-filter=d",
-        "-z",
-    ];
+    let args = ["diff", "--raw", "--no-renames", "--diff-filter=d", "-z"];
     let theirs = Git::new(&root, args)
         .arg(format!("HEAD...{target}"))
         .run()?;
-    let (mut folders, mut files) = (BTreeSet::new(), BTreeSet::new());
-    for name in names(&theirs.stdout) {
-        // What stands at the name, or where one of its folders has to be.
+    let (mut folders, mut files) = (BTreeSet::new(), Vec::new());
+    let mut fields = theirs.stdout.split(|byte| *byte == 0);
+    while let (Some(modes), Some(name)) = (fields.next(), fields.next()) {
+        let Ok(name) = std::str::from_utf8(name) else {
+            continue;
+        };
+        // What stands at the name, or where one of its folders has to be. A submodule
+        // comes without its files, so a folder there is left as it is.
+        let submodule = modes.split(|byte| *byte == b' ').nth(1) == Some(b"160000");
         let ends = name.match_indices('/').map(|(at, _)| at);
         for part in ends.chain([name.len()]).map(|end| &name[..end]) {
             match root.join(part).symlink_metadata() {
-                Ok(found) if !found.is_dir() => files.insert(part.to_owned()),
-                Ok(_) if part == name => folders.insert(part.to_owned()),
+                Ok(found) if !found.is_dir() => files.push(part.to_owned()),
+                Ok(_) if part == name && !submodule => drop(folders.insert(part.to_owned())),
                 Ok(_) => continue,
-                Err(_) => false,
-            };
+                Err(_) => {}
+            }
             break;
         }
     }
-    let files: Vec<_> = files.into_iter().collect();
-    folders.extend(crate::git::check_ignored(&root, &files, &[])?);
+    // Git cannot tell of a name in a submodule, and refuses such a merge by itself.
+    folders.extend(crate::git::ignored_paths(&root, &files));
     if folders.is_empty() {
         return Ok(Vec::new());
     }
     // A name that differs only in case can be a tracked file's, which `check-ignore` misses.
     let args = ["ls-files", "--others", "--ignored", "--exclude-standard"];
-    let lost = (folders.iter()).fold(Git::new(&root, args).arg("-z").arg("--"), |git, name| {
-        git.arg(format!(":(icase,literal){name}"))
-    });
+    // No more than a command line holds.
+    let lost = (folders.iter().take(500))
+        .fold(Git::new(&root, args).arg("-z").arg("--"), |git, name| {
+            git.arg(format!(":(icase,literal){name}"))
+        });
     let lost = lost.env("GIT_LITERAL_PATHSPECS", "0").run()?;
-    Ok(names(&lost.stdout).map(str::to_owned).collect())
-}
-
-fn names(listed: &[u8]) -> impl Iterator<Item = &str> {
-    (listed.split(|byte| *byte == 0))
-        .filter_map(|name| std::str::from_utf8(name).ok())
+    Ok((lost.stdout.split(|byte| *byte == 0))
         .filter(|name| !name.is_empty())
+        .map(|name| String::from_utf8_lossy(name).into_owned())
+        .collect())
 }
 
 /// Runs a switch, checkout or fast-forward told not to overwrite ignored files, and says which
@@ -353,7 +356,12 @@ pub fn merge_base_in(dir: &Path, base: &str) -> Result<BaseMerge> {
     let target = base_ref(&dir, base)?;
     let in_the_way = ignored_in_the_way(&dir, &target)?;
     if !in_the_way.is_empty() {
-        return Err(Error::Refused(move_first(&in_the_way.join(", "))));
+        let (shown, more) = in_the_way.split_at(in_the_way.len().min(10));
+        let more = match more.len() {
+            0 => String::new(),
+            more => format!(" and {more} more"),
+        };
+        return Err(Error::Refused(move_first(&(shown.join(", ") + &more))));
     }
     let before = head_sha(&dir)?;
     let merged = Git::new(&dir, ["merge", "--no-edit", "--no-ff", "--quiet"])

@@ -104,11 +104,16 @@ fn a_merge_keeps_ignored_files_where_the_base_swaps_files_and_folders() {
     t.commit_all("ignores them");
     t.write("built/x", "mine\n");
     t.write("cache", "mine\n");
+    let refused = || merge_base_in(&t.root, "main").unwrap_err().to_string();
     assert_eq!(
-        merge_base_in(&t.root, "main").unwrap_err().to_string(),
+        refused(),
         "Files Git does not track are in the way: built/x, cache. Move or rename them first."
     );
     assert!(t.exists("built/x") && t.root.join("cache").is_file());
+    for file in 0..20 {
+        t.write(&format!("built/{file}"), "mine\n");
+    }
+    assert!(refused().contains(" and 12 more. Move"), "{}", refused());
 }
 
 #[cfg(unix)]
@@ -135,6 +140,26 @@ fn a_merge_goes_through_where_git_tracks_what_it_replaces() {
     let merged = merge_base_in(&t.root, "main").unwrap();
     assert!(matches!(merged, BaseMerge::Merged { .. }), "{merged:?}");
     assert!(!t.root.join("docs").is_symlink() && t.exists("docs/f"));
+}
+
+#[test]
+fn a_merge_leaves_the_ignored_files_in_a_folder_that_becomes_a_submodule() {
+    let Some(t) = diverged(false) else { return };
+    t.write(".gitignore", "built\n");
+    t.write("lib/a.c", "a\n");
+    t.commit_all("a folder");
+    t.git(&["checkout", "-q", "main"]);
+    t.git(&["merge", "-q", "feature"]);
+    t.git(&["rm", "-q", "-r", "lib"]);
+    let commit = t.git(&["rev-parse", "HEAD"]);
+    let link = format!("160000,{commit},lib");
+    t.git(&["update-index", "--add", "--cacheinfo", &link]);
+    t.git(&["commit", "-q", "-m", "a submodule"]);
+    t.git(&["checkout", "-q", "feature"]);
+    t.write("lib/built/o", "mine\n");
+    let merged = merge_base_in(&t.root, "main").unwrap();
+    assert!(matches!(merged, BaseMerge::Merged { .. }), "{merged:?}");
+    assert!(t.exists("lib/built/o"));
 }
 
 #[test]
