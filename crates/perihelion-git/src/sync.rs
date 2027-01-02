@@ -1,6 +1,7 @@
 //! Bringing a feature branch up to date with its base: merge the base in, list what
 //! conflicts, and finish the merge once the conflicts are resolved.
 
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::time::Duration;
 
@@ -122,7 +123,8 @@ fn move_first(files: &str) -> String {
 }
 
 /// The ignored files here that a merge of `target` would write over. Git's own
-/// `--no-overwrite-ignore` covers a fast-forward only.
+/// `--no-overwrite-ignore` covers a fast-forward only. As there, one with the same
+/// content counts too.
 fn ignored_in_the_way(dir: &Path, target: &str) -> Result<Vec<String>> {
     let root = Git::new(dir, ["rev-parse", "--show-toplevel"])
         .run()?
@@ -137,14 +139,38 @@ fn ignored_in_the_way(dir: &Path, target: &str) -> Result<Vec<String>> {
     let theirs = Git::new(&root, args)
         .arg(format!("HEAD...{target}"))
         .run()?;
-    let here: Vec<String> = (theirs.stdout.split(|byte| *byte == 0))
+    let (mut folders, mut files) = (BTreeSet::new(), BTreeSet::new());
+    for name in names(&theirs.stdout) {
+        // What stands at the name, or where one of its folders has to be.
+        let ends = name.match_indices('/').map(|(at, _)| at);
+        for part in ends.chain([name.len()]).map(|end| &name[..end]) {
+            match root.join(part).symlink_metadata() {
+                Ok(found) if !found.is_dir() => files.insert(part.to_owned()),
+                Ok(_) if part == name => folders.insert(part.to_owned()),
+                Ok(_) => continue,
+                Err(_) => false,
+            };
+            break;
+        }
+    }
+    let files: Vec<_> = files.into_iter().collect();
+    folders.extend(crate::git::check_ignored(&root, &files, &[])?);
+    if folders.is_empty() {
+        return Ok(Vec::new());
+    }
+    // A name that differs only in case can be a tracked file's, which `check-ignore` misses.
+    let args = ["ls-files", "--others", "--ignored", "--exclude-standard"];
+    let lost = (folders.iter()).fold(Git::new(&root, args).arg("-z").arg("--"), |git, name| {
+        git.arg(format!(":(icase,literal){name}"))
+    });
+    let lost = lost.env("GIT_LITERAL_PATHSPECS", "0").run()?;
+    Ok(names(&lost.stdout).map(str::to_owned).collect())
+}
+
+fn names(listed: &[u8]) -> impl Iterator<Item = &str> {
+    (listed.split(|byte| *byte == 0))
         .filter_map(|name| std::str::from_utf8(name).ok())
         .filter(|name| !name.is_empty())
-        .filter(|name| (root.join(name).symlink_metadata()).is_ok_and(|file| !file.is_dir()))
-        .map(str::to_owned)
-        .collect();
-    let ignored = crate::git::check_ignored(&root, &here, &[])?;
-    Ok((here.into_iter().filter(|name| ignored.contains(name))).collect())
 }
 
 /// Runs a switch, checkout or fast-forward told not to overwrite ignored files, and says which

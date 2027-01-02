@@ -93,6 +93,51 @@ fn a_merge_keeps_an_ignored_file_that_the_base_tracks() {
 }
 
 #[test]
+fn a_merge_keeps_ignored_files_where_the_base_swaps_files_and_folders() {
+    let Some(t) = diverged(false) else { return };
+    t.git(&["checkout", "-q", "main"]);
+    t.write("built", "a file\n");
+    t.write("cache/f", "in a folder\n");
+    t.commit_all("a file and a folder");
+    t.git(&["checkout", "-q", "feature"]);
+    t.write(".gitignore", "built\ncache\n");
+    t.commit_all("ignores them");
+    t.write("built/x", "mine\n");
+    t.write("cache", "mine\n");
+    assert_eq!(
+        merge_base_in(&t.root, "main").unwrap_err().to_string(),
+        "Files Git does not track are in the way: built/x, cache. Move or rename them first."
+    );
+    assert!(t.exists("built/x") && t.root.join("cache").is_file());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_merge_goes_through_where_git_tracks_what_it_replaces() {
+    let Some(t) = common::init_with_commit() else {
+        return;
+    };
+    t.write("shared/f", "shared\n");
+    std::os::unix::fs::symlink("shared", t.root.join("docs")).unwrap();
+    t.write(".gitignore", "*.env\n");
+    t.write("Local.env", "tracked all the same\n");
+    t.git(&["add", "-f", "Local.env"]);
+    t.commit_all("a link and an ignored name");
+    t.git(&["checkout", "-q", "-b", "feature"]);
+    t.write("feature.txt", "feature\n");
+    t.commit_all("feature work");
+    t.git(&["checkout", "-q", "main"]);
+    std::fs::remove_file(t.root.join("docs")).unwrap();
+    t.write("docs/f", "a folder now\n");
+    t.git(&["mv", "-f", "Local.env", "local.env"]);
+    t.commit_all("a folder for the link, another case for the name");
+    t.git(&["checkout", "-q", "feature"]);
+    let merged = merge_base_in(&t.root, "main").unwrap();
+    assert!(matches!(merged, BaseMerge::Merged { .. }), "{merged:?}");
+    assert!(!t.root.join("docs").is_symlink() && t.exists("docs/f"));
+}
+
+#[test]
 fn uncommitted_work_and_bad_names_are_refused() {
     let Some(t) = diverged(false) else { return };
     assert!(matches!(

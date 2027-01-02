@@ -74,7 +74,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Agents see the branch their worktree has checked out, or none when it is detached.
 - A new worktree branch that clashes with another one, also by upper and lower case, names that branch.
 - A worktree folder that disappeared with staged changes is no longer forgotten.
-- A watched pull request reports comments made just as the watch starts, and its chat wakes as soon as the chat header shows it merged or closed.
+- A watched pull request reports comments made just as the watch starts, and its chat wakes as soon as the chat header shows it merged.
 - A scheduled run whose outcome could not be saved is saved at the next try, not left stuck.
 - A scheduled run without a reply no longer settles a chat that watches a pull request.
 - Pasting `git clone "address"` with quotes works in the clone box.
