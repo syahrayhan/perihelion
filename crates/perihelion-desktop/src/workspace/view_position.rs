@@ -7,14 +7,16 @@ type RowOf = (ItemId, std::mem::Discriminant<transcript::Row>);
 enum Anchor {
     /// The top item and the kind of row that drew it, and how far into that row.
     Row(RowOf, Pixels),
-    /// The row below the history, kept while a message is on its way.
+    /// The row below the history, with the message on its way.
     Below {
-        /// The message the reader stood in, by its id as it is now.
-        message: Option<ItemId>,
+        /// That message, by its id as it is now.
+        message: ItemId,
         /// See [`sent_message::Preparing::above_message`].
         above: Pixels,
         offset: Pixels,
     },
+    /// The same once the message, on its way still, has this row above it.
+    BelowRow(ItemId, Pixels),
 }
 
 pub(super) struct ViewPosition {
@@ -57,10 +59,7 @@ impl Workspace {
             }
         }
         let saved = self.view_positions.get_mut(chat);
-        if let Some(Anchor::Below {
-            message: Some(message),
-            ..
-        }) = saved.and_then(|saved| saved.anchor.as_mut())
+        if let Some(Anchor::Below { message, .. }) = saved.and_then(|saved| saved.anchor.as_mut())
             && message == shown
         {
             *message = row.clone();
@@ -79,12 +78,14 @@ impl Workspace {
                     let kind = std::mem::discriminant(row);
                     Anchor::Row((item.id.clone(), kind), offset.offset_in_item)
                 }),
-                None => self.preparing.has_message(chat).then(|| Anchor::Below {
-                    message: (self.preparing.unarrived(chat, &open.items))
-                        .map(|message| message.id.clone()),
-                    above,
-                    offset: offset.offset_in_item,
-                }),
+                None => match self.preparing.arrived(chat, &open.items) {
+                    Some(row) => Some(Anchor::BelowRow(row.id.clone(), offset.offset_in_item)),
+                    None => (self.preparing.message_id(chat)).map(|message| Anchor::Below {
+                        message: message.clone(),
+                        above,
+                        offset: offset.offset_in_item,
+                    }),
+                },
             })
             .flatten();
         self.view_positions.insert(
@@ -103,9 +104,9 @@ impl Workspace {
         let Some(open) = &self.open else { return };
         let chat = open.thread.id.clone();
         // The row of a message still being prepared may be stored already.
-        if let Some(row) = self.preparing.arrived(&chat, &open.items) {
-            let row = row.id.clone();
-            self.message_landed(&chat, &row);
+        let arrived = (self.preparing.arrived(&chat, &open.items)).map(|row| row.id.clone());
+        if let Some(row) = &arrived {
+            self.message_landed(&chat, row);
         }
         let Some(open) = &mut self.open else { return };
         let saved = self.view_positions.remove(&chat);
@@ -117,22 +118,24 @@ impl Workspace {
         // What a waiting chat sent is at its end.
         let waiting = self.preparing.has_message(&chat);
         let has = |id: &ItemId| open.items.iter().any(|item| item.id == *id);
+        let below = |offset_in_item| gpui_kit::ListOffset {
+            item_ix: rows.entries.len(),
+            offset_in_item,
+        };
         let target = match saved.and_then(|saved| saved.anchor) {
             Some(Anchor::Below {
-                message: Some(message),
+                message,
                 above,
                 offset,
             }) if has(&message) => place_in_message(&open.items, &rows, &message, above, offset),
             // Scrolled to, not held: reaching the end follows again.
             Some(Anchor::Below {
                 message, offset, ..
-            }) if (message.as_ref())
-                .map_or(waiting, |id| self.preparing.message_id(&chat) == Some(id)) =>
-            {
-                return self.transcript_scroll.scroll_to(gpui_kit::ListOffset {
-                    item_ix: rows.entries.len(),
-                    offset_in_item: offset,
-                });
+            }) if self.preparing.message_id(&chat) == Some(&message) => {
+                return self.transcript_scroll.scroll_to(below(offset));
+            }
+            Some(Anchor::BelowRow(row, offset)) if arrived.as_ref() == Some(&row) => {
+                return self.transcript_scroll.scroll_to(below(offset));
             }
             Some(Anchor::Row((id, kind), offset)) => {
                 open.items

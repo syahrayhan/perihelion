@@ -558,9 +558,18 @@ fn a_reader_below_the_divider_of_a_fresh_session_stays(cx: &mut TestAppContext) 
     a_reader_inside_the_message_lands(cx, true, true, px(300.));
 }
 
-/// The turn of a message on its way, as its planning and its landing run it,
-/// with the reader away and back in between.
-fn a_reader_comes_back(cx: &mut TestAppContext, fresh: bool, lands_away: bool) {
+/// What a reader inside a message on its way does once its row is stored.
+enum Meanwhile {
+    /// Goes to another chat and back before it lands.
+    Returns,
+    /// Is in another chat as it lands.
+    IsAway,
+    /// Stays, and the chat is read again, as when another chat's turn ends.
+    Stays,
+}
+
+/// The turn of a message on its way, as its planning and its landing run it.
+fn a_reader_keeps_the_place(cx: &mut TestAppContext, fresh: bool, meanwhile: Meanwhile) {
     let fake = ready(cx);
     if fresh {
         said(&fake, cx, "first");
@@ -629,9 +638,21 @@ fn a_reader_comes_back(cx: &mut TestAppContext, fresh: bool, lands_away: bool) {
             assert!(ws.unfolded.contains(&row) && ws.unfolded_files.contains(&row));
         });
     };
+    if let Meanwhile::Stays = meanwhile {
+        fake.act(cx, |ws, _, cx| {
+            ws.reload_open_thread();
+            cx.notify();
+        });
+        stays(cx);
+        fake.act(cx, |ws, _, cx| {
+            ws.reload_open_thread();
+            land(ws, cx);
+        });
+        return stays(cx);
+    }
     fake.act(cx, |ws, w, cx| ws.open_thread(&other, w, cx));
     frame(&fake, cx, |_, _| {});
-    if lands_away {
+    if let Meanwhile::IsAway = meanwhile {
         fake.act(cx, |ws, _, cx| {
             land(ws, cx);
             // A later message does not take the old place.
@@ -651,17 +672,27 @@ fn a_reader_comes_back(cx: &mut TestAppContext, fresh: bool, lands_away: bool) {
 
 #[gpui_kit::test]
 fn a_reader_who_comes_back_before_the_turn_lands_stays(cx: &mut TestAppContext) {
-    a_reader_comes_back(cx, false, false);
+    a_reader_keeps_the_place(cx, false, Meanwhile::Returns);
 }
 
 #[gpui_kit::test]
 fn a_reader_who_comes_back_after_the_row_landed_stays(cx: &mut TestAppContext) {
-    a_reader_comes_back(cx, false, true);
+    a_reader_keeps_the_place(cx, false, Meanwhile::IsAway);
 }
 
 #[gpui_kit::test]
 fn a_reader_who_comes_back_to_a_fresh_session_stays(cx: &mut TestAppContext) {
-    a_reader_comes_back(cx, true, true);
+    a_reader_keeps_the_place(cx, true, Meanwhile::IsAway);
+}
+
+#[gpui_kit::test]
+fn a_reader_stays_when_the_chat_is_read_again_before_the_turn_lands(cx: &mut TestAppContext) {
+    a_reader_keeps_the_place(cx, false, Meanwhile::Stays);
+}
+
+#[gpui_kit::test]
+fn a_reader_stays_when_a_fresh_session_is_read_again(cx: &mut TestAppContext) {
+    a_reader_keeps_the_place(cx, true, Meanwhile::Stays);
 }
 
 #[gpui_kit::test]

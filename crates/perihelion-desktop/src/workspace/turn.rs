@@ -2211,6 +2211,12 @@ impl Workspace {
 
     /// Re-reads the open thread's record, items and sessions from the store.
     pub(super) fn reload_open_thread(&mut self) {
+        let Some(open) = &self.open else { return };
+        // The row of a message on its way may be among the items now.
+        let sent = self.preparing.has_message(&open.thread.id);
+        if sent {
+            self.park_view_position();
+        }
         let Some(open) = &mut self.open else { return };
         if let Ok(view) = self.engine.thread_view(&open.thread.id) {
             open.thread = view.thread;
@@ -2220,6 +2226,9 @@ impl Workspace {
                 open.items = view.items;
                 open.transcript.changed(0);
             }
+        }
+        if sent {
+            self.restore_view_position(false);
         }
     }
 
