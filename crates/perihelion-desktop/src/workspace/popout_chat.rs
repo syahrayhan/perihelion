@@ -148,6 +148,10 @@ impl Workspace {
     }
 
     pub(super) fn popped_model(&mut self, id: &ThreadId, model: String, cx: &mut Context<Self>) {
+        // A message on its way keeps what it was sent with.
+        if self.picks_locked(Some(id)) {
+            return;
+        }
         if self.shows(id) {
             self.select_model(model, cx);
             return self.remember_pick();
@@ -185,6 +189,9 @@ impl Workspace {
         value: String,
         cx: &mut Context<Self>,
     ) {
+        if self.picks_locked(Some(id)) {
+            return;
+        }
         if self.shows(id) {
             return self.select_option(option, value, cx);
         }
@@ -303,7 +310,11 @@ impl Workspace {
         let Ok(workdir) = self.engine.workdir(&thread) else {
             return self.refuse_popped(id, "Couldn't find the chat's folder.", cx);
         };
-        let refusal = if self.paste.attaching.contains_key(id) {
+        let refusal = if self.shows(id) && self.holding_send() && self.multi_models.contains_key(id)
+        {
+            // Sent now it would go to one model, not to those picked.
+            Some("This chat is busy. Try again in a moment.".to_owned())
+        } else if self.paste.attaching.contains_key(id) {
             Some("Still adding the attachment. Send again in a moment.".to_owned())
         } else if self.dictates_in(id) {
             Some("Stop the dictation first, then send.".to_owned())
@@ -427,13 +438,34 @@ impl Workspace {
         let fresh = self.fresh_session_due(id);
         let wanted = self.settings.queue_follow_ups == other || self.declinable(id).is_some();
         let steer = wanted && allowed && !fresh;
-        let queued = self.queue.push_draft(id.clone(), draft);
+        let queued = self.queue_typed(id.clone(), draft);
         if fresh {
             self.queue.mark_fresh(queued);
         }
         if steer {
             self.send_now_in(id, queued, Steer::Composer, window, cx);
         }
+    }
+
+    /// Puts a queued message back into the window's box, ahead of what is
+    /// typed there, with the pick it was queued with.
+    pub(super) fn edit_popped_queued(&mut self, chat: &ThreadId, id: u64, cx: &mut Context<Self>) {
+        if !self.queue.for_thread(chat).any(|item| item.id == id) {
+            return;
+        }
+        let Some(mut item) = self.queue.remove(id) else {
+            return;
+        };
+        if item.by_app || item.agent.is_some() {
+            item.draft.text = agent_commands::as_not_typed(item.draft.text);
+        }
+        if let Some(pick) = item.pick {
+            self.take_back_pick(chat, pick, cx);
+        }
+        let mut back = item.draft;
+        back.merge(self.drafts.remove(chat).unwrap_or_default());
+        self.drafts.insert(chat.clone(), back);
+        self.keep_popped_draft(chat, cx);
     }
 
     /// The Stop of the window: the main window's, for this chat.

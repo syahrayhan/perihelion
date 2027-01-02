@@ -2,6 +2,9 @@
 //! gets a folder laid out like the project's, with a worktree of each repository in it on the
 //! chat's branch. Everything else is linked to the original, so nothing is copied.
 //!
+//! A project whose `perihelion.json` declares `worktreeLayout` makes that folder with its own
+//! commands instead, and nothing is linked into it: see [`crate::layout`].
+//!
 //! Removing that folder removes the worktrees through Git, unlinks the links and drops the
 //! folders they leave empty. A link's target is never touched, and a file that exists only in
 //! the folder keeps all of it.
@@ -31,7 +34,7 @@ const MAX_ENTRIES: usize = 100_000;
 /// run in the folder, ours or the agent's, acts on a repository above it.
 const BOUNDARY: &str = "gitdir: .perihelion-not-a-repository\n";
 
-fn is_boundary(path: &Path) -> bool {
+pub(crate) fn is_boundary(path: &Path) -> bool {
     path.ends_with(".git")
         && !path.is_symlink()
         && std::fs::read(path).is_ok_and(|text| text == BOUNDARY.as_bytes())
@@ -57,7 +60,7 @@ pub(crate) fn remove_empty_folder(dir: &Path) -> std::io::Result<()> {
 }
 
 /// Writes the boundary; a `.git` that is there stays.
-fn set_boundary(dir: &Path) -> std::io::Result<()> {
+pub(crate) fn set_boundary(dir: &Path) -> std::io::Result<()> {
     use std::io::Write;
     match std::fs::File::create_new(dir.join(".git")) {
         Ok(mut file) => file.write_all(BOUNDARY.as_bytes()),
@@ -66,7 +69,7 @@ fn set_boundary(dir: &Path) -> std::io::Result<()> {
     }
 }
 
-fn mark_key(dir: &Path) -> String {
+pub(crate) fn mark_key(dir: &Path) -> String {
     // Through the parent: a folder that is gone has no path of its own.
     let real = match (dir.parent(), dir.file_name()) {
         (Some(parent), Some(name)) => canonical(parent).join(name),
@@ -121,7 +124,11 @@ fn link(original: &Path, link: &Path) -> std::io::Result<()> {
 /// Makes `target` stand in for `source`: every entry links to the original, except the
 /// folders that lead to one of `repositories`, which are real so that a worktree can sit in
 /// them. A repository itself gets no link: that would be the original.
-fn link_folder(source: &Path, target: &Path, repositories: &[PathBuf]) -> std::io::Result<()> {
+pub(crate) fn link_folder(
+    source: &Path,
+    target: &Path,
+    repositories: &[PathBuf],
+) -> std::io::Result<()> {
     std::fs::create_dir_all(target)?;
     let real_target = target.canonicalize()?;
     for entry in std::fs::read_dir(source)? {
@@ -172,8 +179,14 @@ fn clear_links(dir: &Path, budget: &mut usize) {
 }
 
 /// The checkouts in a chat's folder, or why it must stay: what is in it that is neither a
-/// link nor a folder nor a checkout exists only there. Links are not followed.
-fn checkouts_in(dir: &Path, found: &mut Vec<PathBuf>, budget: &mut usize) -> Result<()> {
+/// link nor a folder nor a checkout exists only there. Links are not followed. With `laid`,
+/// what else is there is passed over: it stays, and so does its folder.
+pub(crate) fn checkouts_in(
+    dir: &Path,
+    found: &mut Vec<PathBuf>,
+    budget: &mut usize,
+    laid: bool,
+) -> Result<()> {
     let read = |error| Error::io(format!("reading {}", dir.display()), error);
     for entry in std::fs::read_dir(dir).map_err(read)? {
         let entry = entry.map_err(read)?;
@@ -188,7 +201,8 @@ fn checkouts_in(dir: &Path, found: &mut Vec<PathBuf>, budget: &mut usize) -> Res
         let git = path.join(".git").symlink_metadata();
         match git {
             Ok(git) if kind.is_dir() && git.is_file() => found.push(path),
-            Err(_) if kind.is_dir() => checkouts_in(&path, found, budget)?,
+            Err(_) if kind.is_dir() => checkouts_in(&path, found, budget, laid)?,
+            _ if laid => {}
             _ => {
                 return Err(Error::Invalid(format!(
                     "{} exists only in this chat's folder, so the folder stays.",
@@ -309,15 +323,15 @@ impl Engine {
         (dir, branch): (&Path, &str),
         start: &RepoStart,
     ) -> Result<PathBuf> {
-        // shortcut: the project's own layout commands run for a repository only.
-        if self.project_layout(project).is_some() {
-            return Err(Error::Invalid(
-                "Perihelion can't run worktreeLayout for a folder of several repositories yet. \
-                 Choose Current checkout under the composer."
-                    .into(),
-            ));
-        }
         self.leave_out_many_repos(project, id)?;
+        // With a layout, the project's command makes every checkout.
+        if crate::layout::layout_root(dir).is_some() && self.project_layout(project).is_some() {
+            crate::threads::checkout_starts();
+            let base = start.branch.as_deref();
+            let made = self.lay_out_folder(project, id, (dir, branch), base, None)?;
+            crate::threads::checkout_ends();
+            return Ok(made);
+        }
         let left_out = self.repos_left_out(id)?;
         if repos.iter().all(|repo| left_out.contains(&repo.root_path)) {
             return Err(Error::Invalid(
@@ -373,6 +387,42 @@ impl Engine {
         Ok(dir)
     }
 
+    /// Drops git's note of each of `repos` that a worktree is there when its
+    /// folder is not: one on `branch`, or one where the chat's folder `main` has
+    /// the repository, whatever it was switched to. Returns whether any of them
+    /// has the branch.
+    pub(crate) fn forget_missing(
+        &self,
+        project_id: &ProjectId,
+        main: &Path,
+        repos: &[LinkedRepo],
+        branch: &str,
+    ) -> Result<bool> {
+        let mut there = false;
+        for repo in repos {
+            let Ok(git) = perihelion_git::Repo::discover(&repo.root_path) else {
+                continue;
+            };
+            there |= perihelion_git::branch_exists(git.root(), branch)?;
+            let place = self.repo_dir(project_id, main, repo);
+            for worktree in git.list_worktrees()? {
+                let here = !worktree.locked && worktree.path == place;
+                let on_it = worktree.branch.as_deref() == Some(branch);
+                // Still on git's list although the folder is gone.
+                if (here || on_it) && !worktree.path.exists() {
+                    // Commits made on no branch would have nothing left to hold them.
+                    if worktree.branch.is_none()
+                        && perihelion_git::branch_holding(git.root(), &worktree.head)?.is_none()
+                    {
+                        perihelion_git::keep_branch(git.root(), branch, &worktree.head)?;
+                    }
+                    git.remove_worktree(&worktree.path, false)?;
+                }
+            }
+        }
+        Ok(there)
+    }
+
     /// Makes a chat's folder again after it went, on the branches its repositories still have.
     pub(crate) fn restore_folder_worktree(
         &self,
@@ -380,21 +430,14 @@ impl Engine {
         id: &ThreadId,
         (dir, branch): (&Path, &str),
     ) -> Result<()> {
-        let mut repos = self.linked_repos(&project.id)?;
-        let mut there = false;
-        for repo in &repos {
-            let Ok(git) = perihelion_git::Repo::discover(&repo.root_path) else {
-                continue;
-            };
-            there |= perihelion_git::branch_exists(git.root(), branch)?;
-            for worktree in git.list_worktrees()? {
-                // Still on git's list although the folder is gone.
-                if worktree.branch.as_deref() == Some(branch) && !worktree.path.exists() {
-                    git.remove_worktree(&worktree.path, false)?;
-                }
-            }
+        // Also a folder that is there and lost a checkout, whatever the file says now.
+        let laid = crate::layout::layout_root(dir).is_some()
+            && (dir.exists() || self.project_layout(project).is_some());
+        if laid {
+            return self.restore_laid_folder(project, id, (dir, branch));
         }
-        if !there {
+        let mut repos = self.linked_repos(&project.id)?;
+        if !self.forget_missing(&project.id, dir, &repos, branch)? {
             return Err(Error::Invalid(format!(
                 "Perihelion can't make this chat's worktree again: the branch {branch} is gone."
             )));
@@ -417,8 +460,9 @@ impl Engine {
                 main.display()
             )));
         }
+        let laid = self.is_laid_folder(main);
         let mut found = Vec::new();
-        checkouts_in(main, &mut found, &mut MAX_ENTRIES.clone())?;
+        checkouts_in(main, &mut found, &mut MAX_ENTRIES.clone(), laid)?;
         let project = self.project_of(project_id)?;
         let repos = self.linked_repos(&project.id)?;
         let mut going = Vec::new();
@@ -448,7 +492,11 @@ impl Engine {
         for (repo, dir) in going {
             self.remove_worktree_at(&repo, &dir, false)?;
         }
-        clear_links(main, &mut MAX_ENTRIES.clone());
+        match laid {
+            // What is in it is the command's and the chat's: only what holds nothing goes.
+            true => self.sweep_laid_folder(main),
+            false => clear_links(main, &mut MAX_ENTRIES.clone()),
+        }
         if !main.exists() {
             self.forget_folder_worktree(main);
         }
@@ -460,7 +508,10 @@ impl Engine {
         if self.folder_worktree_of(main).is_none() {
             return;
         }
-        clear_links(main, &mut MAX_ENTRIES.clone());
+        match self.is_laid_folder(main) {
+            true => self.sweep_laid_folder(main),
+            false => clear_links(main, &mut MAX_ENTRIES.clone()),
+        }
         if !main.exists() {
             self.forget_folder_worktree(main);
         }

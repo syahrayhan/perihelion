@@ -559,3 +559,54 @@ fn a_removed_project_takes_the_cards_of_its_chats(cx: &mut TestAppContext) {
         assert!(ws.setup_of(&fake.thread).is_none());
     });
 }
+
+#[gpui_kit::test]
+fn a_checkout_gone_from_a_laid_out_folder_comes_back_with_the_next_message(
+    cx: &mut TestAppContext,
+) {
+    let fake = Fake::new(cx);
+    cx.update(crate::workspace::init);
+    // The project's folder holds a repository, and its own command lays it out.
+    let root = fake.folder.path();
+    let api = root.join("api");
+    std::fs::create_dir(&api).unwrap();
+    git(&api, &["init", "-q", "-b", "main"]);
+    git(&api, &["commit", "-qm", "first", "--allow-empty"]);
+    let create = "git -C \"$PERIHELION_WORKTREE_REPOSITORIES\" worktree add -q \
+                  -b \"$PERIHELION_WORKTREE_BRANCH\" \"$PERIHELION_WORKTREE_PROJECT_PATH/api\"";
+    let config = serde_json::json!({"worktreeLayout": {"create": create}});
+    std::fs::write(root.join("perihelion.json"), config.to_string()).unwrap();
+    fake.how("hang");
+    fake.act(cx, |ws, w, cx| {
+        ws.agent_ix = (ws.agents.iter())
+            .position(|a| a.provider == fake.choice.provider)
+            .unwrap();
+        let engine = ws.engine.clone();
+        let thread = engine.store().get_thread(&fake.thread).unwrap().unwrap();
+        let found = engine.scan_repositories(&thread.project_id).unwrap();
+        engine.apply_discovered(&thread.project_id, &found).unwrap();
+        let scripts = engine.worktree_scripts(&thread).unwrap();
+        engine
+            .trust_project_scripts(&thread.project_id, &scripts.fingerprint)
+            .unwrap();
+        let choice = WorkspaceChoice::NewWorktree {
+            base: None,
+            from_origin: false,
+        };
+        engine
+            .set_workspace_choice(&fake.thread, choice, &[])
+            .unwrap();
+        engine
+            .make_workspace(&fake.thread, &Default::default())
+            .unwrap();
+        ws.open_thread(&fake.thread, w, cx);
+    });
+    let main = fake.act_read(cx, |ws| ws.engine.workdir_of(&fake.thread).unwrap());
+    assert!(main.join("api/.git").is_file());
+    std::fs::remove_dir_all(main.join("api")).unwrap();
+    send(&fake, cx, "hello");
+    until(&fake, cx, |fake, _| {
+        !fake.requests("session/prompt").is_empty()
+    });
+    assert!(main.join("api/.git").is_file());
+}

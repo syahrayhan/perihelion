@@ -20,12 +20,50 @@ impl Workspace {
             .then(|| choice.provider.clone())
     }
 
+    /// The agent that holds the goal of `chat` and the pick that reaches it,
+    /// when another agent is picked now: `/goal clear` and `/goal pause` are for
+    /// the one that works on the goal.
+    pub(super) fn goal_holder(&self, chat: &ThreadId) -> Option<(String, ChatModelChoice)> {
+        let provider = self.goals.get(chat)?.agent.clone()?;
+        let running = self.running_key(chat).and_then(|key| {
+            let live = self.live.get(&key)?;
+            let scope = key.strip_prefix(&format!("{chat}:"))?.to_owned();
+            (live.provider == provider).then(|| ChatModelChoice {
+                agent_id: scope,
+                model: live.model.clone(),
+                options: live.options.iter().cloned().collect(),
+            })
+        });
+        let pick = match running {
+            Some(pick) => pick,
+            None if (self.agents.get(self.agent_ix)).is_some_and(|a| a.provider == provider) => {
+                return None;
+            }
+            None => {
+                let sessions = self.engine.store().list_sessions(chat).ok()?;
+                let session = sessions.iter().rev().find(|s| s.provider == provider)?;
+                let scope = session.provider_scope();
+                let run = self.last_runs.get(chat).filter(|run| run.scope == scope);
+                ChatModelChoice {
+                    agent_id: scope,
+                    model: run.and_then(|run| run.model.clone()),
+                    options: run
+                        .map(|run| run.options.iter().cloned().collect())
+                        .unwrap_or_default(),
+                }
+            }
+        };
+        self.turn_of(chat, &pick.agent_id, None, Vec::new())?;
+        Some((provider, pick))
+    }
+
     /// Passes `/goal` on to the agent. As in T3 Code, a new or resumed goal
     /// interrupts the turn unless follow-ups queue, and `clear` and `pause`
     /// only when the agent is working on a goal.
     pub(super) fn agent_goal(
         &mut self,
         provider: String,
+        pick: Option<ChatModelChoice>,
         text: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -52,7 +90,14 @@ impl Workspace {
         // A message of its own: what is in the composer stays there.
         let paused = self.queue.is_paused(&thread_id);
         let fresh = self.fresh_session_due(&thread_id);
-        let id = self.queue.push(thread_id.clone(), command);
+        let draft = ComposerDraft {
+            text: command,
+            ..ComposerDraft::default()
+        };
+        let id = self.queue_typed(thread_id.clone(), draft);
+        if let Some(pick) = pick {
+            self.queue.set_pick(id, Some(pick));
+        }
         if fresh {
             self.queue.mark_fresh(id);
         }

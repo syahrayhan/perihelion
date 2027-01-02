@@ -370,24 +370,47 @@ impl Workspace {
         }
     }
 
-    /// Keeps a pick made before the open chat's session has said what it
-    /// offers. True when nothing else is to be done with it: it is sent in its
-    /// turn.
-    pub(super) fn record_pick(&mut self, chat: &ThreadId, key: String, pick: Pick) -> bool {
-        // The turn is still being planned: a new session takes this then.
+    /// Keeps a pick made while a turn of `chat` is planned: a new session
+    /// takes it then.
+    pub(super) fn record_pick(&mut self, chat: &ThreadId, key: String, pick: Pick) {
         if self.preparing.contains(chat) {
-            let late = self.late_picks.entry(key.clone()).or_default();
-            pick.clone().into_picks(&mut late.model, &mut late.options);
+            let late = self.late_picks.entry(key).or_default();
+            pick.into_picks(&mut late.model, &mut late.options);
         }
-        let Some(live) = self.live.get_mut(&key) else {
-            return false;
-        };
-        let opening = live.native.is_none() && live.pending_prompt.is_some();
-        let setting_up = live.picking.is_some() || opening;
-        if setting_up {
-            pick.into_picks(&mut live.model, &mut live.options);
+    }
+
+    /// The agent and model of the turn of `chat` that runs, which another pick
+    /// does not change.
+    pub(in crate::workspace) fn running_agent(&self, chat: &ThreadId) -> Option<AgentChoice> {
+        let key = self.running_key(chat)?;
+        let live = self.live.get(&key)?;
+        let choice = (self.agents.iter()).find(|agent| live_key(chat, agent) == key)?;
+        let model = live.model.clone();
+        Some(choice.with_model(model.unwrap_or_else(|| choice.model.clone())))
+    }
+
+    /// The session of the open chat's running turn, else the picked agent's.
+    pub(in crate::workspace) fn shown_live(&self) -> Option<&Live> {
+        let running = (self.open.as_ref()).and_then(|open| open.running.as_ref());
+        match running {
+            Some(key) => self.live.get(key),
+            None => self.active_live(),
         }
-        setting_up
+    }
+
+    /// While an agent works in `chat`, leaving the agent `from` keeps its model
+    /// and options, and coming back to one gives them again, as in T3 Code.
+    pub(in crate::workspace) fn switch_agent_pick(
+        &mut self,
+        chat: &ThreadId,
+        from: ChatModelChoice,
+        to: &str,
+    ) -> Option<ChatModelChoice> {
+        if self.running_key(chat).is_some() {
+            let left = format!("{chat}:{}", from.agent_id);
+            self.left_picks.insert(left, from);
+        }
+        self.left_picks.remove(&format!("{chat}:{to}"))
     }
 
     /// Takes back the message that waits for the picks of the session under

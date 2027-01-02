@@ -312,6 +312,9 @@ impl Engine {
     /// the user removed stays removed. Blocking (runs `git`).
     pub(crate) fn link_opened(&self, thread_id: &ThreadId, command: &str, output: &str) {
         let chat = self.linking_chat(thread_id);
+        if perihelion_git::asks_to_push(command) {
+            self.reopen_watched_checks(&chat);
+        }
         for item in perihelion_git::created_pull_requests(command, output) {
             if self.own_repo(&chat, &item.repo) {
                 let url = ItemRef::url(&item.repo, item.number, false);

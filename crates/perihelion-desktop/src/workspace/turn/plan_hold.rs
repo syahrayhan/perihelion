@@ -621,8 +621,8 @@ impl Workspace {
             stop_reason: stop_reason.into(),
         };
         self.on_agent_event(key, generation, ended, cx);
-        if let Some(draft) = draft {
-            self.recover_draft_later(thread_id, draft, cx);
+        if let Some(sent) = draft {
+            self.give_back(thread_id, sent, cx);
         }
         if let Some(reason) = refused {
             self.notice = Some(reason.into());
@@ -664,11 +664,30 @@ impl Workspace {
             stop_reason: "cancelled".into(),
         };
         self.on_agent_event(key, generation, ended, cx);
-        if let Some(draft) = draft {
-            self.recover_draft_later(thread_id, draft, cx);
+        if let Some(sent) = draft {
+            self.give_back(thread_id, sent, cx);
         }
         self.notice = Some(reason.into());
         cx.notify();
+    }
+
+    /// Takes back a message its agent did not get. One queued for another agent
+    /// than its chat has now waits for that one; else it is the message box's.
+    pub(in crate::workspace) fn give_back(
+        &mut self,
+        id: ThreadId,
+        (draft, pick): Submitted,
+        cx: &mut Context<Self>,
+    ) {
+        if pick.is_some() && pick != self.pick_of(&id) {
+            let item = self.queue.push_draft(id.clone(), draft);
+            self.queue.set_pick(item, pick);
+            self.queue.move_to_front(item);
+            self.queue.pause(id);
+            cx.notify();
+        } else {
+            self.recover_draft_later(id, draft, cx);
+        }
     }
 
     /// [`Workspace::recover_draft`] from where no window is at hand.

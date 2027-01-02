@@ -712,7 +712,16 @@ impl Engine {
                     bytes,
                 }
             } else {
-                remove(dir, bytes, &facts.owners, keep, wanted.rule, title.clone())
+                match self
+                    .folder_worktree_of(dir)
+                    .filter(|_| self.is_laid_folder(dir))
+                {
+                    Some(project) => {
+                        let removed = self.remove_folder_worktree(&project, dir);
+                        laid_folder_entry(dir, bytes, removed, wanted.rule, title.clone())
+                    }
+                    None => remove(dir, bytes, &facts.owners, keep, wanted.rule, title.clone()),
+                }
             };
             if let Some(told) = told.take() {
                 entry.reason = format!("{} {told}", entry.reason);
@@ -723,7 +732,8 @@ impl Engine {
                 let _ = std::fs::remove_dir(root);
             }
             report.add(entry);
-            if !failed {
+            // A folder that stayed for its files is still the chat's.
+            if !failed && !(dir.exists() && self.is_laid_folder(dir)) {
                 self.forget_worktree(dir);
                 self.forget_folder_worktree(dir);
             }
@@ -997,6 +1007,9 @@ impl Engine {
         group.dirs.iter().enumerate().try_for_each(|(ix, dir)| {
             let merged_head = wanted.merged_head.as_deref().filter(|_| ix == 0);
             let keep = facts.rules(group, settings).keep_when;
+            if self.is_laid_folder(dir) {
+                return laid_folder_may_go(dir, group.dirs.len() == 1, &facts.owners, keep);
+            }
             may_remove(dir, &facts.owners, keep, merged_head)
         })
     }
@@ -1256,7 +1269,9 @@ impl Engine {
             || path
                 .parent()
                 .is_some_and(|parent| canonical(parent).starts_with(canonical(&root)));
-        Ok((ours && !path.exists()).then_some((thread, path, branch)))
+        let gone =
+            !path.exists() || self.lost_layout_checkout(&thread.project_id, &thread.id, &path);
+        Ok((ours && gone).then_some((thread, path, branch)))
     }
 
     /// Makes the worktree a cleanup took again, from the chat's branch.
@@ -1582,6 +1597,55 @@ fn changes(safety: &WorktreeSafety, keep: KeepWhen) -> usize {
     match keep {
         KeepWhen::EditedTrackedFiles => safety.uncommitted - safety.untracked,
         KeepWhen::AnyLocalFiles | KeepWhen::UncommittedChanges => safety.uncommitted,
+    }
+}
+
+/// [`may_remove`] for each checkout in the folder a layout made for several
+/// repositories. What else is in it stays there, whatever is removed.
+fn laid_folder_may_go(
+    dir: &Path,
+    alone: bool,
+    owners: &HashMap<PathBuf, PathBuf>,
+    keep: KeepWhen,
+) -> Verdict {
+    let mut found = Vec::new();
+    crate::folder_worktree::checkouts_in(dir, &mut found, &mut 100_000, true)
+        .map_err(|error| format!("Couldn't check it: {error}"))?;
+    if found.is_empty() && alone && !crate::folder_worktree::is_empty_folder(dir) {
+        return Err("It holds only files of its own.".to_owned());
+    }
+    found.iter().try_for_each(|checkout| {
+        may_remove(checkout, owners, keep, None)?;
+        match perihelion_git::is_removable(checkout) {
+            Ok(true) => Ok(()),
+            _ => Err("It holds work that exists only there.".to_owned()),
+        }
+    })
+}
+
+/// What became of the folder a layout made for several repositories.
+fn laid_folder_entry(
+    dir: &Path,
+    bytes: u64,
+    removed: Result<()>,
+    rule: &str,
+    thread_title: Option<String>,
+) -> CleanupEntry {
+    let (outcome, reason, bytes) = match removed {
+        Ok(()) if dir.exists() => (
+            CleanupOutcome::Removed,
+            format!("{rule} Its folder stays for the files in it."),
+            bytes.saturating_sub(dir_size(dir)),
+        ),
+        Ok(()) => (CleanupOutcome::Removed, rule.to_owned(), bytes),
+        Err(error) => (CleanupOutcome::Failed, error.to_string(), 0),
+    };
+    CleanupEntry {
+        path: dir.to_path_buf(),
+        thread_title,
+        outcome,
+        reason,
+        bytes,
     }
 }
 

@@ -771,7 +771,9 @@ impl Workspace {
 
     /// Context, cost and account limits of the picked agent, once it reports them.
     fn render_usage_rows(&self, open: &OpenThread, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let mut rows = self.usage_rows_of(self.picked_agent(), &open.sessions, cx);
+        let running = self.running_agent(&open.thread.id);
+        let agent = running.as_ref().or_else(|| self.picked_agent());
+        let mut rows = self.usage_rows_of(agent, &open.sessions, cx);
         if self.details_item("usage") {
             rows.extend(self.render_live_quota(cx));
             rows.extend(self.render_source_limits(cx));
@@ -831,6 +833,7 @@ impl Workspace {
                     let tip: &String = &tip;
                     gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
                 })
+                .test_support()
                 .into_any_element()
         };
         if self.details_item("context")

@@ -80,8 +80,13 @@ impl Workspace {
         let Some(open) = &self.open else { return };
         let thread_id = open.thread.id.clone();
         let text = text.trim();
+        if matches!(text, "clear" | "pause")
+            && let Some((provider, pick)) = self.goal_holder(&thread_id)
+        {
+            return self.agent_goal(provider, Some(pick), text, window, cx);
+        }
         if let Some(provider) = self.goal_agent() {
-            return self.agent_goal(provider, text, window, cx);
+            return self.agent_goal(provider, None, text, window, cx);
         }
         let held = (self.goals.get(&thread_id)).is_some_and(|goal| goal.agent.is_some());
         if held && matches!(text, "pause" | "resume") {
@@ -419,7 +424,8 @@ impl Workspace {
                                 let id = open.thread.id.clone();
                                 // The agent is told to drop a goal it holds.
                                 if this.goals.get(&id).is_some_and(|g| g.agent.is_some())
-                                    && this.goal_agent().is_some()
+                                    && (this.goal_agent().is_some()
+                                        || this.goal_holder(&id).is_some())
                                 {
                                     this.start_goal("clear", window, cx);
                                 } else {

@@ -310,8 +310,12 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // A queued one is the composer's again, no longer on its way.
-        self.queue.take_going(thread_id);
+        // A queued one is the composer's again, no longer on its way, unless
+        // that would send it to another agent.
+        let going = self.queue.take_going(thread_id);
+        if let Some(item) = going.filter(|item| self.picked_for_another(item)) {
+            return self.queue_again(item);
+        }
         if task.is_none() {
             self.recover_draft(thread_id, draft, window, cx);
             if self
