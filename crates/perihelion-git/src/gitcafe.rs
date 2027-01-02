@@ -1518,7 +1518,7 @@ impl Forge for GitCafe {
         })?
     }
 
-    fn rerun(&self, repo: &RepoId, path: &str) -> Result<()> {
+    fn rerun(&self, repo: &RepoId, path: &str, _head: &str) -> Result<()> {
         api(&repo.domain)?.write("POST", path, None)
     }
 

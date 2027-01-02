@@ -205,9 +205,14 @@ pub fn is_removable(dir: &Path) -> Result<bool> {
 
 /// A local branch that holds `HEAD`.
 pub fn branch_holding_head(dir: &Path) -> Result<Option<String>> {
+    branch_holding(dir, "HEAD")
+}
+
+/// A local branch that holds `rev`.
+pub fn branch_holding(dir: &Path, rev: &str) -> Result<Option<String>> {
     let args = [
         "for-each-ref",
-        "--contains=HEAD",
+        &format!("--contains={rev}"),
         "--format=%(refname:lstrip=2)",
         "refs/heads",
     ];

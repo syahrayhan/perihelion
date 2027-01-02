@@ -154,6 +154,18 @@ fn sent(
     (fake, set)
 }
 
+/// Sends a second message with what the composer holds.
+fn next(fake: &Fake, cx: &mut gpui_kit::TestAppContext) {
+    cx.update_window(fake.frame, |_, w, app| {
+        fake.workspace.update(app, |ws, cx| {
+            let message = TurnMessage::from("next".to_owned());
+            assert!(ws.start_turn(message, Vec::new(), w, cx));
+        });
+    })
+    .unwrap();
+    fake.wait(cx, |ws| fake.prompts().len() == 2 && fake.idle(ws));
+}
+
 #[gpui_kit::test]
 fn a_pick_the_chosen_model_offers_is_sent_after_the_model(cx: &mut gpui_kit::TestAppContext) {
     let (_fake, set) = sent(cx, "m1", "m2", &[("fast", "on")]);
@@ -298,7 +310,7 @@ fn a_backend_pick_an_agent_without_backends_cannot_take_is_dropped_once_said(
 }
 
 #[gpui_kit::test]
-fn picks_made_while_an_answer_is_out_are_the_ones_sent(cx: &mut gpui_kit::TestAppContext) {
+fn picks_made_while_an_answer_is_out_go_with_the_next_message(cx: &mut gpui_kit::TestAppContext) {
     let fake = Fake::with_agent(cx, AGENT);
     fake.how("m1");
     let hold = fake.hold();
@@ -311,7 +323,12 @@ fn picks_made_while_an_answer_is_out_are_the_ones_sent(cx: &mut gpui_kit::TestAp
     });
     std::fs::remove_file(hold).unwrap();
     fake.wait(cx, |ws| fake.prompts().len() == 1 && fake.idle(ws));
-    assert_eq!(picked(&fake), ["provider=b", "model=b2", "fast=on"]);
+    // The message went with what it was sent with.
+    assert_eq!(picked(&fake), ["provider=b", "fast=off"]);
+    next(&fake, cx);
+    let set = picked(&fake);
+    assert!(set[2..].contains(&"model=b2".to_owned()), "{set:?}");
+    assert!(set[2..].contains(&"fast=on".to_owned()), "{set:?}");
 }
 
 #[gpui_kit::test]
@@ -373,7 +390,9 @@ fn end_agent(fake: &Fake, cx: &mut gpui_kit::TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn a_pick_made_while_the_session_opens_is_the_one_sent(cx: &mut gpui_kit::TestAppContext) {
+fn a_pick_made_while_the_session_opens_goes_with_the_next_message(
+    cx: &mut gpui_kit::TestAppContext,
+) {
     let fake = Fake::with_agent(cx, AGENT);
     fake.how("m1");
     let wait = fake.file("wait");
@@ -392,7 +411,9 @@ fn a_pick_made_while_the_session_opens_is_the_one_sent(cx: &mut gpui_kit::TestAp
     });
     std::fs::remove_file(wait).unwrap();
     fake.wait(cx, |ws| fake.prompts().len() == 1 && fake.idle(ws));
-    assert_eq!(picked(&fake), ["provider=b", "model=b2"]);
+    assert_eq!(picked(&fake), ["provider=a"]);
+    next(&fake, cx);
+    assert_eq!(picked(&fake)[1..], ["provider=b", "model=b2"]);
 }
 
 #[gpui_kit::test]
@@ -898,5 +919,431 @@ fn a_message_to_several_models_is_kept_until_their_worktree_actions_end(
     fake.act(cx, |ws, _, _| {
         assert!(kept(ws).is_none());
         assert!(ws.unsent_warning("quit").is_none());
+    });
+}
+
+/// [`AGENT`] with two efforts, whose turns go on while `$0.how` says `hang`.
+fn working_agent() -> String {
+    AGENT
+        .replace(r#""$(ch high)")"#, r#""$(ch low),$(ch high)")"#)
+        .replace(
+            r#"*'"method":"session/prompt"'*) reply '"result":{"stopReason":"end_turn"}' ;;"#,
+            r#"*'"method":"session/prompt"'*) case $how in *hang*) ;; *) reply '"result":{"stopReason":"end_turn"}' ;; esac ;;"#,
+        )
+}
+
+/// A turn on `m1` that does not end by itself, with the fake agent picked.
+fn working(cx: &mut gpui_kit::TestAppContext) -> Fake {
+    let fake = Fake::with_agent(cx, &working_agent());
+    cx.update(crate::workspace::init);
+    fake.how("m1 hang");
+    launch(&fake, cx, InteractionMode::Default, "m1", &[], "go");
+    fake.wait(cx, |_| fake.prompts().len() == 1);
+    // As the composer holds it when the message is its own.
+    fake.act(cx, |ws, _, _| ws.selected_model = Some("m1".into()));
+    fake
+}
+
+/// Draws the main window and does `act` on it.
+fn on_window(
+    fake: &Fake,
+    cx: &mut gpui_kit::TestAppContext,
+    act: impl FnOnce(&mut Window, &mut gpui_kit::App),
+) {
+    use gpui_kit::test::TestWindowExt as _;
+    cx.update_window(fake.frame, |_, window, app| {
+        app.set_reduce_motion(true);
+        window.render_frame(app);
+        act(window, app);
+    })
+    .unwrap();
+    cx.run_until_parked();
+}
+
+#[gpui_kit::test]
+fn a_pick_made_while_the_agent_works_goes_with_the_next_message(cx: &mut gpui_kit::TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+    let fake = working(cx);
+    let model = |cx: &mut gpui_kit::TestAppContext| {
+        fake.workspace
+            .read_with(cx, |ws, _| ws.selected_model.clone())
+    };
+    // By mouse.
+    on_window(&fake, cx, |window, app| {
+        window.click("model-picker-button", app)
+    });
+    on_window(&fake, cx, |window, app| {
+        window.click("model-choice-m2", app)
+    });
+    assert_eq!(model(cx).as_deref(), Some("m2"));
+    // By Enter in the search.
+    on_window(&fake, cx, |window, app| window.input("m1", app));
+    on_window(&fake, cx, |window, app| window.press("enter", app));
+    assert_eq!(model(cx).as_deref(), Some("m1"));
+    // By number key and by the effort key.
+    cx.update_window(fake.frame, |_, window, app| {
+        fake.workspace.update(app, |ws, cx| {
+            ws.open_model_menu(cx);
+            ws.model_query = "m2".into();
+            ws.jump_to_model(0, window, cx);
+            ws.step_effort(false, window, cx);
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(model(cx).as_deref(), Some("m2"));
+    fake.workspace.read_with(cx, |ws, _| {
+        assert_eq!(ws.selected_options["effort"], "low");
+        // The turn under way keeps what it began with.
+        assert_eq!(ws.live[&fake.key].model.as_deref(), Some("m1"));
+        assert!(ws.live[&fake.key].options.is_empty());
+    });
+    assert!(picked(&fake).is_empty(), "{:?}", picked(&fake));
+
+    fake.act(cx, |ws, _, cx| {
+        super::queue_tests::end_turn(ws, &fake.key, cx)
+    });
+    let hold = fake.hold();
+    fake.how("m1");
+    cx.update_window(fake.frame, |_, window, app| {
+        fake.workspace.update(app, |ws, cx| {
+            let message = TurnMessage::from("next".to_owned());
+            assert!(ws.start_turn(message, Vec::new(), window, cx));
+        });
+    })
+    .unwrap();
+    fake.wait(cx, |_| !picked(&fake).is_empty());
+    assert_eq!(fake.prompts().len(), 1, "the message waits for the picks");
+    std::fs::remove_file(hold).unwrap();
+    fake.wait(cx, |ws| fake.prompts().len() == 2 && fake.idle(ws));
+    let set = picked(&fake);
+    assert!(set.contains(&"model=m2".to_owned()), "{set:?}");
+    assert!(set.contains(&"effort=low".to_owned()), "{set:?}");
+}
+
+#[gpui_kit::test]
+fn picking_another_agent_and_back_while_it_works_changes_nothing(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    let fake = working(cx);
+    let (other, _) = super::send_tests::add_other(&fake, cx);
+    fake.act(cx, |ws, _, cx| {
+        ws.reload_agents();
+        ws.select_model("m2".into(), cx);
+        ws.select_option("effort".into(), "low".into(), cx);
+        let mine = ws.agent_ix;
+        let theirs = ws.agents.iter().position(|a| a.provider == other).unwrap();
+        ws.select_agent(theirs, cx);
+        assert_eq!(ws.selected_model, None);
+        // What is shown of the running turn stays its own.
+        let running = ws.running_agent(&fake.thread).unwrap();
+        assert_eq!(running.provider, fake.choice.provider);
+        assert_eq!(running.model, "m1");
+        assert!(ws.shown_live().is_some());
+        ws.select_agent(mine, cx);
+        assert_eq!(ws.selected_model.as_deref(), Some("m2"));
+        assert_eq!(ws.selected_options["effort"], "low");
+        let kept = ws.saved_chat_pick(&fake.thread).unwrap();
+        assert_eq!(kept.model.as_deref(), Some("m2"));
+    });
+    assert!(picked(&fake).is_empty());
+}
+
+/// A turn that ends in an error leaves the pick made during it.
+#[gpui_kit::test]
+fn a_pick_stays_when_the_turn_fails(cx: &mut gpui_kit::TestAppContext) {
+    let fake = working(cx);
+    fake.act(cx, |ws, _, cx| {
+        ws.select_model("m2".into(), cx);
+        let generation = ws.live[&fake.key].generation;
+        let session_id = ws.live[&fake.key].native.clone().unwrap();
+        let failed = AgentEvent::PromptFinished {
+            session_id,
+            stop_reason: "error".into(),
+        };
+        ws.on_agent_event(&fake.key, generation, failed, cx);
+        assert_eq!(ws.selected_model.as_deref(), Some("m2"));
+        let kept = ws.saved_chat_pick(&fake.thread).unwrap();
+        assert_eq!(kept.model.as_deref(), Some("m2"));
+    });
+}
+
+#[gpui_kit::test]
+fn a_queued_message_keeps_the_pick_it_was_queued_with(cx: &mut gpui_kit::TestAppContext) {
+    let fake = working(cx);
+    let send = |fake: &Fake, cx: &mut gpui_kit::TestAppContext, text: &str| {
+        cx.update_window(fake.frame, |_, window, app| {
+            fake.workspace.update(app, |ws, cx| {
+                ws.composer
+                    .update(cx, |state, cx| state.set_value(text.to_owned(), window, cx));
+                assert!(ws.send(window, cx));
+            });
+        })
+        .unwrap();
+    };
+    send(&fake, cx, "before");
+    fake.act(cx, |ws, _, cx| ws.select_model("m2".into(), cx));
+    send(&fake, cx, "after");
+    fake.workspace.read_with(cx, |ws, _| {
+        let waiting = ws.queue.for_thread(&fake.thread);
+        let models: Vec<_> = waiting
+            .map(|item| item.pick.as_ref().unwrap().model.clone().unwrap())
+            .collect();
+        assert_eq!(models, ["m1", "m2"]);
+    });
+    fake.how("m1");
+    fake.act(cx, |ws, _, cx| {
+        super::queue_tests::end_turn(ws, &fake.key, cx)
+    });
+    fake.wait(cx, |ws| {
+        fake.prompts().len() == 3 && fake.idle(ws) && !ws.queue.has(&fake.thread)
+    });
+    // The first went on the old model, so only the second set the new one.
+    let lines = std::fs::read_to_string(&fake.log).unwrap();
+    let order: Vec<&str> = lines
+        .lines()
+        .filter_map(|line| {
+            // "after" comes with the earlier messages handed over.
+            [r"User message:\nafter", "\"value\":\"m2\"", "\"before\""]
+                .into_iter()
+                .find(|mark| line.contains(mark))
+        })
+        .collect();
+    assert_eq!(
+        order,
+        ["\"before\"", "\"value\":\"m2\"", r"User message:\nafter"],
+        "{lines}"
+    );
+    // The chat's pick is the newer one still.
+    fake.workspace.read_with(cx, |ws, _| {
+        assert_eq!(ws.selected_model.as_deref(), Some("m2"));
+    });
+}
+
+#[gpui_kit::test]
+fn editing_a_queued_message_brings_its_pick_back(cx: &mut gpui_kit::TestAppContext) {
+    let fake = working(cx);
+    cx.update_window(fake.frame, |_, window, app| {
+        fake.workspace.update(app, |ws, cx| {
+            ws.composer
+                .update(cx, |state, cx| state.set_value("queued", window, cx));
+            assert!(ws.send(window, cx));
+            ws.select_model("m2".into(), cx);
+            let id = ws.queue.for_thread(&fake.thread).next().unwrap().id;
+            ws.edit_queued(id, window, cx);
+            assert_eq!(ws.selected_model.as_deref(), Some("m1"));
+        });
+    })
+    .unwrap();
+}
+
+/// The context meter is the running turn's, whatever is picked for the next.
+#[gpui_kit::test]
+fn the_context_shown_is_the_running_turns(cx: &mut gpui_kit::TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+    let fake = working(cx);
+    let (other, _) = super::send_tests::add_other(&fake, cx);
+    fake.act(cx, |ws, _, cx| {
+        ws.reload_agents();
+        let mut sessions = ws.engine.store().list_sessions(&fake.thread).unwrap();
+        // The turn runs on `m1`.
+        sessions[0].used_tokens = Some(10);
+        sessions[0].context_window = Some(100);
+        ws.open.as_mut().unwrap().sessions = sessions;
+        let theirs = ws.agents.iter().position(|a| a.provider == other).unwrap();
+        ws.select_agent(theirs, cx);
+        cx.notify();
+    });
+    on_window(&fake, cx, |window, app| {
+        if window.try_find("details-card").is_none() {
+            window.click("toggle-details", app);
+            window.render_frame(app);
+        }
+        assert!(window.try_find("context-meter").is_some());
+    });
+}
+
+/// Queues a message for a second agent in the chat `fake` works in, which stays
+/// the picked one unless `back`.
+fn queue_for_other(
+    fake: &Fake,
+    back: bool,
+    cx: &mut gpui_kit::TestAppContext,
+) -> (String, std::path::PathBuf) {
+    let (other, log) = super::send_tests::add_other(fake, cx);
+    cx.update_window(fake.frame, |_, window, app| {
+        fake.workspace.update(app, |ws, cx| {
+            ws.reload_agents();
+            let of = |ws: &Workspace, id: &str| ws.agents.iter().position(|a| a.provider == id);
+            ws.select_agent(of(ws, &other).unwrap(), cx);
+            ws.composer
+                .update(cx, |state, cx| state.set_value("for Other", window, cx));
+            assert!(ws.send(window, cx));
+            if back {
+                ws.select_agent(of(ws, &fake.choice.provider).unwrap(), cx);
+            }
+        });
+    })
+    .unwrap();
+    (other, log)
+}
+
+fn change_provider(
+    ws: &mut Workspace,
+    id: &str,
+    change: impl FnOnce(&mut perihelion_engine::CustomProviderConfig),
+) {
+    let all = ws.engine.custom_providers().unwrap();
+    let mut it = all.into_iter().find(|it| it.id == id).unwrap();
+    change(&mut it);
+    ws.engine.upsert_custom_provider(it).unwrap();
+    ws.reload_agents();
+}
+
+/// A queued message whose agent was removed says so, and Edit gets it out.
+#[gpui_kit::test]
+fn a_queued_message_of_a_removed_agent_says_to_edit_it(cx: &mut gpui_kit::TestAppContext) {
+    let fake = working(cx);
+    let (other, _) = queue_for_other(&fake, true, cx);
+    fake.act(cx, |ws, _, cx| {
+        ws.engine.remove_custom_provider(&other).unwrap();
+        ws.reload_agents();
+        super::queue_tests::end_turn(ws, &fake.key, cx);
+    });
+    fake.wait(cx, |ws| ws.queue.is_paused(&fake.thread));
+    fake.act(cx, |ws, window, cx| {
+        let said = ws.notice.clone().unwrap_or_default();
+        assert!(said.contains(&other) && said.contains("Edit"), "{said}");
+        let id = ws.queue.for_thread(&fake.thread).next().unwrap().id;
+        ws.edit_queued(id, window, cx);
+        assert_eq!(ws.composer.read(cx).value().as_ref(), "for Other");
+        // The chat keeps the agent it has now.
+        assert_eq!(ws.agents[ws.agent_ix].provider, fake.choice.provider);
+    });
+}
+
+/// While the sent chat still shows, Edit's pick is the next draft's alone.
+#[gpui_kit::test]
+fn editing_while_the_next_chat_is_made_keeps_the_sent_chats_pick(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    let fake = working(cx);
+    cx.update_window(fake.frame, |_, window, app| {
+        fake.workspace.update(app, |ws, cx| {
+            ws.composer
+                .update(cx, |state, cx| state.set_value("queued", window, cx));
+            assert!(ws.send(window, cx));
+            ws.select_model("m2".into(), cx);
+            ws.creating = true;
+            ws.moving_draft = Some(fake.thread.clone());
+            assert!(ws.holding_send());
+            let id = ws.queue.for_thread(&fake.thread).next().unwrap().id;
+            ws.edit_queued(id, window, cx);
+            let kept = ws.saved_chat_pick(&fake.thread).unwrap();
+            assert_eq!(kept.model.as_deref(), Some("m2"));
+            let carried = ws.carried_pick.as_ref().unwrap();
+            assert_eq!(carried.model.as_deref(), Some("m1"));
+        });
+    })
+    .unwrap();
+}
+
+/// "Starting …" names the agent the queued message is for, not the composer's.
+#[gpui_kit::test]
+fn a_queued_message_for_another_agent_says_that_one_starts(cx: &mut gpui_kit::TestAppContext) {
+    let fake = working(cx);
+    let (other, _) = super::send_tests::add_other(&fake, cx);
+    fake.act(cx, |ws, _, cx| {
+        ws.reload_agents();
+        let of = |ws: &Workspace, id: &str| ws.agents.iter().position(|a| a.provider == id);
+        ws.select_agent(of(ws, &other).unwrap(), cx);
+        let draft = crate::workspace::drafts::ComposerDraft {
+            text: "for Other".into(),
+            ..Default::default()
+        };
+        ws.queue_typed(fake.thread.clone(), draft);
+        ws.select_agent(of(ws, &fake.choice.provider).unwrap(), cx);
+        // The queued message is on its way.
+        let item = ws.queue.pop_next(&fake.thread).unwrap();
+        ws.queue.going(item);
+        let starting = ws.starting_agent(&fake.thread).unwrap();
+        assert_eq!(starting.label.to_string(), "Other");
+    });
+}
+
+/// So does one whose agent was turned off while it is still the picked one.
+#[gpui_kit::test]
+fn a_queued_message_of_an_agent_turned_off_says_to_edit_it(cx: &mut gpui_kit::TestAppContext) {
+    let fake = working(cx);
+    let (other, _) = queue_for_other(&fake, false, cx);
+    fake.act(cx, |ws, _, cx| {
+        change_provider(ws, &other, |it| it.enabled = false);
+        super::queue_tests::end_turn(ws, &fake.key, cx);
+    });
+    fake.wait(cx, |ws| ws.queue.is_paused(&fake.thread));
+    fake.workspace.read_with(cx, |ws, _| {
+        let said = ws.notice.clone().unwrap_or_default();
+        assert!(said.contains("Edit it"), "{said}");
+    });
+}
+
+/// In the message box it would go to the agent picked since.
+#[gpui_kit::test]
+fn a_queued_message_whose_agent_does_not_start_waits_with_its_pick(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    for dies in [false, true] {
+        let fake = working(cx);
+        let (other, log) = queue_for_other(&fake, true, cx);
+        std::fs::write(log.with_extension("how"), "nosession").unwrap();
+        fake.act(cx, |ws, _, cx| {
+            if dies {
+                change_provider(ws, &other, |it| it.program = "/usr/bin/false".into());
+            }
+            super::queue_tests::end_turn(ws, &fake.key, cx)
+        });
+        fake.wait(cx, |ws| ws.queue.is_paused(&fake.thread));
+        fake.workspace.read_with(cx, |ws, cx| {
+            assert_eq!(ws.composer.read(cx).value().as_ref(), "", "{dies}");
+            let item = ws.queue.for_thread(&fake.thread).next().unwrap();
+            assert_eq!(item.draft.text, "for Other");
+            assert_eq!(item.pick.as_ref().unwrap().agent_id, other);
+        });
+    }
+}
+
+/// Nor when its worktree could not be made.
+#[gpui_kit::test]
+fn a_queued_message_without_its_worktree_waits_with_its_pick(cx: &mut gpui_kit::TestAppContext) {
+    let fake = working(cx);
+    let (other, _) = queue_for_other(&fake, true, cx);
+    fake.act(cx, |ws, window, cx| {
+        let item = ws.queue.pop_next(&fake.thread).unwrap();
+        let draft = item.draft.clone();
+        ws.queue.going(item);
+        ws.not_sent(&fake.thread, draft, None, window, cx);
+        assert_eq!(ws.composer.read(cx).value().as_ref(), "");
+        let item = ws.queue.for_thread(&fake.thread).next().unwrap();
+        assert_eq!(item.pick.as_ref().unwrap().agent_id, other);
+        assert!(ws.queue.is_paused(&fake.thread));
+    });
+}
+
+/// A menu that was open when the message went out changes nothing of it.
+#[gpui_kit::test]
+fn a_pick_in_the_chats_own_window_waits_for_the_message_on_its_way(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    let fake = working(cx);
+    fake.act(cx, |ws, _, cx| {
+        ws.preparing.insert(fake.thread.clone());
+        let before = ws.selected_options.clone();
+        ws.popped_option(&fake.thread, "effort".into(), "low".into(), cx);
+        ws.popped_model(&fake.thread, "m2".into(), cx);
+        assert_eq!(ws.selected_options, before);
+        assert_eq!(ws.selected_model.as_deref(), Some("m1"));
+        ws.preparing.remove(&fake.thread);
+        ws.popped_option(&fake.thread, "effort".into(), "low".into(), cx);
+        assert_ne!(ws.selected_options, before);
     });
 }

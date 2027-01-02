@@ -39,6 +39,11 @@ impl Workspace {
         }
     }
 
+    #[cfg(test)]
+    pub(super) fn picker_open(&self, id: &ThreadId) -> bool {
+        (self.popouts.get(id)).is_some_and(|popout| popout.picker.open)
+    }
+
     pub(super) fn picker_query(&self, of: Option<&ThreadId>) -> &str {
         match of {
             None => &self.model_query,
@@ -112,17 +117,28 @@ impl Workspace {
         if self.shows(id) {
             return self.pick_model(scope, model, cx);
         }
+        if self.picks_locked(Some(id)) {
+            return;
+        }
         let Some(thread) = self.popped_thread(id) else {
             return;
         };
         let current = self.popped_pick(&thread);
-        if current.is_none_or(|(choice, _)| choice.provider_scope() != scope) {
+        if (current.as_ref()).is_none_or(|(choice, _)| choice.provider_scope() != scope) {
+            // The row can outlive the agent's switch or sign-in.
+            let allowed = (self.agents_of_project(&thread.project_id).iter()).any(|(agent, on)| {
+                *on && agent.provider_scope() == scope && composer_pick_allowed(&self.engine, agent)
+            });
+            if !allowed {
+                return cx.notify();
+            }
             // Model ids and option values belong to one provider.
-            let pick = ChatModelChoice {
+            let back = current.and_then(|(_, from)| self.switch_agent_pick(id, from, scope));
+            let pick = back.unwrap_or_else(|| ChatModelChoice {
                 agent_id: scope.to_owned(),
                 model: None,
                 options: Default::default(),
-            };
+            });
             self.keep_chat_pick(id.clone(), pick);
         }
         self.popped_model(id, model, cx);
@@ -165,7 +181,7 @@ impl Workspace {
                 self.load_kept_models(agent);
             }
             if let Some((agent, _)) = self.picker_current(of) {
-                self.load_models(agent, cx);
+                self.load_models_of(of, agent, cx);
             }
             self.popped_read_repository(id, cx);
         }
@@ -191,6 +207,14 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let open = (self.popouts.get(id)).is_some_and(|popout| !popout.picker.open);
+        // No picker is drawn while a question stands in place of the box, or
+        // for an agent that is not listed.
+        let drawn = self.question_card_of(id).is_none()
+            && (self.popouts.get(id))
+                .is_some_and(|popout| self.popped_pick(&popout.pane.thread).is_some());
+        if open && !drawn {
+            return;
+        }
         self.popped_set_picker(id, open, window, cx);
         let to = if open {
             self.picker_search(Some(id))
@@ -204,11 +228,9 @@ impl Workspace {
     }
 
     /// The button that names the window's model, and the picker it opens.
-    /// While the agent works only its own models can be picked, for the next message.
     pub(super) fn popped_model_picker(
         &self,
         id: &ThreadId,
-        busy: bool,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let of = Some(id);
@@ -243,7 +265,7 @@ impl Workspace {
                 .rounded(cx.theme().radius)
                 .overflow_hidden()
                 .w(px(344.))
-                .child(self.render_picker_columns(of, &agents, &active, busy, cx))
+                .child(self.render_picker_columns(of, &agents, &active, cx))
                 .test_support()
         });
         Some(

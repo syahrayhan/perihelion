@@ -161,8 +161,18 @@ fn a_submodule_the_turn_removed_is_named() {
     let (fx, chat, message, workdir) = turn();
     std::fs::remove_dir_all(workdir.join("libs/mid")).unwrap();
     let rewind = fx.engine.rewind_thread(&chat.id, &message, true).unwrap();
-    assert_eq!(rewind.left_alone, ["libs/mid"]);
+    assert_eq!(rewind.gone, ["libs/mid"]);
+    assert_eq!(rewind.left_alone, Vec::<String>::new());
     assert_eq!(rewind.failed, []);
+}
+
+#[test]
+fn a_turn_that_changed_only_a_submodule_counts_as_one_that_changed() {
+    let (fx, chat, _, workdir) = turn();
+    fx.engine.checkpoint_agent_turn(&chat.id, 2);
+    assert!(!fx.engine.last_turn_changed(&chat.id, 2).unwrap());
+    std::fs::write(workdir.join("libs/mid/leaf/new.txt"), "new\n").unwrap();
+    assert!(fx.engine.last_turn_changed(&chat.id, 2).unwrap());
 }
 
 #[test]
@@ -183,7 +193,8 @@ fn a_submodule_no_longer_tracked_or_replaced_by_a_link_is_told_rightly() {
     std::os::unix::fs::symlink(&other, &mid).unwrap();
     std::fs::write(other.join("a.txt"), "the user's\n").unwrap();
     let rewind = fx.engine.rewind_thread(&chat.id, &message, true).unwrap();
-    assert_eq!(rewind.left_alone, ["libs/mid"]);
+    assert_eq!(rewind.gone, ["libs/mid"]);
+    assert_eq!(rewind.left_alone, Vec::<String>::new());
     assert_eq!(read(other.join("a.txt")), "the user's\n");
 
     // One inside the project, which the rewind finds as well.
@@ -193,7 +204,7 @@ fn a_submodule_no_longer_tracked_or_replaced_by_a_link_is_told_rightly() {
     repo(&workdir.join("other"));
     std::os::unix::fs::symlink(workdir.join("other"), &mid).unwrap();
     let rewind = fx.engine.rewind_thread(&chat.id, &message, true).unwrap();
-    assert_eq!(rewind.left_alone, ["libs/mid"]);
+    assert_eq!(rewind.gone, ["libs/mid"]);
 }
 
 #[test]

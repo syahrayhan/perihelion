@@ -74,6 +74,10 @@ pub struct SavedQueued {
     /// The agent may already have it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub maybe_sent: bool,
+    /// The agent, model and options it was queued with, as the desktop app
+    /// writes a chat's pick.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pick: Option<String>,
 }
 
 impl Store {

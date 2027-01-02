@@ -35,6 +35,8 @@ const STEP_LOGS: usize = 3;
 const STEP_LOG_CHARS: usize = 24_000;
 const PIPELINES_DENIED: &str = "Your Bitbucket token can't read Pipelines. Use an API token with \
     the read:pipeline:bitbucket scope, or an access token with Pipelines read access.";
+const PIPELINES_WRITE_DENIED: &str = "Your Bitbucket token can't run Pipelines. Use an API token \
+    with the write:pipeline:bitbucket scope, or an access token with Pipelines write access.";
 
 /// The number of the run of `repo`'s pipeline that `link` leads to.
 fn pipeline_of(repo: &RepoId, link: &str) -> Option<u64> {
@@ -126,6 +128,113 @@ fn pipeline_log(api: &Api, repo: &RepoId, number: u64) -> Result<Option<String>>
         logs.push(format!("Failed steps not shown: {}.", unshown.join(", ")));
     }
     Ok((!logs.is_empty()).then(|| logs.join("\n\n")))
+}
+
+/// The "Run a pipeline" body that starts `pipeline` again, as Bitbucket documents it for each
+/// kind of target; `None` when that would not repeat this run.
+fn rerun_body(pipeline: &Value) -> Option<Value> {
+    // A secured variable reads back empty, so a run that had variables cannot be repeated.
+    if pipeline["has_variables"] == true {
+        return None;
+    }
+    let target = &pipeline["target"];
+    let said = |v: &Value| {
+        v.as_str()
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .map(str::to_owned)
+    };
+    let text = |key: &str| said(&target[key]);
+    let commit = said(&target["commit"]["hash"])?;
+    let kind = text("type")?;
+    let selector = said(&target["selector"]["type"]);
+    let pattern = said(&target["selector"]["pattern"]);
+    // Bitbucket picks a branch's or tag's pipeline from the ref, so only a custom one is named.
+    let custom = match (selector.as_deref(), &pattern) {
+        (Some("custom"), Some(pattern)) => Some(json!({"type": "custom", "pattern": pattern})),
+        _ => None,
+    };
+    let body = match kind.as_str() {
+        "pipeline_pullrequest_target" => {
+            let mut selector = json!({"type": selector?});
+            if let Some(pattern) = pattern {
+                selector["pattern"] = json!(pattern);
+            }
+            json!({
+                "type": kind,
+                "source": text("source")?,
+                "destination": text("destination")?,
+                "destination_commit": {"hash": said(&target["destination_commit"]["hash"])?},
+                "commit": {"hash": commit},
+                "pullrequest": {"id": target["pullrequest"]["id"].as_u64()?.to_string()},
+                "selector": selector,
+            })
+        }
+        "pipeline_ref_target" => {
+            let mut body = json!({
+                "type": kind,
+                "ref_type": text("ref_type")?,
+                "ref_name": text("ref_name")?,
+                "commit": {"type": "commit", "hash": commit},
+            });
+            if let Some(custom) = custom {
+                body["selector"] = custom;
+            }
+            body
+        }
+        "pipeline_commit_target" => json!({
+            "type": kind,
+            "commit": {"type": "commit", "hash": commit},
+            "selector": custom?,
+        }),
+        _ => return None,
+    };
+    Some(json!({ "target": body }))
+}
+
+/// Starts the pipeline at `path` again, if it built `head` and can be repeated as it ran.
+fn rerun_pipeline(api: &Api, path: &str, head: &str) -> Result<()> {
+    let refused = |why: &str| Error::InvalidInput(why.to_owned());
+    let (runs, number) = path
+        .rsplit_once('/')
+        .ok_or_else(|| refused("That is not a pipeline."))?;
+    let pipeline = api
+        .find(path)
+        .map_err(|error| match error.to_string().contains("HTTP 403") {
+            true => refused(PIPELINES_DENIED),
+            false => error,
+        })?
+        .ok_or_else(|| {
+            refused(&format!(
+                "Bitbucket has no pipeline {number} in this repository."
+            ))
+        })?;
+    // Anyone who can post a status chooses its link, so it must not start another commit's run.
+    let built = opt_str(&pipeline["target"]["commit"], "hash").to_ascii_lowercase();
+    let head = head.to_ascii_lowercase();
+    if built.is_empty()
+        || head.is_empty()
+        || !(built.starts_with(&head) || head.starts_with(&built))
+    {
+        return Err(refused(
+            "This check links to a pipeline that built another commit.",
+        ));
+    }
+    if pipeline["state"]["name"].as_str() != Some("COMPLETED") {
+        return Err(refused(
+            "This pipeline has not finished, so there is nothing to re-run.",
+        ));
+    }
+    let body = rerun_body(&pipeline).ok_or_else(|| {
+        refused("Bitbucket's API cannot repeat this pipeline as it ran. Re-run it in Bitbucket.")
+    })?;
+    let reply = api.call("POST", &format!("{runs}/"), "application/json", Some(&body))?;
+    match reply.status {
+        200..300 => Ok(()),
+        403 => Err(refused(PIPELINES_WRITE_DENIED)),
+        404 => Err(refused("Bitbucket has no Pipelines for this repository.")),
+        _ => Err(api.refusal(&reply)),
+    }
 }
 
 /// Refused when Settings switched the host off; else what Settings hold.
@@ -460,6 +569,15 @@ fn can_write(api: &Api, repo: &RepoId) -> bool {
 }
 
 impl Forge for Cloud {
+    fn rerun_path(&self, repo: &RepoId, link: &str) -> Option<String> {
+        let number = pipeline_of(repo, link)?;
+        Some(format!("{}/pipelines/{number}", repo_path(repo).ok()?))
+    }
+
+    fn rerun(&self, _repo: &RepoId, path: &str, head: &str) -> Result<()> {
+        rerun_pipeline(&cloud()?, path, head)
+    }
+
     fn check_log(&self, _dir: &Path, repo: &RepoId, link: &str) -> Result<Option<String>> {
         let Some(number) = pipeline_of(repo, link) else {
             return Ok(None);

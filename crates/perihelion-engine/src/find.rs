@@ -5,6 +5,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use markdown::mdast::Node;
 
 use crate::callouts::{CALLOUTS, reply_markdown};
+use crate::codex_marks::{TEMPLATE_BLOCK, TEMPLATE_CALLOUT};
 use crate::markdown_depth::shallow;
 
 /// The text of `source` without its marks, one line per block. Images and
@@ -42,7 +43,11 @@ fn drop_callout_marker(block: &mut Node) {
     let name = line
         .strip_prefix("[!")
         .and_then(|name| name.strip_suffix(']'));
-    if !name.is_some_and(|name| CALLOUTS.iter().any(|one| name.eq_ignore_ascii_case(one))) {
+    let callout = |name: &str| {
+        CALLOUTS.iter().any(|one| name.eq_ignore_ascii_case(one))
+            || name.starts_with(TEMPLATE_CALLOUT)
+    };
+    if !name.is_some_and(callout) {
         return;
     }
     text.value = rest.to_owned();
@@ -61,6 +66,8 @@ fn walk(node: &Node, out: &mut String) {
     match node {
         Node::Text(text) => out.push_str(&text.value),
         Node::InlineCode(code) => out.push_str(&code.value),
+        // A template card's button, which is drawn rather than read.
+        Node::Code(code) if code.lang.as_deref() == Some(TEMPLATE_BLOCK.as_str()) => return,
         Node::Code(code) => out.push_str(&code.value),
         Node::Break(_) => out.push('\n'),
         Node::Html(html) => push_html(&html.value, out),

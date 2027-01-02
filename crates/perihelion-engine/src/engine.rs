@@ -1100,7 +1100,19 @@ impl Engine {
         else {
             return Ok(false);
         };
-        Ok(!perihelion_git::diff_since_checkpoint(&dir, &start.id)?.is_empty())
+        if !perihelion_git::diff_since_checkpoint(&dir, &start.id)?.is_empty() {
+            return Ok(true);
+        }
+        // A submodule's own files are in no diff of the repository around it.
+        let modules = crate::repos::declared_submodules(&[(None, dir.as_path())]);
+        Ok(modules.iter().any(|module| {
+            perihelion_git::is_checkout_root(&module.path)
+                && crate::rewind::find_checkpoint(&module.path, &label, false)
+                    .ok()
+                    .flatten()
+                    .and_then(|at| perihelion_git::diff_since_checkpoint(&module.path, &at.id).ok())
+                    .is_some_and(|diff| !diff.is_empty())
+        }))
     }
 
     /// Makes the thread's work tree match the checkpoint `id`, removing files
@@ -1242,7 +1254,18 @@ impl Engine {
     pub fn push_branch(&self, thread_id: &perihelion_core::ThreadId) -> Result<String> {
         let _use = self.use_thread_folder(thread_id)?;
         let dir = self.workdir_of(thread_id)?;
-        Ok(perihelion_git::push_branch(&dir)?)
+        Ok(self.push_watched(thread_id, &dir)?)
+    }
+
+    /// Pushes, after which the watches of the chat wait for the new checks.
+    pub(crate) fn push_watched(
+        &self,
+        thread_id: &perihelion_core::ThreadId,
+        dir: &Path,
+    ) -> perihelion_git::Result<String> {
+        let summary = perihelion_git::push_branch(dir)?;
+        self.reopen_watched_checks(thread_id);
+        Ok(summary)
     }
 
     /// Commits what is left when `commit` gives a message, pushes `branch`, and
@@ -1314,7 +1337,7 @@ impl Engine {
             // A stopped push may already have reached the remote.
             *done = "Commits are kept. Check whether the push reached the remote.";
         }
-        perihelion_git::push_branch(&dir)?;
+        self.push_watched(thread_id, &dir)?;
         *done = "The branch is pushed. No pull request was opened.";
         let Some(title) = pr else {
             return Ok(None);

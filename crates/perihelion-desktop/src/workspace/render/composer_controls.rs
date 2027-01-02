@@ -52,6 +52,7 @@ impl Controls {
 pub(super) const INTERRUPTS_HINT: &str = "Queue sends after this turn. Steer interrupts it.";
 /// For an agent that takes a message into its running turn.
 pub(super) const JOINS_HINT: &str = "Queue sends after this turn. Steer joins it.";
+pub(super) const WAITS_HINT: &str = "Another agent is picked: it gets the message after this turn.";
 
 #[cfg(test)]
 mod tests {

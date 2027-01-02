@@ -398,7 +398,7 @@ impl Workspace {
             return false;
         }
         self.queue.resume(id);
-        self.queue.push_draft(id.clone(), draft.clone());
+        self.queue_typed(id.clone(), draft.clone());
         true
     }
 

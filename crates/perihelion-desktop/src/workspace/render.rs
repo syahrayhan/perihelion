@@ -827,7 +827,7 @@ impl Workspace {
         rows.extend(setup.map(|card| row(card).into_any_element()));
         // The card's last step says the agent is starting.
         if preparing && open.running.is_none() && !has_setup {
-            let label = match self.agents.get(self.agent_ix) {
+            let label = match self.starting_agent(&open.thread.id) {
                 _ if self.rewinding.contains(&open.thread.id) => {
                     "Putting the files back…".to_owned()
                 }

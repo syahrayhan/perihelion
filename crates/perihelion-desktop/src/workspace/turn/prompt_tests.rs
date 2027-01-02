@@ -49,7 +49,7 @@ done"#;
 pub(super) struct Fake {
     pub(super) _data: tempfile::TempDir,
     pub(super) folder: tempfile::TempDir,
-    log: PathBuf,
+    pub(super) log: PathBuf,
     pub(super) thread: ThreadId,
     pub(super) choice: AgentChoice,
     pub(super) key: String,

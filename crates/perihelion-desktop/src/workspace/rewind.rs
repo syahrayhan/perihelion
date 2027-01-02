@@ -270,6 +270,16 @@ pub(super) fn rewind_notice(rewind: &perihelion_engine::Rewind, restore_files: b
             rewind.left_alone.join(", ")
         ));
     }
+    if !rewind.gone.is_empty() {
+        let (what, are) = match rewind.gone.len() {
+            1 => ("submodule", "is gone and was"),
+            _ => ("submodules", "are gone and were"),
+        };
+        done.push_str(&format!(
+            " The {what} {} {are} not put back.",
+            rewind.gone.join(", ")
+        ));
+    }
     for (name, error) in &rewind.failed {
         done.push_str(&format!(
             " Restoring {name} failed, so only some of its files may be back ({error}). \
@@ -387,6 +397,7 @@ mod tests {
             runs_removed: runs,
             files_restored: files,
             left_alone: Vec::new(),
+            gone: Vec::new(),
             failed: Vec::new(),
         };
         assert_eq!(
@@ -397,6 +408,11 @@ mod tests {
         let mut partly = rewind(1, true);
         partly.left_alone = vec!["api".into()];
         assert!(rewind_notice(&partly, true).contains("so it keeps the changes: api."));
+        let mut removed = rewind(1, true);
+        removed.gone = vec!["libs/mid".into()];
+        let told = rewind_notice(&removed, true);
+        assert!(told.ends_with(" The submodule libs/mid is gone and was not put back."));
+        assert!(!told.contains("no snapshot"), "{told}");
         let mut half = rewind(1, false);
         half.failed = vec![("web".into(), "disk full".into())];
         let told = rewind_notice(&half, true);

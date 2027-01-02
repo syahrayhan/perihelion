@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Agent, model and effort can be changed while the agent works; the pick counts from the next message on.
+- `worktreeLayout` works for a project folder that holds several repositories: its command makes the chat's worktrees of all of them, and a checkout missing from such a folder is made again with the next message.
+- A Codex artifact template in a reply shows as a card with "Use template", which adds its prompt to the message box.
+- Agents can keep a pull request watch until the merge (`until`), and run a Bitbucket pipeline again with `ci_rerun`.
 - A new worktree's setup shows as a card in the chat: each step and its time, the setup script's last lines, and buttons for its terminal, working locally instead and cancelling.
 - On macOS a small window over System Settings helps with Screen Recording and Accessibility: drag Perihelion from it into the list, or click it to show the app in Finder.
 - Usage shows GitHub Copilot's monthly limits. Who already allowed usage access for Copilot also allows it to use the sign-in for them.
@@ -46,6 +50,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - With proactive panels on, the Subagents tab opens when a subagent starts, without taking the place of a tab you opened.
 
 ### Changed
+- A queued message keeps the agent, model and effort that were picked when it was queued.
+- A steer after another model of the same agent was picked joins the running turn; one for another agent never does.
+- A watched pull request keeps its chat under Working only while there is something to wait for, and the agent is told when no checks report for 15 minutes.
 - GitHub Copilot keeps its own account: it no longer signs in with a GitHub token from your shell or with the GitHub account chosen in Settings. Set `COPILOT_GITHUB_TOKEN` in its variables to use a token.
 - The model picker in a chat's own window is the main window's: every agent, search and starred models.
 - Settings: "Group threads by project" and "Two-line folder rows" are under General and "Fast worktree checkout" is under Worktrees, no longer in Labs.
@@ -61,6 +68,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A rule in `keybindings.json` can take the keys of Find, close, hide and minimize.
 
 ### Fixed
+- The inline-code key keeps the backticks that are inside the selection.
+- Pull, a branch switch and a pull request checkout no longer overwrite a file Git ignores: the app names the file and stops. Checkouts made by `gh` or `glab` are left to them.
+- A side chat stays marked as running while its background work runs.
+- Agents see the branch their worktree has checked out, or none when it is detached.
+- A new worktree branch that clashes with another one, also by upper and lower case, names that branch.
+- A worktree folder that disappeared with staged changes is no longer forgotten.
+- A watched pull request reports comments made just as the watch starts, and its chat wakes as soon as the chat header shows it merged or closed.
+- A scheduled run whose outcome could not be saved is saved at the next try, not left stuck.
+- A scheduled run without a reply no longer settles a chat that watches a pull request.
+- Pasting `git clone "address"` with quotes works in the clone box.
+- In a chat's own window the model picker no longer offers an agent that is off, misses one that is on only for its project, or opens out of sight.
+- `/goal clear` and `/goal pause` reach the agent that holds the goal, whichever agent is picked now.
+- News of lost background work is no longer used up by an agent that stops while it gets it.
+- A turn that changed only files in a submodule opens the changes like any other, and a rewind says when a submodule is gone.
 - A submodule with a broken `.git` no longer stops the snapshot of its project.
 - Repositories in a folder whose name ends in a space are read and changed in that folder.
 - A message sent into the running turn closes the secret request the turn waits on.

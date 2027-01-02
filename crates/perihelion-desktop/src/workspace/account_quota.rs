@@ -136,8 +136,8 @@ fn lines(s: &AccountQuotaSnapshot, consumed: bool) -> Vec<String> {
 
 impl Workspace {
     pub(super) fn render_live_quota(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let choice = self.agents.get(self.agent_ix)?;
-        let live = self.active_live()?;
+        let live = self.shown_live()?;
+        let choice = &self.shown_quota_agent()?;
         let binding = live.quota.as_ref()?;
         if !binding.matches(choice)
             || !self.quota_allowed(&choice.provider_scope())
@@ -177,8 +177,8 @@ impl Workspace {
     }
 
     pub(super) fn render_live_quota_details(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let choice = self.agents.get(self.agent_ix)?;
-        let live = self.active_live()?;
+        let live = self.shown_live()?;
+        let choice = &self.shown_quota_agent()?;
         let binding = live.quota.as_ref()?;
         if !binding.matches(choice)
             || !binding.expanded
@@ -222,10 +222,8 @@ impl Workspace {
                                 .xsmall()
                                 .label("Hide")
                                 .on_click(cx.listener(|this, _, _, cx| {
-                                    if let Some(c) = this.agents.get(this.agent_ix)
-                                        && let Some(o) = this.open.as_ref()
-                                        && let Some(l) =
-                                            this.live.get_mut(&turn::live_key(&o.thread.id, c))
+                                    if let Some(key) = this.shown_quota_key()
+                                        && let Some(l) = this.live.get_mut(&key)
                                         && let Some(b) = l.quota.as_mut()
                                     {
                                         b.expanded = false;
@@ -239,15 +237,21 @@ impl Workspace {
         )
     }
 
+    /// The agent of the quota on show: the running turn's, else the picked one.
+    fn shown_quota_agent(&self) -> Option<AgentChoice> {
+        let running = (self.open.as_ref()).and_then(|open| self.running_agent(&open.thread.id));
+        running.or_else(|| self.agents.get(self.agent_ix).cloned())
+    }
+
+    fn shown_quota_key(&self) -> Option<String> {
+        let chat = &self.open.as_ref()?.thread.id;
+        Some(turn::live_key(chat, &self.shown_quota_agent()?))
+    }
+
     fn refresh_live_quota(&mut self, cx: &mut Context<Self>) {
-        let Some(choice) = self.agents.get(self.agent_ix) else {
-            return;
-        };
-        let Some(open) = self.open.as_ref() else {
-            return;
-        };
-        let key = turn::live_key(&open.thread.id, choice);
-        self.refresh_bound_quota(key, true, cx);
+        if let Some(key) = self.shown_quota_key() {
+            self.refresh_bound_quota(key, true, cx);
+        }
     }
 
     pub(super) fn refresh_bound_quota(

@@ -82,7 +82,7 @@ impl Engine {
             .keep_active
             .iter()
             .any(|id| id == thread_id.as_str())
-            || self.watches_any(thread_id)
+            || self.watch_holds(thread_id)
             || (own.settle_keep_pr.unwrap_or(settings.settle_keep_pr)
                 && self.has_pull_request(thread_id));
         if held {

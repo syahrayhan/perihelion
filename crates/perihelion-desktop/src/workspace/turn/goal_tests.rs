@@ -204,3 +204,29 @@ fn a_goal_says_the_name_a_mark_stood_for(cx: &mut TestAppContext) {
     fake.wait(cx, |ws| fake.prompts().len() == 1 && fake.idle(ws));
     assert!(fake.prompts()[0].contains("\"/goal finish Login\""));
 }
+
+/// `/goal pause` and `clear` reach the agent that works on the goal, whatever
+/// is picked for the next message.
+#[gpui_kit::test]
+fn a_goal_is_cleared_by_the_agent_that_holds_it(cx: &mut TestAppContext) {
+    let fake = Fake::new(cx);
+    announce_goals(&fake, cx);
+    fake.how("hang");
+    fake.act(cx, |ws, w, cx| {
+        ws.settings.queue_follow_ups = true;
+        ws.start_goal("ship it", w, cx);
+    });
+    fake.wait(cx, |_| fake.prompts().len() == 1);
+    let (other, _) = super::send_tests::add_other(&fake, cx);
+    fake.act(cx, |ws, w, cx| {
+        ws.reload_agents();
+        let theirs = ws.agents.iter().position(|a| a.provider == other).unwrap();
+        ws.select_agent(theirs, cx);
+        ws.start_goal("clear", w, cx);
+        assert!(!ws.goals.contains_key(&fake.thread));
+        let item = ws.queue.for_thread(&fake.thread).next().unwrap();
+        assert_eq!(item.draft.text, "/goal clear");
+        let pick = item.pick.as_ref().unwrap();
+        assert_eq!(pick.agent_id, fake.choice.provider_scope());
+    });
+}

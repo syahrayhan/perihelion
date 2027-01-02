@@ -23,6 +23,7 @@ impl Workspace {
                     steer: item.steer.and_then(|how| serde_json::to_value(how).ok()),
                     by_app: item.by_app,
                     maybe_sent,
+                    pick: item.pick.as_ref().map(turn::encode_chat_pick),
                 })
                 .collect();
             if self.engine.save_queued_messages(&id, &queued).is_err() {
@@ -69,6 +70,9 @@ impl Workspace {
                         queued.by_app,
                     );
                     self.queue.set_maybe_sent(item, queued.maybe_sent);
+                    let pick = queued.pick.as_deref();
+                    self.queue
+                        .set_pick(item, pick.and_then(turn::decode_chat_pick));
                 }
             }
             self.queue.pause(id);
@@ -138,6 +142,12 @@ mod tests {
             );
             ws.queue.push_by_app(chat.clone(), "three".into());
             ws.queue.mark_fresh(one);
+            let pick = ChatModelChoice {
+                agent_id: "codex@work".into(),
+                model: Some("m2".into()),
+                options: [("effort".to_owned(), "low".to_owned())].into(),
+            };
+            ws.queue.set_pick(one, Some(pick));
             ws.queue.mark_steer(one, Steer::Queued);
             ws.queue
                 .rewrite(two, "two, rewritten".into(), Some(gone.clone()));
@@ -160,6 +170,11 @@ mod tests {
             assert_eq!(waiting[0].agent, Some(gone.clone()));
             assert!(waiting[2].by_app && !waiting[1].by_app);
             assert!(waiting[1].fresh);
+            let pick = waiting[1].pick.as_ref().unwrap();
+            assert_eq!(pick.agent_id, "codex@work");
+            assert_eq!(pick.model.as_deref(), Some("m2"));
+            assert_eq!(pick.options["effort"], "low");
+            assert_eq!(waiting[0].pick, None);
             assert_eq!(waiting[1].steer, Some(Steer::Queued));
             assert!(ws.queue.is_paused(&chat));
             assert!(

@@ -548,6 +548,7 @@ impl Workspace {
         let paused = self.queue.is_paused(thread_id);
         for item in self.queue.for_thread(thread_id) {
             let (id, chat) = (item.id, thread_id.clone());
+            let (send_now, edited) = (self.row_tooltip(item), thread_id.clone());
             out.push(
                 h_flex()
                     .min_w_0()
@@ -578,6 +579,7 @@ impl Workspace {
                             .ghost()
                             .xsmall()
                             .label("Send now")
+                            .tooltip(send_now)
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 let chat = chat.clone();
                                 this.in_main(cx, move |this, window, cx| {
@@ -586,6 +588,20 @@ impl Workspace {
                                 });
                             })),
                     )
+                    // The main window has its own Edit, above its box.
+                    .when(self.popped(thread_id), |row| {
+                        row.child(
+                            Button::new(("popout-edit-queued", id))
+                                .ghost()
+                                .xsmall()
+                                .icon(IconName::Pencil)
+                                .accessibility_label("Edit")
+                                .tooltip("Edit in the message box")
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.edit_popped_queued(&edited, id, cx)
+                                })),
+                        )
+                    })
                     .child(
                         Button::new(("popout-drop-queued", id))
                             .ghost()
@@ -689,7 +705,7 @@ impl Workspace {
                         this.attach_popped(&attach, false, window, cx)
                     })),
             )
-            .children(self.popped_controls(thread_id, busy, cx))
+            .children(self.popped_controls(thread_id, cx))
             .child(div().flex_1())
             .children(self.compaction_chip_of(thread_id, busy, cx))
             .children(self.render_dictation_of(Some(thread_id), cx))
@@ -765,12 +781,7 @@ impl Workspace {
     }
 
     /// The model, effort, permissions and plan mode of the window's chat.
-    fn popped_controls(
-        &self,
-        thread_id: &ThreadId,
-        busy: bool,
-        cx: &mut Context<Self>,
-    ) -> Vec<AnyElement> {
+    fn popped_controls(&self, thread_id: &ThreadId, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut out = Vec::new();
         let thread = self
             .popouts
@@ -781,7 +792,7 @@ impl Workspace {
             .as_ref()
             .map_or_else(String::new, |(choice, _)| choice.provider.clone());
         if let Some((choice, pick)) = picked {
-            out.extend(self.popped_model_picker(thread_id, busy, cx));
+            out.extend(self.popped_model_picker(thread_id, cx));
             for spec in self.popped_specs(thread_id, &choice, &pick) {
                 let option = spec.id.clone();
                 let label = (spec.values.iter())
@@ -794,6 +805,7 @@ impl Workspace {
                     spec.current,
                     thread_id,
                     move |this, id, value, cx| this.popped_option(id, option.clone(), value, cx),
+                    self.picks_locked(Some(thread_id)),
                     cx,
                 ));
             }
@@ -813,6 +825,7 @@ impl Workspace {
                         this.popped_permissions(id, *mode, cx);
                     }
                 },
+                false,
                 cx,
             ),
         );
@@ -885,6 +898,7 @@ impl Workspace {
         current: String,
         thread_id: &ThreadId,
         pick: impl Fn(&mut Self, &ThreadId, String, &mut Context<Self>) + 'static,
+        locked: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let (owner, chat) = (cx.entity().downgrade(), thread_id.clone());
@@ -893,6 +907,7 @@ impl Workspace {
             .ghost()
             .small()
             .label(label)
+            .disabled(locked)
             .dropdown_menu(move |mut menu, _, _| {
                 for (value, name) in &values {
                     let (owner, chat, pick) = (owner.clone(), chat.clone(), pick.clone());

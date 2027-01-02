@@ -21,6 +21,8 @@ use crate::untrusted::{inside_tags, one_line};
 pub const WATCH_WAKE_LIMIT: u32 = 10;
 /// Failed reads in a row before a watch ends.
 pub const WATCH_FAILURE_LIMIT: u32 = 8;
+/// How long a head may go without any check before the agent is told none reported.
+const NO_CHECKS_MS: TimestampMs = 15 * 60_000;
 /// How long every watch rests after the host says its rate limit is used up.
 const RATE_LIMIT_PAUSE_MS: TimestampMs = 15 * 60_000;
 /// Comments quoted in one wake, and characters of each.
@@ -29,6 +31,17 @@ const REMARK_CHARS: usize = 1_000;
 
 /// The setting every watch is saved in.
 const WATCHES_KEY: &str = "pr_watches";
+
+/// How long a watch holds its chat as at work, with T3 Code's words.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum WatchUntil {
+    /// Until the checks finish.
+    #[default]
+    Checks,
+    /// Until the pull request merges, closes or is unwatched.
+    Merged,
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -48,6 +61,23 @@ struct WatchState {
     started: TimestampMs,
     wakes: u32,
     failures: u32,
+    /// Whether checks were still to finish at the last read; `None` until a read says.
+    checks_pending: Option<bool>,
+    /// When the head was first read without any check, until one shows up or the chat is told.
+    checks_awaited_since: Option<TimestampMs>,
+    /// Checks ran before a push, so none on the new head is news on any host.
+    checks_expected: bool,
+    until: WatchUntil,
+}
+
+impl WatchState {
+    /// A push can start new checks, so whether they ran is forgotten, as T3 does.
+    fn reopen_checks(&mut self) {
+        if self.checks_pending == Some(true) && self.checks_awaited_since.is_none() {
+            self.checks_expected = true;
+        }
+        self.checks_pending = None;
+    }
 }
 
 struct Watch {
@@ -120,6 +150,10 @@ struct Snapshot {
     conflicting: Option<bool>,
     viewer: String,
     remarks: Vec<Remark>,
+    /// When it was read.
+    at: TimestampMs,
+    /// The host reports checks on every pull request that has any to run.
+    always_reports: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -130,6 +164,8 @@ enum Change {
     LeftQueue(String),
     Remarks(Vec<Remark>),
     Conflict,
+    /// No check reported in this many minutes.
+    NoChecks(i64),
     Merged,
     Closed,
 }
@@ -187,7 +223,11 @@ fn merge(watches: &mut Watches, text: Option<&str>) {
                 held.state = saved.state.clone();
                 held.saved = saved.state;
             }
-            Some(_) => {}
+            // Only the agent sets this, so a read not told yet does not undo it.
+            Some(held) => {
+                held.state.until = saved.state.until;
+                held.saved.until = saved.state.until;
+            }
             None => watches.push(ThreadId::from(saved.thread), saved.url, saved.state),
         }
     }
@@ -261,6 +301,38 @@ fn evaluate(before: &WatchState, now: &Snapshot) -> (Vec<Change>, WatchState) {
             next.gate.extend(now.required.iter().cloned());
         }
     }
+    // Whether checks are still to come, and so whether the watch holds its chat, as T3.
+    let reported = now.checks > 0 || !now.failed.is_empty();
+    let awaited = if moved || !before.seeded {
+        Some(now.at)
+    } else {
+        let expected = before.checks_expected.then_some(now.at);
+        before.checks_awaited_since.or(expected)
+    };
+    next.checks_awaited_since = awaited.filter(|_| !reported);
+    next.checks_expected = next.checks_awaited_since.is_some()
+        && (before.checks_expected
+            || (before.checks_pending == Some(true) && before.checks_awaited_since.is_none()));
+    let mut pending = !moved
+        && before
+            .checks_pending
+            .unwrap_or(before.checks_awaited_since.is_some());
+    if reported {
+        pending = now.pending;
+    }
+    if let Some(since) = next.checks_awaited_since {
+        let waited = now.at - since;
+        pending = waited < NO_CHECKS_MS;
+        if !pending {
+            // Elsewhere an empty list can mean there are none to run.
+            if now.always_reports || next.checks_expected || before.until == WatchUntil::Merged {
+                changes.push(Change::NoChecks((waited + 30_000) / 60_000));
+            }
+            next.checks_awaited_since = None;
+            next.checks_expected = false;
+        }
+    }
+    next.checks_pending = Some(pending);
     let fresh: Vec<Remark> = now
         .remarks
         .iter()
@@ -344,6 +416,10 @@ fn wake_prompt(url: &str, head: &str, changes: &[Change], ended: Option<&str>) -
                 one_line(reason)
             )),
             Change::Conflict => lines.push("It now conflicts with its base branch.".to_owned()),
+            Change::NoChecks(minutes) => lines.push(format!(
+                "No checks have reported after {minutes} minutes. None may be configured to run \
+                 on this change."
+            )),
             Change::Merged => lines.push("It was merged.".to_owned()),
             Change::Closed => lines.push("It was closed without merging.".to_owned()),
             Change::Remarks(remarks) => {
@@ -449,6 +525,9 @@ fn snapshot(detail: &PrDetail, activity: &PrActivity) -> Snapshot {
                 at: (note.at.parse::<jiff::Timestamp>().ok()).map(|at| at.as_millisecond()),
             })
             .collect(),
+        at: now_ms(),
+        always_reports: ItemRef::parse(&detail.info.url)
+            .is_some_and(|item| item.repo.host == PrHost::GitHub),
     }
 }
 
@@ -534,6 +613,16 @@ impl Engine {
 
     /// Watches the pull request at `url` for `thread_id`. It must be linked to the chat.
     pub fn watch_item(&self, thread_id: &ThreadId, url: &str) -> Result<()> {
+        self.watch_item_until(thread_id, url, None)
+    }
+
+    /// [`Engine::watch_item`]; without `until` a watch that is on keeps its own.
+    pub(crate) fn watch_item_until(
+        &self,
+        thread_id: &ThreadId,
+        url: &str,
+        until: Option<WatchUntil>,
+    ) -> Result<()> {
         self.refuse_subagent(thread_id)?;
         let linked = self.linked_items(thread_id)?;
         let Some(item) = linked.iter().find(|item| item.url == url && !item.issue) else {
@@ -548,13 +637,18 @@ impl Engine {
         }
         self.change_watches(&mut self.watches(), |watches| {
             let here = |w: &Watch| w.thread == *thread_id && w.url == url;
-            if watches.list.iter().any(|w| !w.ended && here(w)) {
+            if let Some(watch) = watches.list.iter_mut().find(|w| !w.ended && here(w)) {
+                if let Some(until) = until {
+                    watch.state.until = until;
+                    watch.saved.until = until;
+                }
                 return;
             }
             // One that ended is replaced.
             watches.list.retain(|w| !here(w));
             let state = WatchState {
                 started: now_ms(),
+                until: until.unwrap_or_default(),
                 ..WatchState::default()
             };
             watches.push(thread_id.clone(), url.to_owned(), state);
@@ -604,13 +698,45 @@ impl Engine {
             .any(|w| !w.ended && w.running && w.thread == *thread_id)
     }
 
-    /// Whether a pull request is watched for `thread_id`.
-    pub fn watches_any(&self, thread_id: &ThreadId) -> bool {
-        let watches = self.watches();
-        watches
-            .list
-            .iter()
-            .any(|w| !w.ended && w.thread == *thread_id)
+    /// Whether a watch of `thread_id` holds it as at work, as in T3 Code: its checks are still
+    /// to finish, it watches until the merge, or the merge it waits to tell of has happened.
+    /// A watch that holds nothing stays on.
+    pub fn watch_holds(&self, thread_id: &ThreadId) -> bool {
+        let mut quiet = Vec::new();
+        for watch in &self.watches().list {
+            if watch.ended || watch.thread != *thread_id {
+                continue;
+            }
+            let state = &watch.state;
+            if state.checks_pending != Some(false) || state.until == WatchUntil::Merged {
+                return true;
+            }
+            quiet.push(watch.url.clone());
+        }
+        !quiet.is_empty()
+            && self.pull_links(thread_id).is_ok_and(|links| {
+                links.iter().any(|(item, link)| {
+                    quiet.contains(&item.url)
+                        && [&link.state, &link.seen.state]
+                            .iter()
+                            .any(|state| state.eq_ignore_ascii_case("merged"))
+                })
+            })
+    }
+
+    /// The chat pushed: its watches hold it until they have read the checks again.
+    pub fn reopen_watched_checks(&self, thread_id: &ThreadId) {
+        let mine = |w: &Watch| !w.ended && w.thread == *thread_id;
+        if !self.watches().list.iter().any(mine) {
+            return;
+        }
+        // shortcut: a read in flight can still answer for the old head; the next one sees the new.
+        self.change_watches(&mut self.watches(), |watches| {
+            for watch in watches.list.iter_mut().filter(|w| mine(w)) {
+                watch.state.reopen_checks();
+                watch.saved.reopen_checks();
+            }
+        });
     }
 
     /// Marks an event as sent to a chat; `false` when it had been claimed already.
@@ -747,6 +873,8 @@ impl Engine {
                     claim(format!("{url}|queue:{}", removed.unwrap_or_default()))
                 }
                 Change::Conflict => claim(conflict_event(url, &now.head)),
+                // The watch's own clock, which it stops.
+                Change::NoChecks(_) => true,
                 Change::Merged => claim(format!("{url}|merged")),
                 Change::Closed => claim(format!("{url}|closed")),
                 Change::Remarks(remarks) => {
@@ -918,7 +1046,9 @@ impl Engine {
             for watch in &mut watches.list {
                 if watch.id == wake.watch {
                     watch.ended = false;
+                    let until = watch.state.until;
                     watch.state = wake.before.clone();
+                    watch.state.until = until;
                 } else if watch.url == wake.url {
                     // It may have read the same events, found them claimed and kept them as told.
                     for key in &wake.claimed {
@@ -967,6 +1097,8 @@ mod tests {
             conflicting: Some(false),
             viewer: "me".into(),
             remarks: vec![remark("old", "ann")],
+            at: 0,
+            always_reports: true,
         }
     }
 
@@ -1037,6 +1169,129 @@ mod tests {
         let (changes, next) = evaluate(&seeded, &now);
         assert_eq!(changes, [Change::LeftQueue("checks_failed".into())]);
         assert!(evaluate(&next, &now).0.is_empty());
+    }
+
+    #[test]
+    fn a_watch_holds_its_chat_only_while_there_is_something_to_wait_for() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(dir.path()).unwrap();
+        let (url, id) = (
+            "https://github.com/o/r/pull/1",
+            ThreadId::from("one".to_owned()),
+        );
+        engine.auto_link(&id, url, "");
+        engine.watch_item(&id, url).unwrap();
+        assert!(engine.watch_holds(&id), "nothing read yet");
+        engine.apply_read(&id, url, open());
+        assert!(engine.watch_holds(&id), "checks run");
+        let mut done = open();
+        done.pending = false;
+        engine.apply_read(&id, url, done.clone());
+        assert!(!engine.watch_holds(&id));
+        assert!(engine.watching(&id, url), "it stays on");
+        // A push starts checks anew.
+        engine.reopen_watched_checks(&id);
+        assert!(engine.watch_holds(&id));
+        engine.apply_read(&id, url, done.clone());
+        // The agent's tools set `until`, and omitting it keeps it.
+        engine
+            .watch_item_until(&id, url, Some(WatchUntil::Merged))
+            .unwrap();
+        engine.watch_item(&id, url).unwrap();
+        assert!(engine.watch_holds(&id));
+        engine
+            .watch_item_until(&id, url, Some(WatchUntil::Checks))
+            .unwrap();
+        assert!(!engine.watch_holds(&id));
+        // A merge the watch has yet to tell of holds.
+        engine.note_pull(&id, url, |seen| seen.state = "MERGED".into());
+        assert!(engine.watch_holds(&id));
+        // One saved before these fields existed holds until a read says otherwise.
+        let old: WatchState = serde_json::from_str(r#"{"seeded":true}"#).unwrap();
+        assert_eq!((old.checks_pending, old.until), (None, WatchUntil::Checks));
+    }
+
+    #[test]
+    fn a_head_without_checks_is_waited_for_and_then_told() {
+        let read = |head: &str, checks, at, always_reports| Snapshot {
+            head: head.into(),
+            checks,
+            pending: checks > 0,
+            at,
+            always_reports,
+            ..open()
+        };
+        let late = NO_CHECKS_MS;
+        let told = |state: &WatchState, now: &Snapshot| {
+            let (changes, next) = evaluate(state, now);
+            (changes.contains(&Change::NoChecks(15)), next.checks_pending)
+        };
+        for always in [true, false] {
+            let (_, first) = evaluate(&WatchState::default(), &read("a1", 0, 0, always));
+            assert_eq!(first.checks_pending, Some(true));
+            assert_eq!(told(&first, &read("a1", 0, late - 1, always)).1, Some(true));
+            assert_eq!(
+                told(&first, &read("a1", 0, late, always)),
+                (always, Some(false))
+            );
+            // One that watches until the merge is told on any host.
+            let merged = WatchState {
+                until: WatchUntil::Merged,
+                ..first
+            };
+            assert!(told(&merged, &read("a1", 0, late, always)).0);
+        }
+        // Checks ran before the push, so none after it is news on any host.
+        let (_, ran) = evaluate(&WatchState::default(), &read("a1", 2, 0, false));
+        let (_, pushed) = evaluate(&ran, &read("a2", 0, 0, false));
+        assert!(told(&pushed, &read("a2", 0, late, false)).0);
+        let mut reopened = ran;
+        reopened.reopen_checks();
+        let (_, pushed) = evaluate(&reopened, &read("a1", 0, 0, false));
+        assert!(told(&pushed, &read("a1", 0, late, false)).0);
+        // A watch from before the field waits only from its next push.
+        let old = WatchState {
+            seeded: true,
+            head: "a1".into(),
+            ..WatchState::default()
+        };
+        assert_eq!(told(&old, &read("a1", 0, late, true)), (false, Some(false)));
+    }
+
+    #[test]
+    fn a_chat_whose_watch_holds_nothing_settles_as_any_other() {
+        let repo = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(data.path()).unwrap();
+        let project = engine.add_project(repo.path()).unwrap();
+        let mut thread = engine
+            .create_thread(&project.id, "PR", crate::Isolation::ProjectRoot)
+            .unwrap();
+        thread.worktree_path = Some(repo.path().display().to_string());
+        engine.store().update_thread(&thread).unwrap();
+        let (id, url) = (&thread.id, "https://github.com/o/r/pull/1");
+        engine.auto_link(id, url, "");
+        engine.watch_item(id, url).unwrap();
+        let settings = engine.settings().unwrap();
+        assert_eq!(engine.quiet_days(&settings, &thread), 0);
+        let mut done = open();
+        done.pending = false;
+        engine.apply_read(id, url, done);
+        assert_eq!(
+            engine.quiet_days(&settings, &thread),
+            settings.auto_settle_days
+        );
+        let settles = |state: &str| {
+            let pull = crate::PullNow {
+                url: url.into(),
+                number: 1,
+                state: state.into(),
+                ended_at: now_ms() + 1000,
+            };
+            engine.settle_for_pr(id, &pull).unwrap().is_some()
+        };
+        assert!(!settles("MERGED"), "its wake is not out yet");
+        assert!(settles("CLOSED"));
     }
 
     fn remark(id: &str, author: &str) -> Remark {

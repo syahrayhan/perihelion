@@ -202,7 +202,7 @@ struct Live {
     /// The pending prompt is a command that waits for plan mode to be confirmed.
     held_for_plan: bool,
     /// Editable input kept until the agent completes or rejects this prompt.
-    submitted_draft: Option<ComposerDraft>,
+    submitted_draft: Option<turn::Submitted>,
     /// Images sent along with `pending_prompt`.
     pending_images: Vec<PromptBlock>,
     /// Permission requests the user has already answered this turn.
@@ -432,7 +432,7 @@ fn default_agent_position(id: &str, agents: &[AgentChoice]) -> Option<usize> {
 }
 
 /// Composer picks that belong to one chat, not the whole workspace.
-#[derive(Clone)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct ChatModelChoice {
     agent_id: String,
     model: Option<String>,
@@ -675,6 +675,8 @@ pub struct Workspace {
     preparing: HashSet<ThreadId>,
     /// Picks made while a turn was being planned, by live session key.
     late_picks: HashMap<String, turn::LatePicks>,
+    /// The picks of agents left while a chat worked, see `switch_agent_pick`.
+    left_picks: HashMap<String, ChatModelChoice>,
     /// Picks a session refused or does not report, by live session key: the
     /// next message waits for them, see `turn/picks.rs`.
     unconfirmed: HashMap<String, Vec<(String, String)>>,
@@ -931,6 +933,7 @@ mod effort_bars;
 mod fence_preview;
 mod file_dialog;
 mod file_links;
+mod template_card;
 pub(crate) use file_links::tidy;
 mod file_tabs;
 mod focus;
@@ -1550,6 +1553,7 @@ impl Workspace {
             strip: render::context_strip::Strip::new(window, cx),
             preparing: HashSet::new(),
             late_picks: HashMap::new(),
+            left_picks: HashMap::new(),
             unconfirmed: HashMap::new(),
             rewinding: HashSet::new(),
             awake: Default::default(),
@@ -1668,6 +1672,8 @@ impl Workspace {
         if let Some(written) = browser_recording::left_recording(cx) {
             this.say_recording(&written);
         }
+        let owner = template_card::Owner(cx.weak_entity());
+        cx.set_global(owner);
         this.reload_projects();
         this.load_saved_drafts();
         this.load_saved_queues();
