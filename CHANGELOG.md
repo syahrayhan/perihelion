@@ -69,7 +69,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - The inline-code key keeps the backticks that are inside the selection.
-- Pull, a branch switch and a pull request checkout no longer overwrite a file Git ignores: the app names the file and stops. Checkouts made by `gh` or `glab` are left to them.
+- Pull, a branch switch, a merge of the base branch and a pull request checkout no longer overwrite a file Git ignores: the app names the file and stops. Checkouts made by `gh` or `glab` are left to them.
 - A side chat stays marked as running while its background work runs.
 - Agents see the branch their worktree has checked out, or none when it is detached.
 - A new worktree branch that clashes with another one, also by upper and lower case, names that branch.

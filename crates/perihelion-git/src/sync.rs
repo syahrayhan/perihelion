@@ -114,12 +114,37 @@ fn listed(stderr: &str) -> String {
 /// Git's refusal to replace files it does not track, in words. `git status` does not show the
 /// ignored ones, and discarding would delete what the refusal protects.
 fn untracked_in_the_way(stderr: &str) -> Option<String> {
-    stderr.contains("untracked working tree files").then(|| {
-        format!(
-            "Files Git does not track are in the way: {}. Move or rename them first.",
-            listed(stderr)
-        )
-    })
+    (stderr.contains("untracked working tree files")).then(|| move_first(&listed(stderr)))
+}
+
+fn move_first(files: &str) -> String {
+    format!("Files Git does not track are in the way: {files}. Move or rename them first.")
+}
+
+/// The ignored files here that a merge of `target` would write over. Git's own
+/// `--no-overwrite-ignore` covers a fast-forward only.
+fn ignored_in_the_way(dir: &Path, target: &str) -> Result<Vec<String>> {
+    let root = Git::new(dir, ["rev-parse", "--show-toplevel"])
+        .run()?
+        .path();
+    let args = [
+        "diff",
+        "--name-only",
+        "--no-renames",
+        "--diff-filter=d",
+        "-z",
+    ];
+    let theirs = Git::new(&root, args)
+        .arg(format!("HEAD...{target}"))
+        .run()?;
+    let here: Vec<String> = (theirs.stdout.split(|byte| *byte == 0))
+        .filter_map(|name| std::str::from_utf8(name).ok())
+        .filter(|name| !name.is_empty())
+        .filter(|name| (root.join(name).symlink_metadata()).is_ok_and(|file| !file.is_dir()))
+        .map(str::to_owned)
+        .collect();
+    let ignored = crate::git::check_ignored(&root, &here, &[])?;
+    Ok((here.into_iter().filter(|name| ignored.contains(name))).collect())
 }
 
 /// Runs a switch, checkout or fast-forward told not to overwrite ignored files, and says which
@@ -300,6 +325,10 @@ pub fn merge_base_in(dir: &Path, base: &str) -> Result<BaseMerge> {
         ));
     }
     let target = base_ref(&dir, base)?;
+    let in_the_way = ignored_in_the_way(&dir, &target)?;
+    if !in_the_way.is_empty() {
+        return Err(Error::Refused(move_first(&in_the_way.join(", "))));
+    }
     let before = head_sha(&dir)?;
     let merged = Git::new(&dir, ["merge", "--no-edit", "--no-ff", "--quiet"])
         .arg(&target)

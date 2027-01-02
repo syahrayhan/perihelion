@@ -66,6 +66,33 @@ fn conflicts_stay_for_the_agent_and_block_finishing() {
 }
 
 #[test]
+fn a_merge_keeps_an_ignored_file_that_the_base_tracks() {
+    let Some(t) = diverged(false) else { return };
+    // The base changes a file this branch stopped tracking, and adds one it ignores.
+    t.git(&["checkout", "-q", "main"]);
+    t.write("new.env", "theirs\n");
+    t.write("README.md", "theirs\n");
+    t.commit_all("more main work");
+    t.git(&["checkout", "-q", "feature"]);
+    t.git(&["rm", "-q", "--cached", "README.md"]);
+    t.write(".gitignore", "README.md\nnew.env\nbuilt\n");
+    t.commit_all("stop tracking");
+    for name in ["README.md", "new.env", "built"] {
+        t.write(name, "mine\n");
+    }
+    let refused = merge_base_in(&t.root, "main").unwrap_err().to_string();
+    assert_eq!(
+        refused,
+        "Files Git does not track are in the way: README.md, new.env. Move or rename them first."
+    );
+    for name in ["README.md", "new.env", "built"] {
+        let kept = std::fs::read_to_string(t.root.join(name)).unwrap();
+        assert_eq!(kept, "mine\n", "{name}");
+    }
+    assert!(!merge_in_progress(&t.root).unwrap());
+}
+
+#[test]
 fn uncommitted_work_and_bad_names_are_refused() {
     let Some(t) = diverged(false) else { return };
     assert!(matches!(
