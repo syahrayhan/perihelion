@@ -1149,14 +1149,7 @@ impl Workspace {
 
         // The message was in view already: a reader who left it stays.
         let seen = self.preparing.has_message(&plan.thread_id);
-        // What the reader opened in it stays open in its row.
-        if let Some(shown) = self.preparing.message_id(&plan.thread_id) {
-            for opened in [&mut self.unfolded, &mut self.unfolded_files] {
-                if opened.remove(shown) {
-                    opened.insert(plan.user_item.id.clone());
-                }
-            }
-        }
+        self.message_landed(&plan.thread_id, &plan.user_item.id);
         // A new chat takes its title from the first prompt, on screen or not.
         let stored = self.engine.store().get_thread(&plan.thread_id);
         if let Ok(Some(thread)) = &stored
@@ -1203,20 +1196,22 @@ impl Workspace {
             let inside = (self.preparing.unarrived(&plan.thread_id, &open.items)).is_some()
                 && !list.is_following_tail()
                 && top.item_ix + 1 == list.item_count();
+            let above = self.preparing.above_message(&plan.thread_id, &open.items);
             for item in &plan.new_items {
                 let ix = upsert(&mut open.items, item.clone());
                 open.transcript.changed(ix);
             }
-            let first = plan.new_items.first();
-            if inside
-                && let Some(at) =
-                    first.and_then(|first| open.items.iter().position(|item| item.id == first.id))
-            {
-                let row = open.transcript.sync(open, list).row_for(at);
-                list.scroll_to(gpui_kit::ListOffset {
-                    item_ix: row,
-                    offset_in_item: top.offset_in_item,
-                });
+            if inside {
+                let rows = open.transcript.sync(open, list);
+                if let Some(place) = view_position::place_in_message(
+                    &open.items,
+                    &rows,
+                    &plan.user_item.id,
+                    above,
+                    top.offset_in_item,
+                ) {
+                    list.scroll_to(place);
+                }
             }
             // The turn stores the branch it starts on. A new one was read from
             // the checkout, which may have moved since the branches were listed.

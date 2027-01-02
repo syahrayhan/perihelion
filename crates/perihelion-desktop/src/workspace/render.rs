@@ -22,7 +22,7 @@ use super::idle_compaction;
 use super::*;
 use crate::command_palette::{PALETTE_HEIGHT, PALETTE_WIDTH};
 use crate::motion::{FadeIn as _, Row};
-use gpui_kit::base::{FocusTrapElement as _, TestSupportExt as _};
+use gpui_kit::base::{ElementExt as _, FocusTrapElement as _, TestSupportExt as _};
 use gpui_kit::component::{ThemeStyled as _, text::TextViewState};
 use gpui_kit::{Animation, AnimationExt as _, relative};
 
@@ -822,7 +822,14 @@ impl Workspace {
             && self.preparing.starts_session(&open.thread.id)
             && fresh_session::divides(&open.items);
         if divided {
-            rows.push(row(fresh_session::divider(cx)).into_any_element());
+            // Measured for a reader who is below it when the rows arrive.
+            let height = self.preparing.divider.clone();
+            let space = if ix > 0 { gap } else { px(0.) };
+            let divider = div()
+                .w_full()
+                .child(fresh_session::divider(cx))
+                .on_prepaint(move |bounds, _, _| height.set(space + bounds.size.height));
+            rows.push(row(divider.into_any_element()).into_any_element());
         }
         rows.extend(sent.map(|item| {
             row(self.render_prompt(open, item, roomy, |_, _, _| {}, window, cx))

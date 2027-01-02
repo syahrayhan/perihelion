@@ -479,31 +479,52 @@ fn said(fake: &Fake, cx: &mut TestAppContext, text: &str) {
     fake.how("hang");
 }
 
-/// Sends a long message, opens it whole, reads 300 pixels into it, and lets
+/// Opens the message on its way whole and reads `into` pixels into its row,
+/// giving where the top of the bubble is then.
+fn read_into(
+    fake: &Fake,
+    window: &mut Window,
+    app: &mut gpui_kit::App,
+    id: &ItemId,
+    into: gpui_kit::Pixels,
+) -> gpui_kit::Pixels {
+    window.click(named("show-full", id), app);
+    // Its folded files, as a press on "Show more" leaves them.
+    fake.workspace.update(app, |ws, _| {
+        ws.unfolded_files.insert(id.clone());
+    });
+    window.render_frame(app);
+    let list = fake.workspace.read(app).transcript_scroll.clone();
+    list.scroll_to(gpui_kit::ListOffset {
+        item_ix: list.item_count() - 1,
+        offset_in_item: into,
+    });
+    window.render_frame(app);
+    top_of(window, id)
+}
+
+/// Sends a long message, opens it whole, reads `into` pixels into it, and lets
 /// its row land.
-fn a_reader_inside_the_message_lands(cx: &mut TestAppContext, earlier: bool) {
+fn a_reader_inside_the_message_lands(
+    cx: &mut TestAppContext,
+    earlier: bool,
+    fresh: bool,
+    into: gpui_kit::Pixels,
+) {
     let fake = ready(cx);
     if earlier {
         said(&fake, cx, "first");
     }
+    if fresh {
+        fake.act(cx, |ws, _, _| {
+            assert!(ws.engine.arm_fresh_session(&fake.thread).unwrap());
+        });
+    }
     let long = "a line\n".repeat(80);
     let (id, before) = pressed(&fake, cx, &long, |window, app, id| {
-        window.click(named("show-full", &id), app);
-        // Its folded files, as a press on "Show more" leaves them.
-        fake.workspace.update(app, |ws, _| {
-            ws.unfolded_files.insert(id.clone());
-        });
-        window.render_frame(app);
-        let list = fake.workspace.read(app).transcript_scroll.clone();
-        list.scroll_to(gpui_kit::ListOffset {
-            item_ix: list.item_count() - 1,
-            offset_in_item: px(300.),
-        });
-        window.render_frame(app);
-        let top = top_of(window, &id);
+        let top = read_into(&fake, window, app, &id, into);
         (id, top)
     });
-    assert!(before < px(0.), "the reader is inside it: {before:?}");
     let count = if earlier { 2 } else { 1 };
     until(&fake, cx, |fake, cx| rows(fake, cx).len() == count);
     let row = rows(&fake, cx).pop().unwrap();
@@ -519,12 +540,149 @@ fn a_reader_inside_the_message_lands(cx: &mut TestAppContext, earlier: bool) {
 
 #[gpui_kit::test]
 fn a_reader_inside_the_message_stays_when_its_row_lands_in_a_new_chat(cx: &mut TestAppContext) {
-    a_reader_inside_the_message_lands(cx, false);
+    a_reader_inside_the_message_lands(cx, false, false, px(300.));
 }
 
 #[gpui_kit::test]
 fn a_reader_inside_the_message_stays_when_its_row_lands_after_a_turn(cx: &mut TestAppContext) {
-    a_reader_inside_the_message_lands(cx, true);
+    a_reader_inside_the_message_lands(cx, true, false, px(300.));
+}
+
+#[gpui_kit::test]
+fn a_reader_in_the_divider_of_a_fresh_session_stays(cx: &mut TestAppContext) {
+    a_reader_inside_the_message_lands(cx, true, true, px(5.));
+}
+
+#[gpui_kit::test]
+fn a_reader_below_the_divider_of_a_fresh_session_stays(cx: &mut TestAppContext) {
+    a_reader_inside_the_message_lands(cx, true, true, px(300.));
+}
+
+/// The turn of a message on its way, as its planning and its landing run it,
+/// with the reader away and back in between.
+fn a_reader_comes_back(cx: &mut TestAppContext, fresh: bool, lands_away: bool) {
+    let fake = ready(cx);
+    if fresh {
+        said(&fake, cx, "first");
+    }
+    let chat = fake.thread.clone();
+    let long = "a line\n".repeat(80);
+    // From the message box: what `/clear` arms goes with that.
+    let message = TurnMessage::Composer(ComposerDraft {
+        text: long.clone(),
+        ..ComposerDraft::default()
+    });
+    let (other, id) = cx
+        .update_window(fake.frame, |_, _, app| {
+            fake.workspace.update(app, |ws, cx| {
+                if fresh {
+                    assert!(ws.engine.arm_fresh_session(&chat).unwrap());
+                }
+                let project = ws.open.as_ref().unwrap().project.id.clone();
+                let isolation = perihelion_engine::Isolation::ProjectRoot;
+                let other = ws.engine.create_thread(&project, "Other", isolation);
+                let sent = ws.sent_of(&chat, fake.folder.path(), &message);
+                ws.prepare_turn(&chat, sent);
+                cx.notify();
+                (
+                    other.unwrap().id,
+                    ws.preparing.message_id(&chat).unwrap().clone(),
+                )
+            })
+        })
+        .unwrap();
+    let before = frame(&fake, cx, |window, app| {
+        read_into(&fake, window, app, &id, px(300.))
+    });
+    assert!(before < px(0.), "the reader is inside it: {before:?}");
+    // Planning stores the rows.
+    let plan = fake.act_read(cx, |ws| {
+        (ws.engine)
+            .begin_turn(&chat, &fake.choice, &long, false)
+            .unwrap()
+    });
+    let row = plan.user_item.id.clone();
+    let land = |ws: &mut Workspace, cx: &mut Context<Workspace>| {
+        ws.preparing.pause(&chat);
+        let workdir: std::path::PathBuf = fake.folder.path().into();
+        // The fake agent, as the choice says.
+        let connection = ws.engine.connect_thread(&chat, &fake.choice, &workdir);
+        let input = (
+            None,
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            false,
+            InteractionMode::Default,
+            fake.choice.provider.clone(),
+            None,
+        );
+        assert!(ws.turn_started("key".into(), plan, Some(connection), workdir, input, cx));
+        ws.preparing.settle(&chat);
+    };
+    let stays = |cx: &mut TestAppContext| {
+        frame(&fake, cx, |window, _| {
+            assert_eq!(top_of(window, &row), before)
+        });
+        assert!(!following(&fake, cx));
+        fake.act_read(cx, |ws| {
+            assert!(ws.unfolded.contains(&row) && ws.unfolded_files.contains(&row));
+        });
+    };
+    fake.act(cx, |ws, w, cx| ws.open_thread(&other, w, cx));
+    frame(&fake, cx, |_, _| {});
+    if lands_away {
+        fake.act(cx, |ws, _, cx| {
+            land(ws, cx);
+            // A later message does not take the old place.
+            let second = TurnMessage::Typed("second".into());
+            let sent = ws.sent_of(&chat, fake.folder.path(), &second);
+            ws.prepare_turn(&chat, sent);
+        });
+        fake.act(cx, |ws, w, cx| ws.open_thread(&chat, w, cx));
+        stays(cx);
+    } else {
+        fake.act(cx, |ws, w, cx| ws.open_thread(&chat, w, cx));
+        stays(cx);
+        fake.act(cx, |ws, _, cx| land(ws, cx));
+        stays(cx);
+    }
+}
+
+#[gpui_kit::test]
+fn a_reader_who_comes_back_before_the_turn_lands_stays(cx: &mut TestAppContext) {
+    a_reader_comes_back(cx, false, false);
+}
+
+#[gpui_kit::test]
+fn a_reader_who_comes_back_after_the_row_landed_stays(cx: &mut TestAppContext) {
+    a_reader_comes_back(cx, false, true);
+}
+
+#[gpui_kit::test]
+fn a_reader_who_comes_back_to_a_fresh_session_stays(cx: &mut TestAppContext) {
+    a_reader_comes_back(cx, true, true);
+}
+
+#[gpui_kit::test]
+fn a_chat_that_waits_without_a_message_opens_at_the_last_one(cx: &mut TestAppContext) {
+    let fake = ready(cx);
+    for turn in 0..12 {
+        said(&fake, cx, &format!("message {turn}\n\nmore\n\nmore"));
+    }
+    frame(&fake, cx, |_, _| {});
+    fake.act(cx, |ws, w, cx| {
+        let project = ws.open.as_ref().unwrap().project.id.clone();
+        let isolation = perihelion_engine::Isolation::ProjectRoot;
+        let other = ws.engine.create_thread(&project, "Other", isolation);
+        ws.open_thread(&other.unwrap().id, w, cx);
+        ws.settings.open_threads_at_last_message = true;
+        // As a rewind or a move does.
+        ws.preparing.insert(fake.thread.clone());
+        ws.open_thread(&fake.thread, w, cx);
+        assert!(!ws.transcript_scroll.is_following_tail());
+        ws.preparing.remove(&fake.thread);
+    });
 }
 
 #[gpui_kit::test]

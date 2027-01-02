@@ -6,7 +6,9 @@ use super::*;
 use composer_attachments::AttachmentSelection;
 use drafts::TurnMessage;
 use perihelion_engine::UserMessageContext;
+use std::cell::Cell;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 /// A message about to be prepared, see [`Workspace::prepare_turn`].
 pub(super) struct Sent {
@@ -32,6 +34,9 @@ pub(super) struct Shown {
 pub(super) struct Preparing {
     chats: HashSet<ThreadId>,
     messages: HashMap<ThreadId, Shown>,
+    /// How high the divider of the message on its way was last drawn, with the
+    /// space above it.
+    pub divider: Rc<Cell<Pixels>>,
 }
 
 impl Preparing {
@@ -92,11 +97,6 @@ impl Preparing {
         self.messages.contains_key(chat)
     }
 
-    /// Whether `chat` waits, also between a [`Self::pause`] and its next step.
-    pub fn holds(&self, chat: &ThreadId) -> bool {
-        self.contains(chat) || self.has_message(chat)
-    }
-
     pub fn is_picture(&self, item: &Item) -> bool {
         self.message_id(&item.thread_id) == Some(&item.id)
     }
@@ -118,12 +118,27 @@ impl Preparing {
     /// [`Self::message_after`], also between a [`Self::pause`] and its next step.
     pub fn unarrived(&self, chat: &ThreadId, items: &[Item]) -> Option<&Item> {
         let message = &self.messages.get(chat)?.item;
-        let arrived = (items.iter().rev())
+        self.arrived(chat, items).is_none().then_some(message)
+    }
+
+    /// The row of the message of `chat`, once it is among `items`.
+    pub fn arrived<'a>(&self, chat: &ThreadId, items: &'a [Item]) -> Option<&'a Item> {
+        let message = &self.messages.get(chat)?.item;
+        (items.iter().rev())
             .take_while(|item| item.created_at >= message.created_at)
-            .any(|item| {
+            .filter(|item| {
                 item.kind == ItemKind::UserMessage && !perihelion_engine::is_background_turn(item)
-            });
-        (!arrived).then_some(message)
+            })
+            .last()
+    }
+
+    /// What stands above the message on its way in its own divider, which is a
+    /// row of its own once the message has its row.
+    pub fn above_message(&self, chat: &ThreadId, items: &[Item]) -> Pixels {
+        let divided = self.unarrived(chat, items).is_some()
+            && self.starts_session(chat)
+            && fresh_session::divides(items);
+        if divided { self.divider.get() } else { px(0.) }
     }
 }
 
