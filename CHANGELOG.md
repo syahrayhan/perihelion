@@ -68,6 +68,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A rule in `keybindings.json` can take the keys of Find, close, hide and minimize.
 
 ### Fixed
+- The inline-code key keeps the backticks that are inside the selection.
+- Pull, a branch switch, a merge of the base branch and a pull request checkout no longer overwrite a file Git ignores: the app names the file and stops. Checkouts made by `gh` or `glab` are left to them.
+- A side chat stays marked as running while its background work runs.
+- Agents see the branch their worktree has checked out, or none when it is detached.
+- A new worktree branch that clashes with another one, also by upper and lower case, names that branch.
+- A worktree folder that disappeared with staged changes is no longer forgotten.
+- A watched pull request reports comments made just as the watch starts, and its chat wakes as soon as the chat header shows it merged.
+- A scheduled run whose outcome could not be saved is saved at the next try, not left stuck.
+- A scheduled run without a reply no longer settles a chat that watches a pull request.
+- Pasting `git clone "address"` with quotes works in the clone box.
 - In a chat's own window the model picker no longer offers an agent that is off, misses one that is on only for its project, or opens out of sight.
 - `/goal clear` and `/goal pause` reach the agent that holds the goal, whichever agent is picked now.
 - News of lost background work is no longer used up by an agent that stops while it gets it.

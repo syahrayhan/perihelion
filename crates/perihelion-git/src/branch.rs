@@ -1,5 +1,6 @@
 //! Branch name helpers, plus listing, checkout and creation of branches.
 
+use crate::sync::run_keeping_ignored;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
@@ -320,18 +321,12 @@ pub fn checkout_branch(dir: &Path, name: &str) -> Result<()> {
             track = Some(format!("origin/{name}"));
         }
     }
-    match track {
-        Some(remote) => Git::new(&dir, ["checkout", "--quiet", "--track"])
-            .timeout(crate::git::LONG_TIMEOUT)
-            .arg(remote)
-            .run()?,
-        None => Git::new(&dir, ["checkout", "--quiet"])
-            .timeout(crate::git::LONG_TIMEOUT)
-            .arg(target)
-            .arg("--")
-            .run()?,
-    };
-    Ok(())
+    let checkout = Git::new(&dir, ["checkout", "--quiet", "--no-overwrite-ignore"])
+        .timeout(crate::git::LONG_TIMEOUT);
+    run_keeping_ignored(match track {
+        Some(remote) => checkout.arg("--track").arg(remote),
+        None => checkout.arg(target).arg("--"),
+    })
 }
 
 /// Creates a branch and switches to it (`git checkout -b <name> [<start_point>]`).
@@ -352,15 +347,14 @@ pub fn create_branch(dir: &Path, name: &str, start_point: Option<&str>) -> Resul
             "invalid branch name: {name:?}"
         )));
     }
-    let mut git = Git::new(&dir, ["checkout", "--quiet", "-b"])
+    let mut git = Git::new(&dir, ["checkout", "--quiet", "--no-overwrite-ignore", "-b"])
         .timeout(crate::git::LONG_TIMEOUT)
         .arg(name);
     if let Some(start) = start_point {
         check_ref_arg(start, "start point")?;
         git = git.arg(start);
     }
-    git.run()?;
-    Ok(())
+    run_keeping_ignored(git)
 }
 
 #[cfg(test)]
@@ -460,5 +454,55 @@ mod tests {
         assert!(!is_protected_branch("feature/main"));
         assert!(!is_protected_branch("Main"));
         assert!(!is_protected_branch(""));
+    }
+
+    #[test]
+    fn a_checkout_keeps_an_ignored_file_that_the_other_branch_tracks() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path();
+        let git = |args: &[&str]| {
+            Git::new(path, args.iter().copied()).run().unwrap();
+        };
+        git(&["init", "-q", "-b", "main"]);
+        git(&["config", "user.name", "T"]);
+        git(&["config", "user.email", "t@e"]);
+        git(&["config", "commit.gpgsign", "false"]);
+        std::fs::write(path.join(".gitignore"), "local.env\nbuilt\n").unwrap();
+        git(&["add", ".gitignore"]);
+        git(&["commit", "-q", "-m", "initial"]);
+        git(&["switch", "-q", "-c", "topic"]);
+        std::fs::write(path.join("local.env"), "theirs").unwrap();
+        git(&["add", "-f", "local.env"]);
+        git(&["commit", "-q", "-m", "tracks it"]);
+        git(&["switch", "-q", "main"]);
+        // A branch only the remote has.
+        git(&["remote", "add", "origin", "nowhere"]);
+        git(&["update-ref", "refs/remotes/origin/far", "topic"]);
+        std::fs::write(path.join("local.env"), "mine").unwrap();
+        std::fs::write(path.join("built"), "output").unwrap();
+
+        for refused in [
+            checkout_branch(path, "topic"),
+            checkout_branch(path, "far"),
+            create_branch(path, "next", Some("topic")),
+        ] {
+            assert_eq!(
+                refused.unwrap_err().to_string(),
+                "Files Git does not track are in the way: local.env. Move or rename them first."
+            );
+            assert_eq!(
+                std::fs::read_to_string(path.join("local.env")).unwrap(),
+                "mine"
+            );
+        }
+        // Ignored files no commit tracks are in nobody's way.
+        std::fs::remove_file(path.join("local.env")).unwrap();
+        checkout_branch(path, "topic").unwrap();
+        checkout_branch(path, "main").unwrap();
+        create_branch(path, "next", Some("topic")).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(path.join("built")).unwrap(),
+            "output"
+        );
     }
 }

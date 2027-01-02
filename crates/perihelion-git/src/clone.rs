@@ -80,7 +80,13 @@ fn split_scp(url: &str) -> Option<(&str, &str)> {
 pub fn parse_clone_url(input: &str) -> Result<String> {
     let url = input.trim();
     // A pasted `git clone <url>` is what people often have on the clipboard.
-    let url = url.strip_prefix("git clone ").map_or(url, str::trim);
+    let url = url.strip_prefix("git clone ").map_or(url, |rest| {
+        let rest = rest.trim();
+        ['"', '\'']
+            .iter()
+            .find_map(|quote| rest.strip_prefix(*quote)?.strip_suffix(*quote))
+            .unwrap_or(rest)
+    });
     if url.is_empty() {
         return Err(invalid("Enter a repository URL."));
     }
@@ -626,6 +632,11 @@ mod tests {
             ("git@github.com:o/r.git", "git@github.com:o/r.git"),
             ("ssh://git@host:22/o/r", "ssh://git@host:22/o/r"),
             ("git clone https://host/o/r", "https://host/o/r"),
+            ("git clone \"https://host/o/r\"", "https://host/o/r"),
+            (
+                "git clone 'git@github.com:o/r.git'",
+                "git@github.com:o/r.git",
+            ),
             ("/srv/repo.git", "/srv/repo.git"),
         ] {
             assert_eq!(parse_clone_url(typed).unwrap(), url, "{typed}");

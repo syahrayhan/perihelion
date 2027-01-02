@@ -190,6 +190,28 @@ fn remove_worktree_requires_force_when_dirty() {
 }
 
 #[test]
+fn a_missing_worktree_with_staged_changes_is_not_forgotten() {
+    let t = repo!(committed);
+    let repo = Repo::discover(&t.root).unwrap();
+    let parent = tempfile::tempdir().unwrap();
+    let dir = parent.path().join("w");
+    repo.create_worktree(&dir, "moved", None).unwrap();
+    std::fs::write(dir.join("new.txt"), "staged\n").unwrap();
+    run_git(&dir, &["add", "new.txt"]);
+    let away = parent.path().join("away");
+    std::fs::rename(&dir, &away).unwrap();
+
+    let err = repo.remove_worktree(&dir, false).unwrap_err();
+    assert!(matches!(err, Error::Refused(_)), "{err:?}");
+    std::fs::rename(&away, &dir).unwrap();
+    run_git(&dir, &["rm", "-q", "--cached", "new.txt"]);
+    std::fs::rename(&dir, &away).unwrap();
+    // With nothing staged the entry goes.
+    repo.remove_worktree(&dir, false).unwrap();
+    assert_eq!(repo.list_worktrees().unwrap().len(), 1);
+}
+
+#[test]
 fn locked_worktrees_are_reported() {
     let t = repo!(committed);
     let repo = Repo::discover(&t.root).unwrap();

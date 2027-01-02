@@ -79,6 +79,7 @@ impl Workspace {
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
+                this.read_ended_watch(&chat, found.pr.as_ref(), cx);
                 if let Some(held) = (this.popouts.get_mut(&chat)).and_then(|p| p.details.as_mut()) {
                     let more_servers = held.more_servers;
                     *held = Details {

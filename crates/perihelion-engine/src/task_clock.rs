@@ -6,6 +6,8 @@
 //! than ten minutes is skipped, a late one-time task still runs, and a task
 //! has one run waiting at most.
 
+use std::sync::PoisonError;
+
 use jiff::ZonedDateTime;
 use perihelion_core::{Thread, ThreadId, ThreadStatus, TimestampMs};
 
@@ -44,6 +46,14 @@ pub const JOIN_UNANSWERED: &str =
 pub struct TaskDispatch {
     pub task: ScheduledTask,
     pub run_id: String,
+}
+
+/// What became of a claimed run, to be written on it.
+#[derive(Clone)]
+pub(crate) enum Outcome {
+    Joined,
+    PutBack,
+    Failed(String),
 }
 
 /// Where a claimed run goes.
@@ -144,6 +154,14 @@ impl ScheduledTask {
 impl Engine {
     /// Moves the clock to `now` and returns the runs this window must send.
     pub fn tick_scheduled_tasks(&self, now: &ZonedDateTime) -> Result<Vec<TaskDispatch>> {
+        let held = std::mem::take(
+            &mut *(self.inner.unreleased.lock()).unwrap_or_else(PoisonError::into_inner),
+        );
+        for (dispatch, outcome) in held {
+            if let Err(error) = self.settle_claim(&dispatch, outcome) {
+                log::warn!("scheduled task {}: {error}", dispatch.task.id);
+            }
+        }
         let mut due = Vec::new();
         for task in self.scheduled_tasks()? {
             match self.tick_task(&task, now) {
@@ -712,28 +730,46 @@ impl Engine {
 
     /// The running turn has the run's prompt.
     pub fn task_joined(&self, dispatch: &TaskDispatch) -> Result<()> {
-        self.change_claimed(dispatch, |run| run.state = RunState::Running)?;
+        self.settle_claim(dispatch, Outcome::Joined)?;
         Ok(())
     }
 
     /// Puts a claimed run back to wait for its chat.
     pub fn requeue_task_run(&self, dispatch: &TaskDispatch) -> Result<()> {
-        self.change_claimed(dispatch, |run| {
-            run.state = RunState::Queued;
-            run.owner = None;
-            run.turn = None;
-            run.joined = false;
-            run.sent_at = None;
-        })?;
+        self.settle_claim(dispatch, Outcome::PutBack)?;
         Ok(())
     }
 
     /// False when the run is no longer this dispatch's to fail.
     pub fn fail_task_run(&self, dispatch: &TaskDispatch, error: &str) -> Result<bool> {
-        self.change_claimed(dispatch, |run| {
-            run.state = RunState::Failed;
-            run.error = Some(error.to_owned());
-        })
+        self.settle_claim(dispatch, Outcome::Failed(error.to_owned()))
+    }
+
+    /// Writes what became of a claimed run. One that is not written is kept for the
+    /// clock's next tick: this window still owns the run, so nothing else would
+    /// ever end it.
+    fn settle_claim(&self, dispatch: &TaskDispatch, outcome: Outcome) -> Result<bool> {
+        let written = self.change_claimed(dispatch, |run| match &outcome {
+            // Never sent again. Its turn, ended or not, then ends the run.
+            Outcome::Joined => run.state = RunState::Running,
+            Outcome::Failed(error) => {
+                run.state = RunState::Failed;
+                run.error = Some(error.clone());
+            }
+            Outcome::PutBack => {
+                run.state = RunState::Queued;
+                run.owner = None;
+                run.turn = None;
+                run.joined = false;
+                run.sent_at = None;
+            }
+        });
+        if written.is_err() {
+            let kept = self.inner.unreleased.lock();
+            kept.unwrap_or_else(PoisonError::into_inner)
+                .push((dispatch.clone(), outcome));
+        }
+        written
     }
 
     fn change_claimed(
@@ -893,6 +929,37 @@ mod tests {
             },
         );
         (task, thread.id)
+    }
+
+    #[test]
+    fn a_release_that_could_not_be_written_is_made_at_the_next_tick() {
+        for (error, state) in [
+            (Some("no room"), RunState::Failed),
+            (None, RunState::Queued),
+        ] {
+            let f = fixture();
+            let id = saved(&f, task(&f.project)).id;
+            let due = f.engine.tick_scheduled_tasks(&at(9, 30)).unwrap();
+            let db = crate::database_path(&f.dir.path().join("data"));
+            let db = rusqlite::Connection::open(db).unwrap();
+            db.execute_batch(
+                "CREATE TRIGGER stuck BEFORE UPDATE ON scheduled_tasks \
+                 BEGIN SELECT RAISE(ABORT, 'stuck'); END",
+            )
+            .unwrap();
+            match error {
+                Some(error) => assert!(f.engine.fail_task_run(&due[0], error).is_err()),
+                None => assert!(f.engine.requeue_task_run(&due[0]).is_err()),
+            }
+            db.execute_batch("DROP TRIGGER stuck").unwrap();
+            let next = f.engine.tick_scheduled_tasks(&at(9, 31)).unwrap();
+            // A run put back is claimed again by the same tick.
+            let state = match next.is_empty() {
+                true => state,
+                false => RunState::Starting,
+            };
+            assert_eq!(states(&read(&f, &id)), [state]);
+        }
     }
 
     #[test]
